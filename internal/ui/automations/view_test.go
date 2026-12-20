@@ -271,6 +271,7 @@ func TestAutomationsEditorModalPinsRepoHooksTrustHashAndDefaultsTerminalSurface(
 					Found:          true,
 					SetupCommands:  []string{"npm ci"},
 					SetupTrustHash: "deadbeefcafe0123456789abcdef0123456789abcdef0123456789abcdef0123",
+					TrustContent:   "npm ci",
 				}
 			},
 		})
@@ -279,6 +280,12 @@ func TestAutomationsEditorModalPinsRepoHooksTrustHashAndDefaultsTerminalSurface(
 
 	if hooksQueriedFor != "::repo-gorca::" {
 		t.Fatalf("expected modal to query repo.hooks for ::repo-gorca::, got %q", hooksQueriedFor)
+	}
+	if _, err := BuildEditorSubmission(&s.Editor, machines[0]); err != "Review and approve the current setup commands before saving." {
+		t.Fatalf("unapproved setup must not be pinned: %q", err)
+	}
+	if err := tester.Click("Approve setup commands"); err != nil {
+		t.Fatalf("approve displayed setup: %v", err)
 	}
 
 	// Verify hourly interval > 1 & custom 5-field cron compile without forbidden prefixes (`C2`), and runContext has workspace-run (`H1`)
@@ -326,6 +333,40 @@ func TestAutomationsEditorModalPinsRepoHooksTrustHashAndDefaultsTerminalSurface(
 	}
 	if !emptyState.Editor.Open {
 		t.Fatal("expected clicking 'Create First Automation' in empty state to open Create modal")
+	}
+}
+
+func TestAutomationSetupEditDoesNotReuseApprovalForChangedOrUninspectedCommands(t *testing.T) {
+	s := NewState()
+	s.OpenEditModal(HostAutomationRow{Automation: orcarpc.AutomationItem{
+		ID: "auto-1", Name: "Nightly", Prompt: "Run tests", ProjectID: "repo-1",
+		WorkspaceMode: "new_per_run", SetupDecision: "run", SetupTrustHash: "previous-pin",
+		RRule: "0 9 * * *", Timezone: "UTC",
+	}})
+	d := &s.Editor
+	mach := MachineInfo{Projects: []state.Project{{ID: "repo-1", Path: "/repo"}}}
+	d.HooksLoadedFor = d.hookTarget()
+	d.HooksInfo = &orcarpc.RepoHooksInfo{SetupTrustHash: "previous-pin", TrustContent: "echo previous"}
+
+	if sub, err := BuildEditorSubmission(d, mach); err != "" || sub.Payload["setupTrustHash"] != "previous-pin" {
+		t.Fatalf("an unchanged, inspected pin should be reusable: %+v, %q", sub.Payload, err)
+	}
+	d.HooksInfo = &orcarpc.RepoHooksInfo{SetupTrustHash: "changed-pin", TrustContent: "echo changed"}
+	if _, err := BuildEditorSubmission(d, mach); err != "Review and approve the current setup commands before saving." {
+		t.Fatalf("changed content silently reused approval: %q", err)
+	}
+	d.BaseBranch = "release"
+	if _, err := BuildEditorSubmission(d, mach); err != "Wait for the current setup commands to be checked." {
+		t.Fatalf("a changed branch used a previous inspection: %q", err)
+	}
+	d.HooksLoadedFor = d.hookTarget()
+	d.HooksErr = "Inspection failed."
+	if _, err := BuildEditorSubmission(d, mach); err != d.HooksErr {
+		t.Fatalf("failed inspection allowed submission: %q", err)
+	}
+	d.HooksInfo, d.HooksErr = &orcarpc.RepoHooksInfo{}, ""
+	if sub, err := BuildEditorSubmission(d, mach); err != "" || sub.Payload["setupTrustHash"] != "" {
+		t.Fatalf("an empty inspection should clear the stale pin: %+v, %q", sub.Payload, err)
 	}
 }
 

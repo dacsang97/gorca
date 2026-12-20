@@ -370,9 +370,16 @@ func (s *runtimeServer) orchestrationSend(ctx context.Context, method string, ra
 	}
 
 	receipt := map[string]any{"messageId": msg.ID, "message": msg, "to": msg.To}
-	receipt["delivery"] = s.deliverMail(ctx, msg.To, live)
+	delivery, hold := s.deliverMail(ctx, msg, live)
+	receipt["delivery"] = delivery
+	if hold != "" {
+		receipt["warnings"] = []map[string]string{{
+			"code": "recipient_delivery_held", "recipient": msg.To,
+			"message": "Queued: " + hold + ". The recipient can read the message with orchestration check.",
+		}}
+	}
 	if msg.Type == "question" {
-		receipt["next"] = "End your turn now; Orca wakes you with the answer."
+		receipt["next"] = "End your turn now; Orca will try to wake you when the answer arrives. You can also read it with orchestration check."
 	}
 	if settle != nil {
 		h.broadcastDockUpdate(s.id)
@@ -441,6 +448,7 @@ func (h *orchestrationHub) recordMessageLocked(method string, p orchSendParams, 
 			if w.Status != "running" && !reachable && (live != nil || w.Status == "closed") {
 				return orchMessage{}, nil, rpcError("dispatch_inactive", "Dispatch "+w.DispatchID+" is "+w.Status+"; start new work with worker-start")
 			}
+			to = firstNonempty(w.TerminalHandle, to)
 		}
 	case strings.HasPrefix(p.To, "dispatch:"):
 		w := h.workerLocked(p.To)

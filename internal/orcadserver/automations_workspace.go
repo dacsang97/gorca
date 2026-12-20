@@ -299,39 +299,64 @@ func unquoteYAMLScalar(s string) string {
 	return s
 }
 
-// ReadOrcaHooksForRepoOrRef inspects `<repoPath>/orca.yaml` (or `git show <ref>:orca.yaml` when `baseBranch != ""`),
-// returning the parsed hooks, whether `orca.yaml` exists, the trust content, and its SHA-256 `contentHash`.
-func ReadOrcaHooksForRepoOrRef(ctx context.Context, repo orcarpc.RepoInfo, baseBranch string) (*OrcaYAMLHooks, bool, string, string) {
+// ReadOrcaHooksForRepoOrRef reports an inspection failure separately from an
+// absent configuration. A selected Git ref must never fall back to the checkout.
+func ReadOrcaHooksForRepoOrRef(ctx context.Context, repo orcarpc.RepoInfo, baseBranch string) (*OrcaYAMLHooks, bool, string, string, error) {
 	if !isLocalRepo(repo) || repo.Path == "" {
-		return nil, false, "", ""
+		return nil, false, "", "", nil
 	}
-	var raw string
-	hasFile := false
-	if ref := strings.TrimSpace(baseBranch); ref != "" && repo.Kind != "folder" && isSafeGitRefOrArg(ref) {
-		if stdout, _, err := runGitCommand(ctx, repo.Path, 5*time.Second, "show", ref+":orca.yaml"); err == nil {
-			raw = string(stdout)
-			hasFile = true
+	var raw []byte
+	if ref := strings.TrimSpace(baseBranch); ref != "" && repo.Kind != "folder" {
+		if !isSafeGitRefOrArg(ref) {
+			return nil, false, "", "", errors.New("Invalid base branch for setup inspection.")
 		}
-	}
-	if !hasFile {
+		entry, _, err := runGitCommand(ctx, repo.Path, 5*time.Second, "ls-tree", "-l", "--full-tree", ref, "--", "orca.yaml")
+		if err != nil {
+			return nil, false, "", "", errors.New("Could not inspect orca.yaml at the selected base branch.")
+		}
+		fields := strings.Fields(string(entry))
+		if len(fields) == 0 {
+			return nil, false, "", EmptyOrcaHookContentHash, nil
+		}
+		if len(fields) != 5 || (fields[0] != "100644" && fields[0] != "100755") {
+			return nil, false, "", "", errors.New("orca.yaml at the selected base branch is not a regular file.")
+		}
+		if size, sizeErr := strconv.Atoi(fields[3]); sizeErr != nil || size > MaxOrcaYAMLBytes {
+			return nil, false, "", "", errors.New("orca.yaml exceeds the maximum setup configuration size.")
+		}
+		raw, _, err = runGitCommand(ctx, repo.Path, 5*time.Second, "cat-file", "blob", fields[2])
+		if err != nil {
+			return nil, false, "", "", errors.New("Could not read orca.yaml at the selected base branch.")
+		}
+	} else {
 		yamlPath := filepath.Join(repo.Path, "orca.yaml")
-		if st, err := os.Stat(yamlPath); err == nil && st.Mode().IsRegular() && st.Size() <= MaxOrcaYAMLBytes {
-			if b, rErr := os.ReadFile(yamlPath); rErr == nil {
-				raw = string(b)
-				hasFile = true
+		st, statErr := os.Stat(yamlPath)
+		switch {
+		case errors.Is(statErr, os.ErrNotExist):
+			return nil, false, "", EmptyOrcaHookContentHash, nil
+		case statErr != nil || !st.Mode().IsRegular():
+			return nil, false, "", "", errors.New("Could not inspect orca.yaml.")
+		case st.Size() > MaxOrcaYAMLBytes:
+			return nil, false, "", "", errors.New("orca.yaml exceeds the maximum setup configuration size.")
+		default:
+			var err error
+			raw, err = os.ReadFile(yamlPath)
+			if err != nil {
+				return nil, false, "", "", errors.New("Could not read orca.yaml.")
 			}
 		}
 	}
-	if !hasFile {
-		return nil, false, "", EmptyOrcaHookContentHash
-	}
-	hooks := ParseOrcaYAML(raw)
+	hooks := ParseOrcaYAML(string(raw))
 	trustContent := GetOrcaSetupTrustContent(hooks)
-	return hooks, true, trustContent, HashOrcaHookTrustContent(trustContent)
+	return hooks, true, trustContent, HashOrcaHookTrustContent(trustContent), nil
 }
 
 func buildRepoHooksPayload(ctx context.Context, repo orcarpc.RepoInfo, baseBranch string) map[string]any {
-	hooks, hasFile, trustContent, trustHash := ReadOrcaHooksForRepoOrRef(ctx, repo, baseBranch)
+	hooks, hasFile, trustContent, trustHash, err := ReadOrcaHooksForRepoOrRef(ctx, repo, baseBranch)
+	var parseError string
+	if err != nil {
+		parseError = err.Error()
+	}
 	var source any
 	if hasFile {
 		source = "orca.yaml"
@@ -389,6 +414,7 @@ func buildRepoHooksPayload(ctx context.Context, repo orcarpc.RepoInfo, baseBranc
 		"setupTrust":     setupTrust,
 		"archiveTrust":   archiveTrust,
 		"trusted":        false,
+		"parseError":     parseError,
 	}
 }
 

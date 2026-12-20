@@ -95,7 +95,7 @@ type orchMessage struct {
 	Outcome       string `json:"outcome,omitempty"`
 	ReportPath    string `json:"reportPath,omitempty"`
 	FilesModified any    `json:"filesModified,omitempty"`
-	// StopReason says why an escalation's worker stopped without worker_done.
+	// StopReason identifies the worker issue reported by an escalation.
 	StopReason string `json:"stopReason,omitempty"`
 	Read       bool   `json:"read,omitempty"`
 	// Woken: the recipient's terminal was told about it; Interrupt: tell it mid-turn.

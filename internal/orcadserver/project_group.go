@@ -502,12 +502,12 @@ func (s *runtimeServer) checkProjectGroupHooks(ctx context.Context, rawParams js
 	path := rawGroupString(group, "parentPath")
 	if path != "" {
 		repo := orcarpc.RepoInfo{ID: groupID, Path: path, Kind: "folder", ExecutionHostID: "local"}
-		parsed, _, _, _ := ReadOrcaHooksForRepoOrRef(ctx, repo, "")
-		if parsed != nil {
-			hasHooks = true
-			hooks = parsed
-		}
 		payload := buildRepoHooksPayload(ctx, repo, "")
+		if message, _ := payload["parseError"].(string); message != "" {
+			return map[string]any{"status": "error", "error": message}, nil
+		}
+		hooks = payload["hooks"]
+		hasHooks = hooks != nil
 		setupConfig = payload["setupConfig"]
 	}
 	hookSettings := rawJSONValue(group["hookSettings"])
