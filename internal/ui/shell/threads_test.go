@@ -54,11 +54,12 @@ func TestThreadsReopenOnlyTheRequestedConversationInItsWorkspace(t *testing.T) {
 				_ = json.Unmarshal(req.Params, &got)
 				mu.Lock()
 				calls = append(calls, req.Method)
+				revealed := slices.Contains(calls, "agentSession.reveal")
 				mu.Unlock()
 				switch {
 				case req.Method == "session.tabs.list" && got["worktree"] == "id:"+wt:
 					snap := orcarpc.SessionTabsSnapshot{Worktree: wt, Tabs: []orcarpc.SessionTabItem{{ID: "other", Type: "agent-session", SessionID: "not-our-chat"}}}
-					if tc.listed {
+					if tc.listed || revealed {
 						snap.Tabs = append(snap.Tabs, orcarpc.SessionTabItem{ID: "native-tab", Type: "agent-session", SessionID: conversation})
 					}
 					return snap, nil
@@ -74,11 +75,17 @@ func TestThreadsReopenOnlyTheRequestedConversationInItsWorkspace(t *testing.T) {
 			wantCalls := []string{"session.tabs.list"}
 			if !tc.listed {
 				wantCalls = append(wantCalls, "agentSession.reveal")
+				if !tc.wantError {
+					wantCalls = append(wantCalls, "session.tabs.list")
+				}
 			}
 			mu.Lock()
 			defer mu.Unlock()
 			if (err != nil) != tc.wantError || !slices.Equal(calls, wantCalls) {
 				t.Fatalf("history routing: calls=%v err=%v", calls, err)
+			}
+			if !tc.wantError && ag.ChatTabID != "native-tab" {
+				t.Fatalf("open did not retain the tab identity returned by the host: %+v", ag)
 			}
 			if !tc.listed && !tc.wantError && (ag.WorktreeID != wt || ag.Provider != "codex") {
 				t.Fatalf("reveal did not preserve workspace and adopt the provider: %+v", ag)

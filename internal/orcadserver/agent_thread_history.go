@@ -10,42 +10,88 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
-// retireTabChats is called under the tab lifecycle lock, after the saved tab
-// state is retired. The session itself remains usable through history.
-func (m *agentSessionManager) retireTabChats(wt string, tabIDs map[string]bool) ([]string, error) {
+func (rec *persistedAgentSession) tabID() string {
+	return firstNonempty(rec.TabID, rec.SessionID)
+}
+
+func (rec *persistedAgentSession) threadWorkspaceID() string {
+	if rec.WorkspaceRemoved {
+		return ""
+	}
+	return rec.WorktreeID
+}
+
+// Only the initial opening accepts the legacy session alias for close. The
+// lifecycle lock serializes this check, tab retirement, and any concurrent reveal.
+func (m *agentSessionManager) chatTabCloseTarget(wt, tabID string) (sessionID string, stale bool) {
+	sid, versioned := strings.TrimPrefix(tabID, "agent-session:"), false
+	if sid != tabID {
+		sid, _, versioned = strings.Cut(sid, ":")
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var retired []string
+	rec := m.sessions[sid]
+	if rec == nil {
+		return "", versioned
+	}
+	if !workspace.WorktreeIDsEqual(rec.threadWorkspaceID(), wt) || rec.TabID != "" && tabID != rec.TabID {
+		return "", true
+	}
+	return sid, false
+}
+
+// Closing a tab only detaches it. The provider, journal and queued messages
+// stay with the conversation, not with this opening of its tab.
+func (m *agentSessionManager) retireTabChats(wt string, tabIDs map[string]bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	var result error
 	for id := range tabIDs {
-		rec := m.sessions[strings.TrimPrefix(id, "agent-session:")]
-		if rec == nil || rec.TabClosed || !workspace.WorktreeIDsEqual(rec.WorktreeID, wt) {
+		rec := m.sessions[id]
+		if rec == nil || rec.TabClosed || !workspace.WorktreeIDsEqual(rec.WorktreeID, wt) ||
+			rec.TabID != "" && !tabIDs[rec.TabID] {
 			continue
 		}
 		rec.TabClosed = true
 		if err := m.saveSessionLocked(rec); err != nil {
 			rec.TabClosed = false
 			result = errors.Join(result, err)
-			continue
 		}
-		retired = append(retired, rec.SessionID)
 	}
-	return retired, result
+	return result
 }
 
-// A reveal and the stop that follows retirement share the turn lock. Never
-// stop the provider of a conversation that was reopened after tab retirement.
-func (m *agentSessionManager) stopRetiredChat(ctx context.Context, wt, sessionID string) {
-	turnMu := m.sessionTurnMutex(sessionID)
-	turnMu.Lock()
-	defer turnMu.Unlock()
-	m.mu.Lock()
-	rec := m.sessions[sessionID]
-	stillRetired := rec != nil && rec.TabClosed && workspace.WorktreeIDsEqual(rec.WorktreeID, wt)
-	m.mu.Unlock()
-	if stillRetired {
-		m.closeOrDeleteSessionLocked(ctx, sessionID, false)
+// Workspace removal permanently detaches its conversations. A later checkout
+// can reuse the same catalog ID, so an existence check at reveal time is not
+// sufficient. The provider session and journal remain untouched.
+func (c catalog) invalidateThreadWorkspaces(matches func(string) bool) error {
+	if c.server == nil || c.server.agentSessions == nil {
+		return nil
 	}
+	c.server.tabLifecycleMu.Lock()
+	defer c.server.tabLifecycleMu.Unlock()
+	m := c.server.agentSessions
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var result error
+	for _, rec := range m.sessions {
+		if rec.threadWorkspaceID() == "" || !matches(rec.WorktreeID) {
+			continue
+		}
+		rec.WorkspaceRemoved, rec.TabClosed = true, true
+		if err := m.saveSessionLocked(rec); err != nil {
+			m.scheduleDirtySaveLocked(rec.SessionID)
+			result = errors.Join(result, err)
+		}
+	}
+	return result
+}
+
+func (c catalog) invalidateWorktreeThreads(wt string) *orcarpc.RPCError {
+	if err := c.invalidateThreadWorkspaces(func(id string) bool { return workspace.WorktreeIDsEqual(id, wt) }); err != nil {
+		return rpcError("runtime_error", "Workspace removed, but its chat history could not be updated: "+err.Error())
+	}
+	return nil
 }
 
 // A reveal names only a conversation. Its original workspace comes from the
@@ -61,7 +107,7 @@ func (m *agentSessionManager) revealSession(ctx context.Context, raw json.RawMes
 	rec := m.sessions[p.SessionID]
 	wtID := ""
 	if rec != nil {
-		wtID = rec.WorktreeID
+		wtID = rec.threadWorkspaceID()
 	}
 	m.mu.Unlock()
 	if rec == nil {
@@ -81,21 +127,21 @@ func (m *agentSessionManager) revealSession(ctx context.Context, raw json.RawMes
 		return mutationRefusal("agent_session_workspace_removed", "This workspace is archived.", nil), nil, true
 	}
 
-	turnMu := m.sessionTurnMutex(p.SessionID)
-	turnMu.Lock()
-	defer turnMu.Unlock()
 	m.server.tabLifecycleMu.Lock()
 	m.mu.Lock()
-	if m.sessions[p.SessionID] != rec || rec.WorktreeID != wtID || ctx.Err() != nil {
+	if m.sessions[p.SessionID] != rec || rec.threadWorkspaceID() != wtID || ctx.Err() != nil {
 		m.mu.Unlock()
 		m.server.tabLifecycleMu.Unlock()
 		return mutationRefusal("agent_session_operation_unknown", "This chat changed while it was opening.", nil), nil, true
 	}
 	changed, agent := rec.TabClosed, rec.Agent
 	if changed {
+		previousTabID := rec.TabID
 		rec.TabClosed = false
+		rec.TabID = "agent-session:" + rec.SessionID + ":" + hexHexRandom(12)
 		if err := m.saveSessionLocked(rec); err != nil {
 			rec.TabClosed = true
+			rec.TabID = previousTabID
 			m.mu.Unlock()
 			m.server.tabLifecycleMu.Unlock()
 			return nil, rpcError("runtime_error", "Could not reopen chat: "+err.Error()), true

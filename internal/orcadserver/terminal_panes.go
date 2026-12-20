@@ -188,7 +188,7 @@ func (s *runtimeServer) closeOwnedTerminal(ctx context.Context, principal *paire
 	}
 	wt := rec.WorktreeID
 	parent, leaf := terminalTabIdentity(rec)
-	applied, rpcErr := s.catalog.retireSessionTab(ctx, store, wt, sessionTabCloseSelector{TabID: parent, LeafID: leaf, Terminal: rec.Handle}, nil)
+	applied, rpcErr := s.catalog.retireSessionTab(ctx, store, wt, sessionTabCloseSelector{TabID: parent, LeafID: leaf, Terminal: rec.Handle}, false)
 	if applied {
 		s.broadcastSessionTabsUpdated(wt)
 	}

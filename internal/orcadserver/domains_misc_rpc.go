@@ -1480,6 +1480,7 @@ func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) ma
 				row: orcarpc.WorktreeAgentRow{
 					PaneKey:             rec.SessionID,
 					OrcaSessionID:       rec.SessionID,
+					ChatTabID:           rec.TabID,
 					State:               st,
 					AgentType:           rec.Agent,
 					ConversationName:    convName,
@@ -1491,6 +1492,7 @@ func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) ma
 					ID:         rec.SessionID,
 					WorktreeID: rec.WorktreeID,
 					SessionID:  rec.SessionID,
+					ChatTabID:  rec.TabID,
 					Agent:      rec.Agent,
 					Name:       firstNonempty(convName, rec.Agent, "Agent"),
 					Status:     st,

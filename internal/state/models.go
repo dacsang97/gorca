@@ -125,6 +125,7 @@ type AgentItem struct {
 	HostKind       string
 	TerminalHandle string
 	SessionID      string
+	ChatTabID      string // Host tab opening; the conversation can outlive it.
 	ParentID       string
 	Status         string
 	Summary        string

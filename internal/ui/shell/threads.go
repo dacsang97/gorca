@@ -170,7 +170,7 @@ func collectMachineThreads(rows map[sidebar.ThreadKey]sidebar.Thread, m sidebar.
 				continue
 			}
 		}
-		putThread(rows, m, *root, false, "")
+		putThread(rows, m, *root, false, root.ChatTabID)
 	}
 	for _, tabs := range inventory {
 		for _, tab := range tabs.snap.Tabs {
@@ -332,7 +332,9 @@ func resolveThreadOpen(ctx context.Context, host *orcarpc.Client, ag *state.Agen
 	if err != nil {
 		return err
 	}
-	if id, err := threadChatTab(snap, *ag); err != nil || id != "" {
+	id, err := threadChatTab(snap, *ag)
+	if err != nil || id != "" {
+		ag.ChatTabID = id
 		return err
 	}
 	wt, agent, err := host.AgentSessionReveal(ctx, ag.SessionID)
@@ -342,7 +344,18 @@ func resolveThreadOpen(ctx context.Context, host *orcarpc.Client, ag *state.Agen
 	if !workspace.WorktreeIDsEqual(wt, ag.WorktreeID) {
 		return errors.New("this conversation now belongs to a different workspace")
 	}
-	ag.Provider = agent
+	snap, err = host.SessionTabsList(ctx, ag.WorktreeID)
+	if err != nil {
+		return err
+	}
+	id, err = threadChatTab(snap, *ag)
+	if err != nil {
+		return err
+	}
+	if id == "" {
+		return errors.New("the reopened chat tab is no longer available")
+	}
+	ag.Provider, ag.ChatTabID = agent, id
 	return nil
 }
 

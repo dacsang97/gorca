@@ -969,7 +969,7 @@ func (c catalog) repoRemove(ctx context.Context, rawParams json.RawMessage) (any
 		return nil, rpcError("invalid_argument", "repo ID is required")
 	}
 	wantID := strings.TrimPrefix(strings.TrimSpace(p.Repo), "id:")
-	changed := false
+	changed, removed := false, false
 	_, err := store.MutateDomains(ctx, []string{"repos"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
 		var list []map[string]json.RawMessage
 		if len(cur["repos"]) > 0 {
@@ -988,7 +988,7 @@ func (c catalog) repoRemove(ctx context.Context, rawParams json.RawMessage) (any
 				}
 				kept = append(kept, item)
 			} else {
-				changed = true
+				changed, removed = true, true
 			}
 		}
 		if !changed {
@@ -1005,6 +1005,14 @@ func (c catalog) repoRemove(ctx context.Context, rawParams json.RawMessage) (any
 	}
 	if changed {
 		c.noteWorkspaceMutated()
+	}
+	if removed {
+		if err := c.invalidateThreadWorkspaces(func(id string) bool {
+			repo, _, _, ok := workspace.SplitWorktreeID(id)
+			return ok && repo == wantID
+		}); err != nil {
+			return nil, rpcError("runtime_error", "Project removed, but its chat history could not be updated: "+err.Error())
+		}
 	}
 	return map[string]any{"removed": true}, nil
 }

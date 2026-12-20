@@ -381,6 +381,10 @@ type persistedAgentSession struct {
 	WorktreePath string `json:"worktreePath"`
 	// Closing the tab doesn't delete the conversation or its workspace identity.
 	TabClosed bool   `json:"tabClosed,omitempty"`
+	// Reopened tabs receive a new identity while the conversation ID is unchanged.
+	TabID     string `json:"tabId,omitempty"`
+	// WorkspaceRemoved is permanent even if a new checkout reuses WorktreeID.
+	WorkspaceRemoved bool `json:"workspaceRemoved,omitempty"`
 	Agent     string `json:"agent"`
 	Title     string `json:"title"`
 	// TitleFrom says who named the chat: "" (the agent's label), "prompt",
@@ -785,11 +789,7 @@ func (m *agentSessionManager) closeOrDeleteSession(ctx context.Context, sessionI
 	turnMu := m.sessionTurnMutex(sessionID)
 	turnMu.Lock()
 	defer turnMu.Unlock()
-	m.closeOrDeleteSessionLocked(ctx, sessionID, removeFromDisk)
-}
 
-// The caller holds the session's turn lock.
-func (m *agentSessionManager) closeOrDeleteSessionLocked(ctx context.Context, sessionID string, removeFromDisk bool) {
 	// The reader stops first: the process's end must not read as a failed turn.
 	m.stopRelayTailer(sessionID)
 	relayDir := filepath.Join(m.relayRoot, sessionID)
@@ -1059,7 +1059,7 @@ func (m *agentSessionManager) statusSummariesLocked() []map[string]any {
 		s := m.sessions[id]
 		out = append(out, map[string]any{
 			"sessionId":  s.SessionID,
-			"worktreeId": s.WorktreeID,
+			"worktreeId": s.threadWorkspaceID(),
 			"agent":      s.Agent,
 			"title":      s.Title,
 			"status":     s.Status,
@@ -1094,7 +1094,7 @@ func (m *agentSessionManager) broadcastStatusUpdate(sessionID string) {
 			"type": "status",
 			"session": map[string]any{
 				"sessionId":  rec.SessionID,
-				"worktreeId": rec.WorktreeID,
+				"worktreeId": rec.threadWorkspaceID(),
 				"agent":      rec.Agent,
 				"title":      rec.Title,
 				"status":     rec.Status,
