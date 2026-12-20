@@ -99,10 +99,12 @@ func previewPublicHostname(host string) bool {
 
 type terminalLinkPreview struct {
 	shown, keyboard, invalidated bool
+	focusRequested               bool
 	raw                          string
 	destination                  linkDestination
 	anchor, viewport             ui.Rect
 	windowSize                   ui.Point
+	grid                         [2]int
 	due                          time.Time
 	output                       uint64
 	control                      ui.Handle
@@ -130,6 +132,21 @@ func (p *terminalLinkPreview) invalidate() {
 	p.invalidated = p.raw != ""
 }
 
+// Handle Tab at dispatch rather than claiming the previous frame's shortcut:
+// typing and Tab may arrive together, before the invalidated card is removed.
+func (s *PaneSession) takeLinkPreviewKey(mods ui.Modifiers, key ui.Key) bool {
+	p := &s.linkPreview
+	if mods != 0 || key != ui.KeyTab || s.openLink == nil || !p.shown || p.keyboard || p.invalidated {
+		return false
+	}
+	if p.grid != s.linkPreviewGrid() || p.output != s.previewOutputRevision() {
+		p.invalidate()
+		return false
+	}
+	p.focusRequested = true
+	return true
+}
+
 func (s *PaneSession) renderLinkPreview(c *ui.Context, term ui.Element, pal theme.Palette) {
 	p := &s.linkPreview
 	viewport := term.Bounds()
@@ -141,7 +158,7 @@ func (s *PaneSession) renderLinkPreview(c *ui.Context, term ui.Element, pal them
 	moved := over && p.pointerKnown && pointer != p.pointer
 	p.pointer, p.pointerKnown = pointer, viewport.W > 0
 	_, pressed := term.PressedButton()
-	resized := p.raw != "" && (windowSize != p.windowSize || viewport != p.viewport)
+	resized := p.raw != "" && (windowSize != p.windowSize || viewport != p.viewport || p.grid != s.linkPreviewGrid())
 	if p.invalidated || pressed || resized || !c.WindowActive() || term.FocusLeft() && !p.keyboard {
 		p.dismiss(c, term)
 		return
@@ -182,6 +199,7 @@ func (s *PaneSession) renderLinkPreview(c *ui.Context, term ui.Element, pal them
 			}
 			p.raw, p.destination, p.anchor = raw, destination, at
 			p.viewport, p.windowSize = viewport, windowSize
+			p.grid = s.linkPreviewGrid()
 			p.output = s.previewOutputRevision()
 			p.due = c.Now().Add(terminalLinkHoverDelay)
 		}
@@ -192,13 +210,12 @@ func (s *PaneSession) renderLinkPreview(c *ui.Context, term ui.Element, pal them
 		p.shown = true
 	}
 
-	// Register Tab only when there's a visible, actionable card. Otherwise the
-	// terminal receives Tab as usual (including shell completion).
 	if viewport.W < 96 || viewport.H < 72 {
 		p.dismiss(c, term)
 		return
 	}
-	focus := !p.keyboard && s.openLink != nil && term.Shortcut(0, ui.KeyTab)
+	focus := p.focusRequested
+	p.focusRequested = false
 	if focus {
 		p.keyboard = true
 	}
@@ -252,10 +269,15 @@ func (s *PaneSession) renderLinkPreview(c *ui.Context, term ui.Element, pal them
 }
 
 func (p *terminalLinkPreview) dismiss(c *ui.Context, term ui.Element) {
-	if p.keyboard && p.control.Focused(c) {
+	if p.keyboard && p.control.FocusWithin(c) {
 		term.Focus(ui.FocusOptions{PreventScroll: true})
 	}
 	p.clear()
+}
+
+func (s *PaneSession) linkPreviewGrid() [2]int {
+	cols, rows := s.Term.Size()
+	return [2]int{cols, rows}
 }
 
 func (s *PaneSession) previewOutputRevision() uint64 {

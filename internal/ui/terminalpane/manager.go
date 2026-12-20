@@ -540,6 +540,9 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 			return false
 		},
 		OnKey: func(mods ui.Modifiers, key ui.Key) bool {
+			if sess.takeLinkPreviewKey(mods, key) {
+				return true
+			}
 			// On Windows, Ctrl+V is the default ActionPaste keybind (which invokes
 			// OnPaste with preferText=true so text+image clipboards paste text
 			// instead of uploading an image). Non-Windows platforms use Ctrl+V

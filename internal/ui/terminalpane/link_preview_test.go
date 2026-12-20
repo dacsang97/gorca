@@ -80,7 +80,7 @@ func TestTerminalPreviewKeyboard(t *testing.T) {
 			opened = append(opened, url)
 		}})
 	}
-	term, tt, _ := newTerminalPreviewTester(t, terminal.Options{
+	sess, tt, _ := newTerminalPreviewTester(t, terminal.Options{
 		OpenLink: open,
 		OnKey: func(mods ui.Modifiers, key ui.Key) bool {
 			if mods == 0 && key == ui.KeyTab {
@@ -91,7 +91,7 @@ func TestTerminalPreviewKeyboard(t *testing.T) {
 		},
 	})
 	// An OSC 8 label need not disclose the underlying URL.
-	term.Feed([]byte("\x1b]8;;" + raw + "\x1b\\Documentation\x1b]8;;\x1b\\"))
+	sess.Term.Feed([]byte("\x1b]8;;" + raw + "\x1b\\Documentation\x1b]8;;\x1b\\"))
 	tt.ClickAt(375, 100)
 	tt.Key(0, ui.KeyTab)
 	if tabs != 1 || tt.HasText(origin) {
@@ -129,6 +129,27 @@ func TestTerminalPreviewKeyboard(t *testing.T) {
 	hoverPreviewLink(tt)
 	tt.Advance(terminalLinkHoverDelay)
 	tt.HoldModifiers(0)
+	// Input can invalidate the card before a new frame unregisters it.
+	sess.linkPreview.observe(ui.InputEvent{Kind: ui.InputText})
+	tt.Key(0, ui.KeyTab)
+	if tabs != 3 || !tt.Focused("Terminal") || tt.HasText(origin) {
+		t.Fatal("a stale card stole Tab from the terminal")
+	}
+
+	hoverPreviewLink(tt)
+	tt.Advance(terminalLinkHoverDelay)
+	tt.HoldModifiers(0)
+	tt.Key(0, ui.KeyTab)
+	tt.SetWindowActive(false)
+	tt.SetWindowActive(true)
+	tt.Key(0, ui.KeyTab)
+	if tabs != 4 || !tt.Focused("Terminal") || tt.HasText(origin) {
+		t.Fatal("window blur did not dismiss the card and return typing to the terminal")
+	}
+
+	hoverPreviewLink(tt)
+	tt.Advance(terminalLinkHoverDelay)
+	tt.HoldModifiers(0)
 	tt.Key(0, ui.KeyTab)
 	tt.Key(0, ui.KeyEnter)
 	if !slices.Equal(opened, []string{raw}) || !tt.Focused("Terminal") || tt.HasText(origin) {
@@ -144,6 +165,12 @@ func TestTerminalPreviewDismissesWithoutReopening(t *testing.T) {
 		{"pointer leaves", func(tt *ui.Tester, _ *terminal.Terminal, _ *bool) { tt.Move(340, 70) }},
 		{"window blur", func(tt *ui.Tester, _ *terminal.Terminal, _ *bool) { tt.SetWindowActive(false) }},
 		{"resize", func(tt *ui.Tester, _ *terminal.Terminal, _ *bool) { tt.SetSize(450, 210) }},
+		{"remote grid resize", func(tt *ui.Tester, term *terminal.Terminal, _ *bool) {
+			tt.HoldModifiers(0)
+			cols, rows := term.Size()
+			term.Resize(cols-1, rows)
+			tt.Frame()
+		}},
 		{"scroll", func(tt *ui.Tester, _ *terminal.Terminal, _ *bool) {
 			tt.HoldModifiers(0)
 			tt.Scroll(25, 7, 0, -60)
@@ -166,14 +193,14 @@ func TestTerminalPreviewDismissesWithoutReopening(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			term, tt, visible := newTerminalPreviewTester(t, terminal.Options{})
-			term.Feed([]byte("https://example.org"))
+			sess, tt, visible := newTerminalPreviewTester(t, terminal.Options{})
+			sess.Term.Feed([]byte("https://example.org"))
 			hoverPreviewLink(tt)
 			tt.Advance(terminalLinkHoverDelay)
 			if !tt.HasText("https://example.org") {
 				t.Fatal("preview did not appear")
 			}
-			tc.close(tt, term, visible)
+			tc.close(tt, sess.Term, visible)
 			tt.Advance(2 * terminalLinkHoverDelay)
 			if tt.HasText("https://example.org") || tt.HasText("https://another.org") {
 				t.Fatalf("stale or replacement preview appeared without a new hover: %v", tt.Texts())
@@ -182,7 +209,7 @@ func TestTerminalPreviewDismissesWithoutReopening(t *testing.T) {
 	}
 }
 
-func newTerminalPreviewTester(t *testing.T, opts terminal.Options) (*terminal.Terminal, *ui.Tester, *bool) {
+func newTerminalPreviewTester(t *testing.T, opts terminal.Options) (*PaneSession, *ui.Tester, *bool) {
 	t.Helper()
 	if testing.Short() && os.Getenv("MYGO_GHOSTTY_VT") == "" {
 		t.Skip("requires libghostty-vt")
@@ -192,6 +219,10 @@ func newTerminalPreviewTester(t *testing.T, opts terminal.Options) (*terminal.Te
 	opts.Conn = conn
 	sess := &PaneSession{openLink: opts.OpenLink}
 	opts.OnScroll = func(int) bool { sess.linkPreview.invalidate(); return false }
+	onKey := opts.OnKey
+	opts.OnKey = func(mods ui.Modifiers, key ui.Key) bool {
+		return sess.takeLinkPreviewKey(mods, key) || onKey != nil && onKey(mods, key)
+	}
 	term, err := terminal.New(opts)
 	if err != nil {
 		_ = conn.Close()
@@ -206,7 +237,7 @@ func newTerminalPreviewTester(t *testing.T, opts terminal.Options) (*terminal.Te
 		}
 	}, 400, 200)
 	tt.Frame()
-	return term, tt, &visible
+	return sess, tt, &visible
 }
 
 func hoverPreviewLink(tt *ui.Tester) {
