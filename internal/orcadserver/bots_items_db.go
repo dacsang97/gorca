@@ -12,7 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"time"
+	"sync"
 
 	"github.com/dacsang97/gorca/internal/orcadserver/profile"
 )
@@ -236,23 +236,48 @@ func sqliteHasColumn(ctx context.Context, tx *sql.Tx, table, column string) (boo
 	return false, rows.Err()
 }
 
+type botItemsPool struct {
+	mu   sync.Mutex
+	db   *sql.DB
+	path string
+}
+
+func (p *botItemsPool) Close() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.closeLocked()
+}
+
+func (p *botItemsPool) closeLocked() error {
+	if p.db == nil {
+		return nil
+	}
+	db := p.db
+	p.db, p.path = nil, ""
+	return db.Close()
+}
+
 // botItemsDB is the active profile's bots.db, opened (and migrated) on first use. One writer
 // connection: every write is a short transaction, so serializing them costs nothing.
 func (s *runtimeServer) botItemsDB() (*sql.DB, error) {
+	if s.catalog.state == nil {
+		return nil, errBotsStoreUnavailable
+	}
+	p := &s.catalog.state.botItems
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	// Resolve the store under the pool lock. Once the catalog detaches its
+	// store, a concurrent opener cannot recreate a handle after Close.
 	root, err := s.botsRoot()
 	if err != nil {
 		return nil, err
 	}
 	path := filepath.Join(filepath.Dir(root), "bots.db")
-	s.itemsDBMu.Lock()
-	defer s.itemsDBMu.Unlock()
-	if s.itemsDB != nil && s.itemsDBPath == path {
-		return s.itemsDB, nil
+	if p.db != nil && p.path == path {
+		return p.db, nil
 	}
-	if old := s.itemsDB; old != nil {
-		// Another profile's file: close it a little later, so a call still using it finishes.
-		time.AfterFunc(30*time.Second, func() { _ = old.Close() })
-		s.itemsDB = nil
+	if err := p.closeLocked(); err != nil {
+		return nil, err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
@@ -267,7 +292,7 @@ func (s *runtimeServer) botItemsDB() (*sql.DB, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	s.itemsDB, s.itemsDBPath = db, path
+	p.db, p.path = db, path
 	return db, nil
 }
 

@@ -95,26 +95,8 @@ func setupBotsTestServer(t *testing.T, docs map[string]string, beforeOpen func(c
 	srv.catalog.server = srv
 	orcaHome := filepath.Join(t.TempDir(), ".orca")
 	srv.orcaHomeOverride = orcaHome
-	// bots.db is closed once the bot work is done: Windows can't delete a temp folder holding an open file.
-	t.Cleanup(func() {
-		srv.itemsDBMu.Lock()
-		defer srv.itemsDBMu.Unlock()
-		if srv.itemsDB != nil {
-			_ = srv.itemsDB.Close()
-			srv.itemsDB = nil
-		}
-	})
-	// Bot work still running (a turn's end, a timeout) finishes before the temp folders go.
+	// Finish bot work before the catalog closes the profile databases.
 	t.Cleanup(func() { waitBotWork(t, srv) })
-	// Registered last, so it runs first-after-work: Windows cannot delete a bots.db still open.
-	t.Cleanup(func() {
-		srv.itemsDBMu.Lock()
-		defer srv.itemsDBMu.Unlock()
-		if srv.itemsDB != nil {
-			_ = srv.itemsDB.Close()
-			srv.itemsDB = nil
-		}
-	})
 	return &botsTestEnv{srv: srv, orcaHome: orcaHome, candRoot: candRoot}
 }
 

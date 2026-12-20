@@ -6,7 +6,6 @@ import (
 	"crypto/ecdh"
 	"crypto/rand"
 	"crypto/subtle"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -72,14 +71,10 @@ type runtimeServer struct {
 	termTokenKey []byte
 	// terminalLiveForTest stands in for the PTY host's live check in tests.
 	terminalLiveForTest func(handle string) bool
-	// itemsDB: the active profile's bots.db (bots_items_db.go).
-	itemsMu sync.Mutex // serializes item writes; taken alone (bots_items.go)
+	itemsMu             sync.Mutex // serializes item writes; taken alone (bots_items.go)
 	// botWorkMu guards botWorkStarts, the worker starts in progress here (bots_work.go); taken alone.
 	botWorkMu     sync.Mutex
 	botWorkStarts map[string]bool
-	itemsDBMu     sync.Mutex
-	itemsDB       *sql.DB
-	itemsDBPath   string
 
 	identMu     sync.RWMutex
 	identity    *paired.HostIdentity
@@ -611,13 +606,7 @@ func (s *runtimeServer) reloadAfterCutoverRollback() {
 		}
 	}
 	if s.catalog.state != nil {
-		s.catalog.state.mu.Lock()
-		oldStore := s.catalog.state.store
-		s.catalog.state.store = nil
-		s.catalog.state.mu.Unlock()
-		if oldStore != nil {
-			_ = oldStore.Close()
-		}
+		_ = s.catalog.Close()
 		if profile.HasCommittedMigration(s.root) {
 			if reopened, err := profile.OpenManagedStore(context.Background(), s.root); err == nil {
 				s.catalog.state.mu.Lock()

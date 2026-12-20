@@ -296,10 +296,9 @@ func TestBotItemsOffAndStorage(t *testing.T) {
 	if _, err := os.Stat(path); err != nil {
 		t.Fatal(err)
 	}
-	e.srv.itemsDBMu.Lock()
-	_ = e.srv.itemsDB.Close()
-	e.srv.itemsDB = nil
-	e.srv.itemsDBMu.Unlock()
+	if err := e.srv.catalog.state.botItems.Close(); err != nil {
+		t.Fatal(err)
+	}
 	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
 	if err != nil {
 		t.Fatal(err)
@@ -492,10 +491,9 @@ func TestItemMailIDsDifferAcrossBotsDBAndGoHomeWhenTheChatIsGone(t *testing.T) {
 	waitFor(t, "idle", func() bool { return !e.session(e.alphaHome).AwaitingTurnEnd })
 	// bots.db made again: its event ids start over, its mail must not be taken for the old.
 	root, _ := e.srv.botsRoot()
-	e.srv.itemsDBMu.Lock()
-	_ = e.srv.itemsDB.Close()
-	e.srv.itemsDB = nil
-	e.srv.itemsDBMu.Unlock()
+	if err := e.srv.catalog.state.botItems.Close(); err != nil {
+		t.Fatal(err)
+	}
 	for _, suffix := range []string{"", "-wal", "-shm"} {
 		_ = os.Remove(filepath.Join(filepath.Dir(root), "bots.db"+suffix))
 	}
@@ -638,4 +636,25 @@ func TestOwedItemMailWaitsWhenTheDBHasNoName(t *testing.T) {
 	}
 	e.srv.deliverOwedItemMail(context.Background())
 	waitFor(t, "mail once the name is back", func() bool { return e.mailTurnsAbout(e.alphaHome, 1) == 1 })
+}
+
+func TestCatalogCloseReleasesBotDatabaseBeforeProfileRotation(t *testing.T) {
+	s, _ := newTestParityServer(t)
+	db, err := s.botItemsDB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Shutdown holds a copy of the catalog made before the runtime was attached.
+	c := s.catalog
+	c.server = nil
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Ping(); err == nil {
+		_ = db.Close()
+		t.Fatal("bots.db still open after profile close")
+	}
+	if _, err := s.botItemsDB(); !errors.Is(err, errBotsStoreUnavailable) {
+		t.Fatalf("reopened bot database during profile rotation: %v", err)
+	}
 }
