@@ -784,29 +784,6 @@ func (s *runtimeServer) dispatchLocal(ctx context.Context, req localrpc.Request)
 	return out, rpcErr
 }
 
-func (s *runtimeServer) servePairedAsync(ctx context.Context, c *paired.Connection, sem chan struct{}, payload []byte) ([]byte, error) {
-	if c == nil || sem == nil {
-		return s.servePaired(ctx, c, payload)
-	}
-	select {
-	case sem <- struct{}{}:
-	default:
-		// Every RPC slot is busy: the read loop, and the client's typing behind it, waits here.
-		waitStarted := time.Now()
-		select {
-		case sem <- struct{}{}:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-		c.ObserveStall(paired.StallRPCQueue, time.Since(waitStarted), fmt.Sprintf("%d RPCs in flight", cap(sem)))
-	}
-	go func() {
-		defer func() { <-sem }()
-		s.replyPaired(c, payload)
-	}()
-	return nil, nil
-}
-
 func (s *runtimeServer) replyPaired(c *paired.Connection, payload []byte) {
 	ctx := c.Context()
 	if resp, err := s.servePaired(ctx, c, payload); err == nil && len(resp) > 0 {

@@ -1908,66 +1908,80 @@ func (m *multiplex) handleStreamingControlRPC(ctx context.Context, c *paired.Con
 		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: true, Result: json.RawMessage(`{"ok":true}`), Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
 		return true, c.SendText(ctx, b)
 
-	case "session.tabs.subscribe":
+	case "session.tabs.subscribe", "session.tabs.subscribeAll":
+		all := req.Method == "session.tabs.subscribeAll"
 		var p struct {
 			Worktree string `json:"worktree"`
 		}
-		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" {
+		if !all && (json.Unmarshal(req.Params, &p) != nil || p.Worktree == "") {
 			b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: false, Error: rpcError("invalid_argument", "worktree is required"), Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
 			return true, c.SendText(ctx, b)
 		}
-		wt := m.server.catalog.canonicalSavedWorktreeKey(strings.TrimPrefix(p.Worktree, "id:"))
+		// Register before returning to the reader. Updates wait for the initial
+		// snapshot, but keystrokes need not wait for the PTY inventory.
+		q := m.connUnaryQueue(c)
+		if err := q.acquire(ctx, c); err != nil {
+			return true, err
+		}
+		wt := strings.TrimPrefix(p.Worktree, "id:")
 		subID, _ := orcad.NewUUIDv4()
 		var initial sync.Mutex
 		initial.Lock()
-		defer initial.Unlock()
-		m.server.registerSessionTabSubscriber(c, req.ID, subID, wt, false, func(b []byte) {
+		m.server.registerSessionTabSubscriber(c, req.ID, subID, wt, all, func(b []byte) {
 			initial.Lock()
 			defer initial.Unlock()
 			_ = c.SendText(c.Context(), b)
 		})
-		snap := m.server.catalog.savedTabsSnapshot(wt)
-		m.server.logDiag("tab_subscribe", map[string]any{"worktree": wt, "subId": subID, "tabs": len(snap.Tabs)})
-		var snapMap map[string]any
-		if rawSnap, err := json.Marshal(snap); err == nil {
-			_ = json.Unmarshal(rawSnap, &snapMap)
-		}
-		if snapMap == nil {
-			snapMap = map[string]any{}
-		}
-		snapMap["type"] = "snapshot"
-		snapMap["subscriptionId"] = subID
-		snapMap["snapshot"] = snap
-		readyJSON, _ := json.Marshal(snapMap)
-		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: true, Streaming: true, Result: readyJSON, Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
-		return true, c.SendText(ctx, b)
-
-	case "session.tabs.subscribeAll":
-		subID, _ := orcad.NewUUIDv4()
-		var initial sync.Mutex
-		initial.Lock()
-		defer initial.Unlock()
-		m.server.registerSessionTabSubscriber(c, req.ID, subID, "", true, func(b []byte) {
-			initial.Lock()
+		go func() {
+			defer func() { <-q.sem }()
 			defer initial.Unlock()
-			_ = c.SendText(c.Context(), b)
-		})
-		_, snaps := m.server.catalog.allTabSnapshots(ctx, "")
-		readyJSON, _ := json.Marshal(map[string]any{
-			"type":           "snapshots",
-			"subscriptionId": subID,
-			"snapshots":      snaps,
-		})
-		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: true, Streaming: true, Result: readyJSON, Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
-		return true, c.SendText(ctx, b)
+			var readyJSON json.RawMessage
+			if all {
+				_, snaps := m.server.catalog.allTabSnapshots(ctx, "")
+				readyJSON, _ = json.Marshal(map[string]any{
+					"type": "snapshots", "subscriptionId": subID, "snapshots": snaps,
+				})
+			} else {
+				snap := m.server.catalog.selectedTabsSnapshot(ctx, wt)
+				m.server.logDiag("tab_subscribe", map[string]any{"worktree": snap.Worktree, "subId": subID, "tabs": len(snap.Tabs)})
+				// The wire carries both the snapshot and its fields at top level.
+				raw, _ := json.Marshal(snap)
+				fields := make(map[string]json.RawMessage)
+				_ = json.Unmarshal(raw, &fields)
+				fields["type"] = json.RawMessage(`"snapshot"`)
+				fields["subscriptionId"], _ = json.Marshal(subID)
+				fields["snapshot"] = raw
+				readyJSON, _ = json.Marshal(fields)
+			}
+			b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: true, Streaming: true, Result: readyJSON, Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
+			_ = c.SendText(ctx, b)
+		}()
+		return true, nil
 
 	case "browser.screencast":
 		return true, m.server.ensureBrowserHost().handleScreencastSubscribe(ctx, c, req)
 
-	case "terminal.subscribe":
-		return true, m.handleTerminalSubscribeRPC(ctx, c, req)
-
-	case "terminal.unsubscribe":
+	case "terminal.subscribe", "terminal.unsubscribe":
+		// Standalone subscriptions allocate IDs in the same stream map, and
+		// legacy unsubscribe can address several binary streams by handle.
+		m.mu.Lock()
+		var pending []chan struct{}
+		if q := m.unaryQueues[c]; q != nil {
+			for _, done := range q.attaching {
+				pending = append(pending, done)
+			}
+		}
+		m.mu.Unlock()
+		for _, done := range pending {
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return true, ctx.Err()
+			}
+		}
+		if req.Method == "terminal.subscribe" {
+			return true, m.handleTerminalSubscribeRPC(ctx, c, req)
+		}
 		var p struct {
 			RequestID      string `json:"requestId"`
 			SubscriptionID string `json:"subscriptionId"`
