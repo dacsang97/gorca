@@ -78,11 +78,12 @@ type EditorDraft struct {
 	WorkspaceID            string
 	RepoID                 string
 	BaseBranch             string
-	SetupIndex             int // 0 = Skip orca.yaml setup, 1 = Run & pin setupTrustHash
+	SetupIndex             int // 0 = Skip orca.yaml setup, 1 = Run with an approved pin
 	HooksLoadedFor         string
 	HooksLoading           bool
 	HooksInfo              *orcarpc.RepoHooksInfo
 	HooksErr               string
+	setupApproval          setupApproval
 	ReuseSession           bool
 	Preset                 string // "daily" | "weekdays" | "hourly" | "weekly" | "custom"
 	TimeHHMM               string
@@ -102,6 +103,15 @@ type EditorDraft struct {
 	AgentMenuOpen          bool
 	ValidationErr          string
 	Submitting             bool
+}
+
+type setupApproval struct {
+	target string
+	hash   string
+}
+
+func (d *EditorDraft) hookTarget() string {
+	return d.MachineID + "::" + d.RepoID + "::" + strings.TrimSpace(d.BaseBranch)
 }
 
 type EditorSubmission struct {
@@ -909,11 +919,7 @@ func (s *State) OpenEditModal(row HostAutomationRow) {
 		AdvancedOpen:           advOpen,
 	}
 	if a.SetupTrustHash != "" {
-		s.Editor.HooksLoadedFor = row.MachineID + "::" + repoID + "::" + strings.TrimSpace(baseBranch)
-		s.Editor.HooksInfo = &orcarpc.RepoHooksInfo{
-			Found:          true,
-			SetupTrustHash: a.SetupTrustHash,
-		}
+		s.Editor.setupApproval = setupApproval{target: s.Editor.hookTarget(), hash: a.SetupTrustHash}
 	}
 }
 

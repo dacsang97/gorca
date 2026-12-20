@@ -1679,7 +1679,10 @@ func (s *runtimeServer) dispatchRepoRemaining(ctx context.Context, principal *pa
 			baseBranch = strings.TrimSpace(p.CreateSource.BaseBranch)
 		}
 		if req.Method == "repo.hooksCheck" {
-			hooks, _, _, _ := ReadOrcaHooksForRepoOrRef(ctx, repo, baseBranch)
+			hooks, _, _, _, err := ReadOrcaHooksForRepoOrRef(ctx, repo, baseBranch)
+			if err != nil {
+				return map[string]any{"status": "error", "error": err.Error()}, nil, true
+			}
 			return map[string]any{
 				"status":        "ok",
 				"hasHooks":      hooks != nil,

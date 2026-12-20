@@ -31,17 +31,12 @@ func renderEditorModal(c *ui.Context, s *State, cb Callbacks) {
 	activeMach := findMachineInfo(cb.Machines, d.MachineID)
 	showHostPicker := len(cb.Machines) > 1 || d.MachineID != ""
 
-	// Automatically trigger `repo.hooks` lookup when `WorkspaceMode == "new_per_run"` and `Setup: Run`!
-	if d.WorkspaceIndex == 1 && d.SetupIndex == 1 && d.RepoID != "" {
-		baseRef := strings.TrimSpace(d.BaseBranch)
-		hookKey := d.MachineID + "::" + d.RepoID + "::" + baseRef
-		if d.HooksLoadedFor != hookKey && !d.HooksLoading {
-			d.HooksLoadedFor = hookKey
+	if d.WorkspaceIndex == 1 && d.SetupIndex == 1 && d.RepoID != "" && cb.OnLoadRepoHooks != nil {
+		if target := d.hookTarget(); d.HooksLoadedFor != target && !d.HooksLoading {
+			d.HooksLoadedFor = target
 			d.HooksLoading = true
-			d.HooksErr = ""
-			if cb.OnLoadRepoHooks != nil {
-				cb.OnLoadRepoHooks(d.MachineID, d.RepoID, baseRef)
-			}
+			d.HooksInfo, d.HooksErr = nil, ""
+			cb.OnLoadRepoHooks(d.MachineID, d.RepoID, strings.TrimSpace(d.BaseBranch))
 		}
 	}
 
@@ -520,8 +515,6 @@ func renderEditorSettingsSidebar(c *ui.Context, d *EditorDraft, activeMach Machi
 						pid := pr.ID
 						if m.Item(pr.Name).Checked(d.RepoID == pid).Chosen() {
 							d.RepoID = pid
-							d.HooksLoadedFor = ""
-							d.HooksInfo = nil
 						}
 					}
 				})
@@ -540,25 +533,13 @@ func renderEditorSettingsSidebar(c *ui.Context, d *EditorDraft, activeMach Machi
 					compactField("Setup (orca.yaml)", func() {
 						uikit.Segmented(c.Key("ed-setup"), &d.SetupIndex, []string{
 							"Skip",
-							"Trusted",
+							"Run",
 						}, p, uikit.SegmentedProps{Size: theme.SizeSM, Block: true})
 					})
 				})
 			})
-			if d.HooksErr != "" {
-				ui.Text(c, d.HooksErr).FontSize(theme.FontXS).TextColor(p.Danger).Wrap()
-			} else if d.SetupIndex == 1 && d.HooksInfo != nil {
-				if d.HooksInfo.Found && d.HooksInfo.SetupTrustHash != "" {
-					shortHash := d.HooksInfo.SetupTrustHash
-					if len(shortHash) > 10 {
-						shortHash = shortHash[:10]
-					}
-					ui.Text(c, fmt.Sprintf("Pinned SHA-256 %s… (%d cmd)", shortHash, len(d.HooksInfo.SetupCommands))).
-						FontSize(theme.FontXS).FontFeatures("tnum").TextColor(p.Success).Wrap()
-				} else {
-					ui.Text(c, "No setup commands in orca.yaml.").
-						FontSize(theme.FontXS).TextColor(p.TextMuted)
-				}
+			if d.SetupIndex == 1 && d.RepoID != "" {
+				renderSetupApproval(c, d, p)
 			}
 		}
 	})
@@ -782,6 +763,49 @@ func renderEditorSettingsSidebar(c *ui.Context, d *EditorDraft, activeMach Machi
 	}
 }
 
+func (d *EditorDraft) setupInspectionError() string {
+	if d.HooksErr != "" {
+		return d.HooksErr
+	}
+	info := d.HooksInfo
+	if info == nil || (info.SetupTrustHash != "" && strings.TrimSpace(info.TrustContent) == "") ||
+		(info.SetupTrustHash == "" && len(info.SetupCommands) != 0) {
+		return "Could not inspect setup commands."
+	}
+	return ""
+}
+
+func renderSetupApproval(c *ui.Context, d *EditorDraft, p theme.Palette) {
+	target := d.hookTarget()
+	if d.HooksLoadedFor != target || d.HooksLoading {
+		ui.Text(c, "Checking setup commands…").FontSize(theme.FontXS).TextColor(p.TextMuted)
+		return
+	}
+	if problem := d.setupInspectionError(); problem != "" {
+		ui.Text(c, problem).FontSize(theme.FontXS).TextColor(p.Danger).Wrap()
+		if uikit.Button(c.Key("ed-setup-retry"), "Retry setup check", p, uikit.ButtonProps{Size: theme.SizeSM}).Clicked() {
+			d.HooksLoadedFor = ""
+		}
+		return
+	}
+	info := d.HooksInfo
+	if info.SetupTrustHash == "" {
+		ui.Text(c, "No setup commands in orca.yaml.").FontSize(theme.FontXS).TextColor(p.TextMuted)
+		return
+	}
+
+	approval := setupApproval{target: target, hash: info.SetupTrustHash}
+	if d.setupApproval == approval {
+		ui.Text(c, "Current setup commands approved.").FontSize(theme.FontXS).TextColor(p.Success)
+		return
+	}
+	ui.Text(c, "Review the commands before allowing this automation to run them.").FontSize(theme.FontXS).TextColor(p.TextSecondary).Wrap()
+	ui.Text(c, info.TrustContent).FontSize(theme.FontXS).TextColor(p.TextPrimary).Wrap()
+	if uikit.Button(c.Key("ed-setup-approve"), "Approve setup commands", p, uikit.ButtonProps{Size: theme.SizeSM}).Clicked() {
+		d.setupApproval = approval
+	}
+}
+
 func renderCadenceSelect(c *ui.Context, d *EditorDraft, p theme.Palette) {
 	uikit.Button(c.Key("ed-preset"), schedulePresetLabel(d.Preset), p, uikit.ButtonProps{
 		Variant:      uikit.BtnDefault,
@@ -921,10 +945,19 @@ func BuildEditorSubmission(d *EditorDraft, mach MachineInfo) (EditorSubmission, 
 			payload["baseBranch"] = nil
 		}
 		if d.SetupIndex == 1 {
-			payload["setupDecision"] = "run"
-			if d.HooksInfo != nil && d.HooksInfo.SetupTrustHash != "" {
-				payload["setupTrustHash"] = d.HooksInfo.SetupTrustHash
+			target := d.hookTarget()
+			if d.HooksLoading || d.HooksLoadedFor != target {
+				return EditorSubmission{}, "Wait for the current setup commands to be checked."
 			}
+			if problem := d.setupInspectionError(); problem != "" {
+				return EditorSubmission{}, problem
+			}
+			info := d.HooksInfo
+			if info.SetupTrustHash != "" && d.setupApproval != (setupApproval{target: target, hash: info.SetupTrustHash}) {
+				return EditorSubmission{}, "Review and approve the current setup commands before saving."
+			}
+			payload["setupDecision"] = "run"
+			payload["setupTrustHash"] = info.SetupTrustHash
 		} else {
 			payload["setupDecision"] = "skip"
 			payload["setupTrustHash"] = ""
@@ -1074,8 +1107,6 @@ func findMachineInfo(machines []MachineInfo, id string) MachineInfo {
 
 func selectDraftMachine(d *EditorDraft, machineID string, machines []MachineInfo) {
 	d.MachineID = machineID
-	d.HooksLoadedFor = ""
-	d.HooksInfo = nil
 	if machineID != "" {
 		d.PermissionMode = "default"
 	}

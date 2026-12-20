@@ -389,13 +389,18 @@ func (a *App) automationsCallbacks(snap state.Snapshot, pal theme.Palette, railV
 			}()
 		},
 		OnLoadRepoHooks: func(machineID, repoID, baseBranch string) {
+			draft := a.Automations.Editor.PromptBuf
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
 				var info orcarpc.RepoHooksInfo
 				err := a.withMachineClient(ctx, machineID, func(callCtx context.Context, cl *orcarpc.Client) error {
 					var hErr error
-					info, hErr = cl.RepoHooks(callCtx, "id:"+repoID, baseBranch)
+					ref := baseBranch
+					if machineID == "" && ref == "" {
+						ref = "HEAD" // Local automation provision checks out committed HEAD, not working files.
+					}
+					info, hErr = cl.RepoHooks(callCtx, "id:"+repoID, ref)
 					return hErr
 				})
 				wantKey := machineID + "::" + repoID + "::" + strings.TrimSpace(baseBranch)
@@ -404,7 +409,7 @@ func (a *App) automationsCallbacks(snap state.Snapshot, pal theme.Palette, railV
 						return
 					}
 					d := &a.Automations.Editor
-					if d.HooksLoadedFor != wantKey {
+					if d.PromptBuf != draft || d.HooksLoadedFor != wantKey {
 						return
 					}
 					d.HooksLoading = false

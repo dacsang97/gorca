@@ -1,8 +1,12 @@
 package orcadserver
 
 import (
+	"context"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/dacsang97/gorca/internal/orcadserver/ptyhost"
 )
 
 func TestInputGateHoldsForDraftsUntilSubmitted(t *testing.T) {
@@ -49,12 +53,12 @@ func TestCanTakeMailOnlyAtRestAndOffPrompts(t *testing.T) {
 		{"gone", at("idle"), false, false, false},
 	}
 	for _, c := range cases {
-		if got := s.canTakeMail("term_a", c.view, c.alive, c.interrupt); got != c.want {
+		if got := s.mailDeliveryHold("term_a", c.view, c.alive, c.interrupt) == ""; got != c.want {
 			t.Errorf("%s: canTakeMail = %v, want %v", c.name, got, c.want)
 		}
 	}
 	s.inputGate.observe("term_a", "half a thought")
-	if s.canTakeMail("term_a", at("idle"), true, true) {
+	if s.mailDeliveryHold("term_a", at("idle"), true, true) == "" {
 		t.Error("a person's draft holds even interrupting mail")
 	}
 }
@@ -128,5 +132,70 @@ func TestPendingMailSkipsToldReadAndStale(t *testing.T) {
 	got := h.pendingMailLocked(now)
 	if len(got) != 1 || len(got["term_a"]) != 1 || got["term_a"][0].ID != "m1" {
 		t.Fatalf("pending = %v", got)
+	}
+}
+
+func TestHeldReplyWarnsAndNotifiesCoordinatorOnlyForUnreadMail(t *testing.T) {
+	ctx := context.Background()
+	h := newOrchestrationHub(t.TempDir())
+	h.state.Workers = []*orchWorker{{
+		DispatchID: "dsp_worker", TerminalHandle: "term_worker", CoordinatorTerminal: "term_coord", Status: "running",
+	}}
+	s := &runtimeServer{orchestration: h, terminal: &terminals{
+		dir: t.TempDir(),
+		listSessionsOverride: func(context.Context) ([]ptyhost.Session, error) {
+			return []ptyhost.Session{{SessionID: "term_worker", IsAlive: true}}, nil
+		},
+	}}
+	reply := func() *orchMessage {
+		t.Helper()
+		ask, _, rpcErr := h.recordMessageLocked("orchestration.ask", orchSendParams{
+			From: "dispatch:dsp_worker", DispatchID: "dsp_worker", Question: "Ready?",
+		}, time.Now().UnixMilli(), nil)
+		if rpcErr != nil {
+			t.Fatal(rpcErr)
+		}
+		out, rpcErr := s.orchestrationSend(ctx, "orchestration.reply", mustJSON(orchSendParams{
+			ID: ask.ID, CallerTerminal: "term_coord", Body: "Yes",
+		}))
+		if rpcErr != nil {
+			t.Fatal(rpcErr)
+		}
+		receipt := out.(map[string]any)
+		warnings, _ := receipt["warnings"].([]map[string]string)
+		if receipt["delivery"] != "queued" || len(warnings) != 1 || warnings[0]["code"] != "recipient_delivery_held" ||
+			warnings[0]["recipient"] != "term_worker" || !strings.Contains(warnings[0]["message"], "verified") {
+			t.Fatalf("reply receipt did not explain the hold: %+v", receipt)
+		}
+		return h.messageLocked(receipt["messageId"].(string))
+	}
+	views := map[string]terminalView{"term_worker": {}}
+	consumed := reply()
+	if _, rpcErr := s.orchestrationCheck("orchestration.check", mustJSON(map[string]string{"terminal": "term_worker"})); rpcErr != nil {
+		t.Fatal(rpcErr)
+	}
+	consumed.CreatedAt = time.Now().Add(-2 * strandedMailDelay).UnixMilli()
+	s.deliverMailbox(ctx, "term_worker", views)
+
+	unread := reply()
+	s.deliverMailbox(ctx, "term_worker", views) // too young to escalate
+	for _, m := range h.state.Messages {
+		if m.Type == "escalation" {
+			t.Fatalf("delivery escalated read or recent mail: %+v", m)
+		}
+	}
+	unread.CreatedAt = time.Now().Add(-2 * strandedMailDelay).UnixMilli()
+	s.deliverMailbox(ctx, "term_worker", views)
+	s.deliverMailbox(ctx, "term_worker", views)
+
+	var notices []*orchMessage
+	for _, m := range h.state.Messages {
+		if m.Type == "escalation" {
+			notices = append(notices, m)
+		}
+	}
+	if len(notices) != 1 || notices[0].To != "term_coord" || notices[0].DispatchID != "dsp_worker" ||
+		!strings.Contains(notices[0].Body, "Queued mail has not reached") || unread.Read || unread.Woken {
+		t.Fatalf("expected one coordinator notice and intact worker mail; notices=%+v reply=%+v", notices, unread)
 	}
 }
