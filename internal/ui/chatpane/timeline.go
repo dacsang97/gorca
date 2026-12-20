@@ -176,14 +176,14 @@ func blank(it *orcarpc.ChatItem) bool {
 func Render(c *ui.Context, s *SessionState, cb Callbacks) {
 	p := cb.Palette
 	if s == nil {
-		ui.Column(c).Fill().Background(p.BgPanel).Children(func() {
+		ui.Column(c).Fill().Background(p.ChatCanvas).Children(func() {
 			uikit.EmptyState(c, icons.MessageSquare, "No chat open", "Start a chat from the New Tab menu.", "", p, nil)
 		})
 		return
 	}
 	s.sync(cb.Offline)
 
-	root := ui.Column(c).Fill().Background(p.BgPanel)
+	root := ui.Column(c).Fill().Background(p.ChatCanvas)
 	s.bounds = root.LayoutBounds()
 	if s.f.working && cb.OnStop != nil && root.Shortcut(0, ui.KeyEscape) {
 		cb.OnStop(s.SessionID)
@@ -424,7 +424,7 @@ func renderUser(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, row int, p
 	shown := row >= 0 && (line.Hovered() || line.FocusWithin())
 	line.Children(func() {
 		ui.Column(c).MaxWidthPercent(80).Padding(9, 13).Gap(7).Radius(theme.RadiusLG).
-			Background(p.FillTertiary).Border(1, p.BorderSubtle).Children(func() {
+			Background(p.ChatUser).Border(1, p.ChatUserBorder).Children(func() {
 			if pics := pictures(body.Blocks); len(pics) > 0 {
 				ui.Row(c).Gap(6).Wrap().Children(func() {
 					for i, pic := range pics {
@@ -448,7 +448,7 @@ func renderUser(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, row int, p
 // over the button that shows the rest.
 func renderUserText(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, row int, text string, p theme.Palette) {
 	words := func() ui.Element {
-		return ui.Text(c, text).FontSize(theme.FontMD).LineHeight(1.45).TextColor(p.TextPrimary).Shrink(0).Selectable()
+		return ui.Text(c, text).FontSize(theme.FontMD).LineHeight(1.45).TextColor(p.ChatText).Shrink(0).Selectable()
 	}
 	if len(text) <= userFoldBytes && strings.Count(text, "\n") < userFoldLines {
 		words()

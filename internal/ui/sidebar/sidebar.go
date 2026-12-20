@@ -307,7 +307,7 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, _ *float32, collapsed 
 			}
 			if uikit.ActionIcon(c, icons.PanelLeftClose, p, uikit.ActionIconProps{
 				BoxSize:   theme.ControlSM,
-				GlyphSize: 15,
+				GlyphSize: 16,
 				Title:     "Toggle sidebar",
 				Tooltip:   "Fold sidebar (⌘B)",
 			}).Clicked() && cb.OnToggleCollapse != nil {
@@ -455,7 +455,7 @@ func renderCollapsedRail(c *ui.Context, s *State, snap state.Snapshot, p theme.P
 		}
 		if uikit.ActionIcon(c, icons.PanelLeftOpen, p, uikit.ActionIconProps{
 			BoxSize:      theme.ControlMD,
-			GlyphSize:    15,
+			GlyphSize:    16,
 			Title:        "Expand sidebar",
 			Tooltip:      "Expand sidebar (⌘B)",
 			TooltipRight: true,
@@ -521,7 +521,7 @@ func renderCollapsedRail(c *ui.Context, s *State, snap state.Snapshot, p theme.P
 				})
 			})
 			if wt.Active {
-				btn.Background(p.BgActive)
+				btn.Background(p.BgSidebarActive)
 			} else if btn.Hovered() || btn.Focused() {
 				btn.Background(p.BgHover)
 			}

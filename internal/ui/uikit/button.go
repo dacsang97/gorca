@@ -12,7 +12,7 @@ type ButtonVariant int
 const (
 	BtnDefault ButtonVariant = iota // Outlined surface button (secondary action)
 	BtnPrimary                      // Monochrome high-contrast solid CTA (one primary per view)
-	BtnFilled                       // Borderless alpha-fill pill/chip button
+	BtnFilled                       // Secondary action
 	BtnGhost                        // Transparent toolbar/inline button, tinted on hover
 	BtnDanger                       // Destructive confirmation or remove action
 )
@@ -37,7 +37,7 @@ type ButtonProps struct {
 	Block      bool
 	AlignStart bool // Left-aligns label and pushes trailing icon/hotkey to the far edge (auto-enabled for ChevronDown dropdowns)
 	Tabular    bool // Enables tabular numerals (tnum) for dynamic counts/timestamps
-	Static     bool // Keep color feedback without changing scale
+	Static     bool // Deprecated: buttons keep their size on press
 }
 
 type interactState int
@@ -55,7 +55,7 @@ func elemState(e ui.Element, disabled bool) interactState {
 	switch {
 	case e.Pressed():
 		return stateActive
-	case e.Hovered() || e.Focused():
+	case e.Hovered():
 		return stateHover
 	default:
 		return stateRest
@@ -71,7 +71,7 @@ func Button(c *ui.Context, text string, p theme.Palette, props ButtonProps) ui.E
 func StyleButton(c *ui.Context, b ui.Element, text string, p theme.Palette, props ButtonProps) ui.Element {
 	h, padX, fontSz, iconSz, rad := buttonMetrics(props.Size)
 	disabled := props.Disabled || props.Loading
-	isSelect := props.AlignStart || props.TrailingIcon == icons.ChevronDown
+	alignStart := props.AlignStart || (props.Block && props.TrailingIcon == icons.ChevronDown)
 
 	accLabel := props.Label
 	if accLabel == "" {
@@ -87,26 +87,31 @@ func StyleButton(c *ui.Context, b ui.Element, text string, p theme.Palette, prop
 		b.FillWidth()
 	}
 
-	padL, padR := padX, padX
-	if text != "" {
-		if (props.Loading || props.Icon != nil) && padL >= 4 {
-			padL -= 2
-		}
-		if (props.Hotkey != "" || props.TrailingIcon != nil) && padR >= 4 {
-			padR -= 2
+	if text == "" {
+		b.Width(h)
+		padX = 0
+	} else if props.Loading || props.Icon != nil || props.TrailingIcon != nil {
+		switch props.Size {
+		case theme.SizeSM:
+			padX = 6
+		case theme.SizeForm:
+			padX = 10
+		case theme.SizeLG:
+			padX = theme.Space4
+		default:
+			padX = theme.Space3
 		}
 	}
-
 	justify := ui.Center
-	if isSelect {
+	if alignStart {
 		justify = ui.SpaceBetween
 	}
-	b.Height(h).PaddingLeft(padL).PaddingRight(padR).Radius(rad).
+	b.Height(h).PaddingX(padX).Radius(rad).
 		AlignItems(ui.Center).Justify(justify).
 		Disabled(disabled).Transition(theme.ButtonTransition)
 
 	if disabled {
-		b.Opacity(0.5).Cursor(ui.CursorNotAllowed)
+		b.Cursor(ui.CursorNotAllowed)
 	} else {
 		b.Cursor(ui.CursorPointer)
 	}
@@ -115,13 +120,24 @@ func StyleButton(c *ui.Context, b ui.Element, text string, p theme.Palette, prop
 	bg, border, fg := buttonPalette(p, props.Variant, st, props.Active)
 	b.Background(bg).TextColor(fg)
 	if border.A > 0 {
-		b.Border(1, border)
+		outline(b, p, border)
+	} else if props.Variant == BtnDanger && b.FocusVisible() {
+		alpha := float32(.4)
+		if p.IsDark {
+			alpha = .5
+		}
+		b.FocusRing(false).Shadow(0, 0, 0, 3, p.Danger.Alpha(alpha))
 	}
-	theme.PressFeedback(c, b, st == stateActive, props.Static || disabled || (isSelect && props.Block))
 
 	b.Children(func() {
-		row := ui.Row(c).Gap(6).AlignItems(ui.Center)
-		if isSelect {
+		gap := theme.Space2
+		if props.Size == theme.SizeSM {
+			gap = theme.Space1
+		} else if props.Size == theme.SizeForm {
+			gap = 6
+		}
+		row := ui.Row(c).Gap(gap).AlignItems(ui.Center)
+		if alignStart {
 			row.Grow(1).MinWidth(0)
 		} else {
 			row.Justify(ui.Center)
@@ -139,7 +155,7 @@ func StyleButton(c *ui.Context, b ui.Element, text string, p theme.Palette, prop
 				if props.Tabular {
 					txt.FontFeatures("tnum")
 				}
-				if isSelect {
+				if alignStart {
 					txt.Grow(1).Shrink(1).MinWidth(0).Ellipsis("…")
 				}
 			}
@@ -147,17 +163,15 @@ func StyleButton(c *ui.Context, b ui.Element, text string, p theme.Palette, prop
 				ui.Text(c, props.Detail).FontSize(fontSz).TextColor(p.TextMuted).SingleLine().Shrink(0)
 			}
 			if props.Hotkey != "" {
-				Hotkey(c, props.Hotkey, true, p)
+				keys := p
+				if props.Variant == BtnPrimary || props.Variant == BtnDanger {
+					keys.TextSecondary, keys.TextMuted = fg, fg
+					keys.FillTertiary, keys.BorderSubtle = fg.Alpha(.08), fg.Alpha(.15)
+				}
+				Hotkey(c, props.Hotkey, true, keys)
 			}
 			if props.TrailingIcon != nil {
-				trailCol := fg
-				if props.TrailingIcon == icons.ChevronDown {
-					trailCol = p.TextMuted
-					if st != stateRest {
-						trailCol = p.TextSecondary
-					}
-				}
-				ui.Icon(c, props.TrailingIcon).Size(iconSz-1, iconSz-1).TextColor(trailCol).Shrink(0)
+				ui.Icon(c, props.TrailingIcon).Size(iconSz, iconSz).TextColor(fg).Shrink(0)
 			}
 		})
 	})
@@ -167,11 +181,13 @@ func StyleButton(c *ui.Context, b ui.Element, text string, p theme.Palette, prop
 func buttonMetrics(s theme.Size) (height, padX, fontSize, iconSize, radius float32) {
 	switch s {
 	case theme.SizeSM:
-		return theme.ControlXS, 8, theme.FontSM, 13, theme.RadiusSM
+		return theme.ControlXS, theme.Space2, theme.FontSM, 12, theme.RadiusMD
+	case theme.SizeForm:
+		return theme.ControlForm, theme.Space3, theme.FontMD, 16, theme.RadiusMD
 	case theme.SizeLG:
-		return theme.ControlLG, 16, theme.FontBase, 15, theme.RadiusMD
+		return theme.ButtonLG, theme.Space6, theme.FontMD, 16, theme.RadiusMD
 	default:
-		return theme.ControlMD, 12, theme.FontBase, 14, theme.RadiusSM
+		return theme.ControlLG, theme.Space4, theme.FontMD, 16, theme.RadiusMD
 	}
 }
 
@@ -187,47 +203,43 @@ func buttonPalette(p theme.Palette, v ButtonVariant, st interactState, active bo
 		}
 	}
 
+	if active && v != BtnPrimary && v != BtnDanger {
+		return p.BgAccent, ui.Transparent, p.SecondaryText
+	}
 	switch v {
 	case BtnPrimary:
-		fill := pick(p.Solid, p.SolidHover, p.SolidActive)
-		return fill, fill, p.SolidText
-
+		return pick(p.Solid, p.SolidHover, p.SolidActive), ui.Transparent, p.SolidText
 	case BtnFilled:
-		if active {
-			return pick(p.AccentSoft, p.AccentSoft, p.Fill), p.Accent, p.TextPrimary
-		}
-		return pick(p.FillTertiary, p.FillSecondary, p.Fill), ui.Transparent, p.TextPrimary
-
+		return pick(p.BgSurfaceAlt, p.BgSurfaceAlt.Alpha(.8), p.BgAccent), ui.Transparent, p.SecondaryText
 	case BtnGhost:
-		if active {
-			return pick(p.FillSecondary, p.FillSecondary, p.Fill), ui.Transparent, p.TextPrimary
+		hover := p.BgAccent
+		if p.IsDark {
+			hover = hover.Alpha(.5)
 		}
-		fgCol := p.TextSecondary
-		if st != stateRest {
-			fgCol = p.TextPrimary
-		}
-		return pick(p.FillTertiary.Alpha(0), p.FillTertiary, p.FillSecondary), ui.Transparent, fgCol
-
+		return pick(ui.Transparent, hover, p.BgAccent), ui.Transparent, pick(p.TextPrimary, p.SecondaryText, p.SecondaryText)
 	case BtnDanger:
-		return pick(
-			p.DangerSoft,
-			theme.Mix(p.DangerSoft, p.Danger, 0.16),
-			theme.Mix(p.DangerSoft, p.Danger, 0.26),
-		), p.DangerBorder, p.Danger
-
-	default: // BtnDefault
-		if active {
-			return p.AccentSoft, p.Accent, p.TextPrimary
+		fill := p.Danger
+		if p.IsDark {
+			fill = fill.Alpha(.6)
 		}
-		baseBg := pick(
-			p.BgSurface,
-			theme.LayerAlpha(p.BgSurface, p.FillTertiary),
-			theme.LayerAlpha(p.BgSurface, p.FillSecondary),
-		)
-		bdr := p.Border
-		if st != stateRest {
-			bdr = theme.Mix(p.Border, p.TextPrimary, 0.10)
+		return pick(fill, p.Danger.Alpha(.9), p.Danger.Alpha(.9)), ui.Transparent, ui.Hex("#ffffff")
+	default:
+		if p.IsDark {
+			return pick(p.BgInput, p.InputBorder.Alpha(.5), p.InputBorder), p.InputBorder, p.TextPrimary
 		}
-		return baseBg, bdr, p.TextPrimary
+		return pick(p.BgPanel, p.BgAccent, p.BgSidebarActive), pick(p.Border, p.TextMuted.Alpha(.35), p.BorderFocus), pick(p.TextPrimary, p.SecondaryText, p.SecondaryText)
 	}
+}
+
+// MyGo draws the keyboard ring. The one-pixel outline changes with it.
+func outline(e ui.Element, p theme.Palette, border ui.Color) {
+	if e.FocusVisible() {
+		border = p.BorderFocus
+	}
+	e.Border(1, border)
+	controlShadow(e)
+}
+
+func controlShadow(e ui.Element) {
+	e.Shadow(0, 1, 2, 0, ui.RGBA(0, 0, 0, .05))
 }

@@ -106,7 +106,9 @@ type App struct {
 	agentSurfaceSaves  atomic.Uint64
 	agentSurfaceSaving sync.Mutex
 	shellInventory     map[string]shellChoiceInventory
-	settingsWindow     atomic.Pointer[mygo.Window]
+
+	settingsReturnSection string
+	settingsWatchCancel   context.CancelFunc
 
 	gitData         gitpane.PanelData
 	gitStatusCancel context.CancelFunc
@@ -301,7 +303,7 @@ func (a *App) replaceClient(c *orcarpc.Client) {
 func (a *App) refreshClientViews(c *orcarpc.Client) {
 	if c != nil {
 		go a.RefreshInitialData(context.Background())
-		if a.settingsWindow.Load() != nil {
+		if a.currentSection() == apprail.SectionSettings {
 			go a.refreshSettingsHosts()
 		}
 	}
@@ -513,6 +515,13 @@ func (a *App) HandleAppShortcut(mods ui.Modifiers, key ui.Key) bool {
 	if a.migrationRequired() {
 		return false
 	}
+	if a.currentSection() == apprail.SectionSettings {
+		if key == ui.KeyW {
+			a.backFromSettings()
+			return true
+		}
+		return key == ui.KeyComma
+	}
 	snap := a.Store.Snapshot()
 	shift := mods&ui.Shift != 0
 	switch key {
@@ -548,7 +557,7 @@ func (a *App) HandleAppShortcut(mods ui.Modifiers, key ui.Key) bool {
 		a.Layout.SidebarCollapsed = !a.Layout.SidebarCollapsed
 		a.persistLayoutAsync()
 	case ui.KeyComma:
-		a.openSettingsWindow()
+		a.openSettings()
 	default:
 		return false
 	}
@@ -599,7 +608,7 @@ func (a *App) renderBackgroundBrowsers(c *ui.Context) {
 	if a.BrowserManager == nil || a.BrowserManager.RenderBackground == nil {
 		return
 	}
-	// Keep active browser WebViews mounted in the 0x0 background host (visible = nil) while viewing Automations
+	// Keep active browser WebViews mounted in the 0x0 background host (visible = nil) while viewing Settings or Automations
 	// so live agent browser automation and Mobile screencast streaming stay alive!
 	if a.currentSection() != apprail.SectionWorkspaces {
 		a.BrowserManager.RenderBackground(c, nil)
@@ -694,9 +703,7 @@ func (a *App) View(c *ui.Context) {
 	defer a.syncVisibleTerminals()
 	a.syncDockBadge(snap)
 
-	if w := a.settingsWindow.Load(); w == nil || !w.IsFocused() {
-		a.renderToasts(c)
-	}
+	a.renderToasts(c)
 	pal := a.palette()
 	c.SetTheme(pal.UITheme())
 
@@ -704,7 +711,9 @@ func (a *App) View(c *ui.Context) {
 		a.renderMigrationModal(c, pal)
 		return
 	}
-	a.handleGlobalShortcuts(c, snap)
+	if a.currentSection() != apprail.SectionSettings {
+		a.handleGlobalShortcuts(c, snap)
+	}
 	a.Sidebar.SyncMachineScope(a.Layout, a.Layout.SidebarMachineScope)
 	a.renderBackgroundBrowsers(c)
 
@@ -757,10 +766,14 @@ func (a *App) View(c *ui.Context) {
 					a.SetActiveSection(nextSec)
 				},
 				OnOpenPairing:  a.openPairing,
-				OnOpenSettings: a.openSettingsWindow,
+				OnOpenSettings: a.openSettings,
 			})
 		}
 
+		if section == apprail.SectionSettings {
+			a.renderSettings(c, snap, pal)
+			return
+		}
 		if section == apprail.SectionAutomations {
 			automations.Render(c, a.Automations, a.automationsCallbacks(snap, pal, railVisible))
 			return
@@ -792,6 +805,10 @@ func (a *App) View(c *ui.Context) {
 		}
 	})
 
+	// Workspace overlays and shortcuts must not act on hidden tabs.
+	if a.currentSection() == apprail.SectionSettings {
+		return
+	}
 	// Modals & Command Palette
 	if chosenID, ok := command.Palette(c, &a.Palette, a.commandPaletteItems(snap)); ok {
 		a.dispatchCommand(chosenID, snap)
@@ -888,7 +905,7 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.Snapshot) {
 		a.persistLayoutAsync()
 	}
 	if c.Shortcut(ui.Cmd, ui.KeyComma) {
-		a.openSettingsWindow()
+		a.openSettings()
 	}
 }
 
@@ -923,7 +940,7 @@ func (a *App) renderWorkspace(c *ui.Context, snap state.Snapshot, p theme.Palett
 							Size:    theme.SizeSM,
 						}).Clicked() {
 							a.settings.ActiveTab = settings.TabRuntime
-							a.openSettingsWindow()
+							a.openSettings()
 						}
 					},
 				})
@@ -1080,7 +1097,7 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 		OnOpenPairing: func() {
 			a.openPairing()
 		},
-		OnOpenSettings:        a.openSettingsWindow,
+		OnOpenSettings:        a.openSettings,
 		OnOpenMachines:        a.openMachinesSettings,
 		LoadResources:         a.loadResources,
 		LoadRemoteResources:   a.loadRemoteResources,

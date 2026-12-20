@@ -205,7 +205,7 @@ func Render(c *ui.Context, doc *DocState, cb Callbacks) {
 	ui.Column(c).Fill().Background(p.BgPanel).Children(func() {
 		dirty := doc.Dirty()
 		uikit.Toolbar(c, p, func() {
-			ui.Image(c, icons.FileSVG(doc.FilePath, p.IsDark)).Size(15, 15).Shrink(0)
+			ui.Icon(c, icons.FileSVG(doc.FilePath, p.IsDark)).TextColor(p.TextMuted).Size(15, 15).Shrink(0)
 			ui.Text(c, doc.FilePath).FontSize(theme.FontSM).TextColor(p.TextSecondary).
 				SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
 			if dirty {

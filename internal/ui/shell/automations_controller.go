@@ -48,7 +48,7 @@ func (a *App) currentActiveMachineID() string {
 	return a.activeMachineID
 }
 
-// SetActiveSection switches between `Workspaces` and `Automations` without mutating `a.Layout.SidebarCollapsed`.
+// SetActiveSection changes the visible page without mutating the workspace layout.
 // Remote paired-host polling runs ONLY while `Automations` is open so normal coding has zero polling overhead.
 func (a *App) SetActiveSection(section string) {
 	if section == "" {
@@ -61,6 +61,20 @@ func (a *App) SetActiveSection(section string) {
 	}
 	a.activeSection = section
 	a.mu.Unlock()
+
+	if prev != section {
+		if prev == apprail.SectionSettings {
+			a.StopSettingsWatch()
+			a.settings.ResetNavigation()
+			if section == apprail.SectionWorkspaces {
+				a.workbenchFocusPending = true
+			}
+		}
+		if section == apprail.SectionSettings {
+			a.settingsReturnSection = prev
+			a.startSettingsWatch()
+		}
+	}
 
 	if section == apprail.SectionAutomations {
 		if prev != apprail.SectionAutomations {

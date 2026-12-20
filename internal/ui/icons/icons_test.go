@@ -14,8 +14,8 @@ func TestAgentSpecCoversSupportedProviders(t *testing.T) {
 	}{
 		{"claude", Claude, true},
 		{"anthropic/claude-code", Claude, true},
-		{"codex", OpenAI, true},
-		{"openai", OpenAI, true},
+		{"codex", OpenAI, false},
+		{"openai", OpenAI, false},
 		{"gemini", Gemini, true},
 		{"google-gemini", Gemini, true},
 		{"omp", OMP, true},
@@ -129,5 +129,35 @@ func TestInferAgentFromTitle(t *testing.T) {
 		if got := InferAgentFromTitle(title); got != "" {
 			t.Errorf("InferAgentFromTitle(%q) = %q, want empty", title, got)
 		}
+	}
+}
+
+func TestOrcaFileIconPrecedence(t *testing.T) {
+	for name, want := range map[string]*ui.SVG{
+		"": File, "unknown.bin-xyz": File, ".go": File, "src/MAIN.GO": fileCode,
+		"logs/build.tar.gz": fileArchive, "types.d.ts": fileCode,
+		"config/.env.json": fileLock, "Dockerfile.dev": fileCog, "Makefile.local": fileTerminal,
+		"settings.json": fileJson, "package.json": fileBox, `C:\src\tsconfig.json`: fileSliders,
+	} {
+		for _, dark := range []bool{true, false} {
+			if got := FileSVG(name, dark); got != want {
+				t.Errorf("FileSVG(%q, %v) = %p, want %p", name, dark, got, want)
+			}
+		}
+	}
+	if FolderSVG("src", true, false) == FolderSVG("src", false, false) {
+		t.Fatal("open and closed folder should be distinct")
+	}
+}
+
+func TestBundledAgentMarks(t *testing.T) {
+	assets := agentBitmaps()
+	for _, key := range []string{"gemini", "cursor", "amp", "kiro", "cline", "antigravity", "qoder", "qoder-cn"} {
+		if assets[key] == nil {
+			t.Errorf("missing offline agent icon for %s", key)
+		}
+	}
+	if assets["qoder-cn"] != assets["qoder"] {
+		t.Error("Qoder variants should share the bundled mark")
 	}
 }

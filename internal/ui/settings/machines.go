@@ -45,7 +45,7 @@ func machinesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palet
 			ui.Text(c, "Remote machines").FontSize(theme.FontMD).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).Grow(1)
 			if !s.addMachineOpen && (cb.OnAddRemoteLink != nil || cb.OnAddSSH != nil) {
 				if uikit.Button(c, "Add machine", p, uikit.ButtonProps{
-					Variant: uikit.BtnPrimary, Size: theme.SizeSM, Icon: icons.Plus,
+					Variant: uikit.BtnPrimary, Size: theme.SizeForm, Icon: icons.Plus,
 				}).Clicked() {
 					s.BeginAddMachine()
 				}
@@ -241,27 +241,21 @@ func machineRow(c *ui.Context, name, detail, status string, icon *ui.SVG, status
 
 func addMachineForm(c *ui.Context, s *State, connected bool, p theme.Palette, cb Callbacks) {
 	uikit.SectionGroup(c, "Add machine", "", p, func() {
-		ui.Column(c).FillWidth().Padding(12).Gap(8).Children(func() {
+		ui.Column(c).FillWidth().Padding(16).Gap(12).Children(func() {
 			if cb.OnAddSSH != nil && cb.OnAddRemoteLink != nil {
 				method := "Orca link"
 				if s.addMachineSSH {
 					method = "SSH configuration"
 				}
-				uikit.Button(c, method, p, uikit.ButtonProps{
-					Variant: uikit.BtnDefault, Size: theme.SizeSM, TrailingIcon: icons.ChevronDown,
-					Label: "Connection method: " + method, Disabled: s.RemoteBusy, Block: true,
-				}).PopoverMenuButton(func(m *ui.Menu) {
-					if m.Item("Orca link").Checked(!s.addMachineSSH).Chosen() {
-						s.addMachineSSH, s.focusMachineInput = false, true
-					}
-					if m.Item("SSH configuration").Checked(s.addMachineSSH).Chosen() {
-						s.addMachineSSH, s.focusMachineInput = true, true
-					}
-				})
+				if uikit.Select(c, &s.addMachineSSH, method, []uikit.Option[bool]{{Value: false, Label: "Orca link"}, {Value: true, Label: "SSH configuration"}}, p, uikit.SelectProps{
+					Label: "Connection method: " + method, Disabled: s.RemoteBusy, Block: true, Size: theme.SizeForm,
+				}).Changed() {
+					s.focusMachineInput = true
+				}
 			}
 			ssh := s.addMachineSSH || cb.OnAddRemoteLink == nil
 			if ssh {
-				ui.Text(c, "Save host details on the current runtime. This does not start an SSH session.").FontSize(theme.FontXS).TextColor(p.TextSecondary).Wrap()
+				ui.Text(c, "Save host details on the current runtime. This does not start an SSH session.").FontSize(theme.FontSettingsDetail).TextColor(p.TextMuted).Wrap()
 				input := machineField(c.Key("ssh-host"), &s.NewSSHHost, "Hostname", "", p)
 				if s.focusMachineInput && !s.SwitchingMachine {
 					s.focusMachineInput = false
@@ -270,7 +264,7 @@ func addMachineForm(c *ui.Context, s *State, connected bool, p theme.Palette, cb
 				machineField(c.Key("ssh-user"), &s.NewSSHUser, "User", "Default: root", p)
 				machineField(c.Key("ssh-label"), &s.NewSSHLabel, "Display name", "Optional", p)
 			} else {
-				ui.Text(c, "Paste the access link from the other computer.").FontSize(theme.FontXS).TextColor(p.TextSecondary).Wrap()
+				ui.Text(c, "Paste the access link from the other computer.").FontSize(theme.FontSettingsDetail).TextColor(p.TextMuted).Wrap()
 				input := machineField(c.Key("remote-link"), &s.RemoteLinkDraft, "Remote access link", "", p)
 				if s.focusMachineInput {
 					s.focusMachineInput = false
@@ -278,7 +272,7 @@ func addMachineForm(c *ui.Context, s *State, connected bool, p theme.Palette, cb
 				}
 			}
 			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-				if uikit.Button(c, "Cancel", p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeSM, Disabled: s.RemoteBusy}).Clicked() {
+				if uikit.Button(c, "Cancel", p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeForm, Disabled: s.RemoteBusy}).Clicked() {
 					s.addMachineOpen = false
 					s.RemoteLinkDraft = ""
 					s.NewSSHLabel, s.NewSSHHost, s.NewSSHUser = "", "", ""
@@ -286,7 +280,7 @@ func addMachineForm(c *ui.Context, s *State, connected bool, p theme.Palette, cb
 				if ssh {
 					host := strings.TrimSpace(s.NewSSHHost)
 					if uikit.Button(c, "Save SSH configuration", p, uikit.ButtonProps{
-						Variant: uikit.BtnPrimary, Size: theme.SizeSM,
+						Variant: uikit.BtnPrimary, Size: theme.SizeForm,
 						Disabled: host == "" || !connected || s.SwitchingMachine || cb.OnAddSSH == nil,
 					}).Clicked() {
 						user := strings.TrimSpace(s.NewSSHUser)
@@ -298,7 +292,7 @@ func addMachineForm(c *ui.Context, s *State, connected bool, p theme.Palette, cb
 						s.addMachineOpen = false
 					}
 				} else if link := strings.TrimSpace(s.RemoteLinkDraft); uikit.Button(c, "Add to list", p, uikit.ButtonProps{
-					Variant: uikit.BtnPrimary, Size: theme.SizeSM, Disabled: link == "" || cb.OnAddRemoteLink == nil, Loading: s.RemoteBusy,
+					Variant: uikit.BtnPrimary, Size: theme.SizeForm, Disabled: link == "" || cb.OnAddRemoteLink == nil, Loading: s.RemoteBusy,
 				}).Clicked() {
 					cb.OnAddRemoteLink(link)
 				}
@@ -309,9 +303,8 @@ func addMachineForm(c *ui.Context, s *State, connected bool, p theme.Palette, cb
 
 func machineField(c *ui.Context, value *string, label, placeholder string, p theme.Palette) ui.Element {
 	var input ui.Element
-	ui.Column(c).FillWidth().Gap(4).Children(func() {
-		ui.Text(c, label).FontSize(theme.FontXS).TextColor(p.TextPrimary)
-		input = uikit.Input(c, value, p, uikit.InputProps{Size: theme.SizeSM, Label: label, Placeholder: placeholder})
+	uikit.Field(c, label, "", "", p, func() {
+		input = uikit.Input(c, value, p, uikit.InputProps{Label: label, Placeholder: placeholder})
 	})
 	return input
 }

@@ -172,7 +172,7 @@ func RenderQuickOpenModal(c *ui.Context, s *SearchState, cb SearchCallbacks) {
 			}
 			row.Children(func() {
 				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Image(c, icons.FileSVG(base, p.IsDark)).Size(15, 15).Shrink(0)
+					ui.Icon(c, icons.FileSVG(base, p.IsDark)).TextColor(p.TextMuted).Size(15, 15).Shrink(0)
 					ui.Text(c, base).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary).SingleLine()
 					if dir != "" {
 						ui.Text(c, dir).FontSize(theme.FontXS + 0.5).TextColor(p.TextMuted).
@@ -235,7 +235,7 @@ func RenderContentSearchPanel(c *ui.Context, s *SearchState, cb SearchCallbacks)
 				row.Children(func() {
 					ui.Column(c).FillWidth().Gap(3).Children(func() {
 						ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-							ui.Image(c, icons.FileSVG(m.Path, p.IsDark)).Size(13, 13).Shrink(0)
+							ui.Icon(c, icons.FileSVG(m.Path, p.IsDark)).TextColor(p.TextMuted).Size(13, 13).Shrink(0)
 							ui.Text(c, m.Path).FontSize(theme.FontXS + 0.5).FontWeight(theme.WeightSemibold).
 								TextColor(p.TextPrimary).SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
 							uikit.Tag(c, fmt.Sprintf(":%d", m.Line), p, uikit.TagProps{

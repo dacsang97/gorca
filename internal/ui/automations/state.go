@@ -99,7 +99,6 @@ type EditorDraft struct {
 	Enabled                bool
 	AdvancedOpen           bool
 	TemplateMenuOpen       bool
-	AgentMenuOpen          bool
 	ValidationErr          string
 	Submitting             bool
 }

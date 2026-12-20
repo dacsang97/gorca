@@ -221,11 +221,11 @@ func (a *App) renderWelcomeWorkbench(c *ui.Context, snap state.Snapshot, paneID 
 					if wt, ok := snap.WorktreeByID[snap.ActiveWorktreeID]; ok && wt.Path != "" {
 						sub = wt.Path
 					}
-					ui.Text(c, sub).FontSize(theme.FontSM).TextColor(p.TextMuted).SingleLine().Ellipsis("…")
+					ui.Text(c, sub).FontSize(theme.FontSM).TextColor(p.TextMuted).Wrap().MaxLines(2).Ellipsis("…")
 				})
 			})
 			theme.HDivider(c, p.BorderSubtle)
-			// Outer card RadiusLG (12) − container Padding (6) = inner row RadiusSM (6).
+			// Keep actions inset from the card edge.
 			ui.Column(c).FillWidth().Padding(6).Gap(2).Children(func() {
 				if welcomeActionRow(c, icons.Terminal, "New Terminal", "Launch a live shell in the active space", "mod+t", true, p) {
 					a.createTerminalTabAsync(paneID, snap.ActiveWorktreeID)

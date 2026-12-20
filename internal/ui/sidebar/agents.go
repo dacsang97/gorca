@@ -400,7 +400,7 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 				hovered := btn.Hovered() || btn.Focused()
 				switch {
 				case active:
-					btn.Background(p.BgActive)
+					btn.Background(p.BgSidebarActive)
 				case isUnread:
 					if hovered {
 						btn.Background(p.Warning.Alpha(0.20))

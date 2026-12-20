@@ -96,15 +96,6 @@ func renderResourceManager(c *ui.Context, r *resourceManager, scopeOpen *bool, p
 			r.refresh(cb, nil)
 		}
 	}
-	if p.IsDark {
-		p.BgElevated = ui.Hex("#080809")
-		p.TextPrimary = ui.Hex("#f4f4f5")
-		p.TextSecondary = ui.Hex("#b4b4b8")
-		p.TextMuted = ui.Hex("#a1a1aa")
-		p.BorderSubtle = ui.Hex("#202023")
-		p.Border = ui.Hex("#303036")
-		p.BgHover = ui.Hex("#19191c")
-	}
 	ui.PopoverBase(c, trigger, &r.open, func(panel ui.Element) {
 		uikit.StyleMenuPopup(panel, 416, p)
 		panel.AttachTo(trigger, ui.AnchorTopEnd, ui.AnchorBottomEnd).MarginBottom(4).

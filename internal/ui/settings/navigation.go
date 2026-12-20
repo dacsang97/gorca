@@ -10,7 +10,21 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-const settingsColumnWidth = 680
+const (
+	settingsColumnWidth  = 784
+	settingsHeaderHeight = 48
+)
+
+// ResetNavigation dismisses transient confirmations when the page is left.
+// Keep the selected category and drafts for the next visit.
+func (s *State) ResetNavigation() {
+	s.search = ""
+	s.ConfirmForcePID = 0
+	s.ConfirmTailnetSignOut = false
+	s.removeRemoteID, s.removeSSHID, s.revokeInboundID = "", "", ""
+	s.machineRename.Open = false
+	s.focusMachineInput = false
+}
 
 type page struct {
 	title, description, topics string
@@ -43,28 +57,48 @@ var navGroups = [...]struct {
 // Render draws the grouped Settings sidebar and scrollable page body.
 func Render(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb Callbacks) {
 	titleBarH := c.TitleBar().Height
+	width, _ := c.Size()
+	navWidth := min(float32(256), max(float32(190), width/4))
+	if cb.OnBack != nil && s.ConfirmForcePID == 0 {
+		c.OnWindowShortcut(0, ui.KeyEscape, func() {
+			if s.search != "" {
+				s.search = ""
+				c.Invalidate()
+				return
+			}
+			cb.OnBack()
+		})
+	}
 	ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
-		nav := ui.Column(c).Width(190).Shrink(0).FillHeight()
-		if !c.Vibrancy() {
-			nav.Background(p.BgChrome)
-		}
+		nav := ui.Column(c).Width(navWidth).Shrink(0).FillHeight().Background(p.BgSidebar)
 		nav.Children(func() {
 			ui.Box(c).Height(max(titleBarH, theme.Space3)).FillWidth().Shrink(0).DragWindow()
-			settingsNav(c, s, rt, p)
+			settingsNav(c, s, rt, p, cb.OnBack)
 		})
 		theme.VDivider(c, p.Border)
 		ui.Column(c).Grow(1).MinWidth(0).FillHeight().Background(p.BgPanel).Children(func() {
-			if titleBarH > 0 {
-				ui.Box(c).Height(max(titleBarH-theme.Space4, theme.Space4)).FillWidth().Shrink(0).DragWindow()
-			}
 			pg := pages[s.ActiveTab]
+			if cb.OnBack != nil {
+				ui.Box(c).Height(max(titleBarH, theme.Space3)).FillWidth().Shrink(0).DragWindow()
+				ui.Row(c).FillWidth().Height(settingsHeaderHeight).Shrink(0).PaddingX(theme.Space4).Gap(theme.Space2).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, "Settings").FontSize(theme.FontBase).TextColor(p.TextMuted)
+					ui.Icon(c, icons.ChevronRight).Size(14, 14).TextColor(p.TextMuted)
+					ui.Text(c, pg.title).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary).SingleLine()
+					ui.Box(c).Grow(1).FillHeight().DragWindow()
+					if uikit.ActionIcon(c, icons.Close, p, uikit.ActionIconProps{Title: "Close settings"}).Clicked() {
+						cb.OnBack()
+					}
+				})
+			}
 			if s.ActiveTab != TabUpdates {
 				s.ConfirmForcePID = 0
 			}
 			ui.Scroll(c.Key(pg.title)).Grow(1).MinHeight(0).FillWidth().Children(func() {
-				ui.Column(c).FillWidth().MaxWidth(settingsColumnWidth).Padding(theme.Space5, theme.Space6, theme.Space7, theme.Space6).Gap(theme.Space5).Children(func() {
+				ui.Column(c).FillWidth().MaxWidth(settingsColumnWidth).AlignSelf(ui.Center).Padding(theme.Space6, theme.Space6, theme.Space7, theme.Space6).Gap(theme.Space5).Children(func() {
 					ui.Column(c).FillWidth().Gap(theme.Space1).Children(func() {
-						ui.Text(c, pg.title).FontSize(theme.FontXL).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
+						if cb.OnBack == nil {
+							ui.Text(c, pg.title).FontSize(theme.FontXL).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
+						}
 						ui.Text(c, pg.description).FontSize(theme.FontBase).TextColor(p.TextSecondary).Wrap()
 					})
 					if rt.SafeStorageWarn {
@@ -101,13 +135,22 @@ func Render(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb
 	})
 }
 
-func settingsNav(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette) {
+func settingsNav(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, onBack func()) {
 	ui.Column(c).Fill().MinHeight(0).Padding(theme.Space2, theme.Space3).Gap(theme.Space3).Children(func() {
-		ui.Text(c, "Settings").FontSize(theme.FontLG).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
+		if onBack != nil {
+			if uikit.Button(c, "Back to app", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Icon: icons.ArrowLeft, AlignStart: true, Block: true}).Clicked() {
+				onBack()
+			}
+		} else {
+			ui.Text(c, "Settings").FontSize(theme.FontLG).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
+		}
 		search := uikit.Input(c.Key("settings-search"), &s.search, p, uikit.InputProps{
-			Label: "Search Settings", Placeholder: "Search Settings", Prefix: icons.Search, Clearable: true,
+			Variant: uikit.FieldSidebarSearch,
+			Label:   "Search Settings", Placeholder: "Search Settings", Prefix: icons.Search,
+			Clearable: true, ClearLabel: "Clear search",
+			AutoFocus: onBack != nil && !s.focusMachineInput && !s.focusHelperAction,
 		})
-		if search.Shortcut(0, ui.KeyEscape) && s.search != "" {
+		if onBack == nil && search.Shortcut(0, ui.KeyEscape) && s.search != "" {
 			s.search = ""
 		}
 		words := strings.Fields(strings.ToLower(s.search))
@@ -171,18 +214,19 @@ func matchesPage(pg page, words []string) bool {
 
 func settingsNavItem(c *ui.Context, pg page, active bool, tab Tab, rt state.RuntimeStatus, s *State, p theme.Palette) ui.Element {
 	helpers := s.Helpers
-	button := ui.ButtonBase(c.Key(pg.title)).FillWidth().Height(theme.ControlMD).PaddingX(theme.Space2).Gap(theme.Space2).
+	button := ui.ButtonBase(c.Key(pg.title)).FillWidth().Height(theme.Space7).PaddingX(theme.Space3).Gap(theme.Space2).
 		Justify(ui.Start).AlignItems(ui.Center).Radius(theme.RadiusMD).
 		Label(pg.title).Selected(active).Cursor(ui.CursorPointer)
 	iconColor, textColor := p.TextMuted, p.TextSecondary
 	if active {
-		button.Background(p.AccentSoft)
-		iconColor, textColor = p.Accent, p.TextPrimary
+		button.Background(p.BgSidebarActive)
+		iconColor, textColor = p.SecondaryText, p.SecondaryText
 	}
 	if button.Focused() {
-		button.Border(1, p.Accent)
+		button.Border(1, p.BorderFocus)
 	} else if !active && button.Hovered() {
-		button.Background(p.BgHover)
+		button.Background(p.BgSidebarActive.Alpha(.7))
+		iconColor, textColor = p.TextPrimary, p.TextPrimary
 	}
 	button.Children(func() {
 		ui.Icon(c, pg.icon).Size(15, 15).Shrink(0).TextColor(iconColor)

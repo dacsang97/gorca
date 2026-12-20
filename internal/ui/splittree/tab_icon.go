@@ -62,7 +62,7 @@ func (t Tab) RenderIcon(c *ui.Context, p theme.Palette, ink ui.Color, opacity fl
 		file = t.FilePath
 	}
 	if file != "" {
-		ui.Image(c, icons.FileSVG(file, p.IsDark)).Size(size, size).Shrink(0).Opacity(opacity)
+		ui.Icon(c, icons.FileSVG(file, p.IsDark)).TextColor(ink).Size(size, size).Shrink(0).Opacity(opacity)
 		return
 	}
 	ui.Icon(c, glyph).Size(size, size).TextColor(ink).Shrink(0)
