@@ -147,7 +147,11 @@ func renderLeaf(c *ui.Context, layout *Layout, leaf *Node, cb RenderCallbacks, d
 		}
 	}
 	box.Children(func() {
-		renderPaneHeader(c, layout, leaf, cb, focused, drop != nil)
+		// The workspace tab strip already holds the launcher. Only split
+		// panes need grip and zoom controls when they have no tabs.
+		if len(leaf.Tabs) > 0 || layout.Root.IsSplit {
+			renderPaneHeader(c, layout, leaf, cb, focused, drop != nil)
+		}
 		content := ui.Column(c.Key("pane-content")).Fill()
 		// Terminal and editor handlers take the press before Clicked can
 		// propagate. Observe it without consuming their input.
