@@ -65,6 +65,28 @@ func TestAutomationScheduleEmptyWeeklyDays(t *testing.T) {
 	}
 }
 
+func TestAutomationScheduleNamedSundayRange(t *testing.T) {
+	for _, tc := range []struct {
+		days string
+		want [7]bool
+	}{
+		{"SAT-SUN", [7]bool{0: true, 6: true}},
+		{"MON-SUN", [7]bool{true, true, true, true, true, true, true}},
+		{"SUN-SUN", [7]bool{0: true}},
+		{"fri-sun/2", [7]bool{0: true, 5: true}},
+	} {
+		parsed, err := ParseAutomationSchedule("0 9 * * "+tc.days, true)
+		if err != nil || parsed.DaysOfWeek != tc.want {
+			t.Errorf("%s: days = %v, err = %v; want %v", tc.days, parsed.DaysOfWeek, err, tc.want)
+		}
+	}
+	for _, days := range []string{"6-0", "FRI-MON"} {
+		if _, err := ParseAutomationSchedule("0 9 * * "+days, true); err == nil {
+			t.Errorf("accepted descending range %s", days)
+		}
+	}
+}
+
 func TestAutomationScheduleCronValidationAndReachability(t *testing.T) {
 	anchor := time.Date(2026, time.January, 15, 10, 0, 0, 0, time.UTC).UnixMilli()
 

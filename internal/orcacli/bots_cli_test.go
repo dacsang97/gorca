@@ -187,6 +187,21 @@ func TestBotImportCommandsMapToTheirMethods(t *testing.T) {
 	}
 }
 
+func TestChatRenameCopiedReferenceAndExplicitBlank(t *testing.T) {
+	t.Setenv("ORCA_AGENT_SESSION_ID", "injected")
+	for _, tc := range []struct{ flag, want string }{
+		{"orcaTabId: reopened-tab\r\norcaSessionId: sess_123", "sess_123"},
+		{"orcaTabId: structured-agent-session-sess_123", "sess_123"},
+		{"   ", ""},
+	} {
+		p := map[string]any{"session": tc.flag, "name": "Thread"}
+		method, ok := agentTerminalRoute("chat rename", ParsedArgs{}, p)
+		if !ok || method != "agentSession.rename" || p["sessionId"] != tc.want {
+			t.Errorf("chat rename with %q routed to %q with %v; want sessionId %q", tc.flag, method, p, tc.want)
+		}
+	}
+}
+
 func TestLocalBotBridgeCommands(t *testing.T) {
 	for _, tc := range []struct {
 		args, method string
@@ -198,6 +213,9 @@ func TestLocalBotBridgeCommands(t *testing.T) {
 		{"agent send orca_session_id:sess_123 question", "agent.send", map[string]any{"id": "sess_123", "text": "question"}},
 		{"agent read orca_session_id:sess_123 --limit 30", "agent.read", map[string]any{"id": "sess_123", "limit": 30}},
 		{"chat rename --session sess_123 --name Thread", "agentSession.rename", map[string]any{"sessionId": "sess_123", "title": "Thread"}},
+		{"chat rename --session orca_session_id:sess_123 --name Thread", "agentSession.rename", map[string]any{"sessionId": "sess_123", "title": "Thread"}},
+		{"chat rename --session structured-agent-session-sess_123 --name Thread", "agentSession.rename", map[string]any{"sessionId": "sess_123", "title": "Thread"}},
+		{"chat rename --session agent-session:sess_123 --name Thread", "agentSession.rename", map[string]any{"sessionId": "sess_123", "title": "Thread"}},
 	} {
 		parsed := NormalizeCommandPositionals(CommandSpecs(), ParseArgs(strings.Fields(tc.args+" --environment local --json"), CommandSpecs()))
 		method, p, _, err := mapCLICommandToRPC(strings.Join(parsed.CommandPath, " "), parsed, ".", strings.NewReader(""))
