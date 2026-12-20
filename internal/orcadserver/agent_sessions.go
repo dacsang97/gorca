@@ -171,9 +171,10 @@ func RunAgentRelayWorker(relayDir string) error {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	exitRecorded := make(chan struct{})
 
 	go func() {
-		_ = localrpc.Serve(ctx, ln, runtimeID, auth, func(_ context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
+		_ = localrpc.Serve(ctx, ln, runtimeID, auth, func(callCtx context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
 			switch req.Method {
 			case "relay.writeStdin":
 				var p struct {
@@ -192,6 +193,16 @@ func RunAgentRelayWorker(relayDir string) error {
 				_, wErr := io.WriteString(stdinPipe, text)
 				stdinMu.Unlock()
 				if wErr != nil {
+					// The provider can close stdin before Wait has reaped it and
+					// published its diagnostics. A live provider can also stop
+					// reading without exiting, so only wait a bounded grace.
+					grace := time.NewTimer(time.Second)
+					defer grace.Stop()
+					select {
+					case <-exitRecorded:
+					case <-callCtx.Done():
+					case <-grace.C:
+					}
 					return nil, rpcError("runtime_error", wErr.Error())
 				}
 				return map[string]any{"ok": true}, nil
@@ -263,6 +274,7 @@ func RunAgentRelayWorker(relayDir string) error {
 		FinishedAt: time.Now().UnixMilli(),
 	})
 	_ = orcad.WritePrivateFileAtomic(filepath.Join(relayDir, "exit.json"), exitBytes)
+	close(exitRecorded)
 	time.Sleep(150 * time.Millisecond)
 	cancel()
 	return nil
