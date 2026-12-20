@@ -533,7 +533,7 @@ func renderDocument(c *ui.Context, doc documentState, cb Callbacks) {
 	ui.Scroll(c).Fill().Padding(20).Children(func() {
 		ui.Column(c).FillWidth().Gap(10).Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Image(c, icons.FileSVG(doc.path, p.IsDark)).Size(14, 14).Shrink(0)
+				ui.Icon(c, icons.FileSVG(doc.path, p.IsDark)).TextColor(p.TextMuted).Size(14, 14).Shrink(0)
 				ui.Text(c, "Workspace Document · "+doc.path).FontSize(theme.FontSM).FontWeight(theme.WeightSemibold).TextColor(p.TextSecondary)
 			})
 			switch doc.phase {

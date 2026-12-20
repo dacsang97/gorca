@@ -21,45 +21,13 @@ func renderSearchRow(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 	}
 	c.Key(label)
 	ui.Row(c).FillWidth().PaddingX(5).PaddingBottom(6).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-		rightPad := float32(6)
-		if *query != "" {
-			rightPad = 5
-		}
-		field := ui.Row(c).Height(theme.ControlMD).PaddingLeft(8).PaddingRight(rightPad).Gap(7).Radius(theme.RadiusMD).
-			Grow(1).Shrink(1).MinWidth(0).AlignItems(ui.Center).Cursor(ui.CursorText).Transition(theme.FieldTransition)
-		var input ui.Element
-		field.Children(func() {
-			ui.Icon(c, icons.Search).Size(13, 13).TextColor(p.TextMuted).Shrink(0)
-			input = ui.TextInputBase(c, query).Grow(1).MinWidth(0).FocusRing(false).
-				FontSize(theme.FontSM).TextColor(p.TextPrimary).
-				Placeholder("Search").PlaceholderColor(p.TextPlaceholder).
-				Label(label).Bind(&s.filterField)
-			if *query != "" {
-				if uikit.ActionIcon(c, icons.Close, p, uikit.ActionIconProps{
-					BoxSize:   20,
-					GlyphSize: 11,
-					Title:     "Clear search",
-				}).Clicked() {
-					*query = ""
-				}
-			} else if !input.Focused() {
-				uikit.Hotkey(c, "mod+alt+f", true, p)
-			}
-		})
+		props := uikit.InputProps{Size: theme.SizeSM, Grow: true, Label: label, Placeholder: "Search", Prefix: icons.Search, Clearable: true, ClearLabel: "Clear search", Hotkey: "mod+alt+f"}
+		input := uikit.Input(c, query, p, props).Bind(&s.filterField)
 		if s.focusPending {
 			input.Focus()
 			s.focusPending = false
 		}
 		s.filterFocused = input.Focused()
-		bg, border := p.FillTertiary, p.BorderSubtle
-		switch {
-		case s.filterFocused:
-			bg, border = p.BgSurface, p.BorderFocus
-		case field.Hovered():
-			bg, border = p.FillSecondary, p.Border
-		}
-		field.Background(bg).Border(1, border)
-
 		if *query != s.lastQuery {
 			s.lastQuery = *query
 			s.filterCursor = 0
@@ -119,7 +87,7 @@ func renderScopeButton(c *ui.Context, s *State, snap state.Snapshot, p theme.Pal
 		Label("Filter by machine: " + label).Tooltip("Filter by machine and status").
 		Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
 	if s.scopeOpen {
-		btn.Background(p.BgActive)
+		btn.Background(p.BgSidebarActive)
 	} else if btn.Hovered() || btn.Focused() {
 		btn.Background(p.BgHover)
 	}

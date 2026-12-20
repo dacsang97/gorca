@@ -141,7 +141,8 @@ var relaunchProcess = func() { mygo.App.Relaunch() }
 func (a *App) relaunchApp() { relaunchProcess() }
 
 func (a *App) openUpdatesSettings() {
-	a.showSettingsWindow(func() { a.settings.ActiveTab = settings.TabUpdates })
+	a.settings.ActiveTab = settings.TabUpdates
+	a.openSettings()
 }
 
 // renderUpdateNotices draws the pill above everything else in the bottom

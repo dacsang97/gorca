@@ -155,7 +155,8 @@ func TestSettingsUsesInstalledDesktopReleaseAfterNoticeDismissal(t *testing.T) {
 	defer func() { relaunchProcess = prev }()
 	restarts := 0
 	relaunchProcess = func() { restarts++ }
-	tester := ui.NewTester(app.settingsView, 700, 450)
+	app.openUpdatesSettings()
+	tester := ui.NewTester(app.View, 700, 450)
 	tester.Frame()
 	if !tester.HasText("Update GOrca…") || tester.HasText("Restart GOrca") {
 		t.Fatalf("download should precede relaunch: %v", tester.Texts())

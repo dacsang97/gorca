@@ -176,3 +176,31 @@ func TestDropdownButtonLeftAlignsLabelAndPinsChevronRight(t *testing.T) {
 		t.Fatalf("regular block CTA text should stay centered, got left offset %.1f (btn=%+v text=%+v)", offset, ctaBtn, ctaText)
 	}
 }
+
+func TestOrcaButtonStates(t *testing.T) {
+	for _, p := range []theme.Palette{theme.Light, theme.Dark} {
+		bg, _, fg := buttonPalette(p, BtnDanger, stateRest, false)
+		want := p.Danger
+		if p.IsDark {
+			want = want.Alpha(.6)
+		}
+		if bg != want || fg != ui.Hex("#ffffff") {
+			t.Error("destructive actions need scheme-specific label ink")
+		}
+		bg, _, fg = buttonPalette(p, BtnPrimary, stateHover, false)
+		if bg != p.Solid.Alpha(.9) || fg != p.SolidText {
+			t.Error("primary hover should retain primary label ink")
+		}
+		bg, border, _ := buttonPalette(p, BtnDefault, stateRest, false)
+		if border != p.InputBorder || (p.IsDark && bg != p.InputBorder.Alpha(.3)) || (!p.IsDark && bg != p.BgPanel) {
+			t.Error("outline button should use the native input border and Orca fill")
+		}
+		for _, st := range []interactState{stateRest, stateHover, stateActive} {
+			bg, border, _ := buttonPalette(p, BtnGhost, st, false)
+			iconBg, iconBorder := actionIconSurface(p, IconBorderless, st, false)
+			if bg != iconBg || border != iconBorder {
+				t.Errorf("ghost and icon surfaces disagree at %d", st)
+			}
+		}
+	}
+}

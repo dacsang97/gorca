@@ -37,26 +37,25 @@ type TagProps struct {
 	OnClose  func()
 }
 
-// Tag renders a compact Lobe-inspired semantic tag or closable attachment chip.
+// Tag renders a compact semantic tag or closable attachment chip.
 func Tag(c *ui.Context, label string, p theme.Palette, props TagProps) ui.Element {
-	rad := theme.RadiusXS + 1
-	padX := float32(7)
+	rad := theme.RadiusXS
+
 	if props.Round {
 		rad = theme.RadiusPill
-		padX = 9
 	}
 	bg, bdr, fg := toneColors(p, props.Tone, props.Outlined, props.Solid)
 
-	el := ui.Row(c).Height(21).PaddingX(padX).Gap(5).Radius(rad).
+	el := ui.Row(c).Height(22).PaddingX(theme.Space2).Gap(theme.Space1).Radius(rad).
 		AlignItems(ui.Center).Shrink(0).Background(bg)
 	if bdr.A > 0 {
 		el.Border(1, bdr)
 	}
 	el.Children(func() {
 		if props.Icon != nil {
-			ui.Icon(c, props.Icon).Size(11, 11).TextColor(fg).Shrink(0)
+			ui.Icon(c, props.Icon).Size(12, 12).TextColor(fg).Shrink(0)
 		}
-		txt := ui.Text(c, label).FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).TextColor(fg).SingleLine()
+		txt := ui.Text(c, label).FontSize(theme.FontSM).FontWeight(theme.WeightMedium).TextColor(fg).SingleLine()
 		if props.Tabular {
 			txt.FontFeatures("tnum")
 		}
@@ -81,7 +80,7 @@ func Tag(c *ui.Context, label string, p theme.Palette, props TagProps) ui.Elemen
 
 // StatusBadge is a concise shorthand for semantic status pills in Settings, Git, and Runtime views.
 func StatusBadge(c *ui.Context, label string, tone Tone, p theme.Palette) ui.Element {
-	return Tag(c, label, p, TagProps{Tone: tone})
+	return Tag(c, label, p, TagProps{Tone: tone, Round: true})
 }
 
 func toneColors(p theme.Palette, tone Tone, outlined, solid bool) (bg, border, fg ui.Color) {
@@ -101,14 +100,13 @@ func toneColors(p theme.Palette, tone Tone, outlined, solid bool) (bg, border, f
 		base, soft, bdr = p.TextSecondary, p.FillTertiary, p.BorderSubtle
 	}
 	if solid {
-		fgCol := ui.Hex("#ffffff")
-		if p.IsDark && (tone == ToneAccent || tone == ToneWarning || tone == ToneSuccess) {
-			fgCol = ui.Hex("#101114")
+		if tone == ToneDanger {
+			return base, base, p.DangerText
 		}
-		return base, base, fgCol
+		return base, base, p.SolidText
 	}
 	if outlined {
-		return soft, bdr, base
+		return ui.Transparent, bdr, base
 	}
 	return soft, ui.Transparent, base
 }
@@ -249,7 +247,7 @@ func SpaceAvatar(c *ui.Context, fill ui.Color, size float32) ui.Element {
 	return slot
 }
 
-// AgentStatus renders Herdr's signature agent urgency indicator:
+// AgentStatus renders the agent urgency indicator:
 //   - Working: spinning LoaderCircle in UrgencyWorking
 //   - Blocked: "Needs you" pill (or compact "!" chip) in DangerSoft + UrgencyBlocked
 //   - Done:    7px solid dot in UrgencyDone
@@ -261,17 +259,17 @@ func AgentStatus(c *ui.Context, u state.Urgency, compact bool, p theme.Palette) 
 	case state.UrgencyBlocked:
 		if compact {
 			ui.Row(c).Size(15, 15).Radius(theme.RadiusXS).Shrink(0).
-				Background(p.DangerSoft).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+				Background(p.UrgencyBlocked.Alpha(.1)).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 				ui.Text(c, "!").FontSize(10).FontWeight(700).TextColor(p.UrgencyBlocked).SingleLine()
 			})
 		} else {
 			ui.Row(c).Height(18).PaddingX(6).Radius(theme.RadiusXS + 1).Shrink(0).
-				Background(p.DangerSoft).AlignItems(ui.Center).Children(func() {
+				Background(p.UrgencyBlocked.Alpha(.1)).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, "Needs you").FontSize(10.5).FontWeight(theme.WeightSemibold).TextColor(p.UrgencyBlocked).SingleLine()
 			})
 		}
 	case state.UrgencyDone:
-		ui.Icon(c, icons.Check).Size(12, 12).TextColor(p.TextMuted).Shrink(0)
+		ui.Icon(c, icons.Check).Size(12, 12).TextColor(p.UrgencyDone).Shrink(0)
 	default:
 		ui.Box(c).Size(7, 7).Radius(theme.RadiusPill).Shrink(0).Border(1.5, p.UrgencyIdle)
 	}

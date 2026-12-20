@@ -58,7 +58,7 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 		activeID = leaf.Tabs[i].ID
 	}
 
-	ui.Column(c).FillWidth().Shrink(0).Background(p.BgChrome).Children(func() {
+	ui.Column(c).FillWidth().Shrink(0).Background(p.BgBase).Children(func() {
 		bar := ui.Row(c).FillWidth().Height(theme.HeaderH).PaddingLeft(theme.Space1).PaddingRight(10).
 			AlignItems(ui.Center)
 
@@ -119,12 +119,7 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 							txtCol := p.TextMuted
 							if isActive {
 								tabRow.Radius(theme.RadiusMD)
-								if p.IsDark {
-									tabRow.Background(p.BgSurface).Border(1, p.BorderSubtle)
-								} else {
-									tabRow.Background(p.BgPanel)
-									p.Elevate(tabRow, theme.ElevationTooltip)
-								}
+								tabRow.Background(p.BgTabActive)
 								if revealActive {
 									tabRow.ScrollIntoView(ui.ScrollIntoViewOptions{Inline: ui.ScrollEnd})
 								}
