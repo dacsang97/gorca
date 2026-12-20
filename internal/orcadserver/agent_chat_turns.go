@@ -603,11 +603,7 @@ func (m *agentSessionManager) startRelayTailer(parentCtx context.Context, sessio
 			default:
 			}
 			m.drainRelaySpoolOnce(sessionID, spoolPath, replayBytes)
-			if relayExited(relayDir) {
-				m.drainRelaySpoolOnce(sessionID, spoolPath, replayBytes)
-				if tCtx.Err() == nil {
-					m.finalizeExitedRelay(sessionID)
-				}
+			if relayExited(relayDir) && m.tryFinalizeRelayFromTailer(tCtx, sessionID, spoolPath, replayBytes) {
 				return
 			}
 			select {
@@ -617,6 +613,22 @@ func (m *agentSessionManager) startRelayTailer(parentCtx context.Context, sessio
 			}
 		}
 	}()
+}
+
+// Finalize only outside turn admission. The old relay can exit after a new
+// turn is recorded but before startTurn retires it; that exit must not settle
+// the new turn. Never block on the lock: retirement waits for this tailer.
+func (m *agentSessionManager) tryFinalizeRelayFromTailer(ctx context.Context, sessionID, spoolPath string, replayBytes int64) bool {
+	turnMu := m.sessionTurnMutex(sessionID)
+	if !turnMu.TryLock() {
+		return false
+	}
+	defer turnMu.Unlock()
+	if ctx.Err() == nil {
+		m.drainRelaySpoolOnce(sessionID, spoolPath, replayBytes)
+		m.finalizeExitedRelay(sessionID)
+	}
+	return true
 }
 
 // stopRelayTailer stops the chat's spool reader and waits for it.

@@ -398,6 +398,9 @@ func TestChatSwitchKeepsTheExcerptOwedAfterAStartFailure(t *testing.T) {
 		}
 	}
 	h.read(func(rec *persistedAgentSession) {
+		if rec.LastTurnError != "" {
+			t.Fatalf("Codex retry failed: %s", rec.LastTurnError)
+		}
 		if rec.Handoff != nil {
 			t.Fatalf("the hand-off is still open after Codex accepted: %+v", rec.Handoff)
 		}
