@@ -8,7 +8,7 @@ require (
 	github.com/Microsoft/go-winio v0.6.4
 	github.com/andybalholm/brotli v1.3.0
 	github.com/coder/websocket v1.8.16
-	github.com/creack/pty v1.1.24
+	github.com/creack/pty v1.1.25-0.20260601142114-9246436fffe8
 	github.com/ebitengine/purego v0.11.3
 	github.com/egoist/mygo v0.11.2-0.20261202094545-1812c2aed2e2
 	github.com/grafana/sobek v0.0.0-20261214135830-32fe722227d3
@@ -21,7 +21,7 @@ require (
 	golang.org/x/time v0.16.0
 	modernc.org/sqlite v1.64.0
 	rsc.io/qr v0.2.0
-	tailscale.com v1.106.4
+	tailscale.com v1.106.7
 )
 
 require (
