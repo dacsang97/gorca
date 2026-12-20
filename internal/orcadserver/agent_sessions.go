@@ -380,13 +380,13 @@ type persistedAgentSession struct {
 	WorktreeID   string `json:"worktreeId"`
 	WorktreePath string `json:"worktreePath"`
 	// Closing the tab doesn't delete the conversation or its workspace identity.
-	TabClosed bool   `json:"tabClosed,omitempty"`
+	TabClosed bool `json:"tabClosed,omitempty"`
 	// Reopened tabs receive a new identity while the conversation ID is unchanged.
-	TabID     string `json:"tabId,omitempty"`
+	TabID string `json:"tabId,omitempty"`
 	// WorkspaceRemoved is permanent even if a new checkout reuses WorktreeID.
-	WorkspaceRemoved bool `json:"workspaceRemoved,omitempty"`
-	Agent     string `json:"agent"`
-	Title     string `json:"title"`
+	WorkspaceRemoved bool   `json:"workspaceRemoved,omitempty"`
+	Agent            string `json:"agent"`
+	Title            string `json:"title"`
 	// TitleFrom says who named the chat: "" (the agent's label), "prompt",
 	// "provider", "terminal" (the tab it continued from) or "user".
 	TitleFrom string            `json:"titleFrom,omitempty"`

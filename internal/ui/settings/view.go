@@ -159,6 +159,8 @@ type Callbacks struct {
 	OnImportProfile     func()
 	OnToggleHooks       func(enabled bool)
 	OnRefreshHooks      func()
+	// OnChangeExperimentalThreads persists whether the Threads sidebar is enabled.
+	OnChangeExperimentalThreads func(enabled bool)
 	// OnRefreshAgents reads this computer's shell PATH and agent CLIs again.
 	OnRefreshAgents func()
 	// OnSetAgentSurfaces saves how new agents open on this computer.
