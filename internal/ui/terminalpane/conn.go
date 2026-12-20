@@ -73,6 +73,7 @@ type OrcadTermConn struct {
 	cond                *sync.Cond
 	buf                 []byte
 	rpos                int
+	outputRevision      uint64 // advances when bytes are handed to the terminal
 	unackedBytes        int
 	closed              bool
 	paused              bool
@@ -782,6 +783,7 @@ func (c *OrcadTermConn) Read(p []byte) (int, error) {
 			c.rpos += n
 		}
 		c.replayBytes = 0
+		c.outputRevision++
 		if c.rpos >= len(c.buf) {
 			c.buf = c.buf[:0]
 			c.rpos = 0

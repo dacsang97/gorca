@@ -38,6 +38,8 @@ type PaneSession struct {
 	restorePending            atomic.Bool
 	menuOpen                  bool
 	menuX, menuY              float32
+	linkPreview               terminalLinkPreview
+	openLink                  func(string) bool
 
 	lastUsedNano atomic.Int64
 
@@ -529,7 +531,18 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 			return sess.attachments.paste(d, true, sess.Term.Paste)
 		},
 		OnDrop: sess.dropAttachmentPaths,
+		OnScroll: func(int) bool {
+			sess.linkPreview.invalidate()
+			return false
+		},
+		OnZoom: func(terminal.Zoom) bool {
+			sess.linkPreview.invalidate()
+			return false
+		},
 		OnKey: func(mods ui.Modifiers, key ui.Key) bool {
+			if sess.takeLinkPreviewKey(mods, key) {
+				return true
+			}
 			// On Windows, Ctrl+V is the default ActionPaste keybind (which invokes
 			// OnPaste with preferText=true so text+image clipboards paste text
 			// instead of uploading an image). Non-Windows platforms use Ctrl+V
@@ -541,6 +554,9 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 		},
 	}
 
+	if m.cb.OnOpenURL != nil {
+		sess.openLink = opts.OpenLink
+	}
 	t, err := terminal.New(opts)
 	if err != nil {
 		_ = conn.Close()
