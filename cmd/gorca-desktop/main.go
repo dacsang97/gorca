@@ -341,6 +341,8 @@ func main() {
 		}
 	}
 	app.OpenSafeURL = openExternalHTTP
+	app.CloudRoot = goProfile
+	app.OpenCloudURL = mygo.Shell.OpenExternal
 	browserMgr := browserhost.NewManager(func() *mygo.Window {
 		winMu.Lock()
 		defer winMu.Unlock()
@@ -841,6 +843,7 @@ func main() {
 			Content:        ui.View(app.View),
 		})
 		w.OnClosed(app.StopSettingsWatch)
+		w.OnClosed(app.StopCloud)
 		if runtime.GOOS != "darwin" && len(icons.BrandLogoPNG) > 0 {
 			_ = w.SetIcon(icons.BrandLogoPNG)
 		}

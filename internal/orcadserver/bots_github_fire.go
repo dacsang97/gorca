@@ -381,6 +381,12 @@ func (s *runtimeServer) startGithubRun(ctx context.Context, r ghRule, ev ghEvent
 // the run's id, or "" when the automation took none: it is gone or off, it is a wait whose one
 // run is taken, or runs are already waiting for its lane.
 func (s *runtimeServer) startEventRun(ctx context.Context, target Automation, rawEvent json.RawMessage) string {
+	return s.startBoundEventRun(ctx, target, rawEvent, "", "")
+}
+
+// Cloud retries use the call ID as the run ID. Check it in the same transaction
+// that creates the run so a lost acknowledgement cannot enqueue a second turn.
+func (s *runtimeServer) startBoundEventRun(ctx context.Context, target Automation, rawEvent json.RawMessage, profile, runID string) string {
 	svc := s.ensureAutomations()
 	store := s.catalog.currentStore()
 	if svc == nil || store == nil {
@@ -390,7 +396,19 @@ func (s *runtimeServer) startEventRun(ctx context.Context, target Automation, ra
 	var created *AutomationRun
 	var auto Automation
 	pid := store.ActiveProfileID()
+	if profile != "" && profile != pid {
+		return ""
+	}
+	replay := false
 	err := mutateAutomationsInStore(ctx, store, pid, true, true, func(autos []Automation, runs []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
+		if runID != "" {
+			for _, r := range runs {
+				if r.ID == runID {
+					replay = r.AutomationID == target.ID
+					return autos, runs, false, false, nil
+				}
+			}
+		}
 		found := false
 		for _, a := range autos {
 			if a.ID == target.ID && a.Enabled {
@@ -417,8 +435,11 @@ func (s *runtimeServer) startEventRun(ctx context.Context, target Automation, ra
 			return autos, runs, false, false, nil
 		}
 		n := nextAutomationRunNumber(runs, auto.ID)
+		if runID == "" {
+			runID = newAutomationUUID()
+		}
 		run := AutomationRun{
-			ID: newAutomationUUID(), AutomationID: auto.ID, Title: fmt.Sprintf("%s #%d", auto.Name, n),
+			ID: runID, AutomationID: auto.ID, Title: fmt.Sprintf("%s #%d", auto.Name, n),
 			ScheduledFor: now, Status: "pending", Trigger: "event", SessionKind: "chat", CreatedAt: now, RunNumber: n,
 			ExtraFields: map[string]json.RawMessage{"event": rawEvent},
 		}
@@ -430,6 +451,9 @@ func (s *runtimeServer) startEventRun(ctx context.Context, target Automation, ra
 		created = &run
 		return autos, append([]AutomationRun{run}, runs...), true, true, nil
 	})
+	if err == nil && replay {
+		return runID
+	}
 	if err != nil || created == nil {
 		return ""
 	}

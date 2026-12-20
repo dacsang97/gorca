@@ -50,6 +50,8 @@ func (s *runtimeServer) dispatchWebhooksDomain(ctx context.Context, req localrpc
 	var out any
 	var err error
 	switch req.Method {
+	case "webhooks.cloudTargets", "webhooks.cloudDeliver":
+		out, err = s.desktopWebhooks(ctx, req.Method, req.Params)
 	case "webhooks.list":
 		out, err = s.webhooksList(ctx, req.Params, p)
 	case "webhooks.card":
@@ -182,6 +184,18 @@ func (s *runtimeServer) webhooksList(ctx context.Context, raw json.RawMessage, p
 		return nil, err
 	}
 	botID := botString(b, "id")
+	hooks, err := s.visibleWebhookRows(ctx, raw, p, botID)
+	if err != nil {
+		return nil, err
+	}
+	out := []any{}
+	for _, r := range hooks {
+		out = append(out, s.webhookSummary(ctx, r))
+	}
+	return map[string]any{"hooks": out}, nil
+}
+
+func (s *runtimeServer) visibleWebhookRows(ctx context.Context, raw json.RawMessage, p webhookParams, botID string) ([]webhookRow, error) {
 	if caller, _ := s.botOfCallerToken(p.CallerToolToken); caller == "" {
 		if _, err := s.itemOwnerCall(ctx, raw); err != nil {
 			return nil, err
@@ -197,19 +211,16 @@ func (s *runtimeServer) webhooksList(ctx context.Context, raw json.RawMessage, p
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	var hooks []webhookRow
 	for rows.Next() {
 		var r webhookRow
-		if rows.Scan(&r.HookID, &r.BotID, &r.AutomationID, &r.CreatedAt) == nil {
-			hooks = append(hooks, r)
+		if err := rows.Scan(&r.HookID, &r.BotID, &r.AutomationID, &r.CreatedAt); err != nil {
+			return nil, err
 		}
+		hooks = append(hooks, r)
 	}
-	_ = rows.Close()
-	out := []any{}
-	for _, r := range hooks {
-		out = append(out, s.webhookSummary(ctx, r))
-	}
-	return map[string]any{"hooks": out}, nil
+	return hooks, rows.Err()
 }
 
 func (s *runtimeServer) webhookCard(ctx context.Context, raw json.RawMessage, p webhookParams) (any, error) {

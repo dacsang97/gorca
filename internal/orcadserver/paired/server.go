@@ -467,13 +467,15 @@ func (a *callbackAuthenticator) revalidate(p Principal) bool {
 }
 
 type registryAuthenticator struct {
+	control     *relayControl
+	open        relayOpen
 	registry    *DeviceRegistry
 	sourceClass string
 	sourceGuard *SourceAdmissionGuard
 }
 
 func (a *registryAuthenticator) authenticateBearer(token, transport string, transcriptHash [32]byte, caps []string, legacyV1 bool) (Principal, AuthStatus) {
-	p, st := a.registry.AuthenticateBearer(token, transport, a.sourceClass, transcriptHash, caps, legacyV1)
+	p, st := a.registry.authenticateBearer(token, transport, a.sourceClass, transcriptHash, caps, legacyV1, a.binding())
 	if st == AuthOK && a.sourceClass == "public" && a.sourceGuard != nil {
 		a.sourceGuard.NotePublicAuthenticated()
 	}
@@ -481,7 +483,7 @@ func (a *registryAuthenticator) authenticateBearer(token, transport string, tran
 }
 
 func (a *registryAuthenticator) authenticateDeviceKey(deviceID, proofB64, transport string, transcriptHash [32]byte, caps []string) (Principal, AuthStatus) {
-	p, st := a.registry.AuthenticateDeviceKey(deviceID, proofB64, transcriptHash, transport, a.sourceClass, caps)
+	p, st := a.registry.authenticateDeviceKey(deviceID, proofB64, transcriptHash, transport, a.sourceClass, caps, a.binding())
 	if st == AuthOK && a.sourceClass == "public" && a.sourceGuard != nil {
 		a.sourceGuard.NotePublicAuthenticated()
 	}
@@ -657,7 +659,11 @@ func handshake(
 		closeProtocol(conn, "Invalid e2ee_hello")
 		return nil, Principal{}, err
 	}
+	a, _ := auth.(*registryAuthenticator)
 	if _, hasV := probe["v"]; !hasV {
+		if a != nil && a.control != nil {
+			return nil, Principal{}, errors.New("Relay requires E2EE v2")
+		}
 		return handshakeLegacyV1(ctx, conn, key, auth, helloBytes, probe)
 	}
 
@@ -667,6 +673,9 @@ func handshake(
 		return nil, Principal{}, err
 	}
 
+	if a != nil && a.control != nil && (hello.Context.Transport != "relay" || hello.Context.RelayHostID != a.control.hostID) {
+		return nil, Principal{}, errors.New("Relay host mismatch")
+	}
 	desktopNonce := make([]byte, 32)
 	if _, err := io.ReadFull(rand.Reader, desktopNonce); err != nil {
 		_ = conn.Close(websocket.StatusInternalError, "Handshake failed")
@@ -762,6 +771,9 @@ func handshake(
 	}
 	switch status {
 	case AuthOK:
+		if a != nil && a.control != nil {
+			principal.relayControl, principal.relayOpen = a.control, a.open
+		}
 	case AuthRegistryUnavailable:
 		sendAuthError(ctx, conn, session, "registry_unavailable", "")
 		closeProtocol(conn, "Device registry unavailable")

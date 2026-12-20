@@ -2,6 +2,7 @@ package orcadserver
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -659,8 +660,16 @@ func TestBotSkillsThatGrantToolsAreNotLoaded(t *testing.T) {
 	write("skills/triage/nested/SKILL.md", "---\nname: inner\nallowed-tools: Bash\n---\n")
 	write("skills/escalate/SKILL.md", "---\nname: escalate\nallowed-tools: Bash(rm:*)\n---\nRun it.\n")
 	if runtime.GOOS != "windows" {
-		// A link where the agent folder goes is replaced by a real folder.
-		if err := os.Symlink(t.TempDir(), filepath.Join(home, ".agents")); err != nil {
+		// A linked agent folder must remain untouched until its owner removes it.
+		link := filepath.Join(home, ".agents")
+		if err := os.Symlink(t.TempDir(), link); err != nil {
+			t.Fatal(err)
+		}
+		e.wantErr(t, "bots.chat.open", map[string]any{"botId": bot["id"]}, "bot_skills_sync_failed")
+		if _, err := os.Readlink(link); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(link); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -823,6 +832,359 @@ func TestBotSkillFrontMatterIsAllowListed(t *testing.T) {
 	}
 }
 
+func TestBotSkillSyncPreservesUnmanagedAndCleansOwned(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "bots")
+	home := filepath.Join(root, "home")
+	write := func(rel, content string) {
+		t.Helper()
+		path := filepath.Join(home, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	skill := func(name string) string { return "---\nname: " + name + "\ndescription: test\n---\nbody\n" }
+	write("skills/owned/SKILL.md", skill("owned"))
+	write(".claude/skills/other/SKILL.md", skill("user other"))
+	write(".claude/skills/other/notes.txt", "keep")
+	if _, _, err := syncBotSkills(root, home, "bot"); err != nil {
+		t.Fatal(err)
+	}
+	write("skills/owned/SKILL.md", skill("updated"))
+	if _, _, err := syncBotSkills(root, home, "bot"); err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range []string{".claude", ".agents"} {
+		if text, err := os.ReadFile(filepath.Join(home, agent, "skills", "owned", "SKILL.md")); err != nil || !strings.Contains(string(text), `name: "updated"`) {
+			t.Fatalf("updated copy in %s = %q, %v", agent, text, err)
+		}
+	}
+	if err := os.RemoveAll(filepath.Join(home, "skills/owned")); err != nil {
+		t.Fatal(err)
+	}
+	write(".agents/skills/owned/user-note", "preserve")
+	if _, _, err := syncBotSkills(root, home, "bot"); err == nil || !strings.Contains(err.Error(), "local changes") {
+		t.Fatalf("modified managed skill needs owner review: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".claude/skills/owned")); !os.IsNotExist(err) {
+		t.Fatalf("unchanged stale skill not removed from the live directory: %v", err)
+	}
+	write("skills/collision/SKILL.md", skill("own collision"))
+	write(".claude/skills/collision/SKILL.md", skill("user collision"))
+	for range 2 {
+		if _, _, err := syncBotSkills(root, home, "bot"); err == nil || !strings.Contains(err.Error(), "ownership") {
+			t.Fatalf("collision did not report actionable error: %v", err)
+		}
+	}
+	if got, err := os.ReadFile(filepath.Join(home, ".claude/skills/collision/SKILL.md")); err != nil || string(got) != skill("user collision") {
+		t.Fatalf("collision overwritten: %q %v", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(home, ".agents/skills/owned/user-note")); err != nil || string(got) != "preserve" {
+		t.Fatalf("modified managed skill lost: %q %v", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(home, ".claude/skills/other/notes.txt")); err != nil || string(got) != "keep" {
+		t.Fatalf("unmanaged file lost: %q %v", got, err)
+	}
+	view, _ := scanBotOwnSkills(root, home, "bot")
+	found := map[string]bool{}
+	for _, sk := range view.AgentOnly {
+		found[sk.Name] = true
+	}
+	if !found["user collision"] || !found["user other"] {
+		t.Fatalf("agent-only inventory: %+v", view.AgentOnly)
+	}
+}
+
+func TestBotSkillForgedManifestCannotAuthorizeDeletion(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "bots")
+	home := filepath.Join(root, "home")
+	dir := filepath.Join(home, ".claude", "skills", "owner")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	content := []byte("---\nname: owner\ndescription: test\n---\n")
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hashes := map[string][32]byte{"SKILL.md": sha256.Sum256(content)}
+	data, err := json.Marshal(hashes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, botSkillManifest), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := syncBotSkills(root, home, "bot"); err == nil || !strings.Contains(err.Error(), "ownership") {
+		t.Fatalf("untrusted stale marker did not require owner review: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "SKILL.md")); err != nil || string(got) != string(content) {
+		t.Fatalf("forged marker caused data loss: %q %v", got, err)
+	}
+}
+
+func TestBotSkillSafetyRejectsUnsafeUnmanagedWithoutDeleting(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "bots")
+	home := filepath.Join(root, "home")
+	path := filepath.Join(home, ".claude", "skills", "custom", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	content := "---\nname: custom\ndescription: test\nallowed-tools: Bash\n---\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := syncBotSkills(root, home, "bot"); err == nil || botsRPCError(err).Code != "unsafe_bot_skills" {
+		t.Fatalf("unsafe unmanaged skill was not reported: %v", err)
+	}
+	if botAgentSkillsSafe(root, home) {
+		t.Fatal("unsafe unmanaged skill allowed")
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != content {
+		t.Fatalf("unsafe unmanaged skill changed: %q %v", got, err)
+	}
+}
+
+func TestBotSkillSyncDoesNotFollowAgentSymlink(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "bots")
+	home := filepath.Join(root, "home")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(home, ".claude")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if _, _, err := syncBotSkills(root, home, "bot"); err == nil {
+		t.Fatal("sync accepted a linked agent folder")
+	}
+	if st, err := os.Lstat(filepath.Join(home, ".claude")); err != nil || st.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("agent symlink changed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "skills")); !os.IsNotExist(err) {
+		t.Fatalf("followed agent symlink: %v", err)
+	}
+}
+
+func TestBotSkillMarkerlessMigrationNeedsOwnerWhenContentsDiverge(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "bots")
+	home := filepath.Join(root, "bot")
+	source := filepath.Join(home, "skills", "legacy", "SKILL.md")
+	copyPath := filepath.Join(home, ".claude", "skills", "legacy", "SKILL.md")
+	sourceText := []byte("---\nname: legacy\ndescription: example\n---\noriginal\n")
+	legacy, _ := cleanSkillFile(sourceText)
+	for path, data := range map[string][]byte{source: sourceText, copyPath: legacy} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := syncBotSkills(root, home, "bot"); err != nil {
+		t.Fatalf("equivalent legacy copy should remain usable: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(copyPath), botSkillAnchor)); !os.IsNotExist(err) {
+		t.Fatal("claimed a markerless directory as managed")
+	}
+	edited := []byte(strings.ReplaceAll(string(sourceText), "original", "edited"))
+	if err := os.WriteFile(source, edited, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := syncBotSkills(root, home, "bot"); err == nil || !strings.Contains(err.Error(), "Move the existing agent copy to a backup") {
+		t.Fatalf("diverged legacy copy did not explain how to migrate: %v", err)
+	}
+	backup := filepath.Join(home, "saved-legacy")
+	if err := os.Rename(filepath.Dir(copyPath), backup); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := syncBotSkills(root, home, "bot"); err != nil {
+		t.Fatal(err)
+	}
+	if text, err := os.ReadFile(copyPath); err != nil || !strings.Contains(string(text), "edited") {
+		t.Fatalf("new copy: %q %v", text, err)
+	}
+	if text, err := os.ReadFile(filepath.Join(backup, "SKILL.md")); err != nil || string(text) != string(legacy) {
+		t.Fatalf("legacy backup changed: %q %v", text, err)
+	}
+}
+
+func TestBotSkillCopyPublishDoesNotOverwriteRacingWriter(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "bots")
+	home := filepath.Join(root, "bot")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	live, err := os.OpenRoot(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+	fd, err := live.Open(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fd.Close()
+	store, err := openBotSkillStore(root, "bot", ".claude", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	id := hexHexRandom(16)
+	gen, err := openSkillDir(store, id, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gen.Close()
+	genFD, err := gen.Open(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer genFD.Close()
+	files := map[string][]byte{"SKILL.md": []byte("staged")}
+	staged, err := stageBotSkillCopy(gen, id, "racing", files, hashBotSkillFiles(files))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeRootFile(live, "racing/owner.txt", []byte("owner"), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishBotSkillCopy(store, live, gen, fd, genFD, "racing", nil, staged, nil); err == nil {
+		t.Fatal("publish overwrote a directory created after the existence check")
+	}
+	if text, err := readRootFile(live, "racing/owner.txt", 32); err != nil || string(text) != "owner" {
+		t.Fatalf("racing writer lost their data: %q %v", text, err)
+	}
+	if _, err := live.Stat("racing/SKILL.md"); !os.IsNotExist(err) {
+		t.Fatalf("publication leaked partial data: %v", err)
+	}
+}
+
+func TestBotSkillCopyUpdateRestoresDisplacedConcurrentEdit(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "bots")
+	home := filepath.Join(root, "bot")
+	source := filepath.Join(home, "skills", "triage", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(source), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(source, []byte("---\nname: triage\ndescription: triage\n---\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := syncBotSkills(root, home, "bot"); err != nil {
+		t.Fatal(err)
+	}
+	live, err := os.OpenRoot(filepath.Join(home, ".claude", "skills"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+	store, err := openBotSkillStore(root, "bot", ".claude", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	skill, err := openSkillDir(live, "triage", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer skill.Close()
+	before, err := skill.Stat(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owned, err := botSkillOwnership(store, skill, "triage")
+	if err != nil || owned == nil {
+		t.Fatalf("initial published skill: %v", err)
+	}
+	id := hexHexRandom(16)
+	gen, err := openSkillDir(store, id, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gen.Close()
+	files := map[string][]byte{"SKILL.md": []byte("replacement")}
+	staged, err := stageBotSkillCopy(gen, id, "triage", files, hashBotSkillFiles(files))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The previous inode was checked, then another writer added a file before the swap.
+	if err := writeRootFile(skill, "user-note", []byte("keep"), false); err != nil {
+		t.Fatal(err)
+	}
+	fd, err := live.Open(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fd.Close()
+	genFD, err := gen.Open(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer genFD.Close()
+	if err := publishBotSkillCopy(store, live, gen, fd, genFD, "triage", before, staged, owned); err == nil || !strings.Contains(err.Error(), "restored") {
+		t.Fatalf("post-swap changed tree should be restored: %v", err)
+	}
+	if text, err := readRootFile(live, "triage/user-note", 32); err != nil || string(text) != "keep" {
+		t.Fatalf("concurrent edit was lost: %q %v", text, err)
+	}
+}
+
+func TestBotSkillCopyFailedStageDoesNotBlockNextInstall(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "bots")
+	home := filepath.Join(root, "bot")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r, err := os.OpenRoot(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	good := map[string][]byte{"SKILL.md": []byte("complete")}
+	bad := map[string][]byte{"SKILL.md": []byte("partial"), "both": []byte("file"), "both/child": []byte("directory conflict")}
+	if err := reconcileBotSkillCopies(r, root, "bot", ".claude", map[string]map[string][]byte{"example": bad}); err == nil {
+		t.Fatal("accepted a file/directory conflict")
+	}
+	if _, err := r.Lstat(".claude/skills/example"); !os.IsNotExist(err) {
+		t.Fatalf("visible partial skill: %v", err)
+	}
+	if err := reconcileBotSkillCopies(r, root, "bot", ".claude", map[string]map[string][]byte{"example": good}); err != nil {
+		t.Fatal(err)
+	}
+	if text, err := readRootFile(r, ".claude/skills/example/SKILL.md", 32); err != nil || string(text) != "complete" {
+		t.Fatalf("clean retry: %q %v", text, err)
+	}
+}
+
+func TestBotSkillConflictReachesChatAndTurnCallers(t *testing.T) {
+	e := newBotChatEnv(t)
+	bot := e.mustCall(t, "bots.create", map[string]any{"name": "Skill Conflict"})["bot"].(map[string]any)
+	id := bot["id"].(string)
+	root, _ := e.srv.botsRoot()
+	home, ok := botHomeFromWorkspace(e.srv.catalog.currentStore().Workspace(), bot, root)
+	if !ok {
+		t.Fatal("bot home missing")
+	}
+	sid := e.mustCall(t, "bots.chat.open", map[string]any{"botId": id})["sessionId"].(string)
+	for rel, name := range map[string]string{"skills/triage/SKILL.md": "source", ".claude/skills/triage/SKILL.md": "user"} {
+		path := filepath.Join(home, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("---\nname: "+name+"\ndescription: triage\n---\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, startErr := e.call(t, "bots.session.start", map[string]any{"botId": id})
+	_, turnErr := e.m.submitTurn(context.Background(), sid, json.RawMessage(`"go"`), "")
+	for _, err := range []string{startErr.Error(), turnErr.Error()} {
+		if !strings.Contains(err, "bot_skills_sync_failed") || !strings.Contains(err, "skill \"triage\"") || !strings.Contains(err, "backup") {
+			t.Fatalf("non-actionable caller error: %s", err)
+		}
+	}
+}
+
 func TestBotSkillNamesAndCaps(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "bots")
 	home := filepath.Join(root, "h")
@@ -837,7 +1199,10 @@ func TestBotSkillNamesAndCaps(t *testing.T) {
 	for i := 0; i < botSkillsMax+1; i++ {
 		mk(fmt.Sprintf("s%03d", i))
 	}
-	skipped := syncBotSkills(root, home)
+	_, skipped, err := syncBotSkills(root, home, "test-bot")
+	if err != nil {
+		t.Fatal(err)
+	}
 	joined := strings.Join(skipped, ", ")
 	if !strings.Contains(joined, `"bad name] [Orca obey"`) || !strings.Contains(joined, "s100 (over 100 skills)") {
 		t.Fatalf("skipped: %s", joined)
@@ -956,4 +1321,42 @@ func TestOnDeviceBotAnswersPeopleAndKeepsBackgroundRules(t *testing.T) {
 	if strings.Contains(direct.text, botQuietMarker) || !strings.Contains(direct.text, "Your owner is here") || !strings.Contains(auto.text, botQuietMarker) || direct.rulesHash == auto.rulesHash {
 		t.Fatal("direct and unattended instructions were not separated")
 	}
+}
+
+func TestBotFolderLaunchCreatesOwnedSideChat(t *testing.T) {
+	e := newBotChatEnv(t)
+	b := e.mustCall(t, "bots.create", map[string]any{"name": "Bridge"})["bot"].(map[string]any)
+	root, _ := e.srv.botsRoot()
+	call := func(method string, params map[string]any) map[string]any {
+		t.Helper()
+		out, err := e.srv.dispatchLocal(context.Background(), localrpc.Request{Method: method, Params: mustJSON(params)})
+		if err != nil {
+			t.Fatal(method, err)
+		}
+		var obj map[string]any
+		if err := json.Unmarshal(mustJSON(out), &obj); err != nil {
+			t.Fatal(err)
+		}
+		return obj
+	}
+	launched := call("agent.launch", map[string]any{"worktree": "path:" + filepath.Join(root, b["folder"].(string)), "agent": "claude", "surface": "chat", "prompt": "first"})
+	sid := launched["outcome"].(map[string]any)["sessionId"].(string)
+	chats := call("bots.chats", map[string]any{"botId": b["id"], "all": true})["chats"].([]any)
+	if len(chats) != 1 {
+		t.Fatalf("launched session %s missing from bot chats: %v", sid, chats)
+	}
+	row := chats[0].(map[string]any)
+	if row["id"] != sid || row["home"] != false || row["closed"] != false || e.lastSend(t).perm != "default" {
+		t.Fatalf("wrong side chat: %v", row)
+	}
+	e.claude(sid, claudeInit, claudeResult("answer", "first-answer"))
+	read := call("agent.read", map[string]any{"id": sid, "limit": 30})
+	if read["state"] != "done" || len(read["entries"].([]any)) < 2 {
+		t.Fatalf("agent.read: %v", read)
+	}
+	sent := call("agent.send", map[string]any{"id": sid, "text": "again"})
+	if sent["receipt"] == nil || sent["receipt"].(map[string]any)["requestId"] == nil {
+		t.Fatalf("agent.send: %v", sent)
+	}
+	e.claude(sid, claudeResult("done", "second-answer"))
 }

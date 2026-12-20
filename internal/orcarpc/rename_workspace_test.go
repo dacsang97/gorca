@@ -46,20 +46,35 @@ func serveRenameFixture(t *testing.T, answer func(renameFixtureRequest) Response
 			if err != nil {
 				return
 			}
-			_ = conn.SetDeadline(time.Now().Add(time.Second))
-			var req renameFixtureRequest
-			if json.NewDecoder(conn).Decode(&req) == nil {
+			// LocalClient reuses the socket for the fallback request. Match
+			// orcad so that the next write cannot race a per-response close.
+			dec, enc := json.NewDecoder(conn), json.NewEncoder(conn)
+			for {
+				_ = conn.SetDeadline(time.Now().Add(time.Second))
+				var req renameFixtureRequest
+				if err := dec.Decode(&req); err != nil {
+					break
+				}
 				requests = append(requests, req)
 				res := answer(req)
 				res.ID = req.ID
-				_ = json.NewEncoder(conn).Encode(res)
+				if err := enc.Encode(res); err != nil {
+					t.Errorf("write %s response: %v", req.Method, err)
+					break
+				}
 			}
 			conn.Close()
 		}
 	}()
-	return &Client{Local: NewLocalClient(path, "fixture")}, func() []renameFixtureRequest {
-		ln.Close()
+	client := &Client{Local: NewLocalClient(path, "fixture")}
+	stop := func() {
+		_ = client.Local.Close()
+		_ = ln.Close()
 		<-done
+	}
+	t.Cleanup(stop)
+	return client, func() []renameFixtureRequest {
+		stop()
 		return requests
 	}
 }

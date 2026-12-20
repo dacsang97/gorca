@@ -151,7 +151,7 @@ func (s *runtimeServer) logRPCOutcome(transport string, principal *paired.Princi
 	if deviceID != "" {
 		fields["deviceId"] = deviceID
 	}
-	if method != "notifications.registerPush" && !strings.HasPrefix(method, "gorca.agentHooks.") {
+	if method != "pairing.relaySession" && method != "webhooks.cloudDeliver" && method != "notifications.registerPush" && !strings.HasPrefix(method, "gorca.agentHooks.") {
 		if pSnip := truncateRedactedJSON(rawParams, 240); pSnip != "" && pSnip != "{}" {
 			fields["params"] = pSnip
 		}

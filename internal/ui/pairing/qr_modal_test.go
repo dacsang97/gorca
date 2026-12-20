@@ -244,3 +244,42 @@ func TestMobileQRRouteSwitcherZeroLayoutShiftAndCopyFeedback(t *testing.T) {
 		t.Fatalf("expected Confirm LAN Restart to invoke OnEnableLAN: err=%v lanEnabled=%v", err, lanEnabled)
 	}
 }
+
+func TestMobileRelayAccountAndQR(t *testing.T) {
+	st := NewState()
+	st.Open = true
+	opened := false
+	tt := ui.NewTester(func(c *ui.Context) {
+		RenderModal(c, st, Callbacks{Palette: theme.Dark, OnChangeReach: func(reach string) {
+			if reach != "relay" {
+				t.Fatal(reach)
+			}
+		}, OnCloudSettings: func() { opened = true }})
+	}, 760, 700)
+	tt.Frame()
+	if err := tt.Click("Orca Relay"); err != nil {
+		t.Fatal(err, tt.Texts())
+	}
+	tt.Frame()
+	if st.Reach != "relay" {
+		t.Fatal(st.Reach)
+	}
+	if err := st.SetOffer(&orcarpc.CreatePairingOfferResult{Reason: "relay_offline"}); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("Sign in to Orca Cloud"); err != nil {
+		t.Fatal(err, tt.Texts())
+	}
+	tt.Frame()
+	if !opened {
+		t.Fatal("account settings not opened")
+	}
+	if err := st.SetOffer(&orcarpc.CreatePairingOfferResult{Available: true, PairingURL: "orca://pair?code=example"}); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if st.QRBitmap == nil || tt.HasText("Resolving address…") || tt.HasText("Listen on network…") {
+		t.Fatal(tt.Texts())
+	}
+}

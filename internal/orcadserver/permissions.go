@@ -34,6 +34,9 @@ var runtimePairedStandardPerms = map[methodPermission]bool{
 
 // extensionPermissionTable covers Gorca-specific RPC methods.
 var extensionPermissionTable = map[string]methodPermission{
+	"webhooks.cloudTargets": permHostAdmin,
+	"webhooks.cloudDeliver": permHostAdmin,
+	"bots.templates.list":   permWorkspace,
 	"rpc.readStagedReply":   permPublic,
 	"files.renameNoClobber": permWorkspace,
 

@@ -327,6 +327,8 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 		a.botsDo("Saving "+b.Name, b.ID, "", botsCallTimeout, "bots.update", map[string]any{"botId": b.ID, "updates": updates}, nil)
 	}
 	return bots.Callbacks{
+		RenderCloudWebhook: a.renderCloudWebhook,
+		OnCloudSettings:    a.openCloudSettings, CloudEmail: a.cloudEmail(),
 		LocalActions: a.localBotActions(),
 		Palette:      pal,
 		RailVisible:  railVisible,
@@ -462,6 +464,38 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 		},
 		SettingsAgents: func() map[string]bool { return a.chatInventory(a.Client()).runnable },
 		FolderPath:     func(b bots.Bot) string { return a.Store.Snapshot().WorktreeByID[b.WorkspaceID].Path },
+		LoadConnectors: func(b bots.Bot, refresh bool, finish func(bots.ConnectorStatus, error)) {
+			cl := a.Client()
+			local, err := a.botsLocal()
+			if err != nil {
+				finish(bots.ConnectorStatus{}, err)
+				return
+			}
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), botsCallTimeout)
+				defer cancel()
+				var status bots.ConnectorStatus
+				err := local.Call(ctx, "bots.connectors", map[string]any{"botId": b.ID, "refresh": refresh}, &status)
+				a.postUI(func() {
+					if cl == a.Client() {
+						finish(status, err)
+						a.InvalidateViews()
+					}
+				})
+			}()
+		},
+		OnAddConnector: func(b bots.Bot, name, prompt, trigger string, done func()) {
+			key := "connector-" + b.ID
+			if a.Bots.Busy[key] {
+				return
+			}
+			a.Bots.Busy[key] = true
+			a.Bots.ActionError = ""
+			a.botsDo("Adding connector", "", key, botsCallTimeout, "automation.create", map[string]any{
+				"name": name, "prompt": prompt, "on": []string{trigger},
+				"bot": map[string]string{"botId": b.ID, "runsIn": "chat", "resultsTo": "chat"},
+			}, func(_ map[string]any) { done() })
+		},
 		LoadSkills: func(b bots.Bot, finish func([]string, error)) {
 			cl := a.Client()
 			if cl == nil || cl.Local == nil || b.WorkspaceID == "" {

@@ -186,3 +186,29 @@ func TestBotImportCommandsMapToTheirMethods(t *testing.T) {
 		t.Fatalf("sources: %s %v", m, err)
 	}
 }
+
+func TestLocalBotBridgeCommands(t *testing.T) {
+	for _, tc := range []struct {
+		args, method string
+		want         map[string]any
+	}{
+		{"bot list", "bots.roster", nil},
+		{"agent launch --surface chat --agent claude --worktree path:/tmp/home --prompt question", "agent.launch", map[string]any{"surface": "chat", "worktree": "path:/tmp/home", "prompt": "question", "agent": "claude"}},
+		{"bot chats --bot bot123 --all", "bots.chats", map[string]any{"bot": "bot123", "all": true}},
+		{"agent send orca_session_id:sess_123 question", "agent.send", map[string]any{"id": "sess_123", "text": "question"}},
+		{"agent read orca_session_id:sess_123 --limit 30", "agent.read", map[string]any{"id": "sess_123", "limit": 30}},
+		{"chat rename --session sess_123 --name Thread", "agentSession.rename", map[string]any{"sessionId": "sess_123", "title": "Thread"}},
+	} {
+		parsed := NormalizeCommandPositionals(CommandSpecs(), ParseArgs(strings.Fields(tc.args+" --environment local --json"), CommandSpecs()))
+		method, p, _, err := mapCLICommandToRPC(strings.Join(parsed.CommandPath, " "), parsed, ".", strings.NewReader(""))
+		if err != nil || method != tc.method {
+			t.Errorf("%s: method %s, %v", tc.args, method, err)
+			continue
+		}
+		for key, v := range tc.want {
+			if p.(map[string]any)[key] != v {
+				t.Errorf("%s: want %s=%v, got %#v", tc.args, key, v, p)
+			}
+		}
+	}
+}

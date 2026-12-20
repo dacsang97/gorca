@@ -497,6 +497,11 @@ func webhookRemoteLoopback(r *http.Request) bool {
 func (s *runtimeServer) takeWebhookCall(ctx context.Context, row webhookRow, body []byte, signed, sample bool) (string, string, *webhookError) {
 	callID := "call_" + randomAlnum(20)
 	call := webhookCall{CallID: callID, HookID: row.HookID, ReceivedAt: time.Now().UnixMilli(), Sample: sample, Body: body, SignatureValid: signed}
+	return s.processWebhookCall(ctx, row, call, "")
+}
+
+func (s *runtimeServer) processWebhookCall(ctx context.Context, row webhookRow, call webhookCall, profile string) (string, string, *webhookError) {
+	callID, sample, body := call.CallID, call.Sample, call.Body
 	auto, rule, ok := s.webhookAutomation(ctx, row)
 	switch {
 	case !ok:
@@ -520,7 +525,12 @@ func (s *runtimeServer) takeWebhookCall(ctx context.Context, row webhookRow, bod
 			ev["subject"] = subject
 		}
 		raw, _ := json.Marshal(ev)
-		runID := s.startEventRun(ctx, auto, raw)
+		var runID string
+		if profile != "" {
+			runID = s.startBoundEventRun(ctx, auto, raw, profile, callID)
+		} else {
+			runID = s.startEventRun(ctx, auto, raw)
+		}
 		if runID == "" {
 			call.State, call.Reason = "unavailable", "Its automation's runs are full or its wait already ran."
 		} else {

@@ -136,6 +136,7 @@ func NewState() *State {
 }
 
 type Callbacks struct {
+	RenderCloudAccount  func(*ui.Context)
 	OnBack              func()
 	OnChangeTheme       func(mode theme.Mode)
 	OnChangeFontSize    func(size int)
@@ -187,6 +188,9 @@ type Callbacks struct {
 }
 
 func profilesPage(c *ui.Context, p theme.Palette, cb Callbacks) {
+	if cb.RenderCloudAccount != nil {
+		cb.RenderCloudAccount(c)
+	}
 	uikit.SectionGroup(c, "Available profiles", "Each profile keeps its own workspaces, session tabs, and credentials.", p, func() {
 		if len(cb.Profiles) == 0 {
 			uikit.SettingRow(c, "No profiles available", "Connect to the runtime to load profiles.", nil, p, nil)

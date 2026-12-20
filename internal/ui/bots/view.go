@@ -13,6 +13,9 @@ import (
 
 // Callbacks are what the Bots area asks the shell (and so orcad) to do.
 type Callbacks struct {
+	RenderCloudWebhook func(*ui.Context, string)
+	OnCloudSettings    func()
+	CloudEmail         string
 	LocalActions
 	Palette                  theme.Palette
 	RailVisible              bool
@@ -47,6 +50,8 @@ type Callbacks struct {
 	OnUpkeepNow    func(bot Bot)
 	SettingsAgents func() map[string]bool
 	FolderPath     func(Bot) string
+	LoadConnectors func(Bot, bool, func(ConnectorStatus, error))
+	OnAddConnector func(Bot, string, string, string, func())
 	LoadSkills     func(Bot, func([]string, error))
 	OnHostMcp      func(bot Bot, on bool)
 	OnPause        func(bot Bot, paused bool)
@@ -377,53 +382,6 @@ func renderApprovals(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbac
 					}
 				})
 			}
-		})
-
-		uikit.SectionGroup(c, "Webhooks", "A webhook's key is shown once, on your click; Orca asks you to confirm first.", p, func() {
-			if len(d.Hooks) == 0 {
-				uikit.SettingRow(c, "No webhooks", "", nil, p, nil)
-			}
-			for _, h := range d.Hooks {
-				h := h
-				title := h.AutomationName
-				if title == "" {
-					title = h.HookID
-				}
-				detail := h.HookID + " · " + h.State
-				if k := s.Revealed[h.HookID]; k != "" {
-					detail += " · key: " + k
-				}
-				if k := s.NewKeys[h.HookID]; k != "" {
-					detail += " · new key: " + k
-				}
-				uikit.SettingRow(c, title, detail, nil, p, func() {
-					if uikit.Button(c.Key("reveal-"+h.HookID), "Show key", p, uikit.ButtonProps{Size: theme.SizeSM, Loading: s.Busy["reveal-"+h.HookID], Disabled: noDesktop}).Clicked() && cb.OnRevealKey != nil {
-						s.Busy["reveal-"+h.HookID] = true
-						cb.OnRevealKey(b, h)
-					}
-					if uikit.Button(c.Key("newkey-"+h.HookID), "New key", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, Loading: s.Busy["newkey-"+h.HookID], Disabled: noDesktop}).Clicked() && cb.OnNewKey != nil {
-						s.Busy["newkey-"+h.HookID] = true
-						cb.OnNewKey(b, h)
-					}
-				})
-			}
-			l := d.Listener
-			if s.ListenerDraft == "" {
-				s.ListenerDraft = l.Bind
-			}
-			detail := "Where webhook calls arrive. Off loopback, Orca asks you to confirm."
-			if l.Error != "" {
-				detail += " · " + l.Error
-			}
-			uikit.SettingRow(c, "Listener", detail, nil, p, func() {
-				ui.Box(c).Width(200).Children(func() {
-					uikit.Input(c.Key("listener-bind"), &s.ListenerDraft, p, uikit.InputProps{Placeholder: "127.0.0.1:8787", Label: "Listener address"})
-				})
-				if uikit.Button(c.Key("listener-set"), "Move", p, uikit.ButtonProps{Size: theme.SizeSM, Loading: s.Busy["listener"], Disabled: s.ListenerDraft == l.Bind || noDesktop}).Clicked() && cb.OnSetListener != nil {
-					s.Busy["listener"] = true
-					cb.OnSetListener(s.ListenerDraft)
-				}
-			})
 		})
 
 		if b.Agent != "claude" {

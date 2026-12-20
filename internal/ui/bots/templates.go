@@ -24,15 +24,7 @@ func (v *templateBrowser) matches() []*bottemplates.Template {
 		if v.category != "" && v.category != t.Category {
 			continue
 		}
-		text := strings.ToLower(strings.Join([]string{t.Name, t.Line, t.Category, t.Skill, t.First}, " "))
-		match := true
-		for _, w := range words {
-			if !strings.Contains(text, w) {
-				match = false
-				break
-			}
-		}
-		if match {
+		if t.Matches(words) {
 			rows = append(rows, t)
 		}
 	}

@@ -1242,6 +1242,28 @@ func (s *runtimeServer) buildRuntimeStatus(principal *paired.Principal, rawParam
 
 func (s *runtimeServer) dispatchOwnerPairing(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
 	switch req.Method {
+	case "pairing.relayStatus", "pairing.relaySession":
+		if !fromDesktopApp(ctx) || s.cloudRelay == nil {
+			return nil, rpcError("forbidden", "Orca Relay requires the local desktop app")
+		}
+		var g orcarpc.RelaySession
+		if json.Unmarshal(req.Params, &g) != nil || g.ProfileID == "" {
+			return nil, rpcError("invalid_argument", "Missing Relay profile")
+		}
+		if req.Method == "pairing.relaySession" && g.Stop {
+			s.cloudRelay.StopSession(g.SessionID)
+			return map[string]bool{"ready": false}, nil
+		}
+		store := s.catalog.currentStore()
+		if store == nil || store.ActiveProfileID() != g.ProfileID || s.currentIdentity() == nil {
+			return nil, rpcError("forbidden", "Inactive Relay profile")
+		}
+		if req.Method == "pairing.relaySession" {
+			if g.SessionID == "" || s.cloudRelay.Configure(s.runCtx, g) != nil {
+				return nil, rpcError("invalid_argument", "Invalid Relay session")
+			}
+		}
+		return map[string]any{"publicKeyB64": s.currentIdentity().PublicKeyB64, "ready": s.cloudRelay.Ready(), "sessionId": s.cloudRelay.SessionID()}, nil
 	case "pairing.createOffer":
 		var p orcarpc.CreatePairingOfferParams
 		if len(req.Params) > 0 && json.Unmarshal(req.Params, &p) != nil {
@@ -1257,6 +1279,14 @@ func (s *runtimeServer) dispatchOwnerPairing(ctx context.Context, req localrpc.R
 				reach = "this-computer"
 			} else {
 				reach = "network"
+			}
+		}
+		if reach == "relay" {
+			if scope != "mobile" || !fromDesktopApp(ctx) || s.cloudRelay == nil {
+				return nil, rpcError("forbidden", "Relay pairing requires the local desktop app")
+			}
+			if !s.cloudRelay.Ready() {
+				return orcarpc.CreatePairingOfferResult{Scope: scope, Reason: "relay_offline", Guidance: "Check your Orca Cloud account in Settings → Profiles, then retry once Relay is connected."}, nil
 			}
 		}
 		ownerApp, rpcErr := s.pairingOfferConsent(ctx, scope, reach)
@@ -1277,6 +1307,13 @@ func (s *runtimeServer) dispatchOwnerPairing(ctx context.Context, req localrpc.R
 			pubB64 = ident.PublicKeyB64
 		}
 
+		if reach == "relay" {
+			offer, err := s.cloudRelay.CreateOffer(ctx, ownerApp, fmt.Sprintf("ws://127.0.0.1:%d", s.currentWSPort()), pubB64)
+			if err != nil {
+				return nil, rpcError("runtime_error", err.Error())
+			}
+			return offer, nil
+		}
 		explicitAddr := firstNonempty(p.Address, s.pairingAddress)
 		var tailnetEndpoint string
 		var tailnetStatus orcarpc.TailnetStatus
@@ -1572,8 +1609,15 @@ func (s *runtimeServer) dispatchPairedSelfAndMobileExtras(ctx context.Context, p
 	case "pairing.getDirectEndpoints":
 		return map[string]any{"v": 1, "endpoints": s.directEndpoints(ctx)}, nil, true
 
-	case "pairing.getEndpoints":
-		return map[string]any{"v": 1, "relay": nil, "directEndpoints": s.directEndpoints(ctx)}, nil, true
+	case "pairing.getEndpoints", "pairing.provisionRelay":
+		out, err := s.cloudRelay.PhoneRPC(ctx, principal, req.Method, req.Params)
+		if err != nil {
+			return nil, rpcError("runtime_error", err.Error()), true
+		}
+		if req.Method == "pairing.getEndpoints" && out["relay"] == nil {
+			out["directEndpoints"] = s.directEndpoints(ctx)
+		}
+		return out, nil, true
 
 	case "orcad.declareClient":
 		return map[string]any{"ok": true}, nil, true

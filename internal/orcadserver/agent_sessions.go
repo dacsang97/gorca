@@ -1636,6 +1636,20 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			wtPath = cwd
 		}
 
+		// A path selector for a registered bot home opens a side chat. Resolve
+		// ownership from the profile before the first message reaches the agent.
+		var bot *botSessionState
+		if resume == nil && strings.HasPrefix(p.Worktree, "path:") && strings.HasPrefix(wtID, "folder:") {
+			b, err := m.server.botForLaunch(ctx, wtID, wtPath, agent)
+			if err != nil {
+				return nil, botsRPCError(err), true
+			}
+			if b != nil {
+				bot = &botSessionState{BotID: botString(b, "id")}
+				p.Title = firstNonempty(p.Title, botString(b, "name"))
+				p.Options = map[string]string{"permissionMode": botLaunchPermissionMode(b)}
+			}
+		}
 		m.mu.Lock()
 		existing := m.sessions[sid]
 		if replay, refusal, ok := m.checkEnvelopeAndReplayLocked(existing, p.Envelope, callerKey, true); !ok {
@@ -1672,6 +1686,7 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 				}
 			}
 			existing = &persistedAgentSession{
+				Bot:            bot,
 				Schema:         sessionSchema,
 				SessionID:      sid,
 				WorktreeID:     wtID,

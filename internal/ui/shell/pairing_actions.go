@@ -49,6 +49,9 @@ func (a *App) openPairing() {
 	a.Pairing.Open = true
 	a.Pairing.Loading = true
 	a.Pairing.Copied = false
+	if a.Pairing.Reach == "" && a.cloud != nil && a.cloud.account.Relay {
+		a.Pairing.Reach = "relay"
+	}
 	reach := a.Pairing.Reach
 	go a.requestMobilePairingOfferWithReach(ctx, reach, true, false)
 	go func() {
@@ -120,7 +123,13 @@ func (a *App) requestMobilePairingOfferWithReach(ctx context.Context, reach stri
 	}
 	var offer *orcarpc.CreatePairingOfferResult
 	var err error
-	if reach == "lan" {
+	if reach == "relay" {
+		err = a.withPairingOwner(ctx, func(owner *orcarpc.LocalClient) error {
+			var e error
+			offer, e = owner.CreatePairingOffer(ctx, orcarpc.CreatePairingOfferParams{Scope: "mobile", Reach: "relay", Relay: &relay, Rotate: &rotate})
+			return e
+		})
+	} else if reach == "lan" {
 		lanIP := orcad.DetectPrivateLANIPv4()
 		if lanIP == "" {
 			offer = &orcarpc.CreatePairingOfferResult{

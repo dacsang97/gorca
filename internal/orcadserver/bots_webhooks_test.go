@@ -423,3 +423,46 @@ func TestWebhookLimiterKeepsItsOwnBucketsAndTheCardWarnsOffLoopback(t *testing.T
 		t.Fatal("a note for loopback")
 	}
 }
+
+func TestCloudWebhookDesktopDelivery(t *testing.T) {
+	e := newMailEnv(t)
+	t.Cleanup(func() { e.settle() })
+	desktop, _, _ := e.withDesktop(t)
+	app := peerCtx(t, desktop)
+	id, hook := e.webhookHook(t, "webhook.call")
+	profile := e.srv.catalog.currentStore().ActiveProfileID()
+	params := map[string]any{"profileId": profile}
+	snapshot, err := e.local(t, app, "webhooks.cloudTargets", params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets := snapshot["targets"].([]any)
+	if len(targets) != 1 || targets[0].(map[string]any)["HookID"] != hook {
+		t.Fatal(snapshot)
+	}
+	params = map[string]any{"profileId": profile, "botId": e.alpha, "hookId": hook, "automationId": id, "callId": "call_" + randomAlnum(20), "receivedAt": time.Now().UnixMilli(), "body": map[string]string{"service": "api"}}
+	if _, err := e.local(t, context.Background(), "webhooks.cloudDeliver", params); err == nil || err.Code != "forbidden" {
+		t.Fatal("non-desktop delivery", err)
+	}
+	for key, value := range map[string]string{"profileId": "wrong", "botId": "wrong", "automationId": "wrong", "callId": "malformed"} {
+		saved := params[key]
+		params[key] = value
+		if _, err := e.local(t, app, "webhooks.cloudDeliver", params); err == nil {
+			t.Fatalf("accepted mismatched %s", key)
+		}
+		params[key] = saved
+	}
+	for range 2 {
+		out, err := e.local(t, app, "webhooks.cloudDeliver", params)
+		if err != nil || out["state"] != "started" {
+			t.Fatal(out, err)
+		}
+	}
+	runs := runsOf(e, t, id)
+	if len(runs) != 1 || runs[0].ID != params["callId"] {
+		t.Fatal("unexpected webhook runs", len(runs))
+	}
+	if !strings.Contains(botRunPrompt(*e.automation(t, id), runs[0], time.Now()), "api") {
+		t.Fatal("missing payload")
+	}
+}

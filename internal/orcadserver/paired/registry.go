@@ -34,6 +34,8 @@ type principalContextKey struct{}
 
 // Principal represents the verified identity, scope, grants, and credential lineage of an authenticated peer.
 type Principal struct {
+	relayControl       *relayControl
+	relayOpen          relayOpen
 	ConnectionID       string
 	DeviceID           string
 	Name               string
@@ -264,7 +266,7 @@ func (r *DeviceRegistry) parseFromDiskLocked(st os.FileInfo, dropEphemeral bool)
 		if entry.Scope != "runtime" && entry.Scope != "mobile" {
 			entry.Scope = "mobile"
 		}
-		if entry.PairingReach != "this-computer" && entry.PairingReach != "network" {
+		if entry.PairingReach != "this-computer" && entry.PairingReach != "network" && entry.PairingReach != "relay" {
 			entry.PairingReach = "network"
 		}
 		if entry.CredentialRevision <= 0 {
@@ -650,6 +652,18 @@ func (r *DeviceRegistry) AuthenticateBearer(
 	caps []string,
 	legacyV1 bool,
 ) (Principal, AuthStatus) {
+	return r.authenticateBearer(token, transport, sourceClass, transcriptHash, caps, legacyV1, nil)
+}
+
+func (r *DeviceRegistry) authenticateBearer(
+	token string,
+	transport string,
+	sourceClass string,
+	transcriptHash [32]byte,
+	caps []string,
+	legacyV1 bool,
+	expected *relayBinding,
+) (Principal, AuthStatus) {
 	if token == "" {
 		return Principal{}, AuthBadAuth
 	}
@@ -679,6 +693,9 @@ func (r *DeviceRegistry) AuthenticateBearer(
 		return Principal{}, AuthUnauthorized
 	}
 	d := &r.devices[matchedIdx]
+	if !d.matchesRelay(expected) {
+		return Principal{}, AuthUnauthorized
+	}
 	if d.OfferExpiresAt != nil && *d.OfferExpiresAt > 0 && d.LastSeenAt == 0 && nowMS > *d.OfferExpiresAt {
 		return Principal{}, AuthUnauthorized
 	}
@@ -751,6 +768,18 @@ func (r *DeviceRegistry) AuthenticateDeviceKey(
 	sourceClass string,
 	caps []string,
 ) (Principal, AuthStatus) {
+	return r.authenticateDeviceKey(deviceID, proofB64, transcriptHash, transport, sourceClass, caps, nil)
+}
+
+func (r *DeviceRegistry) authenticateDeviceKey(
+	deviceID string,
+	proofB64 string,
+	transcriptHash [32]byte,
+	transport string,
+	sourceClass string,
+	caps []string,
+	expected *relayBinding,
+) (Principal, AuthStatus) {
 	if strings.TrimSpace(deviceID) == "" || strings.TrimSpace(proofB64) == "" {
 		return Principal{}, AuthBadAuth
 	}
@@ -777,6 +806,9 @@ func (r *DeviceRegistry) AuthenticateDeviceKey(
 		return Principal{}, AuthDeviceRevoked
 	}
 	d := &r.devices[matchedIdx]
+	if !d.matchesRelay(expected) {
+		return Principal{}, AuthUnauthorized
+	}
 	if d.CredentialKind != "device-key" {
 		return Principal{}, AuthBadAuth
 	}
@@ -807,6 +839,8 @@ func (r *DeviceRegistry) AuthenticateDeviceKey(
 	if d.ForkedFrom != "" {
 		for i := range r.devices {
 			if r.devices[i].DeviceID == d.ForkedFrom && r.devices[i].Ticket && r.devices[i].ExchangeToken == "" && r.devices[i].ExchangeTokenHash == "" {
+				savedDevice := *d
+				d = &savedDevice
 				delete(r.sessionTokens, r.devices[i].DeviceID)
 				r.devices = append(r.devices[:i], r.devices[i+1:]...)
 				retiredForked = true
@@ -1000,6 +1034,7 @@ func (r *DeviceRegistry) RegisterDeviceKey(
 		LastSeenAt:         nowMS,
 		LastSourceClass:    caller.SourceClass,
 		PairingReach:       parent.PairingReach,
+		RelayBinding:       parent.RelayBinding,
 		EmbeddedTailnet:    parent.EmbeddedTailnet,
 		Grants:             slices.Clone(parent.Grants),
 		CredentialRevision: 1,
@@ -1123,7 +1158,7 @@ func (r *DeviceRegistry) CreateOffer(
 	if reach == "" {
 		reach = "network"
 	}
-	if reach != "this-computer" && reach != "network" {
+	if reach != "this-computer" && reach != "network" && !(reach == "relay" && scope == "mobile") {
 		return orcarpc.CreatePairingOfferResult{}, errors.New("reach must be 'this-computer' or 'network'")
 	}
 	var grants []string

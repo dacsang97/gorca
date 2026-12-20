@@ -182,6 +182,8 @@ func settingsPage(c *ui.Context, s *State, b Bot, cb Callbacks) {
 				})
 			}
 		}
+	case "Connectors":
+		renderConnectors(c, s, b, cb, note)
 	case "Tools":
 		if b.Agent != "omp" {
 			inset(c, p, "", func() {

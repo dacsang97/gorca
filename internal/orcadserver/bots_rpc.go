@@ -41,24 +41,18 @@ func emptyReadStub(shape map[string]any) func() map[string]any {
 // botsMobileReadStubs: read methods Orca Mobile calls, with their empty results until each lands.
 // List from research.md §9; P1's phone check confirms it.
 var botsMobileReadStubs = map[string]func() map[string]any{
-	"bots.chatTree":             emptyReadStub(map[string]any{"chats": []any{}, "people": []any{}}),
-	"bots.chats.own":            emptyReadStub(map[string]any{"chats": []any{}}),
-	"bots.chats.search":         emptyReadStub(map[string]any{"chats": []any{}, "people": []any{}}),
-	"bots.chats.unseen":         emptyReadStub(map[string]any{"unseen": map[string]any{}}),
 	"bots.slack.state":          emptyReadStub(map[string]any{"connected": false}),
 	"bots.github.state":         emptyReadStub(map[string]any{"connected": false, "installations": []any{}}),
 	"bots.linear.state":         emptyReadStub(map[string]any{"connected": false, "workspaces": []any{}}),
 	"bots.access.list":          emptyReadStub(map[string]any{"ok": true, "value": []any{}}),
 	"bots.share.status":         emptyReadStub(map[string]any{"shares": []any{}}),
 	"bots.composio.apps":        emptyReadStub(map[string]any{"apps": []any{}}),
-	"bots.avatar.read":          emptyReadStub(map[string]any{"png": nil}),
 	"bots.offer.lookup":         emptyReadStub(map[string]any{"offer": nil}),
 	"bots.offer.reservation":    emptyReadStub(map[string]any{"reservation": nil}),
 	"bots.composio.connections": emptyReadStub(map[string]any{"connections": []any{}}),
 	"bots.github.users":         emptyReadStub(map[string]any{"users": []any{}}),
 	"bots.linear.members":       emptyReadStub(map[string]any{"members": []any{}}),
 	"bots.slack.members":        emptyReadStub(map[string]any{"members": []any{}}),
-	"bots.skillProjects.scan":   emptyReadStub(map[string]any{"projects": []any{}}),
 }
 
 // botsMobileNotFoundReads read one named thing; with nothing built there is nothing to find.
@@ -71,12 +65,11 @@ var botsMobileWriteStubs = map[string]bool{
 	"bots.sendRunAgain": true, "bots.kickoff.retry": true,
 	"bots.items.owner.mark": true,
 	"bots.takeOver":         true, "bots.offer.answer": true, "bots.connect.start": true,
-	"bots.access.decide": true, "bots.access.redeem": true, "bots.avatar.upload": true,
+	"bots.access.decide": true, "bots.access.redeem": true,
 	"bots.offer.reserve": true, "bots.offer.create": true, "bots.offer.abandon": true,
 	"bots.offer.settle": true,
 	// Mobile-allowed methods of connectors and features GOrca has not built (or dropped): sign-ins,
 	// setup and status reads with no honest empty answer refuse too.
-	"bots.chats.seen":     true,
 	"bots.connect.cancel": true, "bots.connect.redeem": true, "bots.connect.wait": true,
 	"bots.composio.add": true, "bots.composio.app": true, "bots.composio.cancelConnect": true,
 	"bots.composio.checkLimit": true, "bots.composio.connect": true, "bots.composio.declineKey": true,
@@ -96,6 +89,7 @@ var botsMobileWriteStubs = map[string]bool{
 
 // botsBuiltWrites are the writes P1 implements; they too need the switch on.
 var botsBuiltWrites = map[string]bool{
+	"bots.avatar.upload": true, "bots.chats.seen": true,
 	"bots.create": true, "bots.update": true, "bots.delete": true,
 	"bots.import.orca": true, "bots.chat.open": true, "bots.home.restore": true,
 	"bots.chat.reset": true, "bots.chats.open": true, "bots.session.start": true,
@@ -196,6 +190,51 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 		return wrapBots(out, err)
 	case "bots.home.restore":
 		out, err := s.botsHomeRestore(ctx, req.Params)
+		return wrapBots(out, err)
+	case "bots.templates.list", "bots.templates.suggest":
+		out, err := localBotTemplates(req.Params, m == "bots.templates.list")
+		return wrapBots(out, err)
+	case "bots.skillProjects.scan":
+		if !enabled {
+			return map[string]any{"projects": []any{}}, nil, true
+		}
+		out, err := s.botsSkillProjectsScan(ctx, req.Params)
+		return wrapBots(out, err)
+	case "bots.avatar.read":
+		out, err := s.botsAvatarRead(req.Params)
+		return wrapBots(out, err)
+	case "bots.avatar.upload":
+		if _, err := s.itemOwnerCall(ctx, req.Params); err != nil {
+			return wrapBots(nil, err)
+		}
+		out, err := s.botsAvatarUpload(req.Params)
+		return wrapBots(out, err)
+	case "bots.chatTree":
+		if !enabled {
+			return map[string]any{"chats": []any{}, "workspaceChats": map[string]any{}, "people": []any{}}, nil, true
+		}
+		out, err := s.botsChatTree(ctx, req.Params)
+		return wrapBots(out, err)
+	case "bots.chats.own":
+		if !enabled {
+			return map[string]any{"chats": map[string]any{}, "othersWork": map[string]any{}}, nil, true
+		}
+		out, err := s.botsChatsOwn(ctx, req.Params)
+		return wrapBots(out, err)
+	case "bots.chats.search":
+		if !enabled {
+			return map[string]any{"chats": []any{}, "matches": []any{}, "more": 0}, nil, true
+		}
+		out, err := s.botsChatsSearch(ctx, req.Params)
+		return wrapBots(out, err)
+	case "bots.chats.unseen":
+		if !enabled {
+			return map[string]any{"unseen": map[string]any{}}, nil, true
+		}
+		out, err := s.botsChatsUnseen(ctx)
+		return wrapBots(out, err)
+	case "bots.chats.seen":
+		out, err := s.botsChatsSeen(ctx, req.Params)
 		return wrapBots(out, err)
 	case "bots.chat.open":
 		out, err := s.botsChatOpenHome(ctx, req.Params)
@@ -467,7 +506,13 @@ func (s *runtimeServer) botsList(ctx context.Context, enabled bool) (any, *orcar
 		}
 		// What the bot is for comes from its SOUL.md, as in Orca.
 		b["specialty"] = botSpecialty(ws, b, root)
-		out[i] = redactSensitiveRPCValue(b)
+		redacted := redactSensitiveRPCValue(b)
+		if row, ok := redacted.(map[string]any); ok {
+			if n := len(stringList(b["projectSecretGrants"])); n > 0 {
+				row["projectSecretGrantCount"] = n
+			}
+		}
+		out[i] = redacted
 	}
 	return map[string]any{"bots": out, "roster": out, "botsEnabled": true, "hideBotCreatedWorkspaces": true, "hasDesktop": s.hasDesktop(), "isDesktop": s.isDesktopPeer(ctx)}, nil, true
 }
@@ -510,6 +555,7 @@ type botCreateParams struct {
 	Purpose        string          `json:"purpose"`
 	PermissionMode string          `json:"permissionMode"`
 	Avatar         json.RawMessage `json:"avatar"`
+	AvatarOutfit   string          `json:"avatarOutfit"`
 	AvatarColor    json.RawMessage `json:"avatarColor"`
 	Offer          json.RawMessage `json:"offer"`
 	ImportedFrom   json.RawMessage `json:"importedFrom"`
@@ -598,6 +644,9 @@ func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (an
 		}
 	}
 	var seeded map[string][]byte
+	if p.AvatarOutfit != "" {
+		b["avatarOutfit"] = p.AvatarOutfit
+	}
 	if p.TemplateID != "" {
 		tmpl := bottemplates.Find(p.TemplateID)
 		if tmpl == nil || from != nil {
@@ -741,14 +790,16 @@ type botUpdateParams struct {
 }
 
 var botUpdatableFields = map[string]bool{
-	"name": true, "agent": true, "avatar": true, "avatarColor": true, "avatarOutfit": true,
-	"paused": true, "permissionMode": true, "notifications": true, "itemsStale": true,
-	"members": true, "githubOutsiders": true, "tidyUp": true, "lookAround": true,
+	"name": true, "agent": true, "paused": true, "permissionMode": true,
+	"notifications": true, "itemsStale": true,
 }
 
-// botOwnerOnlyFields: who may ask the bot, and what an outsider's GitHub event does, are its
-// owner's to set, never an agent's (a bot could otherwise let anyone steer it).
-var botOwnerOnlyFields = map[string]bool{"members": true, "githubOutsiders": true, "tidyUp": true, "lookAround": true}
+// Changes to identity, access and trusted skill sources require the owner.
+var botOwnerOnlyFields = map[string]bool{
+	"members": true, "githubOutsiders": true, "tidyUp": true, "lookAround": true,
+	"skillProjectReview": true, "skillProjectUnlink": true, "projectId": true, "projectSecretGrants": true,
+	"cancelledWait": true, "avatar": true, "avatarColor": true, "avatarOutfit": true,
+}
 
 func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p botUpdateParams
@@ -761,7 +812,7 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 	}
 	keys := make([]string, 0, len(p.Updates))
 	for k := range p.Updates {
-		if !botUpdatableFields[k] {
+		if !botUpdatableFields[k] && !botOwnerOnlyFields[k] {
 			return nil, botErr("invalid_argument", "Bots cannot change "+k+" here")
 		}
 		keys = append(keys, k)
@@ -826,6 +877,66 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 			if pm, _ := v.(string); v != nil && !validBotPermissionMode(pm) {
 				return nil, botErr("invalid_argument", "Bots run in default, acceptEdits or plan permission mode")
 			}
+		case "projectId":
+			// The bound project is a registered local project; changing it clears the secret
+			// grants unless this same update sets them (Orca's normalizeBotProjectUpdate).
+			if v == nil {
+				delete(next, "projectId")
+			} else {
+				pid, _ := v.(string)
+				repo, found := namedBotSkillRepo(s.catalog.currentRepos(), strings.TrimSpace(pid))
+				if pid == "" || !found || !localBotSkillRepo(repo) {
+					return nil, botErr("invalid_argument", "Pick a project registered on this computer")
+				}
+				next["projectId"] = repo.ID
+			}
+			if botString(next, "projectId") != botString(cur, "projectId") {
+				if _, explicit := p.Updates["projectSecretGrants"]; !explicit {
+					delete(next, "projectSecretGrants")
+				}
+			}
+			continue
+		case "projectSecretGrants":
+			names := stringList(v)
+			if v != nil && len(names) > 64 {
+				return nil, botErr("invalid_argument", "A bot can be granted at most 64 project secrets")
+			}
+			if len(names) == 0 {
+				delete(next, "projectSecretGrants")
+			} else {
+				next["projectSecretGrants"] = toAnySliceStrings(names)
+			}
+			continue
+		case "skillProjectReview", "skillProjectUnlink":
+			if err := updateBotSkillProjects(ctx, s, next, k, v); err != nil {
+				return nil, err
+			}
+			continue
+		case "cancelledWait":
+			// Host-set: a wait cancelled while still waiting is folded into the never-trimmed
+			// cancelledWaits list (Orca's withBotCancelledWait) so its chat card says so after a reload.
+			if v == nil {
+				continue
+			}
+			entry, ok := v.(map[string]any)
+			if !ok {
+				return nil, botErr("invalid_argument", "cancelledWait must be an object with automationId and at")
+			}
+			aid, _ := entry["automationId"].(string)
+			at, okAt := entry["at"].(float64)
+			if aid == "" || len(aid) > 512 || !okAt || at <= 0 {
+				return nil, botErr("invalid_argument", "cancelledWait must be an object with automationId and at")
+			}
+			prev, _ := cur["cancelledWaits"].([]any)
+			kept := make([]any, 0, len(prev)+1)
+			for _, old := range prev {
+				if em, ok := old.(map[string]any); ok && em["automationId"] == aid {
+					continue
+				}
+				kept = append(kept, old)
+			}
+			next["cancelledWaits"] = append(kept, map[string]any{"automationId": aid, "at": at})
+			continue
 		case "itemsStale":
 			// A positive whole number of days, or "never"; null clears it (the default week).
 			switch d := v.(type) {
@@ -881,6 +992,15 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 		} else {
 			next[k] = v
 		}
+	}
+	for _, field := range [...]string{"avatar", "avatarColor", "avatarOutfit"} {
+		if botString(next, field) != botString(cur, field) {
+			next["avatarRevision"] = botAvatarRevision(cur) + 1
+			break
+		}
+	}
+	if botString(next, "projectId") == "" {
+		delete(next, "projectSecretGrants") // grants only mean something for a bound project
 	}
 	next["updatedAt"] = nowMillis()
 	root, err := s.botsRoot()

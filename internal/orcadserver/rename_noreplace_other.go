@@ -7,6 +7,10 @@ import (
 	"os"
 )
 
+func exchangeSkillDirsAt(_ *os.File, _ string, _ *os.File, _ string) error {
+	return errSkillExchangeUnsupported
+}
+
 func renameNoClobberAt(_ *os.File, _ string, _ *os.File, _ string) error {
 	return errors.ErrUnsupported
 }

@@ -12,6 +12,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func exchangeSkillDirsAt(_ *os.File, _ string, _ *os.File, _ string) error {
+	return errSkillExchangeUnsupported
+}
+
 func renameNoClobberAt(fromDir *os.File, fromName string, toDir *os.File, toName string) error {
 	if !isWindowsRenameChild(fromName) || !isWindowsRenameChild(toName) {
 		return syscall.EINVAL

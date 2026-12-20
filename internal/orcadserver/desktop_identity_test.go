@@ -109,7 +109,15 @@ func TestTheDesktopIsFoundWhereOrcadRuns(t *testing.T) {
 	if got := desktopCandidates(dev); !contains(got, devDesk) {
 		t.Fatalf("dev: %q", got)
 	}
+	ns := mk(filepath.Join(root, ".ns-dev", "bin", "gorcad-dev"), "daemon")
+	app := mk(filepath.Join(root, ".mygo", "dev", "darwin-"+runtime.GOARCH, "GOrca Dev.app", "Contents", "MacOS", "GOrca Dev"), "desktop")
+	if runtime.GOOS == "darwin" && !contains(desktopCandidates(ns), app) {
+		t.Fatal("ns dev app not found")
+	}
 	devBuild = false
+	if contains(desktopCandidates(ns), app) {
+		t.Fatal("release trusted ns dev app")
+	}
 	if got := desktopCandidates(dev); contains(got, devDesk) {
 		t.Fatalf("a release took the desktop beside it: %q", got)
 	}
@@ -631,5 +639,36 @@ func TestAPathFlippedBetweenFilesNeverMakesAFakeTheDesktop(t *testing.T) {
 	<-done
 	if !realSeen {
 		t.Log("the real desktop was never seen at its path during the flips (allowed)")
+	}
+}
+
+func TestRelaySessionRequiresActiveDesktopProfile(t *testing.T) {
+	e := newMailEnv(t)
+	t.Cleanup(func() { e.settle() })
+	desktop, asked, _ := e.withDesktop(t)
+	app := peerCtx(t, desktop)
+	ident, err := paired.LoadOrCreateHostIdentity(e.srv.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.srv.identity = ident
+	e.srv.cloudRelay = paired.NewRelayHost(paired.ServerOptions{KeyFunc: e.srv.currentE2EEKey})
+	defer e.srv.cloudRelay.Stop()
+	params := map[string]any{"profileId": e.srv.catalog.currentStore().ActiveProfileID()}
+	for _, method := range []string{"pairing.relaySession", "pairing.relayStatus"} {
+		if _, rpcErr := e.local(t, context.Background(), method, params); rpcErr == nil || rpcErr.Code != "forbidden" {
+			t.Fatal("unverified client", rpcErr)
+		}
+		if _, rpcErr := e.local(t, app, method, map[string]any{"profileId": "inactive"}); rpcErr == nil || rpcErr.Code != "forbidden" {
+			t.Fatal("wrong profile", rpcErr)
+		}
+	}
+	status, rpcErr := e.local(t, app, "pairing.relayStatus", params)
+	if rpcErr != nil || status["ready"] != false || status["publicKeyB64"] != ident.PublicKeyB64 {
+		t.Fatal(status, rpcErr)
+	}
+	offer, rpcErr := e.local(t, app, "pairing.createOffer", map[string]any{"scope": "mobile", "reach": "relay"})
+	if rpcErr != nil || offer["reason"] != "relay_offline" || len(*asked) != 0 {
+		t.Fatal("offline pairing should provide sign-in guidance before consent", offer, rpcErr)
 	}
 }

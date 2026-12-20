@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -403,6 +404,22 @@ func journalQueuedMessagesWire(rec *persistedAgentSession) []any {
 	return out
 }
 
+// wireActionablePromptIDsLocked: the approvals and questions the live agent can still be answered
+// on. An ended agent cannot receive an answer.
+func wireActionablePromptIDsLocked(rec *persistedAgentSession) []string {
+	ids := []string{}
+	if !rec.AwaitingTurnEnd {
+		return ids
+	}
+	for id, p := range rec.PendingPrompts {
+		if p != nil && !p.Resolved {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	return ids
+}
+
 // latestTurnWire is the page's view of the newest turn row, if any.
 func latestTurnWire(rec *persistedAgentSession) any {
 	for i := len(rec.Items) - 1; i >= 0; i-- {
@@ -484,12 +501,13 @@ func agentSessionHistoryPageLocked(rec *persistedAgentSession, direction string,
 			"newest":     newest,
 			"nextCursor": nextCursor,
 		},
-		"liveCursor":     journalCursor{Epoch: rec.Epoch, Sequence: rec.Sequence},
-		"hasOlder":       hasOlder,
-		"hasNewer":       hasNewer,
-		"queuedMessages": journalQueuedMessagesWire(rec),
-		"latestTurn":     latestTurnWire(rec),
-		"working":        sessionWorking(rec),
+		"liveCursor":          journalCursor{Epoch: rec.Epoch, Sequence: rec.Sequence},
+		"hasOlder":            hasOlder,
+		"hasNewer":            hasNewer,
+		"queuedMessages":      journalQueuedMessagesWire(rec),
+		"latestTurn":          latestTurnWire(rec),
+		"actionablePromptIds": wireActionablePromptIDsLocked(rec),
+		"working":             sessionWorking(rec),
 	}
 }
 

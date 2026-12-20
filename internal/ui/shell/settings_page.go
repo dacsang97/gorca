@@ -106,7 +106,8 @@ func (a *App) renderSettings(c *ui.Context, snap state.Snapshot, p theme.Palette
 	a.settings.DesktopRelease = a.updates.appVersion
 	a.settings.DesktopReady = a.updates.appVersion != "" && a.updates.appVersion == a.updates.appInstalled
 	settings.Render(c, a.settings, a.localRuntimeStatus(snap), p, settings.Callbacks{
-		OnBack: a.backFromSettings,
+		RenderCloudAccount: a.renderCloudAccount,
+		OnBack:             a.backFromSettings,
 		OnChangeTheme: func(mode theme.Mode) {
 			a.setThemeMode(mode)
 			a.saveAppPreferences()

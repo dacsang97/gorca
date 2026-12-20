@@ -201,12 +201,16 @@ const (
 // githubLogin is the account gh is signed in as (the owner's), cached; "" when gh is signed out,
 // missing or unreadable (why in the second value).
 func (s *runtimeServer) githubLogin(ctx context.Context) (string, string) {
+	return s.lookupGithubLogin(ctx, false)
+}
+
+func (s *runtimeServer) lookupGithubLogin(ctx context.Context, refresh bool) (string, string) {
 	g := s.ghState()
 	g.mu.Lock()
 	fresh := (g.login != "" && time.Since(g.loginAt) < ghLoginTTL) || (g.login == "" && !g.loginAt.IsZero() && time.Since(g.loginAt) < ghLoginRetry)
 	login, why := g.login, g.loginErr
 	g.mu.Unlock()
-	if fresh {
+	if fresh && !refresh {
 		return login, why
 	}
 	r, err := s.ghCall(ctx, ghRequest{Path: "user"})

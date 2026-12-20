@@ -1423,6 +1423,12 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 	}
 	if len(parts) >= 2 && parts[0] == "bot" {
 		switch key {
+		case "bot list":
+			// Local discovery uses the roster contract. Local rows omit hostId
+			// so clients can distinguish them from bots on paired computers.
+			if firstFlagOr(parsed, "environment", "") == "local" {
+				return "bots.roster", p, nil, nil
+			}
 		case "bot new-chat":
 			return "bots.chat.reset", p, nil, nil
 		case "bot chats open":
