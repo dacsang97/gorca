@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.19.0](https://github.com/dacsang97/gorca/compare/v0.18.1...v0.19.0) (2026-12-20)
+
+
+### ⚠ BREAKING CHANGES
+
+* **bots:** a device paired before this (a runtime credential) is no longer the owner's app for owner-only actions; pair it again from the GOrca app. On a computer with GOrca, pairing from a terminal (orca pairing) is refused: pair from the GOrca app.
+* **bots:** a device paired before this (a runtime credential) is no longer the owner's app for owner-only actions; pair it again from the GOrca app. On a computer with GOrca, pairing from a terminal (orca pairing) is refused: pair from the GOrca app.
+
+### Features
+
+* **bots:** bots parity with Orca ([#185](https://github.com/dacsang97/gorca/issues/185)) ([01713cc](https://github.com/dacsang97/gorca/commit/01713cc96148b0adc9174c9c86a33e0b3aed79cb))
+* **bots:** Orca parity UI, real bots RPCs, Discord/GitHub/webhook connectors ([#197](https://github.com/dacsang97/gorca/issues/197)) ([aa4ec18](https://github.com/dacsang97/gorca/commit/aa4ec18b71788c88c166aa739b217b46ca832cf7))
+
+
+### Bug Fixes
+
+* **agents:** recognize OpenCode 2 terminals and discover Codex models ([#226](https://github.com/dacsang97/gorca/issues/226)) ([5adc69b](https://github.com/dacsang97/gorca/commit/5adc69b5ce675f94575c230617b96ddd6e5468d8))
+* **deps:** bump golang.org/x/crypto from 0.61.0 to 0.62.0 ([#225](https://github.com/dacsang97/gorca/issues/225)) ([0bde111](https://github.com/dacsang97/gorca/commit/0bde11132191c2ea86afedf2e2e5cb795efb51f1))
+* **deps:** bump golang.org/x/net from 0.64.0 to 0.65.0 ([#224](https://github.com/dacsang97/gorca/issues/224)) ([4c89066](https://github.com/dacsang97/gorca/commit/4c89066dad8ed180308e143371704fd569eca372))
+* **deps:** bump tailscale.com ([#223](https://github.com/dacsang97/gorca/issues/223)) ([d959997](https://github.com/dacsang97/gorca/commit/d959997d29b46e9590efd5f57ed744968428b8ce))
+* **orcad:** keep terminal input responsive during PTY inventory ([#228](https://github.com/dacsang97/gorca/issues/228)) ([59bbbde](https://github.com/dacsang97/gorca/commit/59bbbde5009145c3cb50ae22bedec51bb4cc836a))
+* preserve paused cherry-picks, open Nim locations, and guard Run Now ([#229](https://github.com/dacsang97/gorca/issues/229)) ([0d9bc4f](https://github.com/dacsang97/gorca/commit/0d9bc4f7a7ee9f4e45524b87768208972c600121))
+
 ## [0.18.1](https://github.com/dacsang97/gorca/compare/v0.18.0...v0.18.1) (2026-12-20)
 
 
