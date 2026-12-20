@@ -314,8 +314,57 @@ func activeGitOperation(_ context.Context, cwd string) string {
 			return marker.operation
 		}
 	}
+	if gitSequencerOperation(dir) == "cherry-pick" {
+		return "cherry-pick"
+	}
 	// Revert is projected to unknown for clients without capability negotiation.
 	return "unknown"
+}
+
+func gitSequencerOperation(dir string) string {
+	todo, err := os.Open(filepath.Join(dir, "sequencer", "todo"))
+	if err != nil {
+		return ""
+	}
+	defer todo.Close()
+	lines := bufio.NewScanner(todo)
+	for lines.Scan() {
+		line := strings.TrimSpace(lines.Text())
+		if line == "" {
+			continue
+		}
+		end := strings.IndexAny(line, " \t")
+		if end < 0 {
+			break
+		}
+		switch line[:end] {
+		case "pick", "p":
+			return "cherry-pick"
+		case "revert":
+			return "revert"
+		}
+		break
+	}
+	return ""
+}
+
+func cherryPickStepUnapplied(ctx context.Context, cwd string) bool {
+	dir := resolveGitDirPureGo(cwd)
+	if dir == "" {
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(dir, "CHERRY_PICK_HEAD")); !os.IsNotExist(err) {
+		return false
+	}
+	if gitSequencerOperation(dir) != "cherry-pick" {
+		return false
+	}
+	safety, err := os.ReadFile(filepath.Join(dir, "sequencer", "abort-safety"))
+	if err != nil {
+		return false
+	}
+	head, _, err := runGitCommand(ctx, cwd, 5*time.Second, "rev-parse", "--verify", "HEAD")
+	return err == nil && strings.TrimSpace(string(safety)) == strings.TrimSpace(string(head))
 }
 
 var conflicts = map[string]string{"UU": "both_modified", "AA": "both_added", "DD": "both_deleted", "AU": "added_by_us", "UA": "added_by_them", "DU": "deleted_by_us", "UD": "deleted_by_them"}

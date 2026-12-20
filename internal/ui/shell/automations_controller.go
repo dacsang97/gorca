@@ -340,12 +340,11 @@ func (a *App) automationsCallbacks(snap state.Snapshot, pal theme.Palette, railV
 		},
 		OnRunNow: func(row automations.HostAutomationRow) {
 			key := row.Key()
-			a.postUI(func() {
-				if a.Automations != nil {
-					a.Automations.BusyByKey[key] = true
-					a.InvalidateViews()
-				}
-			})
+			if a.Automations == nil || a.Automations.BusyByKey[key] {
+				return
+			}
+			a.Automations.BusyByKey[key] = true
+			a.InvalidateViews()
 			go func() {
 				defer a.postUI(func() {
 					if a.Automations != nil {

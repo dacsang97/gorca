@@ -24,6 +24,10 @@ func TestSplitTerminalFileLocation(t *testing.T) {
 		{raw: `C:\jobs\run.vbs(3, 1) (null): File not found`, path: `C:\jobs\run.vbs`, line: 3, column: 1},
 		{raw: `C:\jobs\job.wsf(3, 2) Microsoft VBScript runtime error: x`, path: `C:\jobs\job.wsf`, line: 3, column: 2},
 		{raw: `report.pdf(3, 1) notes`, path: `report.pdf(3, 1) notes`},
+		{raw: `./src/app.nim(12)   main`, path: `./src/app.nim`, line: 12},
+		{raw: `C:\my work\build.NIMS(8) at run`, path: `C:\my work\build.NIMS`, line: 8},
+		{raw: `pkg.nimble(5, 3) template/generic instantiation from here`, path: `pkg.nimble`, line: 5, column: 3},
+		{raw: `main.cpp(12)   main`, path: `main.cpp(12)   main`},
 	} {
 		if path, line, column := SplitTerminalFileLocation(tc.raw); path != tc.path || line != tc.line || column != tc.column {
 			t.Errorf("%q: got (%q, %d, %d), want (%q, %d, %d)", tc.raw, path, line, column, tc.path, tc.line, tc.column)
