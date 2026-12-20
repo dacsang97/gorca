@@ -11,6 +11,7 @@ var (
 	terminalFileExt      = regexp.MustCompile(`\.[A-Za-z][A-Za-z0-9_+]*$`)
 	terminalRSpecID      = regexp.MustCompile(`\.rb\[\d+(?:[:,]\d+)*\]$`)
 	terminalScriptHost   = regexp.MustCompile(`(?i)\.(?:vb[es]|jse?|ws[cf])\(\d+, \d+\) \S`)
+	terminalNimLocation  = regexp.MustCompile(`(?i)\.nim(?:s|ble)?\(\d+(?:, \d+)?\) +\S`)
 )
 
 // SplitTerminalFileLocation separates a terminal file path from its optional
@@ -31,6 +32,9 @@ func SplitTerminalFileLocation(raw string) (path string, line, column int) {
 		location = enclosed[1 : len(enclosed)-1]
 	} else if match := terminalScriptHost.FindStringIndex(path); match != nil {
 		// cscript appends an arbitrary diagnostic source after the location.
+		location = path[:match[0]+strings.IndexByte(path[match[0]:match[1]], ')')+1]
+	} else if match := terminalNimLocation.FindStringIndex(path); match != nil {
+		// Nim appends the procedure name or generic instantiation message.
 		location = path[:match[0]+strings.IndexByte(path[match[0]:match[1]], ')')+1]
 	}
 	loc := terminalFileLocation.FindStringSubmatchIndex(location)

@@ -405,7 +405,7 @@ func TestResolveTerminalDiagnosticFilePaths(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, file := range []string{"spec/calc_spec.rb", "math.cpp"} {
+	for _, file := range []string{"spec/calc_spec.rb", "math.cpp", "app.nim"} {
 		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(file)), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -435,6 +435,8 @@ func TestResolveTerminalDiagnosticFilePaths(t *testing.T) {
 		{raw: "./spec/calc_spec.rb[1:1,1:4]", path: "spec/calc_spec.rb"},
 		{raw: "math.cpp(9)", path: "math.cpp"},
 		{raw: "Loc: [math.cpp(9)]", path: "math.cpp"},
+		{raw: "app.nim(12)   main", path: "app.nim"},
+		{raw: "app.nim(12, 4) template/generic instantiation from here", path: "app.nim"},
 		{raw: "./Photos(3)", path: "Photos(3)", directory: true},
 	} {
 		res := call("files.resolveTerminalPath", map[string]string{

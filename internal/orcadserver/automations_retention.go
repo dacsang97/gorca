@@ -456,6 +456,9 @@ func (svc *AutomationService) pruneCleanAutomationWorktrees(
 			if _, revErr := os.Stat(filepath.Join(gitDir, "REVERT_HEAD")); !os.IsNotExist(revErr) {
 				continue
 			}
+			if gitSequencerOperation(gitDir) == "revert" {
+				continue
+			}
 			if _, bisErr := os.Stat(filepath.Join(gitDir, "BISECT_LOG")); !os.IsNotExist(bisErr) {
 				continue
 			}
