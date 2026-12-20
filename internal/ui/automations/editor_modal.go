@@ -370,8 +370,10 @@ func renderEditorSettingsSidebar(c *ui.Context, d *EditorDraft, activeMach Machi
 				if d.ReuseSession {
 					sessLbl = "Reuse live session"
 				}
-				uikit.Select(c.Key("ed-reuse"), &d.ReuseSession, sessLbl, []uikit.Option[bool]{{Label: "Fresh each run"},
-					{Value: true, Label: "Reuse live session"}}, p, uikit.SelectProps{Size: theme.SizeSM, Block: true})
+				uikit.Select(c.Key("ed-reuse"), &d.ReuseSession, sessLbl, []uikit.Option[bool]{
+					{Label: "Fresh each run"},
+					{Value: true, Label: "Reuse live session"},
+				}, p, uikit.SelectProps{Size: theme.SizeSM, Block: true})
 			})
 		} else {
 			compactField("Project", func() {
@@ -438,7 +440,6 @@ func renderEditorSettingsSidebar(c *ui.Context, d *EditorDraft, activeMach Machi
 				})
 				ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() {
 					compactField("Interval", func() {
-
 						renderScheduleSelect(c.Key("ed-interval-sel"), &d.IntervalHours, []string{"1", "2", "3", "4", "6", "8", "12", "24"}, hourlyIntervalLabel, p)
 					})
 				})

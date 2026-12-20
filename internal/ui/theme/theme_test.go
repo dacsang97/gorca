@@ -146,7 +146,6 @@ func TestSmallChromeTextContrast(t *testing.T) {
 func TestOrcaInverseTooltipsAndDarkMenuHovers(t *testing.T) {
 	dt := Dark.UITheme()
 	for name, col := range map[string]ui.Color{
-
 		"Menu/Command Accent": dt.Accent,
 		"Menu AccentHover":    dt.AccentHover,
 		"List SurfaceHover":   dt.SurfaceHover,
@@ -175,10 +174,18 @@ func TestOrcaSurfaceRolesFollowSystemAppearance(t *testing.T) {
 			got  ui.Color
 			want string
 		}{
-			{"background", native.Background, tc.panel}, {"card", native.Surface, tc.card}, {"sidebar", p.BgSidebar, tc.sidebar}, {"active tab", p.BgTabActive, tc.tab},
-			{"editor default", p.UIThemeForCode(0).Background, tc.editor}, {"editor custom size", p.UIThemeForCode(17).Background, tc.editor},
-			{"primary", p.Solid, tc.primary}, {"foreground", native.Text, tc.ink}, {"muted", native.TextMuted, tc.muted}, {"selection", native.Accent, tc.accent},
-			{"tooltip", native.Inverse, tc.ink}, {"tooltip text", native.InverseText, tc.panel},
+			{"background", native.Background, tc.panel},
+			{"card", native.Surface, tc.card},
+			{"sidebar", p.BgSidebar, tc.sidebar},
+			{"active tab", p.BgTabActive, tc.tab},
+			{"editor default", p.UIThemeForCode(0).Background, tc.editor},
+			{"editor custom size", p.UIThemeForCode(17).Background, tc.editor},
+			{"primary", p.Solid, tc.primary},
+			{"foreground", native.Text, tc.ink},
+			{"muted", native.TextMuted, tc.muted},
+			{"selection", native.Accent, tc.accent},
+			{"tooltip", native.Inverse, tc.ink},
+			{"tooltip text", native.InverseText, tc.panel},
 		} {
 			if row.got != ui.Hex(row.want) {
 				t.Errorf("dark=%v %s = %v, want %s", tc.dark, row.name, row.got, row.want)
