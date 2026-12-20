@@ -752,7 +752,7 @@ func TestParseModels(t *testing.T) {
 
 func TestModelProbeAndSeedCatalog(t *testing.T) {
 	probe := ModelProbe()
-	wantArgs := []string{"-c", "approval_policy=never", "-c", "features.plugins=false", "-c", "project_root_markers=[]", "app-server"}
+	wantArgs := []string{"-c", "approval_policy=on-request", "-c", "features.plugins=false", "-c", "project_root_markers=[]", "app-server"}
 	if !reflect.DeepEqual(probe.Args, wantArgs) {
 		t.Fatalf("args = %q", probe.Args)
 	}
