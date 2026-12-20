@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.18.1](https://github.com/dacsang97/gorca/compare/v0.18.0...v0.18.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **chat:** preserve relay exit diagnostics after a failed write ([#220](https://github.com/dacsang97/gorca/issues/220)) ([42e2ac2](https://github.com/dacsang97/gorca/commit/42e2ac2c72f9593c2195ed12fd1780ccfae5d369))
+
 ## [0.18.0](https://github.com/dacsang97/gorca/compare/v0.17.0...v0.18.0) (2026-12-20)
 
 
