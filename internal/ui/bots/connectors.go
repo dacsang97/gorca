@@ -44,6 +44,36 @@ func (d *connectorPage) trigger() string {
 	return ""
 }
 
+// ensureConnectors reads the bot's connectors the first time they are wanted.
+func ensureConnectors(prefs *botPreferences, b Bot, cb Callbacks) {
+	if prefs.connectors == nil {
+		readConnectors(prefs, b, cb, false)
+	}
+}
+
+// readConnectors reads them again; refresh also re-checks the GitHub login.
+func readConnectors(prefs *botPreferences, b Bot, cb Callbacks, refresh bool) {
+	if cb.LoadConnectors == nil {
+		return
+	}
+	d := prefs.connectors
+	if d == nil {
+		d = &connectorPage{webhooks: true}
+		prefs.connectors = d
+	}
+	d.loading = true
+	cb.LoadConnectors(b, refresh, func(status ConnectorStatus, err error) { d.status, d.err, d.loading = status, err, false })
+}
+
+// connectorsCountLabel counts the bot's connectors; blank until the read lands, so a slow or
+// failed one never claims there are none.
+func connectorsCountLabel(d *connectorPage) string {
+	if d == nil || d.loading || d.err != nil {
+		return ""
+	}
+	return countLabel(len(d.status.Connectors), "None")
+}
+
 func renderConnectors(c *ui.Context, s *State, b Bot, cb Callbacks, note func(string)) {
 	p := cb.Palette
 	if cb.OnCloudSettings != nil {
@@ -62,16 +92,9 @@ func renderConnectors(c *ui.Context, s *State, b Bot, cb Callbacks, note func(st
 		return
 	}
 	prefs := &s.Panel.prefs
+	ensureConnectors(prefs, b, cb)
 	d := prefs.connectors
-	load := func(refresh bool) {
-		d.loading = true
-		cb.LoadConnectors(b, refresh, func(status ConnectorStatus, err error) { d.status, d.err, d.loading = status, err, false })
-	}
-	if d == nil {
-		d = &connectorPage{webhooks: true}
-		prefs.connectors = d
-		load(false)
-	}
+	load := func(refresh bool) { readConnectors(prefs, b, cb, refresh) }
 	if d.loading {
 		note("Checking connectors…")
 		return

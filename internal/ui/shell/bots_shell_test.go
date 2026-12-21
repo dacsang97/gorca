@@ -377,7 +377,7 @@ func TestBotDetailPanelNavigation(t *testing.T) {
 	app.Bots.Details["b1"].Chats = []bots.Chat{{ID: "sess_alpha", Home: true}, {ID: "side", Title: "Review backlog"}}
 	app.Bots.Details["b1"].Work = []bots.Work{{DispatchID: "worker1", ChatID: "side", TaskID: "Check changelog", WorkerStatus: "working"}}
 	before := app.Layout.RightPanelVisible
-	tt := ui.NewTester(func(c *ui.Context) { app.View(c) }, 1024, 720)
+	tt := ui.NewTester(func(c *ui.Context) { app.View(c) }, 1024, 800)
 	tt.Frame()
 	click := func(label string) {
 		t.Helper()
@@ -570,7 +570,7 @@ func TestBotConnectorSidebar(t *testing.T) {
 		tester := ui.NewTester(func(c *ui.Context) {
 			c.SetTheme(cb.Palette.UITheme())
 			ui.Row(c).Fill().Children(func() { bots.Render(c, app.Bots, cb) })
-		}, width, 680)
+		}, width, 760)
 		tester.Frame()
 		click := func(label string) {
 			t.Helper()

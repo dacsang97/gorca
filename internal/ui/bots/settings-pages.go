@@ -207,20 +207,18 @@ func settingsPage(c *ui.Context, s *State, b Bot, cb Callbacks) {
 				})
 			}
 		}
+	case "Bound project":
+		renderBoundProject(c, s, b, cb, note)
 	case "Connectors":
 		renderConnectors(c, s, b, cb, note)
 	case "Tools":
 		renderTools(c, s, b, cb)
 	case "Skills":
 		note("Local skills live in the skills folder of this bot’s home.")
+		ensureSkills(d, b, cb)
 		if d.skills == nil {
-			f := &homeListing{loading: true}
-			d.skills = f
-			if cb.LoadSkills != nil {
-				cb.LoadSkills(b, func(names []string, err error) { f.names, f.err, f.loading = names, err, false })
-			} else {
-				f.loading = false
-			}
+			note("Skills are not available here.")
+			return
 		}
 		switch {
 		case d.skills.loading:

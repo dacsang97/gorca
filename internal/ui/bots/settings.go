@@ -20,6 +20,9 @@ type botPreferences struct {
 	signInTool, address   string
 	inheritedOpen         bool
 	editor                *ToolEditor
+	scan                  *skillScan
+	bindTo                string // a project waiting for the owner to confirm clearing the secret grants
+	binding               bool
 }
 
 type homeListing struct {
@@ -31,7 +34,40 @@ type homeListing struct {
 func (d *DetailPanel) openPreferences(b Bot, page string) {
 	d.prefs.generator.stop()
 	d.settings = true
-	d.prefs = botPreferences{page: page, focus: b.LookFocus, at: b.TidyAt}
+	old := d.prefs
+	d.prefs = botPreferences{page: page, focus: b.LookFocus, at: b.TidyAt, scan: old.scan, skills: old.skills, topics: old.topics}
+	if page != "Connectors" {
+		d.prefs.connectors = old.connectors // the Connectors page itself always reads them afresh
+	}
+}
+
+// ensureSettingsData reads, once per open Settings, what the rows' counts and labels are made of.
+func ensureSettingsData(s *State, b Bot, cb Callbacks) {
+	prefs := &s.Panel.prefs
+	ensureSkillScan(prefs, b, cb, false)
+	if b.WorkspaceID != "" {
+		ensureSkills(prefs, b, cb)
+		ensureTopics(prefs, b, cb)
+	}
+	ensureConnectors(prefs, b, cb)
+}
+
+func ensureSkills(prefs *botPreferences, b Bot, cb Callbacks) {
+	if prefs.skills != nil || cb.LoadSkills == nil {
+		return
+	}
+	f := &homeListing{loading: true}
+	prefs.skills = f
+	cb.LoadSkills(b, func(names []string, err error) { f.names, f.err, f.loading = names, err, false })
+}
+
+func ensureTopics(prefs *botPreferences, b Bot, cb Callbacks) {
+	if prefs.topics != nil || cb.LoadTopics == nil {
+		return
+	}
+	f := &homeListing{loading: true}
+	prefs.topics = f
+	cb.LoadTopics(b, func(names []string, err error) { f.names, f.err, f.loading = names, err, false })
 }
 
 func renderSettings(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
@@ -168,6 +204,7 @@ func prefSwitch(c *ui.Context, p theme.Palette, title string, on bool, change fu
 
 func settingsRoot(c *ui.Context, s *State, b Bot, cb Callbacks) {
 	p, d := cb.Palette, &s.Panel.prefs
+	ensureSettingsData(s, b, cb)
 	goTo := func(page string) func() { return func() { s.Panel.openPreferences(b, page) } }
 	inset(c, p, "", func() {
 		ui.Row(c).FillWidth().Padding(12).Gap(10).AlignItems(ui.Center).Children(func() {
@@ -217,6 +254,8 @@ func settingsRoot(c *ui.Context, s *State, b Bot, cb Callbacks) {
 		theme.HDivider(c, p.BorderSubtle)
 		prefRow(c, p, icons.Desktop, "Computer", "This computer", goTo("Computer"), nil)
 		theme.HDivider(c, p.BorderSubtle)
+		prefRow(c, p, icons.Folder, "Bound project", boundProjectLabel(b, d.scan), goTo("Bound project"), nil)
+		theme.HDivider(c, p.BorderSubtle)
 		prefRow(c, p, icons.Activity, "Active", "", nil, prefSwitch(c, p, "Active", !b.Paused, func(on bool) { cb.OnPause(b, !on) }))
 	})
 	if b.Agent == "claude" {
@@ -260,16 +299,16 @@ func settingsRoot(c *ui.Context, s *State, b Bot, cb Callbacks) {
 		inset(c, p, "Soul and memory", func() {
 			prefRow(c, p, icons.Sparkles, "Soul", "", goTo("Soul"), nil)
 			theme.HDivider(c, p.BorderSubtle)
-			prefRow(c, p, icons.Layers, "Memory", "", goTo("Memory"), nil)
+			prefRow(c, p, icons.Layers, "Memory", topicsCountLabel(d.topics), goTo("Memory"), nil)
 		})
 	}
 	inset(c, p, "Access", func() {
-		prefRow(c, p, icons.Plug, "Connectors", "GitHub, Webhooks", goTo("Connectors"), nil)
+		prefRow(c, p, icons.Plug, "Connectors", connectorsCountLabel(d.connectors), goTo("Connectors"), nil)
 		theme.HDivider(c, p.BorderSubtle)
 		prefRow(c, p, icons.Hammer, "Tools", fmt.Sprint(len(s.Detail(b.ID).Tools)+len(s.Detail(b.ID).Inherited)), goTo("Tools"), nil)
 		if b.WorkspaceID != "" {
 			theme.HDivider(c, p.BorderSubtle)
-			prefRow(c, p, icons.File, "Skills", "", goTo("Skills"), nil)
+			prefRow(c, p, icons.File, "Skills", skillsCountLabel(d.skills, d.scan), goTo("Skills"), nil)
 		}
 	})
 	inset(c, p, "Notifications", func() {

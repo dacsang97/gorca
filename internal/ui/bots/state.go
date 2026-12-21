@@ -48,6 +48,8 @@ type Bot struct {
 	LookAroundAt                         string
 	ItemsStale                           string // days a planned item may sit untouched: "3", "7" (default), "14", "30" or "never"
 	WorkspaceID                          string // the bot home's folder workspace, as orcad names workspaces ("folder:<id>")
+	ProjectID                            string // the registered project the bot is bound to, "" for none
+	ProjectGrantCount                    int    // how many of that project's secrets the owner granted the bot
 }
 
 // BotFromRecord reads one bots.list record.
@@ -62,6 +64,10 @@ func BotFromRecord(r map[string]any) Bot {
 		if !strings.HasPrefix(fw, "folder:") {
 			b.WorkspaceID = "folder:" + fw
 		}
+	}
+	b.ProjectID = str("projectId")
+	if n, ok := r["projectSecretGrantCount"].(float64); ok {
+		b.ProjectGrantCount = int(n)
 	}
 	b.Paused, _ = r["paused"].(bool)
 	b.FirstRun, _ = r["firstRun"].(bool)

@@ -538,6 +538,33 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 			}, func(_ map[string]any) { done() })
 		},
 		LoadSkills: listHome("skills"), LoadTopics: listHome("memory"),
+		LoadSkillScan: func(b bots.Bot, finish func(bots.SkillScan, error)) {
+			cl := a.Client()
+			local, err := a.botsLocal()
+			if err != nil {
+				finish(bots.SkillScan{}, err)
+				return
+			}
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), botsCallTimeout)
+				defer cancel()
+				var scan bots.SkillScan
+				err := local.Call(ctx, "bots.skillProjects.scan", map[string]any{"botId": b.ID}, &scan)
+				a.postUI(func() {
+					if cl == a.Client() {
+						finish(scan, err)
+						a.InvalidateViews()
+					}
+				})
+			}()
+		},
+		OnBindProject: func(b bots.Bot, projectID string) {
+			var v any
+			if projectID != "" {
+				v = projectID
+			}
+			upd(b, map[string]any{"projectId": v})
+		},
 		RevealFolder: mygo.Shell.ShowItemInFolder,
 		FileDirty: func(b bots.Bot, file string) bool {
 			if d := a.botsMeta.editorDoc; d != nil && d.WorktreeID == b.WorkspaceID && d.FilePath == file {

@@ -55,6 +55,8 @@ type Callbacks struct {
 	LoadConnectors func(Bot, bool, func(ConnectorStatus, error))
 	OnAddConnector func(Bot, string, string, string, func())
 	LoadSkills     func(Bot, func([]string, error))
+	LoadSkillScan  func(Bot, func(SkillScan, error))
+	OnBindProject  func(Bot, string)
 	LoadTopics     func(Bot, func([]string, error))
 	RevealFolder   func(string)
 	FileDirty      func(Bot, string) bool
