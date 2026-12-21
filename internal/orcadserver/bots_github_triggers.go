@@ -214,7 +214,7 @@ func normalizeLogins(list []string, what string, allowMe bool) (logins []string,
 // checkGithubTrigger normalizes a rule and checks a local poller can hear it; it sets its id.
 func checkGithubTrigger(t *githubTrigger) *orcarpc.RPCError {
 	if t.Source != "github" {
-		return onInvalid("Only github.* and webhook.call events start automations in GOrca; Slack, Linear and Google need connectors it does not have.")
+		return onInvalid("Only github.*, discord.* and webhook.call events start automations in GOrca; Slack, Linear and Google need connectors it does not have.")
 	}
 	known := false
 	for _, k := range githubEventKinds {
@@ -369,6 +369,25 @@ func parseAutomationOn(raw json.RawMessage) (onRules, *orcarpc.RPCError) {
 				return out, err
 			}
 			out.webhook = &w
+			continue
+		}
+		if (isSpec && strings.HasPrefix(strings.TrimSpace(spec), "discord.")) || (!isSpec && head.Source == connDiscord) {
+			var d discordTrigger
+			if isSpec {
+				var err *orcarpc.RPCError
+				if d, err = parseDiscordOnSpec(spec); err != nil {
+					return out, err
+				}
+			} else if json.Unmarshal(it, &d) != nil {
+				return out, onInvalid("Malformed Discord rule")
+			}
+			if err := checkDiscordTrigger(&d); err != nil {
+				return out, err
+			}
+			if !seen[d.ID] {
+				seen[d.ID] = true
+				out.discord = append(out.discord, d)
+			}
 			continue
 		}
 		var t githubTrigger

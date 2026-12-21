@@ -9,8 +9,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket"
+	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
 const (
@@ -342,5 +344,99 @@ func TestPeopleCanBeAddedOnlyFromDiscordOrGitHub(t *testing.T) {
 	}
 	if err := checkNewMemberSources(cur, []any{map[string]any{"id": "U2", "name": "Lee", "source": "slack"}}); err == nil {
 		t.Fatal("a new Slack member was accepted")
+	}
+}
+
+func (e *mailEnv) discordRule(t *testing.T, name, on string) string {
+	t.Helper()
+	out := e.mustAuto(t, "automation.create", map[string]any{
+		"name": name, "prompt": "Note it.", "on": []string{on},
+		"bot": map[string]any{"botId": e.alpha, "runsIn": "chat", "resultsTo": "none"}, "callerToolToken": "tt_alpha",
+	})
+	return out["automation"].(map[string]any)["id"].(string)
+}
+
+func TestDiscordRulesStartRunsOnlyForPeopleOnTheList(t *testing.T) {
+	newFakeDiscord(t)
+	e := newMailEnv(t)
+	t.Cleanup(func() { e.settle() })
+	e.mustCall(t, "bots.discord.connectToken", map[string]any{"botId": e.alpha, "token": discordTestToken, "guilds": []map[string]any{{"guildId": discordTestGuild, "guildName": "Team"}}})
+	e.mustCall(t, "bots.update", map[string]any{"botId": e.alpha, "updates": map[string]any{"members": []map[string]any{{"id": discordTestPerson, "name": "Dana", "source": "discord"}}}})
+	mention := e.discordRule(t, "Deploy mentions", `discord.mentioned in=`+discordTestGuild+` contains="deploy"`)
+	dm := e.discordRule(t, "Direct messages", `discord.dm`)
+
+	say := func(author, guild, id, text string) {
+		msg := discordMessage{ID: id, ChannelID: "700000000000000001", GuildID: guild, Content: text}
+		msg.Author.ID, msg.Author.Username = author, "dana"
+		if guild != "" {
+			msg.Mentions = append(msg.Mentions, struct {
+				ID string `json:"id"`
+			}{discordTestSelf})
+		}
+		e.srv.handleDiscordMessage(context.Background(), e.alpha, discordTestToken, discordTestSelf, msg)
+	}
+	say("400000000000000009", discordTestGuild, "600000000000000001", "<@"+discordTestSelf+"> deploy now")
+	say("400000000000000009", "", "600000000000000002", "hi")
+	if n := len(runsOf(e, t, mention)) + len(runsOf(e, t, dm)); n != 0 {
+		t.Fatalf("a person who is not on the list started %d runs", n)
+	}
+	say(discordTestPerson, discordTestGuild, "600000000000000003", "<@"+discordTestSelf+"> lunch?")
+	if len(runsOf(e, t, mention)) != 0 {
+		t.Fatal("a message without the rule's text started a run")
+	}
+	say(discordTestPerson, discordTestGuild, "600000000000000004", "<@"+discordTestSelf+"> please Deploy the api")
+	say(discordTestPerson, discordTestGuild, "600000000000000004", "<@"+discordTestSelf+"> please Deploy the api") // the same message again
+	waitFor(t, "the mention's run", func() bool { return len(runsOf(e, t, mention)) == 1 })
+	if len(runsOf(e, t, dm)) != 0 {
+		t.Fatal("a mention started the direct-message rule")
+	}
+	run := runsOf(e, t, mention)[0]
+	text := botRunPrompt(*e.automation(t, mention), run, time.Now())
+	for _, want := range []string{"[Orca event: Discord · mentioned · ", "started by the event below", "please Deploy the api", "From: dana", "Team #700000000000000001"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the run lacks %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "<@"+discordTestSelf+">") {
+		t.Errorf("the bot's own mention is in the run's text:\n%s", text)
+	}
+	say(discordTestPerson, "", "600000000000000005", "got a minute?")
+	waitFor(t, "the direct message's run", func() bool { return len(runsOf(e, t, dm)) == 1 })
+	if len(runsOf(e, t, mention)) != 1 {
+		t.Fatal("a direct message started the mention rule")
+	}
+}
+
+func TestDiscordRulesAreCheckedWhenTheyAreSaved(t *testing.T) {
+	e := newMailEnv(t)
+	t.Cleanup(func() { e.settle() })
+	create := func(on any) *orcarpc.RPCError {
+		_, err := e.auto(t, "automation.create", map[string]any{
+			"name": "x", "prompt": "x", "on": on,
+			"bot": map[string]any{"botId": e.alpha, "runsIn": "chat", "resultsTo": "none"},
+		})
+		return err
+	}
+	for _, bad := range []string{
+		"discord.hello", "discord.dm in=" + discordTestGuild, "discord.mentioned in=not-a-server",
+		"discord.mentioned from=me", "discord.mentioned contains=" + strings.Repeat("x", 201),
+	} {
+		if err := create([]string{bad}); err == nil || err.Code != "invalid_argument" {
+			t.Errorf("%q was accepted: %v", bad, err)
+		}
+	}
+	if err := create([]string{"discord.mentioned"}); err != nil {
+		t.Fatalf("a plain mention rule: %v", err)
+	}
+	// Orca's own clients send trigger objects; they are checked the same way.
+	if err := create([]map[string]any{{"source": "discord", "event": "dm"}}); err != nil {
+		t.Fatalf("a trigger object: %v", err)
+	}
+	if err := create([]map[string]any{{"source": "discord", "event": "nope"}}); err == nil {
+		t.Fatal("an unknown event as an object was accepted")
+	}
+	help := e.mustAuto(t, "automation.triggerOptions", map[string]any{"bot": "Alpha", "source": "discord"})["content"].(string)
+	if !strings.Contains(help, "discord.mentioned") || !strings.Contains(help, "discord.dm") {
+		t.Fatalf("trigger options: %s", help)
 	}
 }

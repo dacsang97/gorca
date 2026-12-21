@@ -991,6 +991,14 @@ func (s *runtimeServer) handleDiscordMessage(ctx context.Context, botID, token, 
 			}
 		}
 	}
+	event := "mentioned"
+	if msg.GuildID == "" {
+		event = "dm"
+	}
+	s.fireDiscordEvent(ctx, botID, discordRunEvent{
+		Source: connDiscord, Event: event, Key: "discord:" + msg.ID, OccurredAt: nowMillis(),
+		Actor: name, ActorID: msg.Author.ID, Place: place, GuildID: msg.GuildID, Text: text,
+	})
 	key := "discord:" + msg.ChannelID + ":" + msg.Author.ID
 	if err := s.deliverDiscordAsk(ctx, b, key, place, name, text, reply); err != nil {
 		s.logDiag("discord_inbound_failed", map[string]any{"botId": botID, "error": redactDiscordText(err.Error(), token)})

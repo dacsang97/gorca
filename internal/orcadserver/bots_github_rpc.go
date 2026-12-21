@@ -127,9 +127,13 @@ func (svc *AutomationService) handleTriggerOptions(ctx context.Context, raw json
 	}
 	const webhookHelp = "  webhook.call  Start a run when a signed request reaches the webhook URL. Use X-Orca-Signature, or X-Orca-Key when allowed on loopback.\n" +
 		"  where=\"<field path = value>\"  Match a JSON field. Use contains= for text and pick= to select fields for the run.\n"
+	const discordHelp = "  discord.mentioned  Start a run when someone on your Who can ask list mentions you, or replies to you, in a server you answer in. in=<server id,...> narrows it; contains=\"<text>\" matches text (any case).\n" +
+		"  discord.dm  Start a run when someone on your Who can ask list sends you a direct message. Nothing is posted back to Discord for the run; the same message also reaches your Discord chat.\n"
 	switch {
 	case p.Source == "webhook" || p.Source == "webhooks":
 		b.WriteString(webhookHelp)
+	case p.Source == "discord":
+		b.WriteString(discordHelp)
 	case p.Source != "" && p.Source != "github":
 		fmt.Fprintf(&b, "%s: none of these start automations in GOrca yet: it has no %s connector.\n", p.Source, p.Source)
 	case login == "":
@@ -163,6 +167,7 @@ func (svc *AutomationService) handleTriggerOptions(ctx context.Context, raw json
 	}
 	if p.Source == "" {
 		b.WriteString(webhookHelp)
+		b.WriteString(discordHelp)
 		b.WriteString("Where it runs: --runs-in new (a new chat each run), chat (the Home Chat) or chat:<id>. Results: --results-to chat (the bot's Chat) or none.")
 	}
 	return map[string]any{"content": strings.TrimRight(b.String(), "\n"), "github": map[string]any{"signedIn": login != "", "login": login}}, nil

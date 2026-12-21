@@ -1004,10 +1004,11 @@ func botRunPrompt(auto Automation, run AutomationRun, now time.Time) string {
 	fmt.Fprintf(&b, "[Orca: automation %s (%s) ran at %s", q(auto.Name), made, now.UTC().Format(time.RFC3339))
 	ev := run.githubEvent()
 	hook := run.webhookEvent()
+	chat := run.discordEvent()
 	switch o := auto.onceWait(); {
 	case run.Trigger == "manual":
 		b.WriteString(", started by hand")
-	case ev != nil || hook != nil:
+	case ev != nil || hook != nil || chat != nil:
 		b.WriteString(", started by the event below")
 		if o != nil {
 			b.WriteString(". This is the wait's only run")
@@ -1029,6 +1030,10 @@ func botRunPrompt(auto Automation, run AutomationRun, now time.Time) string {
 	if ev != nil {
 		b.WriteString("\n\n")
 		b.WriteString(githubEventSection(*ev))
+	}
+	if chat != nil {
+		b.WriteString("\n\n")
+		b.WriteString(discordEventSection(*chat))
 	}
 	if hook != nil {
 		at, _ := hook["occurredAt"].(float64)
