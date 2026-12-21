@@ -15,23 +15,47 @@ const (
 	panelHome = iota
 	panelChats
 	panelFiles
+	panelConnectors
+	panelPeople
 )
+
+// panelTabs are the tabs in the order they are drawn.
+var panelTabs = []struct {
+	id    int
+	label string
+	icon  *ui.SVG
+}{
+	{panelHome, "Home", icons.House},
+	{panelConnectors, "Connectors", icons.Plug},
+	{panelChats, "Chats", icons.MessageSquare},
+	{panelPeople, "People", icons.Users},
+	{panelFiles, "Files", icons.Folder},
+}
+
+// panelLabelsWidth is how wide the tab row must be for every tab to carry its name; narrower, only
+// the open tab does and the rest are their icons.
+const panelLabelsWidth = 400
 
 func renderRightPanel(c *ui.Context, s *State, b Bot, cb Callbacks) {
 	d, p := &s.Panel, cb.Palette
 	ui.Column(c).Fill().MinWidth(0).Background(p.BgSidebar).Clip().Children(func() {
-		ui.Row(c).FillWidth().Height(theme.HeaderH).PaddingLeft(6).PaddingRight(6 + c.TitleBar().Right).Gap(2).Shrink(0).AlignItems(ui.Center).DragWindow().Children(func() {
-			for i, label := range []string{"Home", "Chats", "Files"} {
-				icon := []*ui.SVG{icons.House, icons.MessageSquare, icons.Folder}[i]
-				text := label
-				if i == panelHome {
+		header := ui.Row(c).FillWidth().Height(theme.HeaderH).PaddingLeft(6).PaddingRight(6 + c.TitleBar().Right).Gap(2).Shrink(0).AlignItems(ui.Center).DragWindow()
+		header.Children(func() {
+			wide := header.LayoutBounds().W >= panelLabelsWidth
+			for _, tab := range panelTabs {
+				text := tab.label
+				if tab.id == panelHome {
 					if n := s.NeedsYou(b.ID) + s.PendingTools(b.ID); n > 0 {
 						text += fmt.Sprintf(" %d", n)
 					}
 				}
-				if uikit.Button(c.Key("bot-panel-"+label), text, p, uikit.ButtonProps{Icon: icon, Variant: uikit.BtnGhost, Size: theme.SizeSM, Active: d.tab == i, Label: "Bot " + label}).Clicked() {
+				active := d.tab == tab.id
+				if !wide && !active {
+					text = ""
+				}
+				if uikit.Button(c.Key("bot-panel-"+tab.label), text, p, uikit.ButtonProps{Icon: tab.icon, Variant: uikit.BtnGhost, Size: theme.SizeSM, Active: active, Label: "Bot " + tab.label, Tooltip: tab.label}).Clicked() {
 					s.ClearKeys()
-					d.tab = i
+					d.tab = tab.id
 					d.home()
 					s.Confirm = ""
 				}
@@ -44,6 +68,10 @@ func renderRightPanel(c *ui.Context, s *State, b Bot, cb Callbacks) {
 			switch d.tab {
 			case panelChats:
 				renderPanelChats(c, s, b, cb)
+			case panelConnectors:
+				renderPanelConnectors(c, s, b, cb)
+			case panelPeople:
+				renderPanelPeople(c, s, b, cb)
 			case panelFiles:
 				if cb.RenderFiles != nil {
 					cb.RenderFiles(c, b)

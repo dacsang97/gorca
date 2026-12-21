@@ -27,6 +27,7 @@ type DetailPanel struct {
 	strip                  tabstrip.State
 	open, files            []string
 	automation, suggestion string
+	people                 peopleDraft
 }
 
 func (s *State) HasDetail() bool {
