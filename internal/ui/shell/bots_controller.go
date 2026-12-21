@@ -579,6 +579,28 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 				}
 			}()
 		},
+		OnDiscord: func(b bots.Bot, method string, params map[string]any, finish func(map[string]any, error)) {
+			p := map[string]any{"botId": b.ID}
+			for k, v := range params {
+				p[k] = v
+			}
+			go func() {
+				var out map[string]any
+				err := a.botsCall(botsCallTimeout, "bots.discord."+method, p, &out)
+				a.postUI(func() { finish(out, err); a.InvalidateViews() })
+				if err == nil && method != "guilds" && method != "people" && method != "install" {
+					a.refreshBots(false, b.ID)
+				}
+			}()
+		},
+		OnMembers: func(b bots.Bot, members []bots.Member) {
+			list := make([]map[string]string, len(members))
+			for i, m := range members {
+				list[i] = map[string]string{"id": m.ID, "name": m.Name, "source": m.Source}
+			}
+			upd(b, map[string]any{"members": list})
+		},
+		OpenURL: a.openSystemURL,
 		OnBindProject: func(b bots.Bot, projectID string) {
 			var v any
 			if projectID != "" {

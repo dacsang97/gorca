@@ -50,7 +50,11 @@ type Bot struct {
 	WorkspaceID                          string // the bot home's folder workspace, as orcad names workspaces ("folder:<id>")
 	ProjectID                            string // the registered project the bot is bound to, "" for none
 	ProjectGrantCount                    int    // how many of that project's secrets the owner granted the bot
+	Members                              []Member
 }
+
+// Member is a person (or, from Discord, a role) allowed to ask the bot.
+type Member struct{ ID, Name, Source string }
 
 // BotFromRecord reads one bots.list record.
 func BotFromRecord(r map[string]any) Bot {
@@ -68,6 +72,16 @@ func BotFromRecord(r map[string]any) Bot {
 	b.ProjectID = str("projectId")
 	if n, ok := r["projectSecretGrantCount"].(float64); ok {
 		b.ProjectGrantCount = int(n)
+	}
+	if list, ok := r["members"].([]any); ok {
+		for _, raw := range list {
+			if m, ok := raw.(map[string]any); ok {
+				member := Member{ID: strOf(m, "id"), Name: strOf(m, "name"), Source: strOf(m, "source")}
+				if member.ID != "" {
+					b.Members = append(b.Members, member)
+				}
+			}
+		}
 	}
 	b.Paused, _ = r["paused"].(bool)
 	b.FirstRun, _ = r["firstRun"].(bool)
@@ -349,3 +363,5 @@ func (s *State) Apply(r Refresh) bool {
 	s.Details = next
 	return true
 }
+
+func strOf(m map[string]any, k string) string { v, _ := m[k].(string); return v }

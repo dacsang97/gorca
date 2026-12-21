@@ -23,6 +23,7 @@ type connectorSummary struct{ Kind, Instance, Place, State string }
 
 type connectorPage struct {
 	listener, github, webhooks bool
+	discord                    discordPage
 	expanded                   map[string]bool
 	status                     ConnectorStatus
 	loading                    bool
@@ -131,6 +132,7 @@ func renderConnectors(c *ui.Context, s *State, b Bot, cb Callbacks, note func(st
 		caption = fmt.Sprintf("%d hooks configured", count)
 	}
 	inset(c, p, "", func() {
+		d.renderDiscord(c, s, b, cb, note, load)
 		for _, gh := range d.status.Services {
 			if gh.Source != "github" {
 				continue

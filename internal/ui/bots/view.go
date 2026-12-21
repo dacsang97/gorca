@@ -57,6 +57,11 @@ type Callbacks struct {
 	LoadSkills     func(Bot, func([]string, error))
 	LoadSkillScan  func(Bot, func(SkillScan, error))
 	OnBindProject  func(Bot, string)
+	// OnDiscord calls bots.discord.<method> for the bot; OnMembers replaces who can ask it; OpenURL
+	// opens a page in the system browser.
+	OnDiscord func(Bot, string, map[string]any, func(map[string]any, error))
+	OnMembers func(Bot, []Member)
+	OpenURL   func(string)
 	// OnReviewSkillProject reads what a project's skills say; OnChangeSkillProject links the
 	// project with the digest the owner approved, or unlinks it when the digest is empty.
 	OnReviewSkillProject func(Bot, string, func(*SkillProjectReview, error))
