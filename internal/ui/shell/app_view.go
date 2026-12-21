@@ -960,7 +960,7 @@ func (a *App) renderWorkspaceArea(c *ui.Context, snap state.Snapshot, p theme.Pa
 }
 
 func (a *App) renderWorkspace(c *ui.Context, snap state.Snapshot, p theme.Palette, captionInset float32) {
-	ui.Column(c).Fill().MinWidth(0).Background(p.BgChrome).Children(func() {
+	ui.Column(c).Fill().MinWidth(0).Background(p.BgBase).Children(func() {
 		ui.Column(c).FillWidth().Shrink(0).PaddingRight(captionInset).Children(func() {
 			a.renderWorkspaceTabs(c, snap, p)
 		})

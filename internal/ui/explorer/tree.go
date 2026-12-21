@@ -37,7 +37,7 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 	t.syncOutline(view.scope)
 
 	rootMenu := func(m *ui.Menu) { t.pathMenu(c, m, view, treeItem{}, cb) }
-	panel := ui.Column(c).Fill().Background(p.BgPanel)
+	panel := ui.Column(c).Fill().Background(p.BgBase)
 	if wtID != "" && len(view.root.entries) == 0 {
 		panel.ContextMenu(rootMenu)
 	}

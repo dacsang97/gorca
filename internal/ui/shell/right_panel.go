@@ -51,14 +51,14 @@ func (a *App) renderRightActivity(c *ui.Context, snap state.Snapshot, p theme.Pa
 }
 
 func (a *App) renderRightSidebar(c *ui.Context, snap state.Snapshot, p theme.Palette) {
-	ui.Column(c).Fill().MinWidth(0).MinHeight(0).Background(p.BgSidebar).Children(func() {
+	ui.Column(c).Fill().MinWidth(0).MinHeight(0).Background(p.BgBase).Children(func() {
 		ui.Row(c).FillWidth().Height(theme.HeaderH).Shrink(0).PaddingLeft(theme.Space2).
 			PaddingRight(theme.Space2 + c.TitleBar().Right).Gap(theme.Space1).AlignItems(ui.Center).DragWindow().Children(func() {
 			a.renderRightActivity(c, snap, p)
 			ui.Box(c).Grow(1).MinWidth(0)
 			a.renderRightSidebarToggle(c, snap, p)
 		})
-		ui.Column(c).Fill().MinWidth(0).MinHeight(0).Background(p.BgPanel).
+		ui.Column(c).Fill().MinWidth(0).MinHeight(0).Background(p.BgBase).
 			Clip().Children(func() { a.renderRightPanel(c, snap, p) })
 	})
 }
@@ -99,7 +99,7 @@ func (a *App) setRightPanelVisible(visible bool, worktreeID string) {
 }
 
 func (a *App) renderRightPanel(c *ui.Context, snap state.Snapshot, p theme.Palette) {
-	panel := ui.Column(c).Fill().Background(p.BgPanel)
+	panel := ui.Column(c).Fill().Background(p.BgBase)
 	watch := ui.Local(panel, "files-watch", func() explorerWatch { return explorerWatch{} })
 	panel.OnUnmount(watch.stop)
 	var client *orcarpc.Client
