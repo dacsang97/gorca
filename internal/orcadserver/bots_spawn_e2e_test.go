@@ -39,6 +39,9 @@ type e2eRuntime struct {
 
 func startE2ERuntime(t *testing.T, claudeTurn string) *e2eRuntime {
 	t.Helper()
+	// These tests script the bot's first turn; Orca's own kickoff would take it.
+	botKickoffOnCreate = false
+	t.Cleanup(func() { botKickoffOnCreate = true })
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX shell fake agent")
 	}

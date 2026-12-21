@@ -21,59 +21,27 @@ func RenderSidebar(c *ui.Context, s *State, cb Callbacks, active bool) {
 		s.StartNewBot()
 	}
 	count := len(s.Bots) + len(s.Groups)
-	uikit.SectionHeader(c, "Bots", count, p, func() {
-		if len(s.Bots) > 0 {
-			s.renderOptions(c, p)
-		}
-		if count > 0 && uikit.ActionIcon(c.Key("bots-search"), icons.Search, p, uikit.ActionIconProps{Title: "Search bots", BoxSize: theme.ControlSM, GlyphSize: 14, Active: s.SearchOpen}).Clicked() {
-			s.SearchOpen = !s.SearchOpen
-			s.Search = ""
-			s.Folded = false
-		}
-		if s.Unavailable == "" && uikit.ActionIcon(c.Key("browse-bot-templates"), icons.Layers, p, uikit.ActionIconProps{Title: "Bot templates", BoxSize: theme.ControlSM, GlyphSize: 14}).Clicked() {
-			create()
-			if s.NewBot != nil {
-				s.NewBot.Panel = "template"
-			}
-		}
-		if s.Unavailable == "" && count == 0 {
-			if panelIcon(c, "Create a bot", icons.Plus, p) {
-				create()
-			}
-		} else if s.Unavailable == "" {
-			menu := ui.MenuBase(c.Key("bots-add"), &s.NewMenu)
-			uikit.StyleActionIcon(c, menu.Trigger, icons.Plus, p, uikit.ActionIconProps{Title: "New bot or group", BoxSize: theme.ControlSM, GlyphSize: 16, Active: s.NewMenu})
-			menu.Popup(func(panel ui.Element) {
-				uikit.StyleMenuPopup(panel, 222, p)
-				if uikit.MenuRow(c, menu, icons.Bot, "New bot", "", false, false, p).Clicked() {
-					create()
-				}
-				if uikit.MenuRow(c, menu, icons.Layers, "New group", "", false, len(s.Bots) < 2, p).Clicked() && len(s.Bots) >= 2 {
-					s.openPage("group")
-					if cb.OnOpen != nil {
-						cb.OnOpen()
-					}
-				}
-				theme.HDivider(c, p.BorderSubtle)
-				if uikit.MenuRow(c, menu, icons.Sparkles, "Browse templates", "", false, false, p).Clicked() {
-					create()
-					if s.NewBot != nil {
-						s.NewBot.Panel = "template"
-					}
-				}
-				if uikit.MenuRow(c, menu, icons.Download, "Import from another app…", "", false, false, p).Clicked() {
-					startImport(s, cb)
-				}
-			})
-		}
-		icon, title := icons.ChevronDown, "Collapse bots"
+	countText := ""
+	if count > 0 {
+		countText = fmt.Sprint(count)
+	}
+	fold := uikit.SectionFold{Collapsed: s.Folded, Label: "Collapse Bots"}
+	if s.Folded {
+		fold.Label = "Expand Bots"
+	}
+	// A folded header keeps only its title, as the list's controls have nothing to act on.
+	accessory := func() { s.renderFoldedPreview(c, cb, active) }
+	var actions func()
+	if !s.Folded {
+		accessory = func() { s.renderCollapseAll(c, p) }
+		actions = func() { s.renderHeaderActions(c, p, cb, count, create) }
+	}
+	if uikit.SectionHeaderFold(c, "Bots", countText, p, fold, accessory, actions) {
+		s.Folded = !s.Folded
 		if s.Folded {
-			icon, title = icons.ChevronRight, "Expand bots"
+			s.SearchOpen, s.Search, s.NewMenu = false, "", false
 		}
-		if uikit.ActionIcon(c.Key("bots-fold"), icon, p, uikit.ActionIconProps{Title: title, BoxSize: theme.ControlSM, GlyphSize: 14}).Clicked() {
-			s.Folded = !s.Folded
-		}
-	})
+	}
 	if !s.Folded {
 		switch {
 		case s.Unavailable != "":
@@ -98,10 +66,94 @@ func RenderSidebar(c *ui.Context, s *State, cb Callbacks, active bool) {
 				})
 			})
 		default:
-			ui.Scroll(c.Key("sidebar-bots")).FillWidth().MaxHeight(252).Shrink(0).Children(func() { renderList(c, s, p, cb, active) })
+			// The sidebar's split owns this section's height; the list scrolls inside it.
+			ui.Scroll(c.Key("sidebar-bots")).FillWidth().Grow(1).MinHeight(0).Children(func() { renderList(c, s, p, cb, active) })
 		}
 	}
-	theme.HDivider(c, p.BorderSubtle)
+}
+
+// renderHeaderActions draws the Bots header's controls: options, search, templates and New.
+func (s *State) renderHeaderActions(c *ui.Context, p theme.Palette, cb Callbacks, count int, create func()) {
+	if len(s.Bots) > 0 {
+		s.renderOptions(c, p)
+	}
+	if count > 0 && uikit.ActionIcon(c.Key("bots-search"), icons.Search, p, uikit.ActionIconProps{Title: "Search bots", BoxSize: theme.ControlSM, GlyphSize: 14, Active: s.SearchOpen}).Clicked() {
+		s.SearchOpen = !s.SearchOpen
+		s.Search = ""
+	}
+	if s.Unavailable != "" {
+		return
+	}
+	if uikit.ActionIcon(c.Key("browse-bot-templates"), icons.Layers, p, uikit.ActionIconProps{Title: "Bot templates", BoxSize: theme.ControlSM, GlyphSize: 14}).Clicked() {
+		create()
+		if s.NewBot != nil {
+			s.NewBot.Panel = "template"
+		}
+	}
+	if count == 0 {
+		if panelIcon(c, "Create a bot", icons.Plus, p) {
+			create()
+		}
+		return
+	}
+	menu := ui.MenuBase(c.Key("bots-add"), &s.NewMenu)
+	uikit.StyleActionIcon(c, menu.Trigger, icons.Plus, p, uikit.ActionIconProps{Title: "New bot or group", BoxSize: theme.ControlSM, GlyphSize: 16, Active: s.NewMenu})
+	menu.Popup(func(panel ui.Element) {
+		uikit.StyleMenuPopup(panel, 222, p)
+		if uikit.MenuRow(c, menu, icons.Bot, "New bot", "", false, false, p).Clicked() {
+			create()
+		}
+		if uikit.MenuRow(c, menu, icons.Layers, "New group", "", false, len(s.Bots) < 2, p).Clicked() && len(s.Bots) >= 2 {
+			s.openPage("group")
+			if cb.OnOpen != nil {
+				cb.OnOpen()
+			}
+		}
+		theme.HDivider(c, p.BorderSubtle)
+		if uikit.MenuRow(c, menu, icons.Sparkles, "Browse templates", "", false, false, p).Clicked() {
+			create()
+			if s.NewBot != nil {
+				s.NewBot.Panel = "template"
+			}
+		}
+		if uikit.MenuRow(c, menu, icons.Download, "Import from another app…", "", false, false, p).Clicked() {
+			startImport(s, cb)
+		}
+	})
+}
+
+// foldableBots are the bots whose row folds: one waiting to be imported or without a home has
+// nothing under it.
+func (s *State) foldableBots() []string {
+	var ids []string
+	for _, b := range s.Bots {
+		if b.Status != "imported" && b.Status != "home_missing" {
+			ids = append(ids, b.ID)
+		}
+	}
+	return ids
+}
+
+// renderCollapseAll folds every bot's chats, as each bot's own arrow does, or unfolds them all once
+// every one is folded. It hides during a search, which shows matches unfolded.
+func (s *State) renderCollapseAll(c *ui.Context, p theme.Palette) {
+	ids := s.foldableBots()
+	if len(ids) == 0 || s.SearchOpen {
+		return
+	}
+	all := !slices.ContainsFunc(ids, func(id string) bool { return !s.Collapsed[id] })
+	icon, title := icons.ChevronsDownUp, "Collapse all bots"
+	if all {
+		icon, title = icons.ChevronsUpDown, "Expand all bots"
+	}
+	if uikit.ActionIcon(c.Key("bots-collapse-all"), icon, p, uikit.ActionIconProps{Title: title, Tooltip: title, BoxSize: 20, GlyphSize: 13}).Clicked() {
+		if s.Collapsed == nil {
+			s.Collapsed = map[string]bool{}
+		}
+		for _, id := range ids {
+			s.Collapsed[id] = !all
+		}
+	}
 }
 
 func renderList(c *ui.Context, s *State, p theme.Palette, cb Callbacks, active bool) {
@@ -231,6 +283,66 @@ func renderAge(c *ui.Context, at int64, p theme.Palette) {
 	}
 }
 
+// botFace is a bot's avatar on its tint, or its agent's mark without one.
+func botFace(c *ui.Context, b Bot, p theme.Palette, size float32) ui.Element {
+	bg := p.FillTertiary
+	if slices.Contains(botTints, b.AvatarColor) {
+		bg = theme.Mix(p.BgSidebar, ui.Hex(b.AvatarColor), .28)
+	}
+	face := ui.Row(c).Size(size, size).Shrink(0).Background(bg).AlignItems(ui.Center).Justify(ui.Center)
+	face.Children(func() {
+		if pic := Picture(b.Avatar); pic != nil {
+			ui.Image(c, pic).Size(size, size)
+		} else {
+			icons.RenderAgent(c, b.Agent, size*0.53, p.TextSecondary)
+		}
+	})
+	return face
+}
+
+// renderFoldedPreview keeps every bot in reach while Bots is folded: one face per bot, bots that
+// need you first, then working ones, ties in the list's order. Each face opens its bot; one that
+// needs you wears a warning ring.
+func (s *State) renderFoldedPreview(c *ui.Context, cb Callbacks, active bool) {
+	p := cb.Palette
+	entries := s.sidebarEntries(cb, active)
+	rank := func(e sidebarEntry) int {
+		switch {
+		case e.attention:
+			return 0
+		case e.running:
+			return 1
+		}
+		return 2
+	}
+	slices.SortStableFunc(entries, func(a, b sidebarEntry) int { return rank(a) - rank(b) })
+	ui.Row(c.Key("bots-folded-preview")).Gap(3).AlignItems(ui.Center).Grow(1).MinWidth(0).Clip().PaddingLeft(2).Children(func() {
+		for _, e := range entries {
+			status := "Idle"
+			switch {
+			case e.attention:
+				status = "Needs you"
+			case e.running:
+				status = "Working"
+			case e.bot.Paused:
+				status = "Paused"
+			}
+			label := e.bot.Name + " · " + status
+			btn := ui.ButtonBase(c.Key("bot-face-"+e.bot.ID)).Size(20, 20).Shrink(0).Radius(10).
+				Cursor(ui.CursorPointer).Label(label).Tooltip(label)
+			if e.attention {
+				btn.Border(1.5, p.Warning)
+			} else if btn.Hovered() {
+				btn.Border(1.5, p.BorderStrong)
+			}
+			btn.Children(func() { botFace(c, e.bot, p, 16).Radius(8) })
+			if btn.Clicked() {
+				openBot(s, cb, e.bot.ID)
+			}
+		}
+	})
+}
+
 func renderBotRow(c *ui.Context, s *State, b Bot, chats []Chat, cb Callbacks, current, expanded bool, query string) {
 	p := cb.Palette
 	line, at, running := botActivity(b, chats)
@@ -244,17 +356,7 @@ func renderBotRow(c *ui.Context, s *State, b Bot, chats []Chat, cb Callbacks, cu
 		row := ui.ButtonBase(c.Key("bot-row-"+b.ID)).Grow(1).MinWidth(0).Padding(6, 4, 6, 8).Cursor(ui.CursorPointer).Label(b.Name)
 		row.Children(func() {
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				bg := p.FillTertiary
-				if slices.Contains(botTints, b.AvatarColor) {
-					bg = theme.Mix(p.BgSidebar, ui.Hex(b.AvatarColor), .28)
-				}
-				ui.Row(c).Size(32, 32).Shrink(0).Radius(theme.RadiusSM).Background(bg).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-					if pic := Picture(b.Avatar); pic != nil {
-						ui.Image(c, pic).Size(32, 32)
-					} else {
-						icons.RenderAgent(c, b.Agent, 17, p.TextSecondary)
-					}
-				})
+				botFace(c, b, p, 32).Radius(theme.RadiusSM)
 				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(4).Children(func() {
 						ui.Text(c, b.Name).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary)
@@ -299,7 +401,7 @@ func renderChats(c *ui.Context, s *State, b Bot, chats []Chat, cb Callbacks, cur
 		}
 		cutoff := time.Now().Add(-24 * time.Hour).UnixMilli()
 		var older []Chat
-		for _, ch := range chats {
+		for _, ch := range homeFirst(chats) {
 			if ch.Closed || !match && !chatMatches(b, ch, query) {
 				continue
 			}
@@ -352,7 +454,7 @@ func renderChatRow(c *ui.Context, s *State, b Bot, ch Chat, cb Callbacks, previe
 			} else if ch.Status == "running" {
 				uikit.Spinner(c, 13, p.TextSecondary)
 			} else if ch.Home {
-				ui.Icon(c, icons.Bot).Size(13, 13).Shrink(0).TextColor(p.TextMuted)
+				ui.Icon(c, icons.House).Size(13, 13).Shrink(0).TextColor(p.TextMuted)
 			} else {
 				ui.Icon(c, icons.MessageSquare).Size(13, 13).Shrink(0).TextColor(p.TextMuted)
 			}
@@ -377,6 +479,16 @@ func renderChatRow(c *ui.Context, s *State, b Bot, ch Chat, cb Callbacks, previe
 			s.ChatID = ""
 		}
 	}
+}
+
+// homeFirst puts the bot's open Home Chat at the head of its chats and keeps the others' order: it
+// is the one chat that always shows, never folded under "Show older".
+func homeFirst(chats []Chat) []Chat {
+	i := slices.IndexFunc(chats, func(ch Chat) bool { return ch.Home && !ch.Closed })
+	if i <= 0 {
+		return chats
+	}
+	return slices.Concat([]Chat{chats[i]}, chats[:i], chats[i+1:])
 }
 
 func liveChats(chats []Chat, cb Callbacks) []Chat {

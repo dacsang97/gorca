@@ -1,6 +1,7 @@
 package bots
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -149,5 +150,75 @@ func TestBotPanelSearchAnswers(t *testing.T) {
 	}
 	if len(s.Detail(b.ID).Chats) != 3 {
 		t.Fatal("search changed the host list")
+	}
+}
+
+func TestSidebarHomeChatLeadsAndNeverFoldsUnderOlder(t *testing.T) {
+	old := time.Now().Add(-72 * time.Hour).UnixMilli()
+	s := NewState()
+	s.SetBots([]Bot{{ID: "a", Name: "Scout"}})
+	s.Details["a"] = &Detail{Chats: []Chat{
+		{ID: "x", Title: "Recent thread", Status: "idle", UpdatedAt: time.Now().UnixMilli()},
+		{ID: "y", Title: "Stale thread", Status: "idle", UpdatedAt: old},
+		{ID: "home", Home: true, Status: "idle", UpdatedAt: old},
+	}}
+	if got := homeFirst(s.Details["a"].Chats); got[0].ID != "home" || got[1].ID != "x" || got[2].ID != "y" {
+		t.Fatalf("order: %+v", got)
+	}
+	tt := ui.NewTester(func(c *ui.Context) { RenderSidebar(c, s, Callbacks{Palette: theme.Dark}, false) }, 260, 400)
+	tt.Frame()
+	if !tt.HasText("Home chat") || !tt.HasText("Recent thread") || tt.HasText("Stale thread") || !tt.HasText("Show 1 older") {
+		t.Fatal(tt.Texts())
+	}
+}
+
+func TestSidebarHeaderFoldsTheSectionAndEveryBot(t *testing.T) {
+	s := NewState()
+	s.SetBots([]Bot{{ID: "a", Name: "Scout"}, {ID: "b", Name: "Notes"}})
+	s.Details["a"] = &Detail{Chats: []Chat{{ID: "home", Home: true}}}
+	tt := ui.NewTester(func(c *ui.Context) { RenderSidebar(c, s, Callbacks{Palette: theme.Dark}, false) }, 280, 400)
+	tt.Frame()
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err, tt.Texts())
+		}
+		tt.Frame()
+	}
+	click("Collapse all bots")
+	if !s.Collapsed["a"] || !s.Collapsed["b"] || tt.HasText("Home chat") || !tt.HasText("Scout") {
+		t.Fatal(s.Collapsed, tt.Texts())
+	}
+	click("Expand all bots")
+	if s.Collapsed["a"] || s.Collapsed["b"] || !tt.HasText("Home chat") {
+		t.Fatal(s.Collapsed, tt.Texts())
+	}
+	click("Collapse Bots")
+	if !s.Folded || tt.HasText("Collapse all bots") || tt.HasText("New chat with Scout") || !tt.HasText("Scout · Idle") {
+		t.Fatal(tt.Texts())
+	}
+	click("Expand Bots")
+	if s.Folded || !tt.HasText("Scout") {
+		t.Fatal(tt.Texts())
+	}
+}
+
+// Folded Bots keeps each bot a face away: bots that need you first, and a face opens its bot.
+func TestFoldedBotsShowEachBotsFace(t *testing.T) {
+	s := NewState()
+	s.SetBots([]Bot{{ID: "a", Name: "Scout"}, {ID: "b", Name: "Notes"}})
+	s.Details["b"] = &Detail{Chats: []Chat{{ID: "x", NeedsReply: true}}}
+	s.Folded = true
+	selected := ""
+	cb := Callbacks{Palette: theme.Dark, OnSelect: func(id string) { selected = id }}
+	tt := ui.NewTester(func(c *ui.Context) { RenderSidebar(c, s, cb, false) }, 280, 200)
+	tt.Frame()
+	texts := tt.Texts()
+	notes, scout := slices.Index(texts, "Notes · Needs you"), slices.Index(texts, "Scout · Idle")
+	if notes < 0 || scout < 0 || notes > scout || tt.HasText("Collapse all bots") {
+		t.Fatal(texts)
+	}
+	if err := tt.Click("Scout · Idle"); err != nil || selected != "a" {
+		t.Fatal(err, selected)
 	}
 }

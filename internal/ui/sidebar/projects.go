@@ -392,7 +392,19 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 		cursorKey = rowKey(s.filterTargets[s.filterCursor])
 	}
 
-	ui.Column(c).Fill().MinWidth(0).MinHeight(0).Clip().Background(p.BgSidebar).Children(func() {
+	folded := s.projectsFolded(cb)
+	section := ui.Column(c).MinWidth(0).Clip().Background(p.BgSidebar)
+	switch {
+	case folded:
+		section.FillWidth().Shrink(0)
+	case botsShown(cb):
+		// Its minimum makes the Bots section above shrink first when the column runs short.
+		section.Fill().MinHeight(sectionHeaderHeight + projectsMinListHeight)
+	default:
+		section.Fill().MinHeight(0)
+	}
+	s.projectsListHeight = max(section.Bounds().H-sectionHeaderHeight, 0)
+	section.Children(func() {
 		countText := ""
 		switch {
 		case f.active():
@@ -404,10 +416,25 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 		if s.WorkspaceGroup != "" {
 			title = "Workspaces"
 		}
-		uikit.SectionHeaderText(c, title, countText, p, func() {
+		actions := func() {
 			renderOptions(c, s, snap, cb)
 			s.projectActions(c, rows, cb)
-		})
+		}
+		if !botsShown(cb) {
+			uikit.SectionHeaderText(c, title, countText, p, actions)
+		} else {
+			fold := uikit.SectionFold{Collapsed: folded, Label: "Collapse " + title}
+			if folded {
+				fold.Label = "Expand " + title
+			}
+			if uikit.SectionHeaderFold(c, title, countText, p, fold, nil, actions) {
+				s.ProjectsFolded = !folded
+				saveOptions(cb)
+			}
+			if folded {
+				return
+			}
+		}
 		if count == 0 && len(machines) == 1 && machines[0].ID == "" && machineOnline(machines[0]) && !narrowed {
 			ui.Column(c).Fill().PaddingX(5).PaddingY(6).Children(func() {
 				ui.Column(c).FillWidth().Padding(14).Radius(theme.RadiusMD+2).

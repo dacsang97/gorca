@@ -77,10 +77,13 @@ type ChatResolution struct {
 type ChatBody struct {
 	Kind string `json:"kind"`
 
-	Role        string      `json:"role,omitempty"`
-	Blocks      []ChatBlock `json:"blocks,omitempty"`
-	State       string      `json:"state,omitempty"`
-	CompletedAt int64       `json:"completedAt,omitempty"`
+	Role   string      `json:"role,omitempty"`
+	Blocks []ChatBlock `json:"blocks,omitempty"`
+	// Origin names a user message the runtime sent itself: "bot-created" is its first turn to a
+	// new bot, shown as a notice instead of the owner's words.
+	Origin      string `json:"origin,omitempty"`
+	State       string `json:"state,omitempty"`
+	CompletedAt int64  `json:"completedAt,omitempty"`
 
 	Name     string          `json:"name,omitempty"`
 	Input    json.RawMessage `json:"input,omitempty"`

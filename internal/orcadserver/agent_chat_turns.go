@@ -362,7 +362,7 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 		// A quiet background turn's relay is stopping: this turn waits for it in the queue.
 		rec.QueuedMessages = append(rec.QueuedMessages, queuedUserMessage{
 			MessageID: msgID, Text: text, Paths: paths, State: "waiting",
-			Unattended: botTurnUnattended(ctx), MailIDs: botTurnMail(ctx), Automation: botTurnAutomation(ctx), Group: botTurnGroup(ctx), GroupHandoff: botTurnGroupHandoff(ctx), LookAround: botTurnLookAround(ctx),
+			Unattended: botTurnUnattended(ctx), MailIDs: botTurnMail(ctx), Automation: botTurnAutomation(ctx), Group: botTurnGroup(ctx), GroupHandoff: botTurnGroupHandoff(ctx), LookAround: botTurnLookAround(ctx), Kickoff: botTurnKickoff(ctx),
 		})
 		rec.Sequence++
 		m.saveSessionLocked(rec)
@@ -373,6 +373,9 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 	// Read before the message joins the rows it would otherwise quote.
 	handoff := claimHandoffLocked(rec, turnID, text)
 	userItem := &agentRenderItem{ID: msgID, TurnID: turnID, Kind: rowUser, Text: text, Images: paths, ObservedAt: now}
+	if rec.Bot != nil && botTurnKickoff(ctx) {
+		userItem.Origin = botCreatedOrigin
+	}
 	if trackSend {
 		hash := sha256.Sum256([]byte(text))
 		userItem.SendReceipt = &agentChatAdmission{SessionID: sessionID, OperationID: msgID, Fingerprint: hex.EncodeToString(hash[:]), Epoch: rec.Epoch, Fence: rec.Fence}
@@ -1458,6 +1461,9 @@ func (m *agentSessionManager) dispatchNextQueuedTurnAsync(sessionID string, q qu
 		}
 		if q.LookAround {
 			ctx = withBotTurnLookAround(ctx)
+		}
+		if q.Kickoff {
+			ctx = withBotTurnKickoff(ctx)
 		}
 		_, rpcErr := m.submitTurn(ctx, sessionID, body, q.MessageID)
 		if rpcErr != nil && len(q.MailIDs) > 0 && m.server != nil {
