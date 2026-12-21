@@ -14,8 +14,10 @@ func TestABotChatIsNotClosedAsAWorkspaceTab(t *testing.T) {
 	home := e.mustCall(t, "bots.chat.open", map[string]any{"botId": id})["sessionId"].(string)
 	wt := e.session(home).WorktreeID
 	for _, tab := range []string{home, "agent-session:" + home} {
-		_, err := e.srv.dispatch(t.Context(), nil, localrpc.Request{Method: "session.tabs.close",
-			Params: mustJSON(map[string]string{"worktree": "id:" + wt, "tabId": tab, "reason": "user"})})
+		_, err := e.srv.dispatch(t.Context(), nil, localrpc.Request{
+			Method: "session.tabs.close",
+			Params: mustJSON(map[string]string{"worktree": "id:" + wt, "tabId": tab, "reason": "user"}),
+		})
 		if err == nil || err.Code != "bot_chat_not_a_tab" || e.session(home).TabClosed {
 			t.Fatalf("closing %q as a tab: err=%v closed=%v", tab, err, e.session(home).TabClosed)
 		}

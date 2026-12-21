@@ -29,8 +29,10 @@ func TestProjectsFoldsOnlyWhileBotsShow(t *testing.T) {
 		Worktrees: []state.Worktree{{ID: "root", RepoID: "repo", IsMain: true, Branch: "main"}},
 	}
 	saved := 0
-	cb := Callbacks{Palette: theme.Dark, OnPreferencesChanged: func() { saved++ },
-		RenderBots: func(c *ui.Context) { ui.Text(c, "Bots here") }}
+	cb := Callbacks{
+		Palette: theme.Dark, OnPreferencesChanged: func() { saved++ },
+		RenderBots: func(c *ui.Context) { ui.Text(c, "Bots here") },
+	}
 	tester := ui.NewTester(func(c *ui.Context) { Render(c, s, snap, nil, false, cb) }, 300, 600)
 	tester.Frame()
 	if !tester.HasText("Bots here") || !tester.HasText("Example Project") {
@@ -67,9 +69,13 @@ func TestActivityLeavesBotChatsToBots(t *testing.T) {
 		{SessionID: "home", WorktreeID: "folder:bot", Name: "Bot home chat"},
 		{SessionID: "work", WorktreeID: "root", Name: "Project agent"},
 	}
-	cb := Callbacks{Palette: theme.Dark, BotHomes: map[string]bool{"folder:bot": true},
-		Machines: []MachineCatalog{{Name: "This computer", Active: true, Agents: agents,
-			Spaces: []state.Worktree{{ID: "root"}, {ID: "folder:bot"}}}}}
+	cb := Callbacks{
+		Palette: theme.Dark, BotHomes: map[string]bool{"folder:bot": true},
+		Machines: []MachineCatalog{{
+			Name: "This computer", Active: true, Agents: agents,
+			Spaces: []state.Worktree{{ID: "root"}, {ID: "folder:bot"}},
+		}},
+	}
 	got := s.activitySnapshot(state.Snapshot{}, cb).Agents
 	if len(got) != 1 || got[0].SessionID != "work" {
 		t.Fatalf("activity agents: %+v", got)
@@ -84,7 +90,8 @@ func TestBotsSeamMovesWithArrowKeys(t *testing.T) {
 		Worktrees: []state.Worktree{{ID: "root", RepoID: "repo", IsMain: true, Branch: "main"}},
 	}
 	saved := 0
-	cb := Callbacks{Palette: theme.Dark, OnPreferencesChanged: func() { saved++ },
+	cb := Callbacks{
+		Palette: theme.Dark, OnPreferencesChanged: func() { saved++ },
 		// Like the Bots section: a list that scrolls in whatever height the split gives it.
 		RenderBots: func(c *ui.Context) {
 			ui.Scroll(c.Key("bots")).FillWidth().Grow(1).MinHeight(0).Children(func() {
@@ -92,7 +99,8 @@ func TestBotsSeamMovesWithArrowKeys(t *testing.T) {
 					ui.Text(c, "Bot row").Height(28)
 				}
 			})
-		}}
+		},
+	}
 	tester := ui.NewTester(func(c *ui.Context) { Render(c, s, snap, nil, false, cb) }, 300, 700)
 	tester.Frame()
 	if err := tester.Click("Resize bots and projects"); err != nil {
