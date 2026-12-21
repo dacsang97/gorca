@@ -97,6 +97,7 @@ type LocalActions struct {
 	OnGroupStop    func(string, string)
 	OnThread       func(Group)
 	OnSuggestion   func(Bot, string, string)
+	OnStopWorker   func(Bot, Work)
 }
 
 func (s *State) openPage(name string) {

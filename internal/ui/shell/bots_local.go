@@ -222,6 +222,9 @@ func (a *App) localBotActions() bots.LocalActions {
 				}
 			})
 		},
+		OnStopWorker: func(b bots.Bot, w bots.Work) {
+			run("stop-"+w.DispatchID, "orchestration.workerStop", map[string]any{"dispatch": w.DispatchID}, nil)
+		},
 		OnGroupCreate: func(name string, ids []string) {
 			params := map[string]any{"name": name, "botIds": ids}
 			method := "bots.groups.create"

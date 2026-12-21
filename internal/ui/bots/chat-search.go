@@ -76,17 +76,24 @@ func renderWorker(c *ui.Context, s *State, b Bot, w Work, cb Callbacks) {
 	if title == "" {
 		title = w.DispatchID
 	}
-	if w.ChatID == "" {
-		panelNote(c, title+" · "+w.WorkerStatus, cb.Palette)
-		return
-	}
-	if panelRow(c, "worker-"+w.DispatchID, title, w.WorkerStatus+" "+w.PR, icons.Layers, cb.Palette) {
-		openBot(s, cb, b.ID)
-		s.Tab = TabChat
-		if w.ChatID != b.ChatSessionID {
-			s.ChatID = w.ChatID
-		} else {
-			s.ChatID = ""
+	// Only a worker still running can be stopped; the stop is its own click, never the row's.
+	stoppable := w.WorkerStatus == "running" && w.DispatchID != "" && cb.OnStopWorker != nil
+	ui.Row(c.Key("worker-box-" + w.DispatchID)).FillWidth().Gap(2).AlignItems(ui.Center).Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).Children(func() {
+			if w.ChatID == "" {
+				panelNote(c, title+" · "+w.WorkerStatus, cb.Palette)
+			} else if panelRow(c, "worker-"+w.DispatchID, title, w.WorkerStatus+" "+w.PR, icons.Layers, cb.Palette) {
+				openBot(s, cb, b.ID)
+				s.Tab = TabChat
+				if w.ChatID != b.ChatSessionID {
+					s.ChatID = w.ChatID
+				} else {
+					s.ChatID = ""
+				}
+			}
+		})
+		if stoppable && uikit.Button(c.Key("worker-stop-"+w.DispatchID), "Stop", cb.Palette, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, Label: "Stop worker " + title, Disabled: s.Busy["stop-"+w.DispatchID]}).Clicked() {
+			cb.OnStopWorker(b, w)
 		}
-	}
+	})
 }
