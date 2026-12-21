@@ -40,8 +40,8 @@ func agentTerminalRoute(key string, parsed ParsedArgs, p map[string]any) (string
 	case "agent launch":
 		return "agent.launch", true
 	case "chat rename":
-		if session, ok := p["session"].(string); ok && strings.TrimSpace(session) != "" {
-			p["sessionId"] = strings.TrimPrefix(session, "orca_session_id:")
+		if session, ok := p["session"].(string); ok {
+			p["sessionId"] = copiedChatSessionID(session)
 		} else if session := strings.TrimSpace(os.Getenv("ORCA_AGENT_SESSION_ID")); session != "" {
 			p["sessionId"] = session
 		}
@@ -125,12 +125,32 @@ func setTerminalHandle(p map[string]any, parsed ParsedArgs) {
 }
 
 func copiedTabID(value string) string {
-	for _, line := range strings.Split(value, "\n") {
-		if k, v, ok := strings.Cut(strings.TrimSpace(line), ":"); ok && strings.EqualFold(strings.TrimSpace(k), "orcaTabId") {
-			return strings.TrimSpace(v)
-		}
+	if id, ok := copiedReferenceField(value, "orcaTabId"); ok {
+		return id
 	}
 	return strings.TrimSpace(value)
+}
+
+func copiedReferenceField(value, field string) (string, bool) {
+	for line := range strings.SplitSeq(value, "\n") {
+		if k, v, ok := strings.Cut(strings.TrimSpace(line), ":"); ok && strings.EqualFold(strings.TrimSpace(k), field) {
+			return strings.TrimSpace(v), true
+		}
+	}
+	return "", false
+}
+
+func copiedChatSessionID(value string) string {
+	if id, ok := copiedReferenceField(value, "orcaSessionId"); ok && id != "" {
+		return strings.TrimPrefix(id, "orca_session_id:")
+	}
+	id := copiedTabID(value)
+	for _, prefix := range [...]string{"structured-agent-session-", "agent-session:", "orca_session_id:"} {
+		if session, ok := strings.CutPrefix(id, prefix); ok {
+			return strings.TrimSpace(session)
+		}
+	}
+	return id
 }
 
 func intParam(v any) (int, error) {

@@ -693,6 +693,17 @@ func (s *runtimeServer) orchestrationCheck(method string, raw json.RawMessage) (
 	return map[string]any{"mailbox": mailbox, "messages": msgs, "count": len(msgs)}, nil
 }
 
+func (h *orchestrationHub) hasRunningWorkerTerminal(handle string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, worker := range h.state.Workers {
+		if worker.TerminalHandle == handle && worker.Status == "running" {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *orchestrationHub) workerLocked(idOrHandle string) *orchWorker {
 	if idOrHandle == "" {
 		return nil

@@ -92,6 +92,32 @@ func TestContinueInChatResumesTheTerminalsConversation(t *testing.T) {
 	}
 }
 
+func TestContinueInChatPreservesRunningWorker(t *testing.T) {
+	const handle = "term_worker"
+	s := continueFixture(t, handle, "codex", "conv-1")
+	s.orchestration = newOrchestrationHub(t.TempDir())
+	running := &orchWorker{TerminalHandle: handle, Status: "running"}
+	s.orchestration.state.Workers = []*orchWorker{
+		running,
+		{TerminalHandle: handle, Status: "done"},
+		{TerminalHandle: "term_other", Status: "running"},
+	}
+
+	out := continueInChat(t, s, handle)
+	refusal, _ := out["refusal"].(map[string]any)
+	details, _ := refusal["details"].(map[string]string)
+	if out["ok"] != false || refusal["code"] != "agent_session_operation_invalid" || details["reason"] != "workerTaskOpen" {
+		t.Fatalf("create did not refuse an active worker: %v", out)
+	}
+
+	s.orchestration.mu.Lock()
+	running.Status = "done"
+	s.orchestration.mu.Unlock()
+	if out := continueInChat(t, s, handle); out["ok"] != true {
+		t.Fatalf("create refused a settled worker: %v", out)
+	}
+}
+
 func TestContinueInChatRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		name, agent, conversation, code, message string

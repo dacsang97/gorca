@@ -1315,6 +1315,12 @@ func (m *agentSessionManager) resolveTerminalConversation(ctx context.Context, h
 		return nil, nil, rpcError("terminal_not_found", "Terminal not found")
 	}
 	rec, rpcErr := s.terminal.lookupLiveRecord(ctx, handle)
+	if rpcErr == nil && s.orchestration != nil && s.orchestration.hasRunningWorkerTerminal(handle) {
+		return nil, mutationRefusal("agent_session_operation_invalid", "This terminal still has an open worker task.", map[string]any{
+			"createAttemptRefusedBeforeCommit": true,
+			"details":                          map[string]string{"reason": "workerTaskOpen"},
+		}), nil
+	}
 	if rpcErr != nil {
 		// An agent that quit with its terminal still left a conversation to resume.
 		var saved bool
