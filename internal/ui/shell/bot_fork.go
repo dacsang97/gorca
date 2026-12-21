@@ -20,6 +20,11 @@ type botForkIntent struct {
 	running bool
 }
 
+// botForkKey names the fork of one reply in one chat.
+func botForkKey(sessionID, itemID string) string {
+	return sessionID + "|" + itemID
+}
+
 // renderBotFork draws Fork under a bot's finished reply when its host offers it: hidden where the
 // host can't fork the chat's agent, disabled until the host has said, and while a fork runs.
 func (a *App) renderBotFork(b bots.Bot) func(c *ui.Context, sessionID string, it *orcarpc.ChatItem, p theme.Palette) {
@@ -32,7 +37,7 @@ func (a *App) renderBotFork(b bots.Bot) func(c *ui.Context, sessionID string, it
 		if support == chatpane.ForkNone {
 			return
 		}
-		key := sessionID + "|" + it.ItemID
+		key := botForkKey(sessionID, it.ItemID)
 		intent := a.botsMeta.forks[key]
 		running := intent != nil && intent.running
 		title := "Fork from this response"
@@ -57,7 +62,7 @@ func (a *App) forkBotReply(b bots.Bot, sess *chatpane.SessionState, it *orcarpc.
 	if a.botsMeta.forks == nil {
 		a.botsMeta.forks = map[string]*botForkIntent{}
 	}
-	key := sess.SessionID + "|" + it.ItemID
+	key := botForkKey(sess.SessionID, it.ItemID)
 	intent := a.botsMeta.forks[key]
 	if intent == nil {
 		sid, op := orcarpc.NewAgentSessionForkIDs()

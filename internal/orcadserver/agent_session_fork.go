@@ -22,6 +22,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 
@@ -60,13 +61,7 @@ const forkPreamble = "[Conversation context copied from the chat this one was fo
 // forkBoundaryLocked finds the rows a fork through itemID copies: through the end of the reply's
 // turn. The reply must be the agent's own finished words at the top level of a finished turn.
 func forkBoundaryLocked(rec *persistedAgentSession, itemID string) (int, string) {
-	at := -1
-	for i, it := range rec.Items {
-		if it.ID == itemID {
-			at = i
-			break
-		}
-	}
+	at := slicesIndexOf(rec.Items, itemID)
 	if at < 0 {
 		return -1, "This reply is no longer in the chat. Open the chat again and try again."
 	}
@@ -86,21 +81,22 @@ func forkBoundaryLocked(rec *persistedAgentSession, itemID string) (int, string)
 		if row.Kind == rowUser && row.TurnID != it.TurnID {
 			break // the next turn began: nothing from it is copied
 		}
-		if row.ID == it.TurnID && row.Kind == rowTurn && (row.CompletedAt > 0 || row.Outcome != "") {
+		if isFinishedTurnRow(row, it.TurnID) {
 			finished = true
 		}
 	}
 	if !finished {
-		for _, row := range rec.Items[:at] {
-			if row.ID == it.TurnID && row.Kind == rowTurn && (row.CompletedAt > 0 || row.Outcome != "") {
-				finished = true
-			}
-		}
+		finished = slices.ContainsFunc(rec.Items[:at], func(row *agentRenderItem) bool { return isFinishedTurnRow(row, it.TurnID) })
 	}
 	if !finished {
 		return -1, "Wait for this reply to finish, then fork it."
 	}
 	return end, ""
+}
+
+// isFinishedTurnRow says row is the turn row turnID names and that turn has ended.
+func isFinishedTurnRow(row *agentRenderItem, turnID string) bool {
+	return row.ID == turnID && row.Kind == rowTurn && (row.CompletedAt > 0 || row.Outcome != "")
 }
 
 // copyForkRows is a deep copy of rows for the new chat: nothing it holds is shared with the source.
@@ -269,11 +265,8 @@ func (m *agentSessionManager) createFork(ctx context.Context, env orcarpc.AgentS
 		NativeFork:     native,
 	}
 	for id, detail := range src.DetailByItemID {
-		for _, it := range rows {
-			if it.ID == id {
-				rec.DetailByItemID[id] = detail
-				break
-			}
+		if slicesIndexOf(rows, id) >= 0 {
+			rec.DetailByItemID[id] = detail
 		}
 	}
 	m.sessions[sid] = rec

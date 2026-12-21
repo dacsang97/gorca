@@ -299,17 +299,15 @@ func TestSourceTurnWaitsForAnOMPCopyOfIt(t *testing.T) {
 	e.m.reduceEventsLocked(child, []agentwire.Event{{Kind: agentwire.SessionBound, ProviderSessionID: "omp-2"}}, true)
 	e.m.settleNativeForkLocked(child)
 	e.m.mu.Unlock()
+	// The turn is marked running before it reaches the agent: wait for the send itself.
 	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if got := e.session(home); got.AwaitingTurnEnd && len(got.QueuedMessages) == 0 {
-			break
-		}
+	for !strings.Contains(e.lastSend(t).text, "a later question") {
 		if time.Now().After(deadline) {
-			t.Fatal("the source's waiting turn never started")
+			t.Fatalf("the source's waiting turn never reached the agent; last sent %q", e.lastSend(t).text)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if !strings.Contains(e.lastSend(t).text, "a later question") {
-		t.Fatalf("sent %q", e.lastSend(t).text)
+	if got := e.session(home); !got.AwaitingTurnEnd || len(got.QueuedMessages) != 0 {
+		t.Fatalf("source: running %v queued %d", got.AwaitingTurnEnd, len(got.QueuedMessages))
 	}
 }

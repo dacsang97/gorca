@@ -82,6 +82,12 @@ func (c botPermissionChange) raises() bool {
 	return c.modeTo == botFullAccess && (c.modeFrom != botFullAccess || c.agentFrom != c.agentTo)
 }
 
+// needsOwner: the update picks another mode or raises to Full access, so only the owner may make
+// it. The agent alone (Full access dropped to Ask, or no Full access in play) keeps its old rules.
+func (c botPermissionChange) needsOwner() bool {
+	return (c.modeGiven && c.modeFrom != c.modeTo) || c.raises()
+}
+
 // planBotPermissionChange checks the agent and mode an update leaves the bot with. A mode the
 // update names must be one its final agent offers (or the mode the bot already has, unchanged). An
 // agent change away from Full access drops to Ask unless the same update asks for Full access again,
@@ -171,13 +177,14 @@ func (s *runtimeServer) botPermissionOwnerCall(ctx context.Context, raw []byte) 
 	if err != nil {
 		return err
 	}
-	if kind != "app" {
-		if !s.hasDesktop() {
-			return botErr("forbidden", "Only the owner changes a bot's permissions: "+appOnlyNoDesktop)
-		}
-		return botErr("forbidden", "Only the owner changes a bot's permissions: "+appOnlyGuidance)
+	if kind == "app" {
+		return nil
 	}
-	return nil
+	guidance := appOnlyGuidance
+	if !s.hasDesktop() {
+		guidance = appOnlyNoDesktop
+	}
+	return botErr("forbidden", "Only the owner changes a bot's permissions: "+guidance)
 }
 
 // confirmBotFullAccess asks the owner on this computer, in orcad's own dialog, to give the bot
@@ -224,8 +231,7 @@ func (s *runtimeServer) prepareBotPermissionChange(ctx context.Context, raw []by
 	if !change.changed() {
 		return nil, nil
 	}
-	// The agent alone (Full access dropped to Ask, or no Full access in play) keeps its old rules.
-	if change.modeGiven && change.modeFrom != change.modeTo || change.raises() {
+	if change.needsOwner() {
 		if err := s.botPermissionOwnerCall(ctx, raw); err != nil {
 			return nil, err
 		}

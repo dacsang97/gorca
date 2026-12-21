@@ -1,6 +1,8 @@
 package bots
 
 import (
+	"slices"
+
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
@@ -52,11 +54,7 @@ func PermissionChoices(agent, current string) []PermissionChoice {
 	}
 	var out []PermissionChoice
 	offered := agentPermissionModes(agent)
-	found := false
-	for _, id := range offered {
-		found = found || id == current
-	}
-	if !found {
+	if !slices.Contains(offered, current) {
 		out = append(out, PermissionChoice{ID: current, Name: PermissionName(current), Detail: "Kept from before; " + agentName(agent) + " bots no longer offer it. Choose another mode to change it.", Retired: true})
 	}
 	for _, id := range offered {
