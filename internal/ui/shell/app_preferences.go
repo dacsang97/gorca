@@ -60,6 +60,9 @@ func (a *App) LoadAppPreferences() {
 	}
 	if prefs.Sidebar != nil && a.Sidebar != nil {
 		a.Sidebar.Preferences = *prefs.Sidebar
+		if a.Bots != nil {
+			a.Bots.Folded = prefs.Sidebar.BotsFolded
+		}
 	}
 	a.settings.ExperimentalThreads = prefs.ExperimentalThreads
 	if !prefs.ExperimentalThreads && a.Sidebar != nil {

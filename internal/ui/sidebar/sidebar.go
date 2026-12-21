@@ -31,6 +31,11 @@ type State struct {
 	ProjectsList ui.ListState
 	AgentsList   ui.ListState
 
+	// botsDrag is a drag of the Bots/Projects seam; projectsListHeight is the Projects list's
+	// height in the last frame, which bounds how far the seam goes down.
+	botsDrag           botsDrag
+	projectsListHeight float32
+
 	CollapsedParents  map[string]bool
 	collapsedProjects map[string]bool
 	projectMenus      map[string]*bool // open state of each sidebar context menu
@@ -194,7 +199,10 @@ func (s *State) CloseNewSpace() {
 }
 
 type Callbacks struct {
+	// RenderBots draws the Bots section above Projects; nil when this window shows no bots.
+	// BotsFolded reports that section folded to its header.
 	RenderBots           func(*ui.Context)
+	BotsFolded           bool
 	BotHomes             map[string]bool
 	Palette              theme.Palette
 	TerminalTitle        func(handle string) string
@@ -327,8 +335,8 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, _ *float32, collapsed 
 			c.Key("activity")
 			renderAgentsSection(c, s, s.activitySnapshot(snap, cb), cb)
 		} else {
-			if cb.RenderBots != nil {
-				cb.RenderBots(c)
+			if botsShown(cb) {
+				renderBotsSplit(c, s, cb)
 			}
 			c.Key("projects")
 			renderProjectsSection(c, s, snap, cb, len(s.MachineScope) > 0)

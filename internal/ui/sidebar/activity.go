@@ -22,6 +22,11 @@ type Preferences struct {
 	UnreadOnly, HideChildren, HideSearch, ShowIdleAgents, Detailed bool
 	AgentSortMode, Status, ProjectSort                             string
 	ThreadsSelected                                                bool
+	// BotsHeight caps the Bots section's height in DIPs once its seam with Projects was dragged;
+	// 0 is the default content-sized share. ProjectsFolded hides the whole Projects list, and
+	// BotsFolded the whole Bots list (the Bots area keeps it; the app saves it here).
+	BotsHeight                 float32
+	ProjectsFolded, BotsFolded bool
 }
 
 type Scope struct {
@@ -100,6 +105,11 @@ func (s *State) activitySnapshot(snap state.Snapshot, cb Callbacks) state.Snapsh
 			projects[proj.ID] = proj.Name
 		}
 		for _, a := range m.Agents {
+			if m.ID == "" && cb.BotHomes[a.WorktreeID] {
+				// A bot's chats live in Bots, which opens and closes them; here a row's close
+				// would detach the bot's Home Chat like a workspace tab.
+				continue
+			}
 			wt := byID[a.WorktreeID]
 			if !visible || !scope.includes(m.key(), wt.RepoID) || scope.hides(wt) || scope.HideAutomation && wt.CreatedByAutomation {
 				if !m.Active || !isAgentActive(a, m.ID, cb) {

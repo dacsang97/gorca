@@ -291,12 +291,12 @@ func TestWorkspaceBotsAboveProjectsWithoutAppRail(t *testing.T) {
 		t.Fatal(texts)
 	}
 	snapshot(t, tester, "workspace-bots")
-	for _, label := range []string{"Collapse bots", "Expand bots", "New bot"} {
+	for _, label := range []string{"Collapse Bots", "Expand Bots", "New bot"} {
 		if err := tester.Click(label); err != nil {
 			t.Fatal(err)
 		}
 		tester.Frame()
-		if label == "Collapse bots" && (tester.HasText("New bot") || !tester.HasText("Projects")) {
+		if label == "Collapse Bots" && (tester.HasText("New bot") || !tester.HasText("Projects")) {
 			t.Fatal(tester.Texts())
 		}
 	}
@@ -453,6 +453,7 @@ func TestBotDetailPanelNavigation(t *testing.T) {
 		t.Fatal("closing chat did not return to home")
 	}
 	click("Bot settings")
+	click("Collapse Alpha") // Bots shares the column with Projects, so Alpha's chats push Beta out of view
 	click("Beta")
 	check("Codex · Paused", "Bot settings")
 	if tt.HasText("Back to bot home") {

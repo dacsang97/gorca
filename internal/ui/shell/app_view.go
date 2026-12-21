@@ -1036,21 +1036,29 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 	activeMachineID := a.activeMachineID
 	a.mu.RUnlock()
 	activeTermHandle, activeSessionID := a.activeTabIdentity()
+	// Bots are this computer's: a window on a remote server shows none, so Projects keeps the column.
+	renderBots := func(c *ui.Context) {
+		cb := a.botsCallbacks(p, false)
+		cb.OnOpen = func() { a.SetActiveSection(apprail.SectionBots) }
+		cb.OnEnable = func() {
+			a.Bots.Busy["enable"] = true
+			a.botsDo("Enabling Bots", "", "enable", botsCallTimeout, "settings.update", map[string]any{"gorcaBotsEnabled": true}, nil)
+		}
+		bots.RenderSidebar(c, a.Bots, cb, a.currentSection() == apprail.SectionBots)
+		// Folding Bots lasts across launches, as folding Projects does.
+		if a.Sidebar != nil && a.Sidebar.BotsFolded != a.Bots.Folded {
+			a.Sidebar.BotsFolded = a.Bots.Folded
+			a.saveAppPreferences()
+		}
+	}
+	if cl := a.Client(); cl != nil && cl.Local == nil {
+		renderBots = nil
+	}
 	return sidebar.Callbacks{
-		BotHomes: a.botHomeIDs(),
-		RenderBots: func(c *ui.Context) {
-			if cl := a.Client(); cl != nil && cl.Local == nil {
-				return
-			}
-			cb := a.botsCallbacks(p, false)
-			cb.OnOpen = func() { a.SetActiveSection(apprail.SectionBots) }
-			cb.OnEnable = func() {
-				a.Bots.Busy["enable"] = true
-				a.botsDo("Enabling Bots", "", "enable", botsCallTimeout, "settings.update", map[string]any{"gorcaBotsEnabled": true}, nil)
-			}
-			bots.RenderSidebar(c, a.Bots, cb, a.currentSection() == apprail.SectionBots)
-		},
-		Palette: p,
+		BotHomes:   a.botHomeIDs(),
+		RenderBots: renderBots,
+		BotsFolded: a.Bots.Folded,
+		Palette:    p,
 		TerminalTitle: func(handle string) string {
 			return resolveActiveHandle(handle, "")
 		},

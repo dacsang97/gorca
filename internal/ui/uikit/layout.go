@@ -44,6 +44,57 @@ func SectionHeaderText(c *ui.Context, title, countText string, p theme.Palette, 
 	})
 }
 
+// SectionFold makes a section header's title a button that folds the whole section.
+type SectionFold struct {
+	Collapsed bool
+	// Label is the spoken action and the tooltip, e.g. "Collapse Projects".
+	Label string
+}
+
+// SectionHeaderFold is SectionHeaderText whose title folds its section; it reports a click on the
+// title. The arrow shows while the section is folded or the header is hovered. accessory draws
+// right after the title, outside the fold button.
+func SectionHeaderFold(c *ui.Context, title, countText string, p theme.Palette, fold SectionFold, accessory, trailing func()) bool {
+	clicked := false
+	row := ui.Row(c).FillWidth().Height(30).PaddingLeft(4).PaddingRight(5).Gap(6).
+		AlignItems(ui.Center).Shrink(0).Background(p.BgSidebar)
+	hovered := row.Hovered()
+	row.Children(func() {
+		ui.Row(c).Gap(2).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
+			btn := ui.ButtonBase(c.Key("section-fold")).Height(22).Padding(0, 4).Radius(theme.RadiusSM).
+				MinWidth(0).Cursor(ui.CursorPointer).Label(fold.Label).Tooltip(fold.Label)
+			if btn.Hovered() {
+				btn.Background(p.FillTertiary)
+			}
+			btn.Children(func() {
+				ui.Row(c).Gap(5).AlignItems(ui.Center).MinWidth(0).Children(func() {
+					ui.Text(c, title).FontSize(theme.FontXS + 0.5).FontWeight(theme.WeightSemibold).TextColor(p.TextMuted).SingleLine()
+					if countText != "" {
+						ui.Text(c, countText).FontSize(theme.FontXS).FontWeight(theme.WeightMedium).
+							FontFeatures("tnum").TextColor(p.TextMuted).Opacity(0.85).SingleLine()
+					}
+					glyph := icons.ChevronDown
+					if fold.Collapsed {
+						glyph = icons.ChevronRight
+					}
+					arrow := ui.Icon(c, glyph).Size(12, 12).Shrink(0).TextColor(p.TextMuted)
+					if !fold.Collapsed && !hovered {
+						arrow.Opacity(0)
+					}
+				})
+			})
+			clicked = btn.Clicked()
+			if accessory != nil {
+				accessory()
+			}
+		})
+		if trailing != nil {
+			ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(trailing)
+		}
+	})
+	return clicked
+}
+
 // SectionGroup groups settings under a shared heading and caption.
 func SectionGroup(c *ui.Context, title, caption string, p theme.Palette, body func()) {
 	SectionGroupWith(c, title, caption, p, nil, body)

@@ -64,7 +64,10 @@ var (
 	ChevronRight = lucideSVG(`<path d="m9 18 6-6-6-6"/>`)
 	ChevronLeft  = lucideSVG(`<path d="m15 18-6-6 6-6"/>`)
 	ChevronDown  = lucideSVG(`<path d="m6 9 6 6 6-6"/>`)
-	ChevronUp    = lucideSVG(`<path d="m18 15-6-6-6 6"/>`)
+	// ChevronsDownUp folds every row of a list; ChevronsUpDown unfolds them.
+	ChevronsDownUp = lucideSVG(`<path d="m7 20 5-5 5 5"/><path d="m7 4 5 5 5-5"/>`)
+	ChevronsUpDown = lucideSVG(`<path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/>`)
+	ChevronUp      = lucideSVG(`<path d="m18 15-6-6-6 6"/>`)
 
 	ArrowLeft    = lucideSVG(`<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>`)
 	ArrowRight   = lucideSVG(`<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>`)
