@@ -37,6 +37,7 @@ func (s *State) HasDetail() bool {
 func renderDetail(c *ui.Context, s *State, b Bot, cb Callbacks) {
 	d := &s.Panel
 	if d.owner != b.ID {
+		d.prefs.generator.stop()
 		*d = DetailPanel{owner: b.ID, Hidden: d.Hidden, split: d.split}
 	}
 	p := cb.Palette

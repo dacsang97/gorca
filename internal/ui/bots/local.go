@@ -1,6 +1,7 @@
 package bots
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -80,20 +81,22 @@ type LocalActions struct {
 	SaveTool     func(Bot, *ToolEditor)
 	OnItemChange func(Bot, Item, string, string)
 
-	OnPicture     func(Bot, string)
-	OnUndo        func(Bot, string)
-	OnLookNow     func(Bot)
-	OnCreate      func(NewBotRequest)
-	OnImport      func()
-	OnNewChat     func(Bot)
-	OnDelete      func(Bot)
-	OnRestore     func(Bot)
-	OnGroupCreate func(string, []string)
-	OnRoom        func(group, thread string, before int)
-	OnGroupSend   func(Group, string, string)
-	OnGroupStop   func(string, string)
-	OnThread      func(Group)
-	OnSuggestion  func(Bot, string, string)
+	OnPicture      func(Bot, string)
+	GenerateAvatar func(context.Context, string, string, func([]byte, error))
+	UploadAvatar   func(Bot, []byte)
+	OnUndo         func(Bot, string)
+	OnLookNow      func(Bot)
+	OnCreate       func(NewBotRequest)
+	OnImport       func()
+	OnNewChat      func(Bot)
+	OnDelete       func(Bot)
+	OnRestore      func(Bot)
+	OnGroupCreate  func(string, []string)
+	OnRoom         func(group, thread string, before int)
+	OnGroupSend    func(Group, string, string)
+	OnGroupStop    func(string, string)
+	OnThread       func(Group)
+	OnSuggestion   func(Bot, string, string)
 }
 
 func (s *State) openPage(name string) {

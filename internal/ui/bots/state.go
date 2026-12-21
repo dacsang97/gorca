@@ -30,6 +30,7 @@ const (
 var TabNames = []string{"Chat", "Items", "Automations"}
 
 type Bot struct {
+	AvatarRevision                       int
 	Avatar, AvatarColor                  string
 	Status, Specialty                    string
 	ID                                   string
@@ -53,6 +54,9 @@ type Bot struct {
 func BotFromRecord(r map[string]any) Bot {
 	str := func(k string) string { v, _ := r[k].(string); return v }
 	b := Bot{Avatar: str("avatar"), AvatarColor: str("avatarColor"), Status: str("status"), Specialty: str("specialty"), ID: str("id"), Name: str("name"), Agent: str("agent"), ChatSessionID: str("chatSessionId"), PermissionMode: str("permissionMode")}
+	if rev, ok := r["avatarRevision"].(float64); ok {
+		b.AvatarRevision = int(rev)
+	}
 	if fw := str("folderWorkspaceId"); fw != "" {
 		b.WorkspaceID = fw
 		if !strings.HasPrefix(fw, "folder:") {
@@ -315,6 +319,7 @@ func (s *State) Apply(r Refresh) bool {
 	s.Applied = r.Seq
 	s.IsDesktop = r.IsDesktop
 	s.SetBots(r.Bots)
+	prunePictures(r.Bots)
 	next := make(map[string]*Detail, len(r.Bots))
 	for _, b := range r.Bots {
 		d := &Detail{}

@@ -1,10 +1,13 @@
 package shell
 
 import (
+	"context"
+	"encoding/base64"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/dacsang97/gorca/internal/botavatar"
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/ui/apprail"
 	"github.com/dacsang97/gorca/internal/ui/bots"
@@ -20,7 +23,17 @@ func (a *App) localBotActions() bots.LocalActions {
 		s.ActionError = ""
 		a.botsDo("Bot action", "", key, botsCallTimeout, method, params, after)
 	}
+	upload := func(b bots.Bot, data []byte) {
+		a.botsDo("Saving picture", b.ID, "", botsCallTimeout, "bots.avatar.upload", map[string]any{"botId": b.ID, "png": base64.StdEncoding.EncodeToString(data), "expectedAvatarRevision": b.AvatarRevision}, nil)
+	}
 	return bots.LocalActions{
+		UploadAvatar: upload,
+		GenerateAvatar: func(ctx context.Context, id, description string, finish func([]byte, error)) {
+			go func() {
+				data, err := botavatar.Generate(ctx, id, description)
+				a.postUI(func() { finish(data, err); a.InvalidateViews() })
+			}()
+		},
 		OnItemChange: func(b bots.Bot, it bots.Item, key, text string) {
 			params := map[string]any{"botId": b.ID, "item": it.Number}
 			method := "bots.items.owner.comment"
@@ -126,6 +139,9 @@ func (a *App) localBotActions() bots.LocalActions {
 			run("create", "bots.create", params, func(out map[string]any) {
 				var b bots.Bot
 				bots.DecodeInto(out["bot"], &b)
+				if len(d.PicturePNG) > 0 && b.ID != "" {
+					upload(b, d.PicturePNG)
+				}
 				s.Page, s.GroupID, s.Editing, s.ChatID, s.Search = "", "", "", "", ""
 				s.SelectedID, s.Tab = b.ID, bots.TabChat
 				s.NewBot = nil

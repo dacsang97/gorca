@@ -34,6 +34,7 @@ func (v *templateBrowser) matches() []*bottemplates.Template {
 func (d *NewBotDraft) useTemplate(t *bottemplates.Template) {
 	d.Template = t
 	d.Name = t.Name
+	d.picture, d.png = nil, nil
 	d.Avatar = "mascot:" + t.Mascot
 	d.Tint = indexOf(templateCategories, t.Category) % len(botTints)
 	d.Purpose.Set(t.Line + "\n\n" + t.First)
