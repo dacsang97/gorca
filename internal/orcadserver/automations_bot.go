@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -990,10 +991,21 @@ func (svc *AutomationService) removeFinishedWait(ctx context.Context, store *pro
 
 // ---------- a run ----------
 
+var automationSlashCommand = regexp.MustCompile(`^/[^\s/]+(?:\s|$)`)
+
 // botRunPrompt is the run's message: Orca's preface, outside the fence, says which automation ran,
 // who made it, when, and for a wait which of its ends came; the prompt follows, fenced, labeled by
 // who wrote it (the owner, or the bot in the chat it was made in).
 func botRunPrompt(auto Automation, run AutomationRun, now time.Time) string {
+	ev := run.githubEvent()
+	hook := run.webhookEvent()
+	o := auto.onceWait()
+	hasEventTrigger := len(auto.githubTriggers()) > 0 || auto.webhookTrigger() != nil
+	// A timing notice would become part of the slash command's arguments.
+	if run.Trigger != "manual" && o != nil && o.By != nil && ev == nil && hook == nil &&
+		!hasEventTrigger && automationSlashCommand.MatchString(auto.Prompt) {
+		return auto.Prompt
+	}
 	q := func(v string) string { b, _ := json.Marshal(v); return string(b) }
 	made, words := "made by your owner", "your owner's words"
 	if auto.MadeInChat != "" {
@@ -1002,9 +1014,7 @@ func botRunPrompt(auto Automation, run AutomationRun, now time.Time) string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "[Orca: automation %s (%s) ran at %s", q(auto.Name), made, now.UTC().Format(time.RFC3339))
-	ev := run.githubEvent()
-	hook := run.webhookEvent()
-	switch o := auto.onceWait(); {
+	switch {
 	case run.Trigger == "manual":
 		b.WriteString(", started by hand")
 	case ev != nil || hook != nil:
@@ -1018,7 +1028,7 @@ func botRunPrompt(auto Automation, run AutomationRun, now time.Time) string {
 		switch {
 		case o.By == nil:
 			fmt.Fprintf(&b, ". Nothing you were waiting for came within 7 days (expired %s). This is the wait's only run — wait again, move the item, or close it", at)
-		case len(auto.githubTriggers()) > 0:
+		case hasEventTrigger:
 			fmt.Fprintf(&b, ". The deadline %s came before the event you were waiting for. This is the wait's only run", at)
 		default:
 			fmt.Fprintf(&b, ". It is %s, the time you were asked to act at (deadline %s). This is the only run", at, at)
