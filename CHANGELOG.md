@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.21.0](https://github.com/dacsang97/gorca/compare/v0.20.0...v0.21.0) (2026-12-21)
+
+
+### Features
+
+* **bots:** onboard new bots and resize the Bots and Projects lists ([#235](https://github.com/dacsang97/gorca/issues/235)) ([d5070cd](https://github.com/dacsang97/gorca/commit/d5070cdd7df4fa2f2994bebfb8a1aea58ba4cb29))
+
+
+### Bug Fixes
+
+* **git:** list the main checkout when Git metadata lives elsewhere ([#234](https://github.com/dacsang97/gorca/issues/234)) ([9ee75de](https://github.com/dacsang97/gorca/commit/9ee75deac6c0da7b03fbab44217dfbb8d84b82ff))
+
 ## [0.20.0](https://github.com/dacsang97/gorca/compare/v0.19.0...v0.20.0) (2026-12-21)
 
 
