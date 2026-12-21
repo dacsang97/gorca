@@ -122,6 +122,8 @@ The center tab strip keeps **Home** open alongside chats and files. Drag the div
 
 Open the gear in the right **Home** panel to change the bot’s picture, name, agent, permissions and notifications. Select a row for details. Press Esc to go back one level. **Active** pauses or resumes the bot. For Claude Code bots, **Schedule** controls **Look around** and **Memory upkeep**. Switching upkeep off and on preserves its frequency and local time.
 
+To generate a bot picture, open **Change picture** when creating a bot or click its picture in bot settings. Choose an installed Codex or Antigravity CLI, describe the image, and select **Generate**. This uses the selected agent’s account and image allowance. Preview the result and select **Use picture** to apply it. A new bot saves the image when you create it.
+
 In bot settings, **Computer** opens the bot’s file browser. **Memory** lists topic files and the archive, and shows when each memory change happened. **Tools** lists the bot’s own tools and inherited tools. Add or edit a command or URL, review a pending approval, or remove a tool with confirmation in the right panel. **Needs you → Approvals** opens the same list. Oh My Pi uses only its built-in tools. Approval still requires a recognized owner device.
 
 Sign in once under **Settings → Profiles → Orca Cloud** for both Cloud webhooks and Orca Mobile. The account row in **Connectors** opens these app settings. Finish in your system browser on this computer. GOrca listens on a temporary loopback port for up to five minutes and saves the session separately for each local profile in the system credential store (Keychain, Credential Manager or Secret Service). **Sign out** removes the local session and requests revocation. GitHub uses its own sign-in.
