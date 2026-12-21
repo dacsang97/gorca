@@ -378,3 +378,38 @@ func TestSleepRefusesUnverifiedTerminalTeardown(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexVitePlusDiscoveryAcrossClients(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix shim")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("GORCA_CODEX_BIN", "")
+	bin := filepath.Join(home, ".local", "share", "vite-plus", "bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	shim := filepath.Join(bin, "codex")
+	if err := os.WriteFile(shim, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s := &runtimeServer{}
+	if path, ok := (&agentSessionManager{}).resolveAgentBinary("codex"); !ok || path != shim {
+		t.Fatalf("chat path %q", path)
+	}
+	for _, method := range []string{"preflight.detectAgents", "preflight.installedAgents"} {
+		reply, rpcErr := s.dispatchLocal(t.Context(), localrpc.Request{Method: method})
+		if rpcErr != nil {
+			t.Fatal(rpcErr)
+		}
+		if method == "preflight.detectAgents" {
+			if !slices.Contains(reply.([]string), "codex") {
+				t.Fatal(reply)
+			}
+		} else if !strings.Contains(string(mustJSON(reply)), `"id":"codex"`) {
+			t.Fatal(reply)
+		}
+	}
+}

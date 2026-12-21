@@ -65,6 +65,21 @@ func ProviderDisplayName(provider string) string {
 	}
 }
 
+// UserBinaryDirs covers installers outside a desktop app's inherited PATH.
+// Preserve the executable name when it is a multi-command shim like Vite Plus.
+func UserBinaryDirs(home string) []string {
+	if home == "" {
+		return nil
+	}
+	return []string{
+		filepath.Join(home, ".local", "bin"),
+		filepath.Join(home, ".npm-global", "bin"),
+		filepath.Join(home, ".bun", "bin"),
+		filepath.Join(home, ".cargo", "bin"),
+		filepath.Join(home, ".local", "share", "vite-plus", "bin"),
+	}
+}
+
 // ResolveProviderBinary locates an installed CLI executable using the same override and
 // search path rules as Gorca's `+` menu launcher (`GORCA_<ID>_BIN`, `PATH`, common user dirs).
 func ResolveProviderBinary(provider, homeDir string) string {
@@ -79,15 +94,7 @@ func ResolveProviderBinary(provider, homeDir string) string {
 	if homeDir == "" {
 		homeDir, _ = os.UserHomeDir()
 	}
-	var dirs []string
-	if homeDir != "" {
-		dirs = append(dirs,
-			filepath.Join(homeDir, ".local", "bin"),
-			filepath.Join(homeDir, ".npm-global", "bin"),
-			filepath.Join(homeDir, ".bun", "bin"),
-			filepath.Join(homeDir, ".cargo", "bin"),
-		)
-	}
+	dirs := UserBinaryDirs(homeDir)
 	if runtime.GOOS != "windows" {
 		dirs = append(dirs, "/opt/homebrew/bin", "/usr/local/bin")
 	}
