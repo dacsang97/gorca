@@ -75,6 +75,7 @@ func renderRightPanel(c *ui.Context, s *State, b Bot, cb Callbacks) {
 func (d *DetailPanel) home() {
 	d.settings, d.item, d.automation, d.suggestion = false, 0, "", ""
 }
+
 func panelBack(c *ui.Context, d *DetailPanel, title string, p theme.Palette) {
 	c.OnWindowShortcut(0, ui.KeyEscape, d.home)
 	ui.Row(c).FillWidth().Padding(8).Gap(6).AlignItems(ui.Center).Children(func() {

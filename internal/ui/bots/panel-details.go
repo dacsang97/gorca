@@ -53,7 +53,6 @@ func renderTopics(c *ui.Context, s *State, b Bot, cb Callbacks) {
 func renderToolDetails(c *ui.Context, s *State, b Bot, cb Callbacks, tool Tool) {
 	d, p := &s.Panel.prefs, cb.Palette
 	ui.Column(c).FillWidth().Padding(0, 10, 10, 10).Gap(6).Children(func() {
-
 		ui.Column(c).FillWidth().Padding(theme.Space3).Gap(theme.Space2).Children(func() {
 			ui.Text(c, tool.Detail).Font("monospace").FontSize(theme.FontSM).TextColor(p.TextPrimary).Wrap().Selectable()
 			if len(tool.Env) > 0 {

@@ -20,7 +20,8 @@ func TestNestedBotPanel(t *testing.T) {
 		Items:       []Item{{Number: 1, Title: "Ship", ChatID: "side", Status: "working", Description: "Test first"}},
 	}
 	var file, act string
-	cb := Callbacks{Palette: theme.Dark, OnOpenFile: func(_ Bot, v string) { file = v; s.Editing = v }, OnCloseFile: func() { s.Editing = "" },
+	cb := Callbacks{
+		Palette: theme.Dark, OnOpenFile: func(_ Bot, v string) { file = v; s.Editing = v }, OnCloseFile: func() { s.Editing = "" },
 		LoadTopics: func(_ Bot, finish func([]string, error)) { finish([]string{"archive.md", "deploy.md"}, nil) },
 		LoadItemEvents: func(_ Bot, it Item, finish func([]ItemEvent, bool, error)) {
 			event := ItemEvent{Kind: "commented"}
@@ -28,7 +29,8 @@ func TestNestedBotPanel(t *testing.T) {
 			event.Body.Text = "Run checks"
 			finish([]ItemEvent{event}, false, nil)
 		},
-		LocalActions: LocalActions{OnAutomation: func(a Automation, v string) { act = a.ID + v }, OnSuggestion: func(_ Bot, id, v string) { act = id + v }}}
+		LocalActions: LocalActions{OnAutomation: func(a Automation, v string) { act = a.ID + v }, OnSuggestion: func(_ Bot, id, v string) { act = id + v }},
+	}
 	tt := ui.NewTester(func(c *ui.Context) { c.SetTheme(cb.Palette.UITheme()); renderDetail(c, s, b, cb) }, 1100, 1050)
 	tt.Frame()
 	click := func(label string) {

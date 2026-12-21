@@ -86,7 +86,6 @@ func renderSchedules(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbac
 				})
 			}
 		})
-
 	})
 }
 

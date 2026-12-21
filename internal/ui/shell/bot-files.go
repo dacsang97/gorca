@@ -45,7 +45,8 @@ func (a *App) renderBotFiles(c *ui.Context, b bots.Bot, p theme.Palette) {
 				mygo.Shell.ShowItemInFolder(folder)
 			}
 		})
-		search := explorer.SearchCallbacks{Palette: p, WorktreeID: b.WorkspaceID,
+		search := explorer.SearchCallbacks{
+			Palette: p, WorktreeID: b.WorkspaceID,
 			OnOpenFileAtLine: func(file string, line, col int) { a.openBotFileAt(b, file, line, col) },
 			OnSearchContent: func(r explorer.SearchRequest) {
 				go func() {
@@ -70,7 +71,8 @@ func (a *App) renderBotFiles(c *ui.Context, b bots.Bot, p theme.Palette) {
 						}
 					})
 				}()
-			}}
+			},
+		}
 		if f.mode == 1 {
 			explorer.RenderContentSearchPanel(c, &f.search, search)
 		} else {

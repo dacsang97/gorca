@@ -11,8 +11,10 @@ import (
 )
 
 // Keep the quote in the message so any Orca client can read the reply.
-const ownHead = "> Replying to my earlier message:"
-const agentHead = "> Replying to the earlier message from "
+const (
+	ownHead   = "> Replying to my earlier message:"
+	agentHead = "> Replying to the earlier message from "
+)
 
 type replyTarget struct{ id, agent, excerpt string }
 

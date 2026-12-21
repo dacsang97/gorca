@@ -1337,7 +1337,7 @@ func TestOpenFileTabPersistsInHostSnapshots(t *testing.T) {
 		return out
 	}
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("# Mobile"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("# Mobile"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	local("repo.add", map[string]string{"path": dir, "kind": "folder"})

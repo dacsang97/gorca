@@ -643,6 +643,7 @@ func (a *App) showBotFile(doc *editorpane.DocState, memory string) {
 func (a *App) openBotFile(b bots.Bot, file string) {
 	a.openBotFileAt(b, file, -1, 0)
 }
+
 func (a *App) openBotFileAt(b bots.Bot, file string, line, col int) {
 	position := func(doc *editorpane.DocState) {
 		if line >= 0 {
