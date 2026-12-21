@@ -14,6 +14,8 @@ import (
 type templateBrowser struct {
 	query, category, selected string
 	detail, reveal            bool
+	link                      bool // the From a link panel is open
+	linkText, linkErr         string
 }
 
 func (v *templateBrowser) matches() []*bottemplates.Template {
@@ -49,7 +51,8 @@ func (d *NewBotDraft) useTemplate(t *bottemplates.Template) {
 
 var templateCategories = []string{"Coding", "Releases", "Support", "Planning", "Ops", "Personal"}
 
-func (d *NewBotDraft) gallery(c *ui.Context, p theme.Palette, panel ui.Element) {
+func (d *NewBotDraft) gallery(c *ui.Context, s *State, cb Callbacks, panel ui.Element) {
+	p := cb.Palette
 	v := &d.browser
 	w, _ := c.Size()
 	compact := w < 780
@@ -64,6 +67,9 @@ func (d *NewBotDraft) gallery(c *ui.Context, p theme.Palette, panel ui.Element) 
 				ui.Text(c, "Bot templates").FontSize(theme.FontLG).TextColor(p.TextPrimary).FontWeight(theme.WeightSemibold)
 			}
 			ui.Box(c).Grow(1)
+			if uikit.Button(c.Key("templates-from-link"), "From a link", p, uikit.ButtonProps{Icon: icons.ExternalLink, Size: theme.SizeSM, Variant: uikit.BtnGhost, Active: v.link}).Clicked() {
+				v.link, v.linkErr = !v.link, ""
+			}
 			if uikit.Button(c.Key("blank-bot"), "Blank bot", p, uikit.ButtonProps{Icon: icons.Plus, Size: theme.SizeSM}).Clicked() {
 				d.Panel = ""
 			}
@@ -72,6 +78,10 @@ func (d *NewBotDraft) gallery(c *ui.Context, p theme.Palette, panel ui.Element) 
 			}
 		})
 		theme.HDivider(c, p.BorderSubtle)
+		if v.link {
+			d.fromLink(c, s, cb)
+			return
+		}
 		ui.Row(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
 			rows := v.matches()
 			selected := 0
@@ -157,6 +167,9 @@ func (d *NewBotDraft) gallery(c *ui.Context, p theme.Palette, panel ui.Element) 
 										summary, _, _ := strings.Cut(t.Line, ". ")
 										ui.Text(c, summary).FontSize(theme.FontSM).TextColor(p.TextSecondary).Wrap()
 									})
+									if t.Needs().Setup != "" {
+										uikit.Tag(c, "Needs setup", p, uikit.TagProps{Tone: uikit.ToneNeutral, Outlined: true})
+									}
 									ui.Icon(c, icons.ChevronRight).Size(14, 14).TextColor(p.TextMuted)
 								})
 								if row.Clicked() {
@@ -198,7 +211,8 @@ func (d *NewBotDraft) templateDetail(c *ui.Context, p theme.Palette, t *bottempl
 				})
 				ui.Text(c, "What it does first").FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
 				ui.Text(c, t.First).FontSize(theme.FontBase).TextColor(p.TextSecondary).Wrap()
-				if t.Skill != "" || len(t.Schedules) > 0 {
+				needs := t.Needs()
+				if t.Skill != "" || len(t.Schedules) > 0 || len(needs.Sources()) > 0 {
 					theme.HDivider(c, p.BorderSubtle)
 					ui.Text(c, "Comes with").FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
 					if t.Skill != "" {
@@ -207,6 +221,23 @@ func (d *NewBotDraft) templateDetail(c *ui.Context, p theme.Palette, t *bottempl
 					for _, a := range t.Schedules {
 						ui.Text(c, a.What+" · "+a.When+" · Paused").FontSize(theme.FontBase).TextColor(p.TextSecondary).Wrap()
 					}
+					// A suggestion, not a status: whether the connector is set up is the bot's to find out
+					// once it exists (its Connectors page).
+					for _, source := range needs.Sources() {
+						ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Start).Children(func() {
+							ui.Icon(c, templateConnectorIcon(source)).Size(14, 14).TextColor(p.TextMuted).Shrink(0)
+							ui.Text(c, templateConnectorName(source)+" · Set up after creation").FontSize(theme.FontBase).TextColor(p.TextSecondary).Wrap()
+						})
+					}
+					for _, e := range needs.Events {
+						ui.Text(c, "Can react: "+e.Name).FontSize(theme.FontSM).TextColor(p.TextMuted).Wrap().PaddingLeft(22)
+					}
+				}
+				if needs.Setup != "" {
+					ui.Column(c).FillWidth().Padding(12).Gap(4).Radius(theme.RadiusMD).Background(p.FillTertiary).Children(func() {
+						ui.Text(c, "Needs setup").FontSize(theme.FontXS).FontWeight(theme.WeightMedium).TextColor(p.TextMuted)
+						ui.Text(c, needs.Setup).FontSize(theme.FontSM).TextColor(p.TextPrimary).Wrap()
+					})
 				}
 			})
 		})

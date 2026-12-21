@@ -132,7 +132,7 @@ func RenderNewBot(c *ui.Context, s *State, cb Callbacks, available map[string]bo
 		panel.Column().Width(472).MaxWidthPercent(100).MaxHeightPercent(94).Radius(16).Clip().Background(p.BgElevated).TextColor(p.TextPrimary)
 		p.Elevate(panel, theme.ElevationDialog)
 		if d.Panel == "template" {
-			d.gallery(c, p, panel)
+			d.gallery(c, s, cb, panel)
 			return
 		}
 		submit := panel.Shortcut(ui.Cmd, ui.KeyEnter)
