@@ -120,3 +120,34 @@ func TestBotsSeamMovesWithArrowKeys(t *testing.T) {
 		t.Fatalf("Down moved %v → %v, want a %d step", up, s.BotsHeight, botsKeyStep)
 	}
 }
+
+// The Projects list grows into what Bots leaves; it must not claim the whole column as its own
+// basis, or flex shrink squeezes Bots below the height the seam was dragged to.
+func TestBotsSectionReachesItsDraggedHeight(t *testing.T) {
+	s := NewState()
+	s.BotsHeight = 400
+	snap := state.Snapshot{
+		Projects:  []state.Project{{ID: "repo", Name: "Example Project"}},
+		Worktrees: []state.Worktree{{ID: "root", RepoID: "repo", IsMain: true, Branch: "main"}},
+	}
+	cb := Callbacks{
+		Palette: theme.Dark,
+		RenderBots: func(c *ui.Context) {
+			ui.Scroll(c.Key("bots")).FillWidth().Grow(1).MinHeight(0).Children(func() {
+				for range 30 {
+					ui.Text(c, "Bot row").Height(28)
+				}
+			})
+		},
+	}
+	tester := ui.NewTester(func(c *ui.Context) { Render(c, s, snap, nil, false, cb) }, 300, 900)
+	tester.Frame()
+	tester.Frame()
+	seam, ok := tester.Access("Resize bots and projects")
+	if !ok {
+		t.Fatal(tester.Texts())
+	}
+	if seam.Value != "400" {
+		t.Fatalf("Bots section is %spx tall, want the dragged 400px", seam.Value)
+	}
+}

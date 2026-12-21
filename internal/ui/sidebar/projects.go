@@ -398,8 +398,10 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 	case folded:
 		section.FillWidth().Shrink(0)
 	case botsShown(cb):
-		// Its minimum makes the Bots section above shrink first when the column runs short.
-		section.Fill().MinHeight(sectionHeaderHeight + projectsMinListHeight)
+		// It grows from no size into what Bots leaves, as flex-1 does: a full-column height here
+		// would make flex shrink squeeze Bots below the height its seam was dragged to. Its
+		// minimum makes the Bots section above shrink first when the column runs short.
+		section.FillWidth().Grow(1).MinHeight(sectionHeaderHeight + projectsMinListHeight)
 	default:
 		section.Fill().MinHeight(0)
 	}
