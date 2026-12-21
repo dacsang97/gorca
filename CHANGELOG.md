@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.20.0](https://github.com/dacsang97/gorca/compare/v0.19.0...v0.20.0) (2026-12-21)
+
+
+### Features
+
+* **bots:** generate avatars and detect Codex via Vite Plus ([#232](https://github.com/dacsang97/gorca/issues/232)) ([78c5e84](https://github.com/dacsang97/gorca/commit/78c5e841d0ed07578b0e07061fa934eba841a428))
+* improve Chat and Bots and fix mobile previews and input ([#231](https://github.com/dacsang97/gorca/issues/231)) ([9416781](https://github.com/dacsang97/gorca/commit/94167817be4858647089996895e72ef6d0f3efca))
+
+
+### Bug Fixes
+
+* **git:** publish branches to the sole configured remote ([#230](https://github.com/dacsang97/gorca/issues/230)) ([490f075](https://github.com/dacsang97/gorca/commit/490f0750a9ffba6de295cdd139100d31a692e294))
+
 ## [0.19.0](https://github.com/dacsang97/gorca/compare/v0.18.1...v0.19.0) (2026-12-20)
 
 
