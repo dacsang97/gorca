@@ -256,7 +256,7 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 						clientID = p.Client.ID
 					}
 					if isMobileCaller(principal, clientType) {
-						t.server.mux.markMobileActor(ctx, session.SessionID, resolveMobileClientID(principal, clientID))
+						t.server.mux.markMobileActor(ctx, session.SessionID, resolveMobileClientID(principal, clientID), int(session.Cols), int(session.Rows))
 					}
 				}
 				return map[string]any{"send": map[string]any{"handle": record.Handle, "accepted": true, "bytesWritten": bytesWritten}}, nil

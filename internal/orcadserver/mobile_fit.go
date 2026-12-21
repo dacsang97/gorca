@@ -3,6 +3,7 @@ package orcadserver
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcadserver/paired"
@@ -24,7 +25,39 @@ type desktopViewportOwner struct {
 	rows     int
 }
 
+// Desktop state is a snapshot. A slow desktop must never hold up an input
+// acknowledgement or build an unbounded backlog of obsolete viewport updates.
+type desktopStateDelivery struct {
+	mu      sync.Mutex
+	running bool
+	latest  func()
+}
+
+func (d *desktopStateDelivery) enqueue(send func()) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.running {
+		d.latest = send
+		return
+	}
+	d.running = true
+	go func() {
+		for {
+			send()
+			d.mu.Lock()
+			send, d.latest = d.latest, nil
+			if send == nil {
+				d.running = false
+				d.mu.Unlock()
+				return
+			}
+			d.mu.Unlock()
+		}
+	}()
+}
+
 type desktopMuxTarget struct {
+	stream   *terminalStream
 	conn     *paired.Connection
 	muxReqID string
 	streamID uint32
@@ -150,11 +183,13 @@ func (m *multiplex) markMobileViewport(ctx context.Context, handle, clientID str
 	m.broadcastMobileStateToDesktop(ctx, handle, snap, "idle")
 }
 
-func (m *multiplex) markMobileActor(ctx context.Context, handle, clientID string) {
+func (m *multiplex) markMobileActor(ctx context.Context, handle, clientID string, cols, rows int) {
 	if m == nil || handle == "" {
 		return
 	}
-	cols, rows := m.currentPtySize(ctx, handle)
+	if cols <= 0 || rows <= 0 {
+		cols, rows = 80, 24
+	}
 	m.mobileFitMu.Lock()
 	if m.mobileFits == nil {
 		m.mobileFits = make(map[string]*mobileFitEntry)
@@ -166,6 +201,11 @@ func (m *multiplex) markMobileActor(ctx context.Context, handle, clientID string
 	}
 	if e.Cols <= 0 || e.Rows <= 0 {
 		e.Cols, e.Rows = cols, rows
+	}
+	if e.Held && e.DriverClientID == firstNonempty(clientID, "mobile") {
+		e.RestoreGen++
+		m.mobileFitMu.Unlock()
+		return
 	}
 	e.Held = true
 	e.DriverClientID = firstNonempty(clientID, "mobile")
@@ -436,7 +476,7 @@ func (m *multiplex) emitInitialMobileStateToStream(ctx context.Context, c *paire
 			owner = &o
 		}
 	}
-	m.sendMobileStateEvents(ctx, desktopMuxTarget{conn: c, muxReqID: reqID, streamID: s.id}, snap, owner, "idle")
+	m.sendMobileStateEvents(ctx, desktopMuxTarget{stream: s, conn: c, muxReqID: reqID, streamID: s.id}, snap, owner, "idle")
 }
 
 func (m *multiplex) broadcastMobileStateToDesktop(ctx context.Context, handle string, snap mobileFitEntry, fallbackDriverKind string) {
@@ -456,6 +496,7 @@ func (m *multiplex) broadcastMobileStateToDesktop(ctx context.Context, handle st
 		for _, st := range connStreams {
 			if st.handle == handle && !st.isMobile && st.subReqID == "" {
 				targets = append(targets, desktopMuxTarget{
+					stream:   st,
 					conn:     conn,
 					muxReqID: reqID,
 					streamID: st.id,
@@ -472,7 +513,10 @@ func (m *multiplex) broadcastMobileStateToDesktop(ctx context.Context, handle st
 		}
 	}
 	for _, t := range targets {
-		m.sendMobileStateEvents(ctx, t, snap, owner, fallbackDriverKind)
+		t.stream.desktopState.enqueue(func() {
+			// The request can finish before the desktop consumes the event.
+			m.sendMobileStateEvents(t.conn.Context(), t, snap, owner, fallbackDriverKind)
+		})
 	}
 }
 

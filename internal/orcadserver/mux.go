@@ -33,6 +33,7 @@ const (
 )
 
 type terminalStream struct {
+	desktopState        desktopStateDelivery
 	id                  uint32
 	subReqID            string
 	conn                *paired.Connection
