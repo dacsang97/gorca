@@ -2,6 +2,7 @@ package orcadserver
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +10,33 @@ import (
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcadserver/paired"
 )
+
+func TestGroupRespondersIgnoreLinkedHandles(t *testing.T) {
+	members := []botGroupMember{{BotID: "alice"}, {BotID: "bob"}}
+	names := map[string]string{"alice": "Alice", "bob": "Bob"}
+	for _, tc := range []struct {
+		text string
+		want []string
+	}{
+		{"example.org/@Bob ?to=@Bob example.org#@Bob", []string{"alice"}},
+		{"alice@Bob 排@Bob @@Bob", []string{"alice"}},
+		{"@bOb/@Alice", []string{"bob", "alice"}},
+		{"@Bob=@Alice", []string{"bob", "alice"}},
+		{"@Bob#@Alice", []string{"bob", "alice"}},
+		{"@Unknown/@Bob", []string{"alice"}},
+		{"example.org/@Alice then @Bob", []string{"bob"}},
+	} {
+		t.Run(tc.text, func(t *testing.T) {
+			var got []string
+			for _, mem := range firstResponders(botGroup{}, members, tc.text, names) {
+				got = append(got, mem.BotID)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("responders = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
 
 func newMsgID() string { u, _ := orcad.NewUUIDv4(); return u }
 

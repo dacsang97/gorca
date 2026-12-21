@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
@@ -396,11 +398,30 @@ var botMentionText = regexp.MustCompile(`@([\p{L}\p{N}_.\-]+)`)
 func mentionedMembers(text string, members []botGroupMember, names map[string]string) []botGroupMember {
 	var out []botGroupMember
 	seen := map[string]bool{}
-	for _, m := range botMentionText.FindAllStringSubmatch(text, -1) {
+	previousEnd := -1
+	for _, m := range botMentionText.FindAllStringSubmatchIndex(text, -1) {
+		if m[0] > 0 {
+			before, width := utf8.DecodeLastRuneInString(text[:m[0]])
+			switch before {
+			case '/', '=', '#':
+				if m[0]-width != previousEnd {
+					continue
+				}
+			case '_', '.', '@':
+				continue
+			default:
+				if unicode.IsLetter(before) || unicode.IsNumber(before) {
+					continue
+				}
+			}
+		}
 		for _, mem := range members {
-			if strings.EqualFold(names[mem.BotID], m[1]) && !seen[mem.BotID] {
-				seen[mem.BotID] = true
-				out = append(out, mem)
+			if strings.EqualFold(names[mem.BotID], text[m[2]:m[3]]) {
+				previousEnd = m[1]
+				if !seen[mem.BotID] {
+					seen[mem.BotID] = true
+					out = append(out, mem)
+				}
 			}
 		}
 	}
