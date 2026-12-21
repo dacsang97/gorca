@@ -40,6 +40,7 @@ const (
 
 // draft is a message taken from the composer.
 type draft struct {
+	reply *replyTarget
 	// id is the id the host knows the message by, once it took it.
 	id          string
 	text        string
@@ -51,7 +52,8 @@ type draft struct {
 // unconfirmedDraft is a message put back in the composer without knowing
 // whether the host took it, and what the composer held right after.
 type unconfirmedDraft struct {
-	id string
+	reply *replyTarget
+	id    string
 	// full is the composer's text with the message put back; rest is what
 	// it held besides the message.
 	full, rest string
@@ -96,6 +98,8 @@ type SessionState struct {
 
 	// Only the UI thread touches the fields down to mu.
 	list        ui.ListState
+	outline     promptOutline
+	reply       *replyTarget
 	composer    *ui.TextBuffer
 	attachments []PendingAttachment
 	// expanded, drafts and derived keep what rows show by ItemID: the
@@ -656,6 +660,9 @@ func (s *SessionState) sync(offline bool) {
 		// Only the composer the message was put back into is taken back:
 		// one edited since belongs to the user.
 		if s.composer.String() == p.full && len(s.attachments) == p.total {
+			if p.reply != nil && s.reply == p.reply {
+				s.reply = nil
+			}
 			s.composer.Set(p.rest)
 			s.caretToEnd = true
 			s.attachments = s.attachments[p.files:]
@@ -664,6 +671,13 @@ func (s *SessionState) sync(offline bool) {
 	}
 	if restore != nil {
 		text, rest := restore.text, ""
+		if restore.reply != nil {
+			if s.reply == nil {
+				s.reply = restore.reply
+			} else {
+				text = restore.reply.message(text)
+			}
+		}
 		if typed := s.composer.String(); strings.TrimSpace(typed) != "" {
 			text, rest = text+"\n"+typed, typed
 		}
@@ -673,7 +687,7 @@ func (s *SessionState) sync(offline bool) {
 		s.pending = nil
 		if restore.unconfirmed {
 			s.pending = &unconfirmedDraft{
-				id: restore.id, full: text, rest: rest,
+				reply: restore.reply, id: restore.id, full: text, rest: rest,
 				files: len(restore.attachments), total: len(s.attachments),
 			}
 		}
@@ -727,12 +741,15 @@ func (s *SessionState) submit(text string, cb Callbacks) bool {
 		return false
 	}
 	d := &draft{id: orcarpc.NewChatMessageID(), text: text, attachments: s.attachments}
+	if !slashCommand.MatchString(text) || len(s.attachments) > 0 {
+		d.reply, s.reply = s.reply, nil
+	}
 	s.attachments, s.pending = nil, nil
 	s.mu.Lock()
 	s.sending, s.notice = d, ""
 	s.mu.Unlock()
 	s.f.sending, s.f.notice = d, ""
-	cb.OnSend(s.SessionID, d.id, d.text, d.attachments)
+	cb.OnSend(s.SessionID, d.id, d.reply.message(d.text), d.attachments)
 	return true
 }
 
