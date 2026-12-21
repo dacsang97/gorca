@@ -273,8 +273,8 @@ func specForPathPrefix(specs []CommandSpec, path []string) *CommandSpec {
 	var best *CommandSpec
 	bestLen := -1
 	for i := range specs {
-		for _, cand := range specs[i].AllPaths() {
-			if len(cand) <= len(path) && slices.Equal(cand, path[:len(cand)]) && len(cand) > bestLen {
+		for cand := range specs[i].paths {
+			if len(cand) > bestLen && len(cand) <= len(path) && slices.Equal(cand, path[:len(cand)]) {
 				best = &specs[i]
 				bestLen = len(cand)
 			}
@@ -354,7 +354,7 @@ func NormalizeCommandPositionals(specs []CommandSpec, parsed ParsedArgs) ParsedA
 		if len(spec.PositionalArgs) == 0 && len(spec.Aliases) == 0 {
 			continue
 		}
-		for _, base := range spec.AllPaths() {
+		for base := range spec.paths {
 			posCount := len(parsed.CommandPath) - len(base)
 			if posCount < 0 || (!spec.VariadicPositional && posCount > len(spec.PositionalArgs)) {
 				continue
@@ -400,7 +400,7 @@ func ResolveHelpPath(parsed ParsedArgs) ([]string, bool) {
 
 func FindCommandSpec(specs []CommandSpec, cmdPath []string) *CommandSpec {
 	for i := range specs {
-		for _, cand := range specs[i].AllPaths() {
+		for cand := range specs[i].paths {
 			if slices.Equal(cand, cmdPath) {
 				return &specs[i]
 			}
