@@ -1173,21 +1173,6 @@ func (c catalog) dispatchFileContentSearch(ctx context.Context, req localrpc.Req
 	}
 	defer root.Close()
 
-	pattern := p.Query
-	if !(p.UseRegex || p.Regex) {
-		pattern = regexp.QuoteMeta(pattern)
-	}
-	if p.WholeWord {
-		pattern = `\b` + pattern + `\b`
-	}
-	if !p.CaseSensitive {
-		pattern = `(?i)` + pattern
-	}
-	re, err := regexp.Compile(pattern)
-	if err != nil {
-		return nil, rpcError("invalid_argument", "Invalid search pattern: "+err.Error()), true
-	}
-
 	type lineMatch struct {
 		Line        int    `json:"line"`
 		Column      int    `json:"column"`
@@ -1242,6 +1227,21 @@ func (c catalog) dispatchFileContentSearch(ctx context.Context, req localrpc.Req
 			"totalMatches": total,
 			"truncated":    truncated,
 		}, nil, true
+	}
+
+	pattern := p.Query
+	if !(p.UseRegex || p.Regex) {
+		pattern = regexp.QuoteMeta(pattern)
+	}
+	if p.WholeWord {
+		pattern = `\b` + pattern + `\b`
+	}
+	if !p.CaseSensitive {
+		pattern = `(?i)` + pattern
+	}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return nil, rpcError("invalid_argument", "Invalid search pattern: "+err.Error()), true
 	}
 
 	_ = fs.WalkDir(root.FS(), ".", func(relPath string, d fs.DirEntry, walkErr error) error {
