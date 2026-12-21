@@ -947,6 +947,7 @@ func (s *runtimeServer) dispatchSessionExtras(ctx context.Context, req localrpc.
 
 func (s *runtimeServer) dispatchMarkdownDomain(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
 	var p struct {
+		TabID    string `json:"tabId"`
 		Worktree string `json:"worktree"`
 		Path     string `json:"path"`
 		FilePath string `json:"filePath"`
@@ -954,6 +955,43 @@ func (s *runtimeServer) dispatchMarkdownDomain(ctx context.Context, req localrpc
 	}
 	if json.Unmarshal(req.Params, &p) != nil {
 		return nil, rpcError("invalid_argument", "Invalid markdown parameters"), true
+	}
+	// Mobile identifies an editor by its worktree-scoped tab ID. Never use
+	// a caller-supplied path as a substitute for a missing or closed tab.
+	if p.TabID != "" {
+		if req.Method != "markdown.readTab" {
+			return nil, rpcError("renderer_unavailable", "Editing needs the desktop editor"), true
+		}
+		wt, rpcErr := s.catalog.resolveWorktree(ctx, p.Worktree)
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		inv := tabInventory{session: mergeLocalWorkspaceSession(s.catalog.currentWorkspace())}
+		for _, tab := range s.catalog.projectTabs(wt.ID, &inv).Tabs {
+			if tab.ID != p.TabID || tab.Type != "markdown" {
+				continue
+			}
+			rel, ok := validateRelativePath(filepath.ToSlash(tab.RelativePath), false)
+			if !ok {
+				break
+			}
+			root, err := os.OpenRoot(wt.Path)
+			if err != nil {
+				return nil, fileFailure(err), true
+			}
+			defer root.Close()
+			doc, readErr := readWorkspaceFile(root, wt.ID, rel)
+			if readErr != nil {
+				return nil, readErr, true
+			}
+			return map[string]any{
+				"content": doc.Content, "version": fmt.Sprintf("%x", sha256.Sum256([]byte(doc.Content))),
+				"isDirty": tab.IsDirty, "editable": false,
+				"readOnlyReason": "Showing the saved file. Edit it on the desktop.",
+				"truncated":      doc.Truncated, "byteLength": doc.ByteLength,
+			}, nil, true
+		}
+		return nil, rpcError("renderer_unavailable", "Markdown tab unavailable"), true
 	}
 	relPath := firstNonempty(p.Path, p.FilePath)
 	cleanRel, ok := normalizeSafeRelPath(relPath, false)

@@ -102,7 +102,11 @@ func (c catalog) dispatchFileReadOrList(ctx context.Context, req localrpc.Reques
 		}
 		return rows, nil
 	}
-	return readWorkspaceFile(root, tree.ID, path)
+	preview, readErr := readWorkspaceFile(root, tree.ID, path)
+	if readErr != nil {
+		return nil, readErr
+	}
+	return preview, nil
 }
 
 func (c catalog) dispatchFileWrite(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
@@ -369,7 +373,15 @@ func listWorkspaceDirectoryRows(root *os.Root, path string, followSymlinks bool)
 	return rows, nil
 }
 
-func readWorkspaceFile(root *os.Root, worktree, path string) (any, *orcarpc.RPCError) {
+type workspacePreview struct {
+	Worktree     string `json:"worktree"`
+	RelativePath string `json:"relativePath"`
+	Content      string `json:"content"`
+	Truncated    bool   `json:"truncated"`
+	ByteLength   int    `json:"byteLength"`
+}
+
+func readWorkspaceFile(root *os.Root, worktree, path string) (*workspacePreview, *orcarpc.RPCError) {
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".avif", ".bmp", ".gif", ".heic", ".ico", ".jpeg", ".jpg", ".mov", ".mp3", ".mp4", ".pdf", ".png", ".webp", ".zip":
 		return nil, rpcError("runtime_error", "binary_file")
@@ -393,13 +405,7 @@ func readWorkspaceFile(root *os.Root, worktree, path string) (any, *orcarpc.RPCE
 	if bytes.IndexByte(b, 0) != -1 {
 		return nil, rpcError("runtime_error", "binary_file")
 	}
-	res := struct {
-		Worktree     string `json:"worktree"`
-		RelativePath string `json:"relativePath"`
-		Content      string `json:"content"`
-		Truncated    bool   `json:"truncated"`
-		ByteLength   int    `json:"byteLength"`
-	}{Worktree: worktree, RelativePath: path, ByteLength: len(b), Truncated: len(b) > maxFilePreviewBytes}
+	res := &workspacePreview{Worktree: worktree, RelativePath: path, ByteLength: len(b), Truncated: len(b) > maxFilePreviewBytes}
 	if res.Truncated {
 		b = b[:maxFilePreviewBytes]
 	}
