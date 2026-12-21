@@ -103,3 +103,17 @@ func TestDiscordWhoCanAskKeepsOtherPeopleWhenItChanges(t *testing.T) {
 	}
 	_ = calls
 }
+
+func TestConnectorsPanelListsDiscordGitHubAndWebhooksTogether(t *testing.T) {
+	b := Bot{ID: "b", Name: "Scout", Agent: "claude"}
+	// What bots.connectors answers: a service entry for each connector, whatever its state.
+	tt, _, _, _ := discordTester(t, b, `{"services":[{"source":"github","signedIn":false},{"source":"discord","signedIn":false}],"connectors":[]}`, func(string) map[string]any { return nil })
+	for _, row := range []string{"Discord", "GitHub", "Webhooks"} {
+		if _, ok := tt.Find(row); !ok {
+			t.Errorf("no %s row: %v", row, tt.Texts())
+		}
+	}
+	if !tt.HasText("Sign in with GitHub CLI") {
+		t.Errorf("a signed-out GitHub says nothing about signing in: %v", tt.Texts())
+	}
+}
