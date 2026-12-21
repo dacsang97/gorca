@@ -2,6 +2,7 @@ package bots
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/ui/icons"
@@ -29,7 +30,10 @@ func renderRightPanel(c *ui.Context, s *State, b Bot, cb Callbacks) {
 					}
 				}
 				if uikit.Button(c.Key("bot-panel-"+label), text, p, uikit.ButtonProps{Icon: icon, Variant: uikit.BtnGhost, Size: theme.SizeSM, Active: d.tab == i, Label: "Bot " + label}).Clicked() {
-					d.tab, d.settings, d.item = i, false, 0
+					s.ClearKeys()
+					d.tab = i
+					d.home()
+					s.Confirm = ""
 				}
 			}
 			ui.Box(c).Grow(1)
@@ -49,11 +53,14 @@ func renderRightPanel(c *ui.Context, s *State, b Bot, cb Callbacks) {
 					renderSettings(c, s, b, p, cb)
 					return
 				}
+				if renderActivityDetail(c, s, b, cb) {
+					return
+				}
 				if d.item != 0 {
 					for _, it := range s.Detail(b.ID).Items {
 						if it.Number == d.item {
 							panelBack(c, d, fmt.Sprintf("Item #%d", it.Number), p)
-							ui.Scroll(c.Key("detail-item")).Fill().Children(func() { ui.Column(c).FillWidth().PaddingX(10).Children(func() { renderItem(c, s, b, it, cb) }) })
+							ui.Scroll(c.Key("detail-item")).Fill().Children(func() { ui.Column(c).FillWidth().PaddingX(10).Children(func() { renderItemActivity(c, s, b, it, cb) }) })
 							return
 						}
 					}
@@ -65,10 +72,14 @@ func renderRightPanel(c *ui.Context, s *State, b Bot, cb Callbacks) {
 	})
 }
 
+func (d *DetailPanel) home() {
+	d.settings, d.item, d.automation, d.suggestion = false, 0, "", ""
+}
 func panelBack(c *ui.Context, d *DetailPanel, title string, p theme.Palette) {
+	c.OnWindowShortcut(0, ui.KeyEscape, d.home)
 	ui.Row(c).FillWidth().Padding(8).Gap(6).AlignItems(ui.Center).Children(func() {
 		if panelIcon(c, "Back to bot home", icons.ArrowLeft, p) {
-			d.settings, d.item = false, 0
+			d.home()
 		}
 		ui.Text(c, title).FontSize(theme.FontBase).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
 	})
@@ -148,7 +159,7 @@ func renderPanelHome(c *ui.Context, s *State, b Bot, cb Callbacks) {
 		ui.Column(c).FillWidth().Padding(0, 8, 14, 14).Gap(4).Children(func() {
 			if (n+tools > 0 || d.needsOnly) && panelSection(c, d, "Needs you", n+tools, p, nil) {
 				if tools > 0 && panelRow(c, "pending-tools", fmt.Sprintf("Approvals (%d)", tools), "Review pending tools", icons.Shield, p) {
-					cb.OnTab(TabApprovals)
+					d.openPreferences(b, "Tools")
 				}
 				for _, it := range data.Items {
 					if it.Status == "needs_you" {
@@ -202,7 +213,8 @@ func renderPanelHome(c *ui.Context, s *State, b Bot, cb Callbacks) {
 				}
 				for _, a := range data.Automations {
 					if panelRow(c, "automation-"+a.ID, a.Name, automationDetail(a), icons.CalendarClock, p) {
-						cb.OnTab(TabSchedules)
+						s.Confirm = ""
+						d.automation = a.ID
 					}
 				}
 			}
@@ -220,7 +232,7 @@ func renderPanelHome(c *ui.Context, s *State, b Bot, cb Callbacks) {
 				}
 				for _, x := range data.Suggestions {
 					if panelRow(c, "suggestion-"+x.ID, x.Title, x.Why, icons.Sparkles, p) {
-						cb.OnTab(TabItems)
+						d.suggestion = x.ID
 					}
 				}
 			}
@@ -234,6 +246,7 @@ func panelItem(c *ui.Context, d *DetailPanel, it Item, p theme.Palette) {
 		detail = it.Questions[0].Text
 	}
 	if panelRow(c, fmt.Sprintf("open-item-%d", it.Number), it.Title, detail, icons.CircleCheck, p) {
+		d.activity = nil
 		d.item = it.Number
 	}
 }
@@ -244,43 +257,57 @@ func renderPanelChats(c *ui.Context, s *State, b Bot, cb Callbacks) {
 		uikit.Input(c.Key("panel-search"), &s.Panel.search, p, uikit.InputProps{Label: "Search chats and workers", Placeholder: "Search chats and workers", Clearable: true, Variant: uikit.FieldSidebarSearch})
 	})
 	q := strings.ToLower(strings.TrimSpace(s.Panel.search))
+	history := s.Panel.historyMatches(c, b, cb, q)
+	workers := map[string][]Work{}
+	for _, w := range data.Work {
+		if workerMatches(w, q) {
+			workers[w.ChatID] = append(workers[w.ChatID], w)
+		}
+	}
+	chats := slices.DeleteFunc(slices.Clone(liveChats(data.Chats, cb)), func(ch Chat) bool {
+		return ch.Closed || q != "" && !history[ch.ID] && len(workers[ch.ID]) == 0 && !chatMatches(b, ch, q) && !strings.Contains(strings.ToLower(ch.LastAnswer), q)
+	})
+	rank := func(ch Chat) int {
+		switch {
+		case ch.Home:
+			return 0
+		case ch.NeedsReply:
+			return 1
+		case ch.Status == "running":
+			return 2
+		case ch.Unseen:
+			return 3
+		}
+		return 4
+	}
+	slices.SortStableFunc(chats, func(a, b Chat) int { return rank(a) - rank(b) })
 	ui.Scroll(c.Key("panel-chats")).Fill().Children(func() {
 		ui.Column(c).FillWidth().Padding(0, 10, 12, 10).Gap(4).Children(func() {
-			uikit.SectionHeader(c, "Chats", len(data.Chats), p, func() {
+			uikit.SectionHeader(c, "Chats", len(chats), p, func() {
 				if cb.OnNewChat != nil && !s.Busy["new-chat"] && panelIcon(c, "Start new chat", icons.Plus, p) {
 					cb.OnNewChat(b)
 				}
 			})
-			hits := 0
-			for _, ch := range liveChats(data.Chats, cb) {
-				if ch.Closed || q != "" && !chatMatches(b, ch, q) {
-					continue
+			for _, ch := range chats {
+				renderChatRow(c, s, b, ch, cb, true, s.Tab == TabChat && s.Editing == "" && (s.ChatID == ch.ID || ch.Home && s.ChatID == ""))
+				if group := workers[ch.ID]; len(group) > 0 {
+					ui.Column(c.Key("workers-" + ch.ID)).FillWidth().PaddingLeft(theme.Space4).Children(func() {
+						for _, w := range group {
+							renderWorker(c, s, b, w, cb)
+						}
+					})
+					delete(workers, ch.ID)
 				}
-				hits++
-				renderChatRow(c, s, b, ch, cb, s.Tab == TabChat && s.Editing == "" && (s.ChatID == ch.ID || ch.Home && s.ChatID == ""))
-			}
-			if len(data.Work) > 0 {
-				uikit.SectionHeader(c, "Workers", len(data.Work), p, nil)
 			}
 			for _, w := range data.Work {
-				title := w.TaskID
-				if title == "" {
-					title = w.DispatchID
-				}
-				if !strings.Contains(strings.ToLower(title+" "+w.PR), q) {
-					continue
-				}
-				hits++
-				if w.ChatID == "" {
-					panelNote(c, title+" · "+w.WorkerStatus, p)
-					continue
-				}
-				if panelRow(c, "worker-"+w.DispatchID, title, w.WorkerStatus+" "+w.PR, icons.Layers, p) {
-					openBot(s, cb, b.ID)
-					s.ChatID = w.ChatID
+				if _, ok := workers[w.ChatID]; ok && workerMatches(w, q) {
+					renderWorker(c, s, b, w, cb)
 				}
 			}
-			if hits == 0 {
+			if len(chats) == 0 && len(workers) == 0 {
+				if h := s.Panel.history; h != nil && (h.loading || !h.due.IsZero() || h.err != nil) {
+					return
+				}
 				if q != "" {
 					panelNote(c, "No matches", p)
 				} else {

@@ -90,3 +90,64 @@ func TestSidebarOlderChatsKeepHomeAndActiveVisible(t *testing.T) {
 		t.Fatal(tt.Texts())
 	}
 }
+
+func TestBotOptionsAndActivity(t *testing.T) {
+	s := NewState()
+	s.SetBots([]Bot{{ID: "z", Name: "Zed", Paused: true}, {ID: "a", Name: "Alpha"}, {ID: "b", Name: "Beta"}, {ID: "c", Name: "Charlie"}})
+	s.Details["a"] = &Detail{Chats: []Chat{{ID: "1", UpdatedAt: 2}}}
+	s.Details["b"] = &Detail{Chats: []Chat{{ID: "2", UpdatedAt: 1}}}
+	s.Details["c"] = &Detail{Items: []Item{{Status: "needs_you"}}}
+	cb := Callbacks{Palette: theme.Dark, LiveChat: func(ch Chat) Chat {
+		if ch.ID == "2" {
+			ch.Status = "running"
+		}
+		return ch
+	}}
+	tt := ui.NewTester(func(c *ui.Context) { c.SetTheme(cb.Palette.UITheme()); RenderSidebar(c, s, cb, false) }, 280, 460)
+	tt.Frame()
+	choose := func(label string) {
+		t.Helper()
+		for _, target := range []string{"Bot options", label} {
+			if err := tt.Click(target); err != nil {
+				t.Fatal(err, tt.Texts())
+			}
+			tt.Frame()
+		}
+	}
+	choose("Agent Activity")
+	if got := s.sidebarEntries(cb, false); got[0].bot.ID != "c" || got[1].bot.ID != "b" {
+		t.Fatal(got)
+	}
+	choose("Recent")
+	if got := s.sidebarEntries(cb, false); got[0].bot.ID != "a" || got[1].bot.ID != "b" {
+		t.Fatal(got)
+	}
+	choose("Hide sleeping bots")
+	if got := s.sidebarEntries(cb, false); len(got) != 2 {
+		t.Fatal(got)
+	}
+	s.SelectedID = "z"
+	choose("Hide paused bots")
+	if got := s.sidebarEntries(cb, true); len(got) != 3 {
+		t.Fatal(got)
+	}
+	choose("Reset bot options")
+	if got := s.sidebarEntries(cb, false); len(got) != 4 || got[0].bot.ID != "a" || got[3].bot.ID != "z" || s.view.order != "" || s.Details["b"].Chats[0].Status != "" {
+		t.Fatal(got)
+	}
+}
+
+func TestBotPanelSearchAnswers(t *testing.T) {
+	s := NewState()
+	b := Bot{ID: "b", Name: "Scout"}
+	s.Details[b.ID] = &Detail{Chats: []Chat{{ID: "home", Home: true, LastAnswer: "Summary\nTests passed"}, {ID: "side", Title: "Another chat"}, {ID: "closed", Closed: true, Title: "Tests"}}}
+	s.Panel.search = "tests"
+	tt := ui.NewTester(func(c *ui.Context) { renderPanelChats(c, s, b, Callbacks{Palette: theme.Light}) }, 300, 400)
+	tt.Frame()
+	if !tt.HasText("Home chat") || !tt.HasText("Summary") || tt.HasText("Another chat") || tt.HasText("Tests") {
+		t.Fatal(tt.Texts())
+	}
+	if len(s.Detail(b.ID).Chats) != 3 {
+		t.Fatal("search changed the host list")
+	}
+}

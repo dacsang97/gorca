@@ -22,6 +22,9 @@ func RenderSidebar(c *ui.Context, s *State, cb Callbacks, active bool) {
 	}
 	count := len(s.Bots) + len(s.Groups)
 	uikit.SectionHeader(c, "Bots", count, p, func() {
+		if len(s.Bots) > 0 {
+			s.renderOptions(c, p)
+		}
 		if count > 0 && uikit.ActionIcon(c.Key("bots-search"), icons.Search, p, uikit.ActionIconProps{Title: "Search bots", BoxSize: theme.ControlSM, GlyphSize: 14, Active: s.SearchOpen}).Clicked() {
 			s.SearchOpen = !s.SearchOpen
 			s.Search = ""
@@ -121,8 +124,8 @@ func renderList(c *ui.Context, s *State, p theme.Palette, cb Callbacks, active b
 				}
 			}
 		}
-		for _, b := range s.Bots {
-			chats := liveChats(s.Detail(b.ID).Chats, cb)
+		for _, entry := range s.sidebarEntries(cb, active) {
+			b, chats := entry.bot, entry.chats
 			match := strings.Contains(strings.ToLower(b.Name+" "+b.Agent+" "+b.Specialty), query)
 			if !match && !slices.ContainsFunc(chats, func(ch Chat) bool { return !ch.Closed && chatMatches(b, ch, query) }) {
 				continue
@@ -139,6 +142,11 @@ func renderList(c *ui.Context, s *State, p theme.Palette, cb Callbacks, active b
 			}
 		}
 		if matches == 0 {
+			if s.view.hidePaused || s.view.hideSleeping {
+				if uikit.Button(c, "Clear bot filters", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM}).Clicked() {
+					s.view.hidePaused, s.view.hideSleeping = false, false
+				}
+			}
 			ui.Text(c, "No matches").FontSize(theme.FontSM).TextColor(p.TextMuted)
 		}
 	})
@@ -185,16 +193,25 @@ func botActivity(b Bot, chats []Chat) (string, int64, bool) {
 		return agent + " · Paused", 0, false
 	}
 	var last Chat
+	var working bool
+	var runningAt int64
 	for _, ch := range chats {
 		if ch.Closed {
 			continue
 		}
+		if ch.NeedsReply {
+			return "Needs you", ch.UpdatedAt, false
+		}
 		if ch.Status == "running" {
-			return "Working…", ch.UpdatedAt, true
+			working = true
+			runningAt = max(runningAt, ch.UpdatedAt)
 		}
 		if ch.UpdatedAt > last.UpdatedAt && ch.LastAsk != "" {
 			last = ch
 		}
+	}
+	if working {
+		return "Working…", runningAt, true
 	}
 	if ask := strings.Join(strings.Fields(last.LastAsk), " "); ask != "" && (last.Home || chatLabel(b, last) != ask) {
 		return ask, last.UpdatedAt, false
@@ -287,11 +304,11 @@ func renderChats(c *ui.Context, s *State, b Bot, chats []Chat, cb Callbacks, cur
 				continue
 			}
 			selected := current && s.Editing == "" && s.Tab == TabChat && (s.ChatID == ch.ID || s.ChatID == "" && ch.Home)
-			if query == "" && !ch.Home && !selected && ch.Status == "idle" && ch.UpdatedAt > 0 && ch.UpdatedAt < cutoff {
+			if query == "" && !ch.Home && !ch.Unseen && !ch.NeedsReply && !selected && ch.Status == "idle" && ch.UpdatedAt > 0 && ch.UpdatedAt < cutoff {
 				older = append(older, ch)
 				continue
 			}
-			renderChatRow(c, s, b, ch, cb, selected)
+			renderChatRow(c, s, b, ch, cb, false, selected)
 		}
 		if len(older) == 0 {
 			return
@@ -309,13 +326,13 @@ func renderChats(c *ui.Context, s *State, b Bot, chats []Chat, cb Callbacks, cur
 		}
 		if show {
 			for _, ch := range older {
-				renderChatRow(c, s, b, ch, cb, false)
+				renderChatRow(c, s, b, ch, cb, false, false)
 			}
 		}
 	})
 }
 
-func renderChatRow(c *ui.Context, s *State, b Bot, ch Chat, cb Callbacks, selected bool) {
+func renderChatRow(c *ui.Context, s *State, b Bot, ch Chat, cb Callbacks, preview, selected bool) {
 	p := cb.Palette
 	label := chatLabel(b, ch)
 	row := ui.ButtonBase(c.Key("chat-"+ch.ID)).FillWidth().Height(24).Padding(0, 6).Radius(theme.RadiusSM).Label(label).Cursor(ui.CursorPointer)
@@ -324,9 +341,15 @@ func renderChatRow(c *ui.Context, s *State, b Bot, ch Chat, cb Callbacks, select
 	} else if row.Hovered() {
 		row.Background(p.FillTertiary)
 	}
+	answer := strings.TrimSpace(ch.LastAnswer)
+	if preview && answer != "" {
+		row.Height(46).Column().AlignItems(ui.Start).Gap(theme.Space1)
+	}
 	row.Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-			if ch.Status == "running" {
+			if ch.NeedsReply {
+				ui.Icon(c, icons.ChatQuestion).Size(13, 13).TextColor(p.Warning).Tooltip("Needs you")
+			} else if ch.Status == "running" {
 				uikit.Spinner(c, 13, p.TextSecondary)
 			} else if ch.Home {
 				ui.Icon(c, icons.Bot).Size(13, 13).Shrink(0).TextColor(p.TextMuted)
@@ -334,11 +357,17 @@ func renderChatRow(c *ui.Context, s *State, b Bot, ch Chat, cb Callbacks, select
 				ui.Icon(c, icons.MessageSquare).Size(13, 13).Shrink(0).TextColor(p.TextMuted)
 			}
 			title := ui.Text(c, label).Grow(1).MinWidth(0).FontSize(theme.FontSM).TextColor(p.TextPrimary).SingleLine().Ellipsis("…")
-			if selected {
+			if ch.Unseen {
+				ui.Box(c).Size(6, 6).Radius(3).Background(p.TextPrimary).Tooltip("Unread")
+			}
+			if selected || ch.Unseen {
 				title.FontWeight(theme.WeightSemibold)
 			}
 			renderAge(c, ch.UpdatedAt, p)
 		})
+		if preview && answer != "" {
+			ui.Text(c, firstAnswerLine(answer)).PaddingLeft(19).FillWidth().SingleLine().Ellipsis("…").FontSize(theme.FontSM).TextColor(p.TextMuted)
+		}
 	})
 	if row.Clicked() {
 		openBot(s, cb, b.ID)
@@ -364,4 +393,9 @@ func liveChats(chats []Chat, cb Callbacks) []Chat {
 		}
 	}
 	return chats
+}
+
+func firstAnswerLine(text string) string {
+	line, _, _ := strings.Cut(text, "\n")
+	return strings.TrimSpace(line)
 }

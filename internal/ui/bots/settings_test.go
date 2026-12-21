@@ -144,7 +144,7 @@ func TestBotConnectorSettings(t *testing.T) {
 	}
 	click("Deploy")
 	click("Local listener")
-	if s.Tab == TabApprovals || s.Panel.prefs.page != "Connectors" || !tt.HasText("Listener address") {
+	if s.Tab != TabChat || s.Panel.prefs.page != "Connectors" || !tt.HasText("Listener address") {
 		t.Fatal(tt.Texts())
 	}
 	click("Manage automations")

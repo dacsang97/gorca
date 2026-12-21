@@ -16,7 +16,7 @@ import (
 // KeyShownFor is how long a webhook key stays on screen.
 const KeyShownFor = 45 * time.Second
 
-// NoDesktopNote is what the Approvals tab says when orcad does not know this GOrca as the owner's
+// NoDesktopNote is shown when orcad does not know this GOrca as the owner's
 // app (one run from a disk image or another folder, or Linux).
 const NoDesktopNote = "Orca does not recognise this GOrca app as yours (install it in Applications from the release), so it will not run these here. Approve tools, set prechecks, see or change webhook keys and move the listener on your paired phone."
 
@@ -24,11 +24,10 @@ const NoDesktopNote = "Orca does not recognise this GOrca app as yours (install 
 const (
 	TabChat = iota
 	TabItems
-	TabApprovals
 	TabSchedules
 )
 
-var TabNames = []string{"Chat", "Items", "Approvals", "Automations"}
+var TabNames = []string{"Chat", "Items", "Automations"}
 
 type Bot struct {
 	Avatar, AvatarColor                  string
@@ -46,7 +45,6 @@ type Bot struct {
 	WeekdaysOnly                         bool
 	LookAroundOn                         bool
 	LookAroundAt                         string
-	HostMcp                              bool
 	ItemsStale                           string // days a planned item may sit untouched: "3", "7" (default), "14", "30" or "never"
 	WorkspaceID                          string // the bot home's folder workspace, as orcad names workspaces ("folder:<id>")
 }
@@ -63,7 +61,6 @@ func BotFromRecord(r map[string]any) Bot {
 	}
 	b.Paused, _ = r["paused"].(bool)
 	b.FirstRun, _ = r["firstRun"].(bool)
-	b.HostMcp, _ = r["hostMcpServers"].(bool)
 	b.Folder = str("folder")
 	b.TidyUpOn, b.TidyEvery, b.TidyAt = true, "night", "03:00"
 	b.LookAroundAt, b.WeekdaysOnly = "every-4h", true
@@ -115,17 +112,26 @@ type Question struct {
 }
 
 type Item struct {
-	Number        int        `json:"number"`
-	Title         string     `json:"title"`
-	Status        string     `json:"status"`
-	Description   string     `json:"description"`
-	DoneMeans     string     `json:"doneMeans"`
-	Questions     []Question `json:"questions"`
-	QuestionEvent int64      `json:"questionEvent"`
-	Stale         bool       `json:"stale"`
+	ChatID, WaitingOn string
+	Version           int64
+	Number            int        `json:"number"`
+	Title             string     `json:"title"`
+	Status            string     `json:"status"`
+	Description       string     `json:"description"`
+	DoneMeans         string     `json:"doneMeans"`
+	Questions         []Question `json:"questions"`
+	QuestionEvent     int64      `json:"questionEvent"`
+	Stale             bool       `json:"stale"`
+}
+
+type InheritedTool struct {
+	Name   string
+	Plugin bool
 }
 
 type Tool struct {
+	Version  int
+	Problem  string
 	Name     string   `json:"name"`
 	Detail   string   `json:"detail"`
 	Kind     string   `json:"kind"`
@@ -152,6 +158,7 @@ type Listener struct {
 
 // Automation is one of the bot's automations, as its precheck card shows it.
 type Automation struct {
+	Prompt    string
 	Enabled   bool
 	NextRunAt int64
 	ID        string
@@ -167,7 +174,9 @@ type Detail struct {
 	Work        []Work
 	Items       []Item
 	Tools       []Tool
-	HostMcpNote string
+	Inherited   []InheritedTool
+	HostServers *bool
+	ToolsError  string
 	Hooks       []Hook
 	Listener    Listener
 	Automations []Automation
@@ -315,7 +324,8 @@ func (s *State) Apply(r Refresh) bool {
 		if nd := r.Details[b.ID]; nd != nil {
 			d.Memory = nd.Memory
 			d.Chats, d.Suggestions, d.Work = nd.Chats, nd.Suggestions, nd.Work
-			d.Items, d.Tools, d.HostMcpNote, d.Hooks = nd.Items, nd.Tools, nd.HostMcpNote, nd.Hooks
+			d.Items, d.Tools, d.Hooks = nd.Items, nd.Tools, nd.Hooks
+			d.Inherited, d.HostServers, d.ToolsError = nd.Inherited, nd.HostServers, nd.ToolsError
 		}
 		if r.Automations != nil {
 			d.Automations = r.Automations[b.ID]
