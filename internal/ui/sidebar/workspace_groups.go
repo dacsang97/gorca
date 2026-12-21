@@ -42,7 +42,8 @@ func (s *State) workspaceRows(m *MachineCatalog, host string, f projectFilter) (
 		sort.SliceStable(projects, func(i, j int) bool { return last[projects[i].ID] > last[projects[j].ID] })
 	}
 	snap := state.Snapshot{HostFilter: host, Projects: projects, Worktrees: m.Spaces}
-	rows, shown, total := projectTreeRowsWithOpts(snap, nil, m.key(), f, s.HideAutomationWorkspaces)
+	machine := m.key()
+	rows, shown, total := projectTreeRowsWithOpts(snap, nil, machine, f, s.HideAutomationWorkspaces)
 	filterActive := len(f.terms) > 0 || f.statusActive()
 	open := func(key string) bool { return !s.collapsedProjects[key] || filterActive }
 	var pinned, regular []projectRow
@@ -59,15 +60,15 @@ func (s *State) workspaceRows(m *MachineCatalog, host string, f projectFilter) (
 	appendGroup := func(key, label string, items []projectRow) {
 		out = append(out, projectRow{isHeader: true, groupKey: key, project: state.Project{Name: label}})
 		if open(key) {
-			out = append(out, s.lineageRows(m.key(), items, f)...)
+			out = append(out, s.lineageRows(machine, items, f)...)
 		}
 	}
-	if open(m.key()) && len(pinned) > 0 {
+	if open(machine) && len(pinned) > 0 {
 		s.sortSpaces(pinned)
-		appendGroup(m.key()+"/pinned", "Pinned", pinned)
+		appendGroup(machine+"/pinned", "Pinned", pinned)
 	}
 	if s.WorkspaceGroup == "" {
-		if !open(m.key()) {
+		if !open(machine) {
 			return nil, shown, total
 		}
 		for i := 0; i < len(regular); {
@@ -77,10 +78,10 @@ func (s *State) workspaceRows(m *MachineCatalog, host string, f projectFilter) (
 			}
 			header := regular[i]
 			out = append(out, header)
-			if open(m.key() + "/project:" + header.project.ID) {
+			if open(machine + "/project:" + header.project.ID) {
 				children := regular[i+1 : j]
 				s.sortSpaces(children)
-				out = append(out, s.lineageRows(m.key(), children, f)...)
+				out = append(out, s.lineageRows(machine, children, f)...)
 			}
 			i = j
 		}
@@ -100,30 +101,36 @@ func (s *State) workspaceRows(m *MachineCatalog, host string, f projectFilter) (
 		}
 	}
 	shown = len(spaces) + len(pinned)
-	if !open(m.key()) {
+	if !open(machine) {
 		return nil, shown, total
 	}
 	s.sortSpaces(spaces)
 	if s.WorkspaceGroup == "None" {
-		return append(out, s.lineageRows(m.key(), spaces, f)...), shown, total
+		return append(out, s.lineageRows(machine, spaces, f)...), shown, total
 	}
-	groups := map[string][]projectRow{}
+	order, groups := s.groupWorkspaceRows(spaces)
+	for _, group := range order {
+		label := workspaceGroupLabel(s.WorkspaceGroup, group)
+		appendGroup(machine+"/group:"+s.WorkspaceGroup+"/"+group, label, groups[group])
+	}
+	return out, shown, total
+}
+
+// Keep groups in the order they first appear in the sorted workspace list.
+func (s *State) groupWorkspaceRows(spaces []projectRow) ([]string, map[string][]projectRow) {
+	groups := make(map[string][]projectRow)
 	var order []string
-	for _, r := range spaces {
-		group := r.worktree.WorkspaceStatus
+	for _, row := range spaces {
+		group := row.worktree.WorkspaceStatus
 		if s.WorkspaceGroup == "PR" {
-			group = r.worktree.PRState
+			group = row.worktree.PRState
 		}
 		if _, exists := groups[group]; !exists {
 			order = append(order, group)
 		}
-		groups[group] = append(groups[group], r)
+		groups[group] = append(groups[group], row)
 	}
-	for _, group := range order {
-		label := workspaceGroupLabel(s.WorkspaceGroup, group)
-		appendGroup(m.key()+"/group:"+s.WorkspaceGroup+"/"+group, label, groups[group])
-	}
-	return out, shown, total
+	return order, groups
 }
 
 func workspaceGroupLabel(groupBy, group string) string {

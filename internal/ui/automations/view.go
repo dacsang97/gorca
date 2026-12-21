@@ -729,6 +729,20 @@ func renderAutomationTableRow(c *ui.Context, s *State, row HostAutomationRow, sh
 	})
 }
 
+func latestRunMenuItem(m *ui.Menu, row *HostAutomationRow, cb *Callbacks) {
+	run := row.LatestRun
+	if run == nil || !CanOpenRunSession(*run) {
+		return
+	}
+	label := "Resume latest run"
+	if IsActiveRunStatus(run.Status) {
+		label = "Open live session"
+	}
+	if m.Item(label).Chosen() && cb.OnOpenSession != nil {
+		cb.OnOpenSession(row.MachineID, row.Automation, *run)
+	}
+}
+
 func populateRowActionMenu(m *ui.Menu, s *State, row HostAutomationRow, cb Callbacks) {
 	if m.Item("Open details").Chosen() {
 		s.OpenDetail(row.Key())
@@ -736,15 +750,7 @@ func populateRowActionMenu(m *ui.Menu, s *State, row HostAutomationRow, cb Callb
 			cb.OnSelectAutomation(row)
 		}
 	}
-	if row.LatestRun != nil && CanOpenRunSession(*row.LatestRun) {
-		menuLbl := "Resume latest run"
-		if IsActiveRunStatus(row.LatestRun.Status) {
-			menuLbl = "Open live session"
-		}
-		if m.Item(menuLbl).Chosen() && cb.OnOpenSession != nil {
-			cb.OnOpenSession(row.MachineID, row.Automation, *row.LatestRun)
-		}
-	}
+	latestRunMenuItem(m, &row, &cb)
 	if m.Item("Run now").Disabled(s.BusyByKey[row.Key()]).Chosen() && cb.OnRunNow != nil {
 		cb.OnRunNow(row)
 	}
@@ -761,12 +767,26 @@ func populateRowActionMenu(m *ui.Menu, s *State, row HostAutomationRow, cb Callb
 	if m.Item(toggleLbl).Chosen() && cb.OnToggleEnabled != nil {
 		cb.OnToggleEnabled(row, !row.Automation.Enabled)
 	}
+	deleteAutomationMenuItem(m, s, &row)
+}
+
+func deleteAutomationMenuItem(m *ui.Menu, s *State, row *HostAutomationRow) {
 	m.Separator()
 	if m.Item("Delete automation…").Chosen() {
-		cp := row
+		cp := *row
 		s.ConfirmDeleteTarget = &cp
 		s.ConfirmDeleteOpen = true
 	}
+}
+
+func renderRunOutcome(c *ui.Context, run *orcarpc.AutomationRunItem, p theme.Palette) {
+	word, dotCol, textCol := runOutcomeVisual(run.Status, run.ErrorCode, p)
+	if IsActiveRunStatus(run.Status) {
+		uikit.Spinner(c, 11, dotCol)
+	} else {
+		ui.Box(c).Size(6, 6).Radius(theme.RadiusPill).Background(dotCol).Shrink(0)
+	}
+	ui.Text(c, word).FontSize(theme.FontSM + 0.5).FontWeight(theme.WeightMedium).TextColor(textCol).SingleLine()
 }
 
 func renderRunOutcomeCell(c *ui.Context, run *orcarpc.AutomationRunItem, p theme.Palette) {
@@ -777,14 +797,8 @@ func renderRunOutcomeCell(c *ui.Context, run *orcarpc.AutomationRunItem, p theme
 		})
 		return
 	}
-	word, dotCol, textCol := runOutcomeVisual(run.Status, run.ErrorCode, p)
 	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-		if IsActiveRunStatus(run.Status) {
-			uikit.Spinner(c, 11, dotCol)
-		} else {
-			ui.Box(c).Size(6, 6).Radius(theme.RadiusPill).Background(dotCol).Shrink(0)
-		}
-		ui.Text(c, word).FontSize(theme.FontSM + 0.5).FontWeight(theme.WeightMedium).TextColor(textCol).SingleLine()
+		renderRunOutcome(c, run, p)
 	})
 	if run.CreatedAt > 0 {
 		sub := FormatRelativeTime(run.CreatedAt)
@@ -892,8 +906,9 @@ func renderRunsDashboard(c *ui.Context, s *State, showHost bool, winW float32, p
 					e := entries[i]
 					run := e.Run
 					row := e.Row
+					key := row.Key()
 					canOpen := CanOpenRunSession(run)
-					rowWrap := ui.Row(c.Key("runs-wrap-"+row.Key()+"-"+run.ID)).
+					rowWrap := ui.Row(c.Key("runs-wrap-"+key+"-"+run.ID)).
 						FillWidth().MinHeight(48).Padding(7, 10).Gap(12).
 						AlignItems(ui.Center).Radius(theme.RadiusSM).Transition(theme.ButtonTransition)
 					if rowWrap.Hovered() {
@@ -903,7 +918,7 @@ func renderRunsDashboard(c *ui.Context, s *State, showHost bool, winW float32, p
 						populateRunRowActionMenu(m, s, row, run, cb)
 					})
 					rowWrap.Children(func() {
-						btn := ui.ButtonBase(c.Key("runs-row-" + row.Key() + "-" + run.ID)).
+						btn := ui.ButtonBase(c.Key("runs-row-" + key + "-" + run.ID)).
 							Grow(1).MinWidth(0).
 							AlignItems(ui.Center).Label(fmt.Sprintf("%s Run %d", row.Automation.Name, run.RunNumber)).
 							Cursor(ui.CursorPointer)
@@ -938,13 +953,7 @@ func renderRunsDashboard(c *ui.Context, s *State, showHost bool, winW float32, p
 
 								// Result
 								ui.Row(c).Width(132).Shrink(0).Gap(6).AlignItems(ui.Center).Children(func() {
-									word, dotCol, textCol := runOutcomeVisual(run.Status, run.ErrorCode, p)
-									if IsActiveRunStatus(run.Status) {
-										uikit.Spinner(c, 11, dotCol)
-									} else {
-										ui.Box(c).Size(6, 6).Radius(theme.RadiusPill).Background(dotCol).Shrink(0)
-									}
-									ui.Text(c, word).FontSize(theme.FontSM + 0.5).FontWeight(theme.WeightMedium).TextColor(textCol).SingleLine()
+									renderRunOutcome(c, &run, p)
 								})
 
 								// Workspace
@@ -985,13 +994,13 @@ func renderRunsDashboard(c *ui.Context, s *State, showHost bool, winW float32, p
 							})
 						})
 						if btn.Clicked() {
-							s.OpenRun(row.Key(), run.ID)
+							s.OpenRun(key, run.ID)
 						}
 
 						ui.Row(c).Width(88).Shrink(0).Justify(ui.End).AlignItems(ui.Center).Children(func() {
 							if canOpen {
 								lbl := RunSessionActionLabel(run, true)
-								if uikit.Button(c.Key("runs-resume-"+row.Key()+"-"+run.ID), lbl, p, uikit.ButtonProps{
+								if uikit.Button(c.Key("runs-resume-"+key+"-"+run.ID), lbl, p, uikit.ButtonProps{
 									Variant:      uikit.BtnDefault,
 									Size:         theme.SizeSM,
 									TrailingIcon: icons.ExternalLink,

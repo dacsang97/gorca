@@ -81,23 +81,19 @@ func (a *App) explorerCanToggleScope(snap state.Snapshot) bool {
 	if !ok || parent.ID == project.ID {
 		return false
 	}
-	_, ok = explorerMainWorktree(snap, parent, active)
+	root, ok := explorerMainWorktree(snap, parent, active)
 	if !ok {
 		return false
 	}
-	if !a.Explorer.ActiveWorkspaceScope() {
-		root, found := explorerMainWorktree(snap, parent, active)
-		if !found {
-			return false
-		}
-		projectPath := project.Path
-		if projectPath == "" {
-			projectPath = active.Path
-		}
-		_, contained := relativeWorkspaceFolder(root.Path, projectPath)
-		return contained
+	if a.Explorer.ActiveWorkspaceScope() {
+		return true
 	}
-	return true
+	projectPath := project.Path
+	if projectPath == "" {
+		projectPath = active.Path
+	}
+	_, contained := relativeWorkspaceFolder(root.Path, projectPath)
+	return contained
 }
 
 func (a *App) explorerCanAddAsWorkspace(snap state.Snapshot, wtID, relPath string) bool {
@@ -230,13 +226,14 @@ func relativeWorkspaceFolder(root, target string) (string, bool) {
 	if root == "" || target == "" {
 		return "", false
 	}
-	rootPath := path.Clean(strings.ReplaceAll(root, `\`, "/"))
+	rootSlashed := strings.ReplaceAll(root, `\`, "/")
+	rootPath := path.Clean(rootSlashed)
 	targetPath := path.Clean(strings.ReplaceAll(target, `\`, "/"))
 	if rootPath == "." || targetPath == "." {
 		return "", false
 	}
 	windows := workspace.IsWindowsPathLike(root)
-	rootSlashedLower := strings.ToLower(strings.ReplaceAll(root, `\`, "/"))
+	rootSlashedLower := strings.ToLower(rootSlashed)
 	if strings.HasPrefix(rootSlashedLower, "//wsl.localhost/") || strings.HasPrefix(rootSlashedLower, "//wsl$/") {
 		// WSL UNC aliases point at a case-sensitive Linux filesystem.
 		windows = false

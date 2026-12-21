@@ -17,10 +17,11 @@ type projectNode struct {
 }
 
 type projectResult struct {
-	node     *projectNode
-	worktree []state.Worktree
-	children []*projectResult
-	visible  bool
+	node         *projectNode
+	worktree     []state.Worktree
+	children     []*projectResult
+	visible      bool
+	lastActivity int64
 }
 
 func hasProjectGroupReference(projects []state.Project) bool {
@@ -69,9 +70,7 @@ func projectGraph(projects []state.Project) (roots []*projectNode, hasGroups boo
 	for child, parentID := range parents {
 		nodes[parentID].children = append(nodes[parentID].children, nodes[child])
 		nodes[child].grouped = true
-		for ancestor := parentID; ancestor != ""; ancestor = parents[ancestor] {
-			nodes[ancestor].grouped = true
-		}
+		nodes[parentID].grouped = true
 	}
 	for _, node := range nodes {
 		sort.SliceStable(node.children, func(i, j int) bool {
@@ -115,8 +114,10 @@ func (s *State) nestedProjectRows(m *MachineCatalog, host string, f projectFilte
 	}
 
 	filterActive := f.active()
+	machineKey := m.key()
+	sortByActivity := s.RecentProjects && s.WorkspaceGroup == ""
 	results := make([]*projectResult, 0, len(roots))
-	total := 0
+	visible, total := 0, 0
 	var evaluate func(*projectNode, bool, bool) *projectResult
 	evaluate = func(node *projectNode, inheritedQuery, inheritedScope bool) *projectResult {
 		total++
@@ -125,43 +126,33 @@ func (s *State) nestedProjectRows(m *MachineCatalog, host string, f projectFilte
 			nodeFilter.terms = nil
 		}
 		kept, ownVisible := nodeFilter.filterSpaces(node.project, node.worktrees)
-		scopeSelected := len(f.scope.Projects) == 0 || f.scope.includes(m.key(), node.project.ID)
-		scopeSelected = scopeSelected || inheritedScope
-		if !scopeSelected {
+		inScope := inheritedScope || f.scope.includes(machineKey, node.project.ID)
+		if !inScope {
 			kept, ownVisible = nil, false
 		}
-		projectMatches := len(f.terms) > 0 && f.textMatch(projectFields(node.project)...)
-		childQuery := inheritedQuery || projectMatches
-		childScope := inheritedScope || len(f.scope.Projects) > 0 && f.scope.includes(m.key(), node.project.ID)
-		result := &projectResult{node: node, worktree: kept}
-		for _, child := range node.children {
-			result.children = append(result.children, evaluate(child, childQuery, childScope))
+		childQuery := inheritedQuery || len(f.terms) > 0 && f.textMatch(projectFields(node.project)...)
+		result := &projectResult{node: node, worktree: kept, visible: ownVisible}
+		if sortByActivity {
+			for _, wt := range node.worktrees {
+				result.lastActivity = max(result.lastActivity, wt.LastActivityAt)
+			}
 		}
-		result.visible = ownVisible
-		for _, child := range result.children {
-			result.visible = result.visible || child.visible
+		for _, child := range node.children {
+			sub := evaluate(child, childQuery, inScope)
+			result.children = append(result.children, sub)
+			result.visible = result.visible || sub.visible
+			result.lastActivity = max(result.lastActivity, sub.lastActivity)
+		}
+		if result.visible {
+			visible++
 		}
 		return result
 	}
 	for _, root := range roots {
 		results = append(results, evaluate(root, false, false))
 	}
-	if s.RecentProjects && s.WorkspaceGroup == "" {
-		projectActivity := func(result *projectResult) int64 {
-			var newest int64
-			var visit func(*projectResult)
-			visit = func(current *projectResult) {
-				for _, wt := range current.node.worktrees {
-					newest = max(newest, wt.LastActivityAt)
-				}
-				for _, child := range current.children {
-					visit(child)
-				}
-			}
-			visit(result)
-			return newest
-		}
-		sort.SliceStable(results, func(i, j int) bool { return projectActivity(results[i]) > projectActivity(results[j]) })
+	if sortByActivity {
+		sort.SliceStable(results, func(i, j int) bool { return results[i].lastActivity > results[j].lastActivity })
 	}
 
 	var pinned []projectRow
@@ -188,7 +179,7 @@ func (s *State) nestedProjectRows(m *MachineCatalog, host string, f projectFilte
 	for _, result := range results {
 		collectPinned(result)
 	}
-	shown := countVisible(results)
+	shown := visible
 	other := state.Project{Name: "Other Spaces"}
 	var orphanRegular []projectRow
 	orphanVisible := false
@@ -221,10 +212,9 @@ func (s *State) nestedProjectRows(m *MachineCatalog, host string, f projectFilte
 	}
 
 	var rows []projectRow
-	machineKey := m.key()
 	machineOpen := !s.collapsedProjects[machineKey] || filterActive
 	if !machineOpen {
-		return nil, countVisible(results), total
+		return nil, visible, total
 	}
 	if len(pinned) > 0 {
 		s.sortSpaces(pinned)
@@ -272,37 +262,11 @@ func (s *State) nestedProjectRows(m *MachineCatalog, host string, f projectFilte
 		if s.collapsedProjects[machineKey+"/project:"+node.project.ID] && !filterActive {
 			return
 		}
-		if s.WorkspaceGroup == "" || len(own) == 0 {
-			parents := []string(nil)
-			if hasMain {
-				parents = append(parents, main.ID)
-			}
-			rows = append(rows, s.lineageRowsWithVirtualParents(machineKey, own, f, parents)...)
-		} else {
-			groups := make(map[string][]projectRow)
-			var groupOrder []string
-			for _, row := range own {
-				group := row.worktree.WorkspaceStatus
-				if s.WorkspaceGroup == "PR" {
-					group = row.worktree.PRState
-				}
-				if _, ok := groups[group]; !ok {
-					groupOrder = append(groupOrder, group)
-				}
-				groups[group] = append(groups[group], row)
-			}
-			for _, group := range groupOrder {
-				key := machineKey + "/project:" + node.project.ID + "/group:" + s.WorkspaceGroup + "/" + group
-				rows = append(rows, projectRow{isHeader: true, groupKey: key, project: state.Project{Name: workspaceGroupLabel(s.WorkspaceGroup, group)}})
-				if !s.collapsedProjects[key] || filterActive {
-					parents := []string(nil)
-					if hasMain {
-						parents = append(parents, main.ID)
-					}
-					rows = append(rows, s.lineageRowsWithVirtualParents(machineKey, groups[group], f, parents)...)
-				}
-			}
+		var parents []string
+		if hasMain {
+			parents = []string{main.ID}
 		}
+		rows = s.appendProjectSpaces(rows, machineKey, node.project.ID, own, f, parents)
 		for _, child := range result.children {
 			emit(child, depth+1)
 		}
@@ -357,15 +321,19 @@ func indexProjectNodes(dst map[string]*projectNode, node *projectNode) {
 	}
 }
 
-func countVisible(results []*projectResult) int {
-	count := 0
-	for _, result := range results {
-		if result.visible {
-			count++
-			count += countVisible(result.children)
+func (s *State) appendProjectSpaces(out []projectRow, machine, projectID string, spaces []projectRow, f projectFilter, parents []string) []projectRow {
+	if s.WorkspaceGroup == "" || len(spaces) == 0 {
+		return append(out, s.lineageRowsWithVirtualParents(machine, spaces, f, parents)...)
+	}
+	order, groups := s.groupWorkspaceRows(spaces)
+	for _, group := range order {
+		key := machine + "/project:" + projectID + "/group:" + s.WorkspaceGroup + "/" + group
+		out = append(out, projectRow{isHeader: true, groupKey: key, project: state.Project{Name: workspaceGroupLabel(s.WorkspaceGroup, group)}})
+		if !s.collapsedProjects[key] || f.active() {
+			out = append(out, s.lineageRowsWithVirtualParents(machine, groups[group], f, parents)...)
 		}
 	}
-	return count
+	return out
 }
 
 func projectMain(project state.Project, worktrees []state.Worktree) (state.Worktree, bool) {
@@ -409,29 +377,7 @@ func (s *State) standaloneProjectRows(node *projectNode, machine, host string, f
 		}
 		s.sortSpaces(spaces)
 		if !s.collapsedProjects[machine+"/project:"+row.project.ID] || f.active() {
-			if s.WorkspaceGroup == "" {
-				out = append(out, s.lineageRows(machine, spaces, f)...)
-			} else {
-				groups := make(map[string][]projectRow)
-				var order []string
-				for _, child := range spaces {
-					group := child.worktree.WorkspaceStatus
-					if s.WorkspaceGroup == "PR" {
-						group = child.worktree.PRState
-					}
-					if _, ok := groups[group]; !ok {
-						order = append(order, group)
-					}
-					groups[group] = append(groups[group], child)
-				}
-				for _, group := range order {
-					key := machine + "/project:" + row.project.ID + "/group:" + s.WorkspaceGroup + "/" + group
-					out = append(out, projectRow{isHeader: true, groupKey: key, project: state.Project{Name: workspaceGroupLabel(s.WorkspaceGroup, group)}})
-					if !s.collapsedProjects[key] || f.active() {
-						out = append(out, s.lineageRows(machine, groups[group], f)...)
-					}
-				}
-			}
+			out = s.appendProjectSpaces(out, machine, row.project.ID, spaces, f, nil)
 		}
 		i = end
 	}

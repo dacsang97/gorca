@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -183,6 +184,16 @@ func (l *Layout) newEmptyRoot() *Node {
 	}
 }
 
+func (l *Layout) activeWorkspaceLayout() *WorkspaceLayout {
+	return &WorkspaceLayout{
+		Root:              l.Root,
+		FocusedPaneID:     l.FocusedPaneID,
+		ZoomedPaneID:      l.ZoomedPaneID,
+		RightPanelVisible: l.RightPanelVisible,
+		RightPanelSplit:   l.RightPanelSplit,
+	}
+}
+
 // SwitchWorkspace saves the current Space's full workbench (tabs, splits, focus, zoom, right drawer)
 // and swaps in the target Space's independent workbench, creating a fresh one if never visited.
 func (l *Layout) SwitchWorkspace(worktreeID string) {
@@ -196,13 +207,7 @@ func (l *Layout) SwitchWorkspace(worktreeID string) {
 		l.Workspaces = make(map[string]*WorkspaceLayout)
 	}
 	if l.ActiveWorkspaceID != "" && l.Root != nil {
-		l.Workspaces[l.ActiveWorkspaceID] = &WorkspaceLayout{
-			Root:              l.Root,
-			FocusedPaneID:     l.FocusedPaneID,
-			ZoomedPaneID:      l.ZoomedPaneID,
-			RightPanelVisible: l.RightPanelVisible,
-			RightPanelSplit:   l.RightPanelSplit,
-		}
+		l.Workspaces[l.ActiveWorkspaceID] = l.activeWorkspaceLayout()
 	}
 	matchedKey := worktreeID
 	var matchedWS *WorkspaceLayout
@@ -231,12 +236,7 @@ func (l *Layout) SwitchWorkspace(worktreeID string) {
 		l.Root = root
 		l.FocusedPaneID = root.PaneID
 		l.ZoomedPaneID = ""
-		l.Workspaces[worktreeID] = &WorkspaceLayout{
-			Root:              root,
-			FocusedPaneID:     root.PaneID,
-			RightPanelVisible: l.RightPanelVisible,
-			RightPanelSplit:   l.RightPanelSplit,
-		}
+		l.Workspaces[worktreeID] = l.activeWorkspaceLayout()
 	}
 	l.Validate()
 }
@@ -250,7 +250,7 @@ func (l *Layout) LeaveWorkspace() {
 	if l.Workspaces == nil {
 		l.Workspaces = make(map[string]*WorkspaceLayout)
 	}
-	l.Workspaces[l.ActiveWorkspaceID] = &WorkspaceLayout{Root: l.Root, FocusedPaneID: l.FocusedPaneID, ZoomedPaneID: l.ZoomedPaneID, RightPanelVisible: l.RightPanelVisible, RightPanelSplit: l.RightPanelSplit}
+	l.Workspaces[l.ActiveWorkspaceID] = l.activeWorkspaceLayout()
 	l.ActiveWorkspaceID = ""
 	l.Root = l.newEmptyRoot()
 	l.FocusedPaneID = l.Root.PaneID
@@ -261,26 +261,18 @@ func (l *Layout) LeaveWorkspace() {
 func (l *Layout) AllWorkspacePanes() []*Node {
 	seen := make(map[*Node]bool)
 	var out []*Node
-	addRoot := func(r *Node) {
-		for _, p := range collectRootPanes(r) {
-			if !seen[p] {
-				seen[p] = true
-				out = append(out, p)
-			}
+	add := func(p *Node) {
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
 		}
 	}
-	addRoot(l.Root)
+	walkPanes(l.Root, add)
 	for _, ws := range l.Workspaces {
-		if ws != nil {
-			addRoot(ws.Root)
+		if ws != nil && ws.Root != l.Root {
+			walkPanes(ws.Root, add)
 		}
 	}
-	return out
-}
-
-func collectRootPanes(r *Node) []*Node {
-	var out []*Node
-	collectPanes(r, &out)
 	return out
 }
 
@@ -321,7 +313,7 @@ func findPane(n *Node, paneID string) *Node {
 
 func (l *Layout) AllPanes() []*Node {
 	var out []*Node
-	collectPanes(l.Root, &out)
+	walkPanes(l.Root, func(p *Node) { out = append(out, p) })
 	return out
 }
 
@@ -343,18 +335,6 @@ func walkPanes(n *Node, fn func(*Node)) {
 	}
 	walkPanes(n.First, fn)
 	walkPanes(n.Second, fn)
-}
-
-func collectPanes(n *Node, out *[]*Node) {
-	if n == nil {
-		return
-	}
-	if !n.IsSplit {
-		*out = append(*out, n)
-		return
-	}
-	collectPanes(n.First, out)
-	collectPanes(n.Second, out)
 }
 
 // SplitPane splits targetPaneID along axis, creating a new sibling leaf with initialTab,
@@ -685,7 +665,7 @@ func (l *Layout) MoveTab(srcPaneID string, srcIdx int, dstPaneID string, dstIdx 
 			return false
 		}
 		src.Tabs = append(src.Tabs[:srcIdx], src.Tabs[srcIdx+1:]...)
-		src.Tabs = append(src.Tabs[:dstIdx], append([]Tab{tab}, src.Tabs[dstIdx:]...)...)
+		src.Tabs = slices.Insert(src.Tabs, dstIdx, tab)
 		src.ActiveTab = dstIdx
 		return true
 	}
@@ -697,7 +677,7 @@ func (l *Layout) MoveTab(srcPaneID string, srcIdx int, dstPaneID string, dstIdx 
 	if dstIdx < 0 || dstIdx > len(dst.Tabs) {
 		dstIdx = len(dst.Tabs)
 	}
-	dst.Tabs = append(dst.Tabs[:dstIdx], append([]Tab{tab}, dst.Tabs[dstIdx:]...)...)
+	dst.Tabs = slices.Insert(dst.Tabs, dstIdx, tab)
 	dst.ActiveTab = dstIdx
 	l.FocusedPaneID = dst.PaneID
 	if len(src.Tabs) == 0 && len(l.AllPanes()) > 1 {
@@ -768,13 +748,7 @@ func (l *Layout) SaveAtomic(path string) error {
 	l.mu.Lock()
 	l.Validate()
 	if l.ActiveWorkspaceID != "" && l.Root != nil {
-		l.Workspaces[l.ActiveWorkspaceID] = &WorkspaceLayout{
-			Root:              l.Root,
-			FocusedPaneID:     l.FocusedPaneID,
-			ZoomedPaneID:      l.ZoomedPaneID,
-			RightPanelVisible: l.RightPanelVisible,
-			RightPanelSplit:   l.RightPanelSplit,
-		}
+		l.Workspaces[l.ActiveWorkspaceID] = l.activeWorkspaceLayout()
 	}
 	data, err := json.MarshalIndent(l, "", "  ")
 	l.mu.Unlock()

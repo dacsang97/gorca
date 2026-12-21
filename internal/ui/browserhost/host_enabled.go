@@ -590,9 +590,14 @@ func (m *Manager) CaptureOnce(
 		return nil, orcarpc.BrowserScreencastFrameMeta{}, orcarpc.BrowserHostPageState{}, err
 	}
 
+	meta, st := m.captureMetadata(ctx, mp, 750*time.Millisecond, imgW, imgH)
+	return encoded, meta, st, nil
+}
+
+func (m *Manager) captureMetadata(ctx context.Context, mp *managedPage, timeout time.Duration, imgW, imgH int) (orcarpc.BrowserScreencastFrameMeta, orcarpc.BrowserHostPageState) {
 	var dom domViewportMetrics
 	if pg := mp.wv.Page(); pg != nil {
-		evalCtx, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
+		evalCtx, cancel := context.WithTimeout(ctx, timeout)
 		if val, eErr := pg.EvalContext(evalCtx, buildViewportMetricsJS()); eErr == nil {
 			dom = parseDOMViewportMetrics(val)
 		}
@@ -627,7 +632,7 @@ func (m *Manager) CaptureOnce(
 		Timestamp:       float64(time.Now().UnixMilli()) / 1000.0,
 		ZoomFactor:      st.ZoomFactor,
 	}
-	return encoded, meta, st, nil
+	return meta, st
 }
 
 func (m *Manager) captureLoop(mp *managedPage) {
@@ -651,15 +656,11 @@ func (m *Manager) captureLoop(mp *managedPage) {
 		spec := mp.capture
 		mp.mu.Unlock()
 
-		var waitDur time.Duration
-		if !spec.active {
-			waitDur = 30 * time.Second
-		} else {
-			baseMS := max(33, spec.minIntervalMS)
+		waitDur := 30 * time.Second
+		if spec.active {
+			waitDur = time.Duration(max(33, spec.minIntervalMS)) * time.Millisecond
 			if stillCount >= 6 {
-				waitDur = max(time.Duration(baseMS)*time.Millisecond, 250*time.Millisecond)
-			} else {
-				waitDur = time.Duration(baseMS) * time.Millisecond
+				waitDur = max(waitDur, 250*time.Millisecond)
 			}
 		}
 		timer.Reset(waitDur)
@@ -700,44 +701,10 @@ func (m *Manager) captureLoop(mp *managedPage) {
 			continue
 		}
 
-		var dom domViewportMetrics
-		if pg := mp.wv.Page(); pg != nil {
-			evalCtx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
-			if val, eErr := pg.EvalContext(evalCtx, buildViewportMetricsJS()); eErr == nil {
-				dom = parseDOMViewportMetrics(val)
-			}
-			cancel()
-		}
-
-		mp.mu.Lock()
-		devW, devH := mp.viewportW, mp.viewportH
-		if dom.InnerWidth > 0 && dom.InnerHeight > 0 {
-			devW, devH = dom.InnerWidth, dom.InnerHeight
-		}
-		if dom.Title != "" {
-			mp.title = dom.Title
-		}
-		if safe, ok := browserpane.SafeBrowserURL(dom.Href); ok && safe != "" {
-			mp.url = safe
-		}
-		mp.mu.Unlock()
-
-		st := m.snapshotPageState(mp)
+		meta, st := m.captureMetadata(context.Background(), mp, 600*time.Millisecond, imgW, imgH)
 		fmtName := strings.ToLower(strings.TrimSpace(spec.format))
 		if fmtName != "png" {
 			fmtName = "jpeg"
-		}
-		meta := orcarpc.BrowserScreencastFrameMeta{
-			OffsetTop:       0,
-			PageScaleFactor: 1,
-			DeviceWidth:     max(1, devW),
-			DeviceHeight:    max(1, devH),
-			ImageWidth:      imgW,
-			ImageHeight:     imgH,
-			ScrollOffsetX:   dom.ScrollX,
-			ScrollOffsetY:   dom.ScrollY,
-			Timestamp:       float64(time.Now().UnixMilli()) / 1000.0,
-			ZoomFactor:      st.ZoomFactor,
 		}
 
 		lastHash = sum
