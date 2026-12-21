@@ -329,6 +329,8 @@ type Refresh struct {
 	Details     map[string]*Detail
 	Automations map[string][]Automation // by bot; nil when not read
 	Listener    *Listener
+	Layout      *SidebarLayout // the saved sidebar layout; nil when none was read or saved
+	LayoutRead  bool           // Layout is an answer (even an empty one), not a failed read
 }
 
 // Apply takes a reload in unless a newer one already was; true when it did.
@@ -337,6 +339,9 @@ func (s *State) Apply(r Refresh) bool {
 		return false
 	}
 	s.Applied = r.Seq
+	if r.LayoutRead {
+		s.ApplySidebarLayout(r.Layout)
+	}
 	s.IsDesktop = r.IsDesktop
 	s.SetBots(r.Bots)
 	prunePictures(r.Bots)

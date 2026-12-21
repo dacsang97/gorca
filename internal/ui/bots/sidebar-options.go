@@ -15,7 +15,7 @@ type sidebarView struct {
 	order                          string
 }
 
-func (s *State) renderOptions(c *ui.Context, p theme.Palette) {
+func (s *State) renderOptions(c *ui.Context, p theme.Palette, cb Callbacks) {
 	v := &s.view
 	menu := ui.MenuBase(c.Key("bot-options"), &v.open)
 	changed := v.order != "" || v.hidePaused || v.hideSleeping
@@ -30,26 +30,30 @@ func (s *State) renderOptions(c *ui.Context, p theme.Palette) {
 			return uikit.MenuRow(c, menu, glyph, label, "", false, false, p).Clicked()
 		}
 		ui.Text(c, "Sort by").Padding(theme.Space2).FontSize(theme.FontXS).TextColor(p.TextMuted)
-		for _, order := range []string{"", "Agent Activity", "Recent"} {
+		for _, order := range []string{"", "Agent Activity", "Recent", sortCustom} {
 			label := order
 			if label == "" {
 				label = "Name"
 			}
 			if option(label, v.order == order) {
 				v.order = order
+				s.saveLayout(cb)
 			}
 		}
 		theme.HDivider(c, p.BorderSubtle)
 		if option("Hide paused bots", v.hidePaused) {
 			v.hidePaused = !v.hidePaused
+			s.saveLayout(cb)
 		}
 		if option("Hide sleeping bots", v.hideSleeping) {
 			v.hideSleeping = !v.hideSleeping
+			s.saveLayout(cb)
 		}
 		if changed {
 			theme.HDivider(c, p.BorderSubtle)
 			if option("Reset bot options", false) {
 				*v = sidebarView{}
+				s.saveLayout(cb)
 			}
 		}
 	})
@@ -93,7 +97,9 @@ func (s *State) sidebarEntries(cb Callbacks, active bool) []sidebarEntry {
 		}
 		entries = append(entries, entry)
 	}
-	if v.order != "" {
+	if v.order == sortCustom {
+		slices.SortStableFunc(entries, func(a, b sidebarEntry) int { return s.orderIndex(a.bot.ID) - s.orderIndex(b.bot.ID) })
+	} else if v.order != "" {
 		slices.SortStableFunc(entries, func(a, b sidebarEntry) int {
 			if v.order == "Agent Activity" {
 				if a.attention != b.attention {
@@ -113,4 +119,16 @@ func (s *State) sidebarEntries(cb Callbacks, active bool) []sidebarEntry {
 		})
 	}
 	return entries
+}
+
+// botRowMenu is a bot row's right-click menu: where it sits in the list. Moving one makes the
+// owner's own order the sort.
+func (s *State) botRowMenu(m *ui.Menu, b Bot, visible []string, cb Callbacks) {
+	i := slices.Index(visible, b.ID)
+	if i > 0 && m.Item("Move up").Chosen() && s.moveBotBy(b.ID, visible, -1) {
+		s.saveLayout(cb)
+	}
+	if i >= 0 && i < len(visible)-1 && m.Item("Move down").Chosen() && s.moveBotBy(b.ID, visible, 1) {
+		s.saveLayout(cb)
+	}
 }

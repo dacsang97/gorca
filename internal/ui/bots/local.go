@@ -57,6 +57,8 @@ type (
 
 type LocalState struct {
 	view                            sidebarView
+	order                           []string // the owner's own order of bots
+	layoutRead                      bool
 	Collapsed, ShowOlder            map[string]bool
 	Folded, SearchOpen, NewMenu     bool
 	NewBot                          *NewBotDraft

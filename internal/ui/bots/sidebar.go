@@ -33,7 +33,7 @@ func RenderSidebar(c *ui.Context, s *State, cb Callbacks, active bool) {
 	accessory := func() { s.renderFoldedPreview(c, cb, active) }
 	var actions func()
 	if !s.Folded {
-		accessory = func() { s.renderCollapseAll(c, p) }
+		accessory = func() { s.renderCollapseAll(c, cb) }
 		actions = func() { s.renderHeaderActions(c, p, cb, count, create) }
 	}
 	if uikit.SectionHeaderFold(c, "Bots", countText, p, fold, accessory, actions) {
@@ -41,6 +41,7 @@ func RenderSidebar(c *ui.Context, s *State, cb Callbacks, active bool) {
 		if s.Folded {
 			s.SearchOpen, s.Search, s.NewMenu = false, "", false
 		}
+		s.saveLayout(cb)
 	}
 	if !s.Folded {
 		switch {
@@ -75,7 +76,7 @@ func RenderSidebar(c *ui.Context, s *State, cb Callbacks, active bool) {
 // renderHeaderActions draws the Bots header's controls: options, search, templates and New.
 func (s *State) renderHeaderActions(c *ui.Context, p theme.Palette, cb Callbacks, count int, create func()) {
 	if len(s.Bots) > 0 {
-		s.renderOptions(c, p)
+		s.renderOptions(c, p, cb)
 	}
 	if count > 0 && uikit.ActionIcon(c.Key("bots-search"), icons.Search, p, uikit.ActionIconProps{Title: "Search bots", BoxSize: theme.ControlSM, GlyphSize: 14, Active: s.SearchOpen}).Clicked() {
 		s.SearchOpen = !s.SearchOpen
@@ -136,7 +137,8 @@ func (s *State) foldableBots() []string {
 
 // renderCollapseAll folds every bot's chats, as each bot's own arrow does, or unfolds them all once
 // every one is folded. It hides during a search, which shows matches unfolded.
-func (s *State) renderCollapseAll(c *ui.Context, p theme.Palette) {
+func (s *State) renderCollapseAll(c *ui.Context, cb Callbacks) {
+	p := cb.Palette
 	ids := s.foldableBots()
 	if len(ids) == 0 || s.SearchOpen {
 		return
@@ -153,6 +155,7 @@ func (s *State) renderCollapseAll(c *ui.Context, p theme.Palette) {
 		for _, id := range ids {
 			s.Collapsed[id] = !all
 		}
+		s.saveLayout(cb)
 	}
 }
 
@@ -176,7 +179,12 @@ func renderList(c *ui.Context, s *State, p theme.Palette, cb Callbacks, active b
 				}
 			}
 		}
-		for _, entry := range s.sidebarEntries(cb, active) {
+		entries := s.sidebarEntries(cb, active)
+		visible := make([]string, len(entries))
+		for i, entry := range entries {
+			visible[i] = entry.bot.ID
+		}
+		for _, entry := range entries {
 			b, chats := entry.bot, entry.chats
 			match := strings.Contains(strings.ToLower(b.Name+" "+b.Agent+" "+b.Specialty), query)
 			if !match && !slices.ContainsFunc(chats, func(ch Chat) bool { return !ch.Closed && chatMatches(b, ch, query) }) {
@@ -188,7 +196,7 @@ func renderList(c *ui.Context, s *State, p theme.Palette, cb Callbacks, active b
 			if b.Status == "imported" || b.Status == "home_missing" {
 				expanded = false
 			}
-			renderBotRow(c, s, b, chats, cb, current, expanded, query)
+			renderBotRow(c, s, b, chats, cb, current, expanded, query, visible)
 			if expanded {
 				renderChats(c, s, b, chats, cb, current, query, match)
 			}
@@ -343,7 +351,7 @@ func (s *State) renderFoldedPreview(c *ui.Context, cb Callbacks, active bool) {
 	})
 }
 
-func renderBotRow(c *ui.Context, s *State, b Bot, chats []Chat, cb Callbacks, current, expanded bool, query string) {
+func renderBotRow(c *ui.Context, s *State, b Bot, chats []Chat, cb Callbacks, current, expanded bool, query string, visible []string) {
 	p := cb.Palette
 	line, at, running := botActivity(b, chats)
 	card := ui.Row(c.Key("bot-card-" + b.ID)).FillWidth().AlignItems(ui.Center).Radius(theme.RadiusMD).PaddingRight(4)
@@ -351,6 +359,15 @@ func renderBotRow(c *ui.Context, s *State, b Bot, chats []Chat, cb Callbacks, cu
 		card.Background(p.BgActive)
 	} else if card.Hovered() {
 		card.Background(p.FillTertiary)
+	}
+	// A bot moves by its menu, or by dragging its row onto another to land just before that one.
+	card.ContextMenu(func(m *ui.Menu) { s.botRowMenu(m, b, visible, cb) })
+	card.Drag(botRowDrag{ID: b.ID})
+	if drag, ok := ui.Drop[botRowDrag](card); ok && query == "" && s.moveBotBefore(drag.ID, b.ID, visible) {
+		s.saveLayout(cb)
+	}
+	if drag, over := ui.DragOver[botRowDrag](card); over && drag.ID != b.ID {
+		card.Border(1, p.Accent)
 	}
 	card.Children(func() {
 		row := ui.ButtonBase(c.Key("bot-row-"+b.ID)).Grow(1).MinWidth(0).Padding(6, 4, 6, 8).Cursor(ui.CursorPointer).Label(b.Name)
@@ -386,6 +403,7 @@ func renderBotRow(c *ui.Context, s *State, b Bot, chats []Chat, cb Callbacks, cu
 				s.Collapsed = map[string]bool{}
 			}
 			s.Collapsed[b.ID] = expanded
+			s.saveLayout(cb)
 		}
 	})
 }

@@ -47,6 +47,7 @@ type botsMeta struct {
 	lastPoll    atomic.Int64
 	polling     atomic.Bool
 	opening     atomic.Bool
+	layoutRead  atomic.Bool   // the saved sidebar layout was taken in
 	seq         atomic.Uint64 // numbers each reload in the order started
 	memOrig     string        // MEMORY.md as loaded, to tell what the owner changed
 	editorDoc   *editorpane.DocState
@@ -101,6 +102,18 @@ func (a *App) pollBotsMeta(onScreen bool) {
 	}()
 }
 
+// loadBotsSidebarLayout reads the saved sidebar layout: the layout (nil when none was saved) and
+// whether the read worked at all, so a failed read is tried again.
+func (a *App) loadBotsSidebarLayout() (*bots.SidebarLayout, bool) {
+	var out struct {
+		UI map[string]any `json:"ui"`
+	}
+	if a.botsCall(botsCallTimeout, "ui.get", map[string]any{}, &out) != nil {
+		return nil, false
+	}
+	return bots.ParseSidebarLayout(out.UI[bots.SidebarUIKey]), true
+}
+
 // refreshBots reloads the bots and the bots' page data: every bot's, or only bot only's.
 func (a *App) refreshBots(showLoading bool, only string) { a.reloadBots(showLoading, only, true) }
 
@@ -143,6 +156,9 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		}
 	}
 	r := bots.Refresh{Seq: seq, IsDesktop: list.IsDesktop == nil || *list.IsDesktop}
+	if !a.botsMeta.layoutRead.Load() {
+		r.Layout, r.LayoutRead = a.loadBotsSidebarLayout()
+	}
 	var sidebarIDs []string
 	for _, rec := range list.Bots {
 		b := bots.BotFromRecord(rec)
@@ -179,7 +195,9 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		if !list.BotsEnabled {
 			a.Bots.Unavailable = "Bots are disabled for this profile."
 		}
-		a.Bots.Apply(r)
+		if a.Bots.Apply(r) && r.LayoutRead {
+			a.botsMeta.layoutRead.Store(true)
+		}
 		a.InvalidateViews()
 	})
 	// Publish the bot list first so a slow chat read never holds up the sidebar.
@@ -601,6 +619,15 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 			upd(b, map[string]any{"members": list})
 		},
 		OpenURL: a.openSystemURL,
+		OnSidebarLayout: func(layout bots.SidebarLayout) {
+			// Off the UI thread: the profile's ui settings keep it, so the next run starts with it.
+			go func() {
+				var out map[string]any
+				if err := a.botsCall(botsCallTimeout, "ui.set", map[string]any{bots.SidebarUIKey: layout}, &out); err != nil {
+					log.Printf("gorca: bots: saving the sidebar layout: %v", err)
+				}
+			}()
+		},
 		OnBindProject: func(b bots.Bot, projectID string) {
 			var v any
 			if projectID != "" {

@@ -57,6 +57,8 @@ type Callbacks struct {
 	LoadSkills     func(Bot, func([]string, error))
 	LoadSkillScan  func(Bot, func(SkillScan, error))
 	OnBindProject  func(Bot, string)
+	// OnSidebarLayout keeps the Bots sidebar's folds, sort and order for the next run.
+	OnSidebarLayout func(SidebarLayout)
 	// OnDiscord calls bots.discord.<method> for the bot; OnMembers replaces who can ask it; OpenURL
 	// opens a page in the system browser.
 	OnDiscord func(Bot, string, map[string]any, func(map[string]any, error))
