@@ -31,7 +31,7 @@ var TabNames = []string{"Chat", "Items", "Automations"}
 
 type Bot struct {
 	AvatarRevision                       int
-	Avatar, AvatarColor                  string
+	Avatar, AvatarColor, AvatarOutfit    string
 	Status, Specialty                    string
 	ID                                   string
 	Name                                 string
@@ -59,7 +59,7 @@ type Member struct{ ID, Name, Source string }
 // BotFromRecord reads one bots.list record.
 func BotFromRecord(r map[string]any) Bot {
 	str := func(k string) string { v, _ := r[k].(string); return v }
-	b := Bot{Avatar: str("avatar"), AvatarColor: str("avatarColor"), Status: str("status"), Specialty: str("specialty"), ID: str("id"), Name: str("name"), Agent: str("agent"), ChatSessionID: str("chatSessionId"), PermissionMode: str("permissionMode")}
+	b := Bot{Avatar: str("avatar"), AvatarColor: str("avatarColor"), AvatarOutfit: str("avatarOutfit"), Status: str("status"), Specialty: str("specialty"), ID: str("id"), Name: str("name"), Agent: str("agent"), ChatSessionID: str("chatSessionId"), PermissionMode: str("permissionMode")}
 	if rev, ok := r["avatarRevision"].(float64); ok {
 		b.AvatarRevision = int(rev)
 	}

@@ -194,8 +194,16 @@ func (a *App) localBotActions() bots.LocalActions {
 			}
 			run("restore", method, map[string]any{"botId": b.ID}, nil)
 		},
-		OnPicture: func(b bots.Bot, avatar string) {
-			run("picture", "bots.update", map[string]any{"botId": b.ID, "updates": map[string]string{"avatar": avatar}}, nil)
+		OnLook: func(b bots.Bot, avatar, color, outfit string) {
+			// "" clears a color or an outfit: orcad drops a field set to null.
+			var c, o any
+			if color != "" {
+				c = color
+			}
+			if outfit != "" {
+				o = outfit
+			}
+			run("picture", "bots.update", map[string]any{"botId": b.ID, "updates": map[string]any{"avatar": avatar, "avatarColor": c, "avatarOutfit": o}}, nil)
 		},
 		OnUndo: func(b bots.Bot, id string) {
 			run(id, "bots.memory.undo", map[string]any{"botId": b.ID, "rowId": id}, nil)

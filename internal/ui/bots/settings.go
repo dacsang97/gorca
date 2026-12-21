@@ -21,6 +21,7 @@ type botPreferences struct {
 	inheritedOpen         bool
 	editor                *ToolEditor
 	scan                  *skillScan
+	look                  *pictureLook
 	bindTo                string // a project waiting for the owner to confirm clearing the secret grants
 	binding               bool
 }
@@ -210,6 +211,9 @@ func settingsRoot(c *ui.Context, s *State, b Bot, cb Callbacks) {
 		ui.Row(c).FillWidth().Padding(12).Gap(10).AlignItems(ui.Center).Children(func() {
 			pic := ui.ButtonBase(c.Key("picture")).Size(36, 36).Radius(8).Clip().Background(p.FillTertiary).Justify(ui.Center).AlignItems(ui.Center).Label("Change picture").Cursor(ui.CursorPointer)
 			pic.Children(func() {
+				if _, ok := botLookBox(c, b, 36); ok {
+					return
+				}
 				if avatar := Picture(b.Avatar); avatar != nil {
 					ui.Image(c, avatar).Size(36, 36)
 				} else {

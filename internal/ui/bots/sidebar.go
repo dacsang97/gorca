@@ -293,6 +293,9 @@ func renderAge(c *ui.Context, at int64, p theme.Palette) {
 
 // botFace is a bot's avatar on its tint, or its agent's mark without one.
 func botFace(c *ui.Context, b Bot, p theme.Palette, size float32) ui.Element {
+	if look, ok := botLookBox(c, b, size); ok {
+		return look
+	}
 	bg := p.FillTertiary
 	if slices.Contains(botTints, b.AvatarColor) {
 		bg = theme.Mix(p.BgSidebar, ui.Hex(b.AvatarColor), .28)

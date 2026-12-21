@@ -51,13 +51,7 @@ func settingsPage(c *ui.Context, s *State, b Bot, cb Callbacks) {
 		if cb.UploadAvatar != nil {
 			d.generator.render(c, cb, func(data []byte, _ *ui.Bitmap) { cb.UploadAvatar(b, data); d.page = "" })
 		}
-		picturePicker(c, p, b.Avatar, func(v string) {
-			d.generator.stop()
-			if cb.OnPicture != nil {
-				cb.OnPicture(b, v)
-			}
-			d.page = ""
-		})
+		renderPictureLook(c, s, b, cb)
 	case "Agent":
 		var available map[string]bool
 		if cb.SettingsAgents != nil {

@@ -154,6 +154,9 @@ func renderPanelHome(c *ui.Context, s *State, b Bot, cb Callbacks) {
 	ui.Row(c).FillWidth().Padding(14, 12, 12, 16).Gap(10).AlignItems(ui.Center).Shrink(0).Children(func() {
 		avatar := ui.ButtonBase(c.Key("bot-picture")).Size(36, 36).AlignItems(ui.Center).Justify(ui.Center).Radius(9).Clip().Background(p.FillTertiary).Cursor(ui.CursorPointer).Label("Change bot picture")
 		avatar.Children(func() {
+			if _, ok := botLookBox(c, b, 36); ok {
+				return
+			}
 			if pic := Picture(b.Avatar); pic != nil {
 				ui.Image(c, pic).Size(36, 36)
 			} else {

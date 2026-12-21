@@ -83,7 +83,7 @@ type LocalActions struct {
 	SaveTool     func(Bot, *ToolEditor)
 	OnItemChange func(Bot, Item, string, string)
 
-	OnPicture      func(Bot, string)
+	OnLook         func(b Bot, avatar, color, outfit string)
 	GenerateAvatar func(context.Context, string, string, func([]byte, error))
 	UploadAvatar   func(Bot, []byte)
 	OnUndo         func(Bot, string)
