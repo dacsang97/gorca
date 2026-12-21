@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/dacsang97/gorca/internal/orcadserver/profile"
 	"github.com/dacsang97/gorca/internal/orcadserver/workspace"
@@ -576,6 +577,14 @@ func (svc *AutomationService) ProvisionAutomationWorkspace(
 		}
 	}
 
+	// Keep letters omitted by the branch slug visible in the workspace card.
+	useRunTitle := strings.ContainsFunc(auto.Name, func(r rune) bool {
+		return r > unicode.MaxASCII && unicode.IsLetter(r)
+	})
+	if useRunTitle {
+		wtInfo.DisplayName = firstNonempty(run.Title, fmt.Sprintf("%s #%d", auto.Name, runNum))
+	}
+
 	// Persist Orca-compatible `automationProvenance` (including `createdBaseOid` for Phase 4's 6-gate pruner!) in `worktreeMeta`.
 	store := svc.s.catalog.currentStore()
 	if store != nil {
@@ -609,6 +618,9 @@ func (svc *AutomationService) ProvisionAutomationWorkspace(
 					"isPinned":    json.RawMessage(`false`),
 					"sortOrder":   json.RawMessage(`0`),
 				}
+			}
+			if useRunTitle {
+				entry["displayName"] = mustJSON(wtInfo.DisplayName)
 			}
 			entry["createdAt"] = mustJSON(nowMS)
 			entry["orcaCreatedAt"] = mustJSON(nowMS)
