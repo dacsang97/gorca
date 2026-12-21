@@ -26,8 +26,10 @@ func TestForkOfferFollowsTheHost(t *testing.T) {
 	}
 
 	reply := func(edit func(*orcarpc.ChatItem)) *orcarpc.ChatItem {
-		it := &orcarpc.ChatItem{ItemID: "a1", TurnScope: &orcarpc.ChatTurnScope{Kind: "turn", TurnItemID: "turn-1"},
-			Body: orcarpc.ChatBody{Kind: "message", Role: "assistant", State: "completed", Blocks: []orcarpc.ChatBlock{{Type: "text", Text: "Done."}}}}
+		it := &orcarpc.ChatItem{
+			ItemID: "a1", TurnScope: &orcarpc.ChatTurnScope{Kind: "turn", TurnItemID: "turn-1"},
+			Body: orcarpc.ChatBody{Kind: "message", Role: "assistant", State: "completed", Blocks: []orcarpc.ChatBlock{{Type: "text", Text: "Done."}}},
+		}
 		if edit != nil {
 			edit(it)
 		}
