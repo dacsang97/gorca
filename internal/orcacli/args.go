@@ -194,12 +194,16 @@ func newCLIError(code, msg string, data any) *CLIError {
 	return &CLIError{Code: code, Message: msg, Data: data}
 }
 
-func allCommandPaths(specs []CommandSpec) [][]string {
-	var out [][]string
-	for _, s := range specs {
-		out = append(out, s.AllPaths()...)
+// Walk the primary path before aliases without building a path table on each scan.
+func (s *CommandSpec) paths(yield func([]string) bool) {
+	if !yield(s.Path) {
+		return
 	}
-	return out
+	for _, path := range s.Aliases {
+		if !yield(path) {
+			return
+		}
+	}
 }
 
 func commandPathStartsAt(argv []string, tokenIndex int, path []string) bool {
@@ -222,14 +226,16 @@ func commandPathStartsAt(argv []string, tokenIndex int, path []string) bool {
 	return true
 }
 
-func findCliCommandIndex(argv []string, commandPaths [][]string) int {
+func findCliCommandIndex(argv []string, specs []CommandSpec) int {
 	startsAt := func(idx int) bool {
 		if idx >= len(argv) {
 			return false
 		}
-		for _, p := range commandPaths {
-			if commandPathStartsAt(argv, idx, p) {
-				return true
+		for i := range specs {
+			for path := range specs[i].paths {
+				if commandPathStartsAt(argv, idx, path) {
+					return true
+				}
 			}
 		}
 		return false
@@ -277,21 +283,24 @@ func specForPathPrefix(specs []CommandSpec, path []string) *CommandSpec {
 	return best
 }
 
-func setFlagValue(flags map[string]FlagValue, name, val string, repeatable map[string]bool) {
-	existing, exists := flags[name]
-	if exists && existing.IsBool && repeatable[name] && !cliBooleanFlags[name] {
-		return
-	}
-	if exists && !existing.IsBool && repeatable[name] {
-		flags[name] = FlagValue{Str: existing.Str + RepeatedFlagSeparator + val}
-		return
+func (s *CommandSpec) repeatableFlag(name string) bool {
+	return cliRepeatableStringFlags[name] || (s != nil && slices.Contains(s.RepeatableFlags, name))
+}
+
+func setFlagValue(flags map[string]FlagValue, name, val string, repeatable bool) {
+	if existing, exists := flags[name]; exists && repeatable {
+		if existing.IsBool && !cliBooleanFlags[name] {
+			return
+		}
+		if !existing.IsBool {
+			val = existing.Str + RepeatedFlagSeparator + val
+		}
 	}
 	flags[name] = FlagValue{Str: val}
 }
 
 func ParseArgs(argv []string, specs []CommandSpec) ParsedArgs {
-	paths := allCommandPaths(specs)
-	cmdIdx := findCliCommandIndex(argv, paths)
+	cmdIdx := findCliCommandIndex(argv, specs)
 	var cmdPath []string
 	type entry struct {
 		name string
@@ -314,21 +323,12 @@ func ParseArgs(argv []string, specs []CommandSpec) ParsedArgs {
 		}
 		flag := assign
 		spec := specForPathPrefix(specs, cmdPath)
-		isBool := false
-		if spec != nil && slices.Contains(spec.ValueFlags, flag) {
-			isBool = false
-		} else if cliBooleanFlags[flag] || (spec != nil && slices.Contains(spec.BooleanFlags, flag)) {
-			isBool = true
+		isBool := cliBooleanFlags[flag]
+		if spec != nil {
+			isBool = !slices.Contains(spec.ValueFlags, flag) && (isBool || slices.Contains(spec.BooleanFlags, flag))
 		}
-		if isBool {
-			entries = append(entries, entry{name: flag, val: FlagValue{IsBool: true}})
-			continue
-		}
-		if len(cmdPath) == 0 && i+1 == cmdIdx {
-			entries = append(entries, entry{name: flag, val: FlagValue{IsBool: true}})
-			continue
-		}
-		if i+1 >= len(argv) || strings.HasPrefix(argv[i+1], "--") {
+		beforeCommand := len(cmdPath) == 0 && i+1 == cmdIdx
+		if isBool || beforeCommand || i+1 >= len(argv) || strings.HasPrefix(argv[i+1], "--") {
 			entries = append(entries, entry{name: flag, val: FlagValue{IsBool: true}})
 			continue
 		}
@@ -336,19 +336,11 @@ func ParseArgs(argv []string, specs []CommandSpec) ParsedArgs {
 		i++
 	}
 
-	repeatable := make(map[string]bool, len(cliRepeatableStringFlags)+4)
-	for k := range cliRepeatableStringFlags {
-		repeatable[k] = true
-	}
-	if spec := specForPathPrefix(specs, cmdPath); spec != nil {
-		for _, r := range spec.RepeatableFlags {
-			repeatable[r] = true
-		}
-	}
+	spec := specForPathPrefix(specs, cmdPath)
 	flags := make(map[string]FlagValue, len(entries))
 	for _, e := range entries {
 		if !e.val.IsBool {
-			setFlagValue(flags, e.name, e.val.Str, repeatable)
+			setFlagValue(flags, e.name, e.val.Str, spec.repeatableFlag(e.name))
 		} else {
 			flags[e.name] = FlagValue{IsBool: true}
 		}
@@ -357,7 +349,8 @@ func ParseArgs(argv []string, specs []CommandSpec) ParsedArgs {
 }
 
 func NormalizeCommandPositionals(specs []CommandSpec, parsed ParsedArgs) ParsedArgs {
-	for _, spec := range specs {
+	for i := range specs {
+		spec := &specs[i]
 		if len(spec.PositionalArgs) == 0 && len(spec.Aliases) == 0 {
 			continue
 		}
@@ -375,17 +368,13 @@ func NormalizeCommandPositionals(specs []CommandSpec, parsed ParsedArgs) ParsedA
 			}
 			values := parsed.CommandPath[len(base):]
 			var conflicts []string
-			rep := make(map[string]bool, len(spec.RepeatableFlags))
-			for _, r := range spec.RepeatableFlags {
-				rep[r] = true
-			}
 			for idx, val := range values {
 				argIdx := min(idx, len(spec.PositionalArgs)-1)
 				name := spec.PositionalArgs[argIdx]
 				if _, exists := parsed.Flags[name]; exists {
 					conflicts = append(conflicts, name)
 				} else {
-					setFlagValue(flags, name, val, rep)
+					setFlagValue(flags, name, val, slices.Contains(spec.RepeatableFlags, name))
 				}
 			}
 			return ParsedArgs{
@@ -424,8 +413,8 @@ func IsCommandGroup(specs []CommandSpec, cmdPath []string) bool {
 	if len(cmdPath) == 0 {
 		return false
 	}
-	for _, s := range specs {
-		for _, cand := range s.AllPaths() {
+	for i := range specs {
+		for cand := range specs[i].paths {
 			if len(cand) > len(cmdPath) && slices.Equal(cand[:len(cmdPath)], cmdPath) {
 				return true
 			}
@@ -568,13 +557,6 @@ func ValidateCommandAndFlags(specs []CommandSpec, parsed ParsedArgs) *CLIError {
 		nonblankFlags = []string{"title", "start", "end", "duration", "tz"}
 	}
 
-	repeatable := make(map[string]bool, len(cliRepeatableStringFlags)+len(spec.RepeatableFlags))
-	for k := range cliRepeatableStringFlags {
-		repeatable[k] = true
-	}
-	for _, r := range spec.RepeatableFlags {
-		repeatable[r] = true
-	}
 	flagsSorted := make([]string, 0, len(parsed.Flags))
 	for f := range parsed.Flags {
 		flagsSorted = append(flagsSorted, f)
@@ -596,11 +578,12 @@ func ValidateCommandAndFlags(specs []CommandSpec, parsed ParsedArgs) *CLIError {
 		if !isGlobal && isSpecBool && parsed.AssignedFlags[flag] {
 			return newCLIError("invalid_argument", fmt.Sprintf("--%s does not take a value.", flag), nil)
 		}
+		repeatable := spec.repeatableFlag(flag)
 		if slices.Contains(nonblankFlags, flag) {
 			if val.IsBool || strings.TrimSpace(val.Str) == "" {
 				return newCLIError("invalid_argument", "--"+flag+" must not be empty", nil)
 			}
-			if repeatable[flag] {
+			if repeatable {
 				for value := range strings.SplitSeq(val.Str, RepeatedFlagSeparator) {
 					if strings.TrimSpace(value) == "" {
 						return newCLIError("invalid_argument", "--"+flag+" must not be empty", nil)
@@ -618,7 +601,7 @@ func ValidateCommandAndFlags(specs []CommandSpec, parsed ParsedArgs) *CLIError {
 				return newCLIError("invalid_argument", "Flag --button must be left, middle, or right.", nil)
 			}
 		}
-		if repeatable[flag] && !cliBooleanFlags[flag] && val.IsBool {
+		if repeatable && !cliBooleanFlags[flag] && val.IsBool {
 			return newCLIError("invalid_argument", fmt.Sprintf("Flag --%s requires a value.", flag), nil)
 		}
 	}

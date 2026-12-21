@@ -76,8 +76,12 @@ func (c *Client) TerminalList(ctx context.Context, worktreeID string) ([]Termina
 }
 
 func (c *Client) TerminalShow(ctx context.Context, handle string) (*TerminalInfo, error) {
+	return c.callTerminal(ctx, "terminal.show", map[string]any{"terminal": handle})
+}
+
+func (c *Client) callTerminal(ctx context.Context, method string, params any) (*TerminalInfo, error) {
 	var raw json.RawMessage
-	if err := c.Call(ctx, "terminal.show", map[string]any{"terminal": handle}, &raw); err != nil {
+	if err := c.Call(ctx, method, params, &raw); err != nil {
 		return nil, err
 	}
 	var wrapped struct {
@@ -94,24 +98,8 @@ func (c *Client) TerminalShow(ctx context.Context, handle string) (*TerminalInfo
 }
 
 func (c *Client) TerminalCreate(ctx context.Context, params TerminalCreateParams) (*TerminalInfo, error) {
-	if params.Worktree != "" {
-		params.Worktree = WorktreeSelector(params.Worktree)
-	}
-	var raw json.RawMessage
-	if err := c.Call(ctx, "terminal.create", params, &raw); err != nil {
-		return nil, err
-	}
-	var wrapped struct {
-		Terminal *TerminalInfo `json:"terminal"`
-	}
-	if json.Unmarshal(raw, &wrapped) == nil && wrapped.Terminal != nil && wrapped.Terminal.Handle != "" {
-		return wrapped.Terminal, nil
-	}
-	var res TerminalInfo
-	if err := json.Unmarshal(raw, &res); err != nil {
-		return nil, err
-	}
-	return &res, nil
+	params.Worktree = WorktreeSelector(params.Worktree)
+	return c.callTerminal(ctx, "terminal.create", params)
 }
 
 func (c *Client) TerminalSplit(ctx context.Context, handle, direction string) (*TerminalInfo, error) {

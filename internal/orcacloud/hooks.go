@@ -110,10 +110,8 @@ func (b *bridge) syncTargets(ctx context.Context, add string) error {
 			}
 		}
 	}
-	if add != "" {
-		if _, ok := b.targets[add]; !ok {
-			return errors.New("Webhook no longer exists.")
-		}
+	if _, ok := b.targets[add]; add != "" && !ok {
+		return errors.New("Webhook no longer exists.")
 	}
 	if len(b.targets) == 0 {
 		return nil
@@ -121,32 +119,9 @@ func (b *bridge) syncTargets(ctx context.Context, add string) error {
 	if err := b.hello(ctx); err != nil {
 		return err
 	}
-	if add != "" {
-		t := b.targets[add]
-		if _, ok := b.hooks[add]; !ok {
-			var h Hook
-			body := map[string]any{"v": 1, "botId": t.BotID, "automationId": t.AutomationID, "operationId": secret()}
-			// Retry a lost mint response with the same operation ID.
-			if err := b.call(ctx, "POST", "webhooks", body, &h); err != nil {
-				var status refusal
-				if ctx.Err() != nil || (errors.As(err, &status) && status < 500) {
-					return err
-				}
-				if err = b.call(ctx, "POST", "webhooks", body, &h); err != nil {
-					return err
-				}
-			}
-			if !h.valid() || h.BotID != t.BotID || h.AutomationID != t.AutomationID {
-				return errors.New("Invalid cloud webhook response.")
-			}
-			b.hooks[add] = h
-			if err := b.persist(); err != nil {
-				_ = b.remove(ctx, add, h)
-				return err
-			}
-			if err := b.hello(ctx); err != nil {
-				return err
-			}
+	if _, linked := b.hooks[add]; add != "" && !linked {
+		if err := b.mintHook(ctx, add); err != nil {
+			return err
 		}
 	}
 	for id, h := range b.hooks {
@@ -172,6 +147,31 @@ func (b *bridge) syncTargets(ctx context.Context, add string) error {
 		}
 	}
 	return nil
+}
+
+func (b *bridge) mintHook(ctx context.Context, add string) error {
+	t := b.targets[add]
+	var h Hook
+	body := map[string]any{"v": 1, "botId": t.BotID, "automationId": t.AutomationID, "operationId": secret()}
+	// Retry a lost mint response with the same operation ID.
+	if err := b.call(ctx, "POST", "webhooks", body, &h); err != nil {
+		var status refusal
+		if ctx.Err() != nil || (errors.As(err, &status) && status < 500) {
+			return err
+		}
+		if err = b.call(ctx, "POST", "webhooks", body, &h); err != nil {
+			return err
+		}
+	}
+	if !h.valid() || h.BotID != t.BotID || h.AutomationID != t.AutomationID {
+		return errors.New("Invalid cloud webhook response.")
+	}
+	b.hooks[add] = h
+	if err := b.persist(); err != nil {
+		_ = b.remove(ctx, add, h)
+		return err
+	}
+	return b.hello(ctx)
 }
 
 func (b *bridge) remove(ctx context.Context, id string, h Hook) error {

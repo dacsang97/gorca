@@ -247,37 +247,11 @@ func resolveCurrentWorktreeParam(ctx context.Context, tr *cliTransport, key stri
 		params["worktree"] = "id:" + strings.TrimPrefix(id, "id:")
 		return nil
 	}
-	raw, _, cErr := tr.callFn(ctx, "worktree.list", map[string]any{})
-	if cErr != nil {
-		return cErr
+	selector, err := findEnclosingWorktree(ctx, tr, cwd, "--worktree")
+	if err != nil {
+		return err
 	}
-	var listed struct {
-		Worktrees []orcarpc.WorktreeInfo `json:"worktrees"`
-	}
-	_ = json.Unmarshal(raw, &listed)
-	dir := effectiveCWD(cwd)
-	if real, err := filepath.EvalSymlinks(dir); err == nil {
-		dir = real
-	}
-	best := ""
-	bestLen := -1
-	for _, wt := range listed.Worktrees {
-		root := wt.Path
-		if real, err := filepath.EvalSymlinks(root); err == nil {
-			root = real
-		}
-		rel, err := filepath.Rel(root, dir)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			continue
-		}
-		if len(root) > bestLen {
-			best, bestLen = wt.ID, len(root)
-		}
-	}
-	if best == "" {
-		return newCLIError("selector_not_found", "No Orca workspace contains "+dir+". Pass an explicit --worktree selector.", nil)
-	}
-	params["worktree"] = "id:" + best
+	params["worktree"] = selector
 	return nil
 }
 
@@ -303,12 +277,7 @@ func prepareRuntimeParams(ctx context.Context, tr *cliTransport, key string, par
 		switch key {
 		case "automations create", "automations edit", "automations update", "automations remove", "automations run", "automations cancel-run", "automations watch-pr":
 			if tr == nil || !tr.isRemote {
-				if h := strings.TrimSpace(os.Getenv("ORCA_TERMINAL_HANDLE")); h != "" {
-					params["callerTerminal"] = h
-					if tok := strings.TrimSpace(os.Getenv("ORCA_TERMINAL_TOKEN")); tok != "" {
-						params["callerTerminalToken"] = tok
-					}
-				}
+				attachCallerTerminal(params)
 			}
 		}
 		return nil
@@ -320,17 +289,21 @@ func prepareRuntimeParams(ctx context.Context, tr *cliTransport, key string, par
 		return prepareLocalFilePath(ctx, tr, params, effectiveCWD(cwd))
 	}
 	if (strings.HasPrefix(key, "orchestration ") || strings.HasPrefix(key, "bot ")) && !tr.isRemote {
-		if h := strings.TrimSpace(os.Getenv("ORCA_TERMINAL_HANDLE")); h != "" {
-			params["callerTerminal"] = h
-			if tok := strings.TrimSpace(os.Getenv("ORCA_TERMINAL_TOKEN")); tok != "" {
-				params["callerTerminalToken"] = tok
-			}
-		}
+		attachCallerTerminal(params)
 		if wt := strings.TrimSpace(os.Getenv("ORCA_WORKTREE_ID")); wt != "" {
 			params["callerWorktree"] = wt
 		}
 	}
 	return nil
+}
+
+func attachCallerTerminal(params map[string]any) {
+	if h := strings.TrimSpace(os.Getenv("ORCA_TERMINAL_HANDLE")); h != "" {
+		params["callerTerminal"] = h
+		if tok := strings.TrimSpace(os.Getenv("ORCA_TERMINAL_TOKEN")); tok != "" {
+			params["callerTerminalToken"] = tok
+		}
+	}
 }
 
 func prepareLocalFilePath(ctx context.Context, tr *cliTransport, params map[string]any, cwd string) *CLIError {
@@ -383,6 +356,10 @@ func resolveCurrentOrActiveSelector(ctx context.Context, tr *cliTransport, cwd s
 	if tr == nil || tr.callFn == nil {
 		return "", newCLIError("selector_not_found", "No active Orca workspace could be resolved.", nil)
 	}
+	return findEnclosingWorktree(ctx, tr, cwd, "--workspace or --repo")
+}
+
+func findEnclosingWorktree(ctx context.Context, tr *cliTransport, cwd, selectors string) (string, *CLIError) {
 	raw, _, cErr := tr.callFn(ctx, "worktree.list", map[string]any{})
 	if cErr != nil {
 		return "", cErr
@@ -411,7 +388,7 @@ func resolveCurrentOrActiveSelector(ctx context.Context, tr *cliTransport, cwd s
 		}
 	}
 	if best == "" {
-		return "", newCLIError("selector_not_found", "No Orca workspace contains "+dir+". Pass an explicit --workspace or --repo selector.", nil)
+		return "", newCLIError("selector_not_found", "No Orca workspace contains "+dir+". Pass an explicit "+selectors+" selector.", nil)
 	}
 	return "id:" + best, nil
 }
