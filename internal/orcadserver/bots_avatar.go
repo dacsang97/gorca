@@ -128,10 +128,10 @@ func (s *runtimeServer) botsAvatarUpload(raw json.RawMessage) (any, error) {
 	if id == "" {
 		return nil, botErr("invalid_argument", "Missing bot id")
 	}
-	if strings.TrimSpace(p.PNG) == "" {
+	encoded := strings.TrimSpace(p.PNG)
+	if encoded == "" {
 		return nil, botErr("invalid_argument", "Missing picture")
 	}
-	encoded := strings.TrimSpace(p.PNG)
 	// Refuse wildly oversized payloads before decoding.
 	if len(encoded) > base64.StdEncoding.EncodedLen(botAvatarMaxBytes)+4 {
 		return nil, botErr("invalid_argument", "Pictures are at most 2 MB")
@@ -150,13 +150,9 @@ func (s *runtimeServer) botsAvatarUpload(raw json.RawMessage) (any, error) {
 	decoded, decErr := decodeBotAvatar(rawBytes)
 	s.botsMu.Lock()
 	defer s.botsMu.Unlock()
-	bots, err := s.normalizedBotsLocked(context.Background())
+	cur, err := s.normalizedBotLocked(context.Background(), id)
 	if err != nil {
 		return nil, err
-	}
-	_, cur := findBot(bots, id)
-	if cur == nil {
-		return nil, botErr("not_found", "Bot not found")
 	}
 	if decErr != nil {
 		return nil, decErr
@@ -187,12 +183,7 @@ func (s *runtimeServer) botsAvatarUpload(raw json.RawMessage) (any, error) {
 	next["avatarRevision"] = rev + 1
 	next["updatedAt"] = nowMillis()
 	if err := s.mutateBotDomains(context.Background(), func(d *botDomains) error {
-		i, _ := findBot(d.Bots, id)
-		if i < 0 {
-			return botErr("not_found", "Bot not found")
-		}
-		d.Bots[i] = next
-		return nil
+		return d.replaceBot(id, next)
 	}); err != nil {
 		return nil, err
 	}
@@ -219,13 +210,9 @@ func (s *runtimeServer) botsAvatarRead(raw json.RawMessage) (any, error) {
 	}
 	s.botsMu.Lock()
 	defer s.botsMu.Unlock()
-	bots, err := s.normalizedBotsLocked(context.Background())
+	cur, err := s.normalizedBotLocked(context.Background(), id)
 	if err != nil {
 		return nil, err
-	}
-	_, cur := findBot(bots, id)
-	if cur == nil {
-		return nil, botErr("not_found", "Bot not found")
 	}
 	rev := botAvatarRevision(cur)
 	if p.CatalogRevision != nil {

@@ -214,16 +214,7 @@ func (svc *AutomationService) isPristinePostCutover() bool {
 		return false
 	}
 	j, err := profile.ReadCutoverJournal(svc.s.root)
-	if err != nil || j == nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return false
-		}
-		return false
-	}
-	if j.State != "committed" {
-		return false
-	}
-	return !slices.Contains(j.MutationKinds, "workspace_mutated")
+	return err == nil && j != nil && j.State == "committed" && !slices.Contains(j.MutationKinds, "workspace_mutated")
 }
 
 // AutomaticWorkStatus reports live scheduler state for `runtime.automaticWork.status` / `resume`.
@@ -420,12 +411,9 @@ func (svc *AutomationService) TickOnce(ctx context.Context, clock *AwakeClock, s
 				if hasRecordedOccurrence(curRuns, auto.ID, latestOcc) {
 					return curAutos, curRuns, false, false, nil
 				}
-				for i := range curAutos {
-					if curAutos[i].ID == auto.ID {
-						curAutos[i].NextRunAt = nextAt
-						curAutos[i].LastRunAt = &nowMS
-						break
-					}
+				if current := automationByID(curAutos, auto.ID); current != nil {
+					current.NextRunAt = nextAt
+					current.LastRunAt = &nowMS
 				}
 				curRuns, _, _ = FoldOrAppendSkippedRun(curRuns, skipRun)
 				return curAutos, curRuns, true, true, nil
@@ -455,27 +443,10 @@ func (svc *AutomationService) TickOnce(ctx context.Context, clock *AwakeClock, s
 					return curAutos, curRuns, false, false, nil
 				}
 			}
-			runNum := nextAutomationRunNumber(curRuns, auto.ID)
-			r := AutomationRun{
-				ID:            newAutomationUUID(),
-				AutomationID:  auto.ID,
-				RunContext:    auto.RunContext,
-				SourceContext: auto.SourceContext,
-				Title:         fmt.Sprintf("%s #%d", auto.Name, runNum),
-				ScheduledFor:  latestOcc,
-				Status:        "pending",
-				Trigger:       "scheduled",
-				WorkspaceID:   auto.WorkspaceID,
-				SessionKind:   firstNonempty(auto.Surface, "terminal"),
-				CreatedAt:     nowMS,
-				RunNumber:     runNum,
-			}
-			for i := range curAutos {
-				if curAutos[i].ID == auto.ID {
-					curAutos[i].NextRunAt = nextAt
-					curAutos[i].LastRunAt = &nowMS
-					break
-				}
+			r := newPendingAutomationRun(&auto, curRuns, "scheduled", latestOcc, nowMS)
+			if current := automationByID(curAutos, auto.ID); current != nil {
+				current.NextRunAt = nextAt
+				current.LastRunAt = &nowMS
 			}
 			curRuns = append([]AutomationRun{r}, curRuns...)
 			createdRun = &r
@@ -495,6 +466,24 @@ func (svc *AutomationService) TickOnce(ctx context.Context, clock *AwakeClock, s
 
 	for _, item := range toDispatch {
 		svc.enqueueLaneExecution(ctx, sem, originProfileID, item.auto, item.run)
+	}
+}
+
+func newPendingAutomationRun(auto *Automation, runs []AutomationRun, trigger string, scheduledFor, nowMS int64) AutomationRun {
+	runNum := nextAutomationRunNumber(runs, auto.ID)
+	return AutomationRun{
+		ID:            newAutomationUUID(),
+		AutomationID:  auto.ID,
+		RunContext:    auto.RunContext,
+		SourceContext: auto.SourceContext,
+		Title:         fmt.Sprintf("%s #%d", auto.Name, runNum),
+		ScheduledFor:  scheduledFor,
+		Status:        "pending",
+		Trigger:       trigger,
+		WorkspaceID:   auto.WorkspaceID,
+		SessionKind:   firstNonempty(auto.Surface, "terminal"),
+		CreatedAt:     nowMS,
+		RunNumber:     runNum,
 	}
 }
 

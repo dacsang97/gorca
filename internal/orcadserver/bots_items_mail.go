@@ -170,8 +170,7 @@ func itemMailText(e owedItemEvent) (string, string) {
 // sweepBotItems adds a check-back to each item that has waited itemCheckBackAge with nothing set
 // to wake its bot (no automation linked) and no check-back since, then delivers owed mail.
 func (s *runtimeServer) sweepBotItems(ctx context.Context) {
-	db, err := s.botItemsDB()
-	if err != nil {
+	if _, err := s.botItemsDB(); err != nil {
 		return
 	}
 	s.reconcileBotWork(ctx)
@@ -215,7 +214,6 @@ func (s *runtimeServer) sweepBotItems(ctx context.Context) {
 		}
 		return nil
 	})
-	_ = db
 	s.deliverOwedItemMail(ctx)
 }
 

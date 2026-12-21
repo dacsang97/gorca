@@ -417,8 +417,8 @@ func (s *runtimeServer) pollGithubSubject(ctx context.Context, t ghTarget, now t
 	}
 	since := row.Since
 	for _, c := range it.Comments.Nodes {
-		if ghTime(c.CreatedAt) >= since {
-			ev("comment", fmt.Sprintf("c:%d", c.DatabaseID), c.Author, c.Body, c.URL, ghTime(c.CreatedAt))
+		if at := ghTime(c.CreatedAt); at >= since {
+			ev("comment", fmt.Sprintf("c:%d", c.DatabaseID), c.Author, c.Body, c.URL, at)
 		}
 	}
 	if it.Typename == "PullRequest" {
@@ -462,14 +462,14 @@ func (s *runtimeServer) pollGithubSubject(ctx context.Context, t ghTarget, now t
 			}
 		}
 		for _, rv := range it.Reviews.Nodes {
-			if ghTime(rv.SubmittedAt) >= since && rv.State != "PENDING" {
-				ev("review", fmt.Sprintf("review:%d", rv.DatabaseID), rv.Author, strings.TrimSpace(strings.ToLower(strings.ReplaceAll(rv.State, "_", " "))+": "+rv.Body), rv.URL, ghTime(rv.SubmittedAt))
+			if at := ghTime(rv.SubmittedAt); at >= since && rv.State != "PENDING" {
+				ev("review", fmt.Sprintf("review:%d", rv.DatabaseID), rv.Author, strings.TrimSpace(strings.ToLower(strings.ReplaceAll(rv.State, "_", " "))+": "+rv.Body), rv.URL, at)
 			}
 		}
 		for _, th := range it.ReviewThreads.Nodes {
 			for _, c := range th.Comments.Nodes {
-				if ghTime(c.CreatedAt) >= since {
-					ev("review_comment", fmt.Sprintf("rc:%d", c.DatabaseID), c.Author, c.Body, c.URL, ghTime(c.CreatedAt))
+				if at := ghTime(c.CreatedAt); at >= since {
+					ev("review_comment", fmt.Sprintf("rc:%d", c.DatabaseID), c.Author, c.Body, c.URL, at)
 				}
 			}
 		}
@@ -513,7 +513,11 @@ func (s *runtimeServer) ghList(ctx context.Context, key, path string, now time.T
 	return row, true, nil
 }
 
-var ghIssueNumberInURL = regexp.MustCompile(`/issues/([0-9]+)$`)
+var (
+	ghIssueNumberInURL     = regexp.MustCompile(`/issues/([0-9]+)$`)
+	ghNotificationSubject  = regexp.MustCompile(`/(?:pulls|issues)/([0-9]+)$`)
+	ghWorkflowNameBrackets = strings.NewReplacer("[", "［", "]", "］")
+)
 
 func (s *runtimeServer) pollGithubRepo(ctx context.Context, t ghTarget, now time.Time) ([]ghEvent, error) {
 	var out []ghEvent
@@ -667,7 +671,7 @@ func (s *runtimeServer) pollGithubRepo(ctx context.Context, t ghTarget, now time
 					continue
 				}
 				// Brackets in names can't pass for the result token (Orca renders them fullwidth).
-				name := strings.NewReplacer("[", "［", "]", "］").Replace(it.Name + " on " + it.HeadBranch)
+				name := ghWorkflowNameBrackets.Replace(it.Name + " on " + it.HeadBranch)
 				out = append(out, ghEvent{
 					Kind: "workflow_finished", Key: fmt.Sprintf("wf:%d:%d", it.ID, it.RunAttempt), Repo: repo, RunID: strconv.FormatInt(it.ID, 10),
 					URL: it.HTMLURL, HeadSHA: it.HeadSHA, OccurredAt: at,
@@ -748,7 +752,7 @@ func (s *runtimeServer) pollGithubNotifications(ctx context.Context, now time.Ti
 			continue
 		}
 		e := ghEvent{Kind: kind, Key: fmt.Sprintf("n:%s:%s", th.ID, th.UpdatedAt), Repo: repo, Title: th.Subject.Title, Text: th.Subject.Title, OccurredAt: at}
-		if m := regexp.MustCompile(`/(?:pulls|issues)/([0-9]+)$`).FindStringSubmatch(th.Subject.URL); m != nil {
+		if m := ghNotificationSubject.FindStringSubmatch(th.Subject.URL); m != nil {
 			n, _ := strconv.Atoi(m[1])
 			e.Subject = fmt.Sprintf("%s#%d", repo, n)
 			e.URL = fmt.Sprintf("https://github.com/%s/%s/%d", repo, map[bool]string{true: "pull", false: "issues"}[th.Subject.Type == "PullRequest"], n)

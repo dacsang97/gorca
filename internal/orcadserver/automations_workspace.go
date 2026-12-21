@@ -76,6 +76,11 @@ func GetOrcaSetupTrustContent(hooks *OrcaYAMLHooks) string {
 	return strings.Join(parts, "\n\n")
 }
 
+func (h *OrcaYAMLHooks) empty() bool {
+	return h.Scripts.Setup == "" && h.Scripts.Archive == "" && h.IssueCommand == "" &&
+		len(h.DefaultTabs) == 0 && h.SetupAgentStartupPolicy == ""
+}
+
 // ParseOrcaYAML parses `orca.yaml` (supporting both JSON-subset YAML and standard indented YAML scalars,
 // block scalars `|` / `>`, and `defaultTabs` sequence items) in pure Go with zero external YAML packages.
 func ParseOrcaYAML(content string) *OrcaYAMLHooks {
@@ -90,7 +95,7 @@ func ParseOrcaYAML(content string) *OrcaYAMLHooks {
 			parsed.Scripts.Setup = strings.TrimSpace(parsed.Scripts.Setup)
 			parsed.Scripts.Archive = strings.TrimSpace(parsed.Scripts.Archive)
 			parsed.IssueCommand = strings.TrimSpace(parsed.IssueCommand)
-			if parsed.Scripts.Setup == "" && parsed.Scripts.Archive == "" && parsed.IssueCommand == "" && len(parsed.DefaultTabs) == 0 && parsed.SetupAgentStartupPolicy == "" {
+			if parsed.empty() {
 				return nil
 			}
 			return &parsed
@@ -138,13 +143,11 @@ func ParseOrcaYAML(content string) *OrcaYAMLHooks {
 				blockLines = append(blockLines, ln[cut:])
 				idx++
 			}
-			var joined string
+			sep := "\n"
 			if fold {
-				joined = strings.Join(blockLines, " ")
-			} else {
-				joined = strings.Join(blockLines, "\n")
+				sep = " "
 			}
-			return strings.TrimSpace(joined), idx - 1
+			return strings.TrimSpace(strings.Join(blockLines, sep)), idx - 1
 		}
 		return strings.TrimSpace(unquoteYAMLScalar(val)), startIdx
 	}
@@ -164,10 +167,8 @@ func ParseOrcaYAML(content string) *OrcaYAMLHooks {
 				continue
 			}
 			switch key {
-			case "scripts":
-				section = "scripts"
-			case "defaultTabs":
-				section = "defaultTabs"
+			case "scripts", "defaultTabs":
+				section = key
 			case "setupAgentStartupPolicy":
 				section = ""
 				v, nextIdx := readScalarOrBlock(i, 0, rest)
@@ -177,9 +178,7 @@ func ParseOrcaYAML(content string) *OrcaYAMLHooks {
 				}
 			case "issueCommand":
 				section = ""
-				v, nextIdx := readScalarOrBlock(i, 0, rest)
-				i = nextIdx
-				hooks.IssueCommand = v
+				hooks.IssueCommand, i = readScalarOrBlock(i, 0, rest)
 			default:
 				section = ""
 			}
@@ -194,13 +193,9 @@ func ParseOrcaYAML(content string) *OrcaYAMLHooks {
 			}
 			switch key {
 			case "setup":
-				v, nextIdx := readScalarOrBlock(i, indent, rest)
-				i = nextIdx
-				hooks.Scripts.Setup = v
+				hooks.Scripts.Setup, i = readScalarOrBlock(i, indent, rest)
 			case "archive":
-				v, nextIdx := readScalarOrBlock(i, indent, rest)
-				i = nextIdx
-				hooks.Scripts.Archive = v
+				hooks.Scripts.Archive, i = readScalarOrBlock(i, indent, rest)
 			}
 		case "defaultTabs":
 			itemText := trimmedLn
@@ -223,23 +218,17 @@ func ParseOrcaYAML(content string) *OrcaYAMLHooks {
 			}
 			switch key {
 			case "title":
-				v, nextIdx := readScalarOrBlock(i, itemIndent, rest)
-				i = nextIdx
-				curTab.Title = v
+				curTab.Title, i = readScalarOrBlock(i, itemIndent, rest)
 			case "command":
-				v, nextIdx := readScalarOrBlock(i, itemIndent, rest)
-				i = nextIdx
-				curTab.Command = v
+				curTab.Command, i = readScalarOrBlock(i, itemIndent, rest)
 			case "color":
-				v, nextIdx := readScalarOrBlock(i, itemIndent, rest)
-				i = nextIdx
-				curTab.Color = v
+				curTab.Color, i = readScalarOrBlock(i, itemIndent, rest)
 			}
 		}
 	}
 	flushTab()
 
-	if hooks.Scripts.Setup == "" && hooks.Scripts.Archive == "" && hooks.IssueCommand == "" && len(hooks.DefaultTabs) == 0 && hooks.SetupAgentStartupPolicy == "" {
+	if hooks.empty() {
 		return nil
 	}
 	return &hooks

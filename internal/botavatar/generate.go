@@ -210,11 +210,12 @@ func readImage(dir, id string, start time.Time) []byte {
 		}
 		data, err := io.ReadAll(io.LimitReader(f, maxImage+1))
 		f.Close()
-		if err == nil && len(data) <= maxImage {
-			if pngData := thumbnail(data); pngData != nil {
-				result = pngData
-				latest = st.ModTime()
-			}
+		if err != nil || len(data) > maxImage {
+			continue
+		}
+		if pngData := thumbnail(data); pngData != nil {
+			result = pngData
+			latest = st.ModTime()
 		}
 	}
 	return result

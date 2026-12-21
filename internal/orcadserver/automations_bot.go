@@ -510,24 +510,12 @@ func (svc *AutomationService) handleBotCreate(ctx context.Context, principal *pa
 		}
 		nextRunAt = n
 	}
-	enabled := true
-	if p.Enabled != nil {
-		enabled = *p.Enabled
+	if err := validateAutomationRunLimits(p.MissedRunGraceMinutes, p.RunTimeoutMinutes); err != nil {
+		return nil, err
 	}
 	grace := DefaultAutomationMissedRunGraceMins
 	if p.MissedRunGraceMinutes != nil {
-		if *p.MissedRunGraceMinutes < 1 {
-			return nil, rpcError("invalid_argument", "missedRunGraceMinutes must be a positive integer")
-		}
 		grace = *p.MissedRunGraceMinutes
-	}
-	var runTimeout *int
-	if p.RunTimeoutMinutes != nil {
-		if *p.RunTimeoutMinutes < MinAutomationRunTimeoutMinutes || *p.RunTimeoutMinutes > MaxAutomationRunTimeoutMinutes {
-			return nil, rpcError("invalid_argument", fmt.Sprintf("runTimeoutMinutes must be between %d and %d.", MinAutomationRunTimeoutMinutes, MaxAutomationRunTimeoutMinutes))
-		}
-		v := *p.RunTimeoutMinutes
-		runTimeout = &v
 	}
 	botRaw, _ := json.Marshal(target)
 	created := Automation{
@@ -547,11 +535,11 @@ func (svc *AutomationService) handleBotCreate(ctx context.Context, principal *pa
 		TimezoneExplicit:      p.TimezoneExplicit,
 		RRule:                 rrule,
 		DTStart:               dtstart,
-		Enabled:               enabled,
+		Enabled:               p.Enabled == nil || *p.Enabled,
 		NextRunAt:             nextRunAt,
 		MissedRunPolicy:       "run_once_within_grace",
 		MissedRunGraceMinutes: grace,
-		RunTimeoutMinutes:     runTimeout,
+		RunTimeoutMinutes:     p.RunTimeoutMinutes,
 		CreatedAt:             nowMS,
 		UpdatedAt:             nowMS,
 	}
@@ -795,18 +783,14 @@ func (svc *AutomationService) handleBotUpdate(ctx context.Context, principal *pa
 	if p.Enabled != nil {
 		next.Enabled = *p.Enabled
 	}
+	if err := validateAutomationRunLimits(p.MissedRunGraceMinutes, p.RunTimeoutMinutes); err != nil {
+		return nil, err
+	}
 	if p.MissedRunGraceMinutes != nil {
-		if *p.MissedRunGraceMinutes < 1 {
-			return nil, rpcError("invalid_argument", "missedRunGraceMinutes must be a positive integer")
-		}
 		next.MissedRunGraceMinutes = *p.MissedRunGraceMinutes
 	}
 	if p.RunTimeoutMinutes != nil {
-		if *p.RunTimeoutMinutes < MinAutomationRunTimeoutMinutes || *p.RunTimeoutMinutes > MaxAutomationRunTimeoutMinutes {
-			return nil, rpcError("invalid_argument", fmt.Sprintf("runTimeoutMinutes must be between %d and %d.", MinAutomationRunTimeoutMinutes, MaxAutomationRunTimeoutMinutes))
-		}
-		v := *p.RunTimeoutMinutes
-		next.RunTimeoutMinutes = &v
+		next.RunTimeoutMinutes = p.RunTimeoutMinutes
 	}
 	next.UpdatedAt = nowMS
 	if err := mutateAutomationsInStore(ctx, store, store.ActiveProfileID(), true, false, func(cur []Automation, runs []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
@@ -1043,18 +1027,8 @@ func botRunPrompt(auto Automation, run AutomationRun, now time.Time) string {
 func (s *runtimeServer) botRunChat(ctx context.Context, b botRecord, t automationBotTarget, title string) (string, error) {
 	botID := botString(b, "id")
 	if t.RunsIn == "new" {
-		if m := s.agentSessions; m != nil {
-			m.mu.Lock()
-			open := 0
-			for _, rec := range m.sessions {
-				if rec.Bot != nil && rec.Bot.BotID == botID && !rec.Bot.Retired {
-					open++
-				}
-			}
-			m.mu.Unlock()
-			if open >= botOpenChatsMax {
-				return "", botErr("bot_chats_limit", fmt.Sprintf("The bot already has %d open chats, so this run's new chat was not opened; close some, or run it in a chat.", open))
-			}
+		if open := s.openBotChatCount(botID); open >= botOpenChatsMax {
+			return "", botErr("bot_chats_limit", fmt.Sprintf("The bot already has %d open chats, so this run's new chat was not opened; close some, or run it in a chat.", open))
 		}
 		s.botsMu.Lock()
 		defer s.botsMu.Unlock()
@@ -1150,26 +1124,6 @@ func (m *agentSessionManager) botRunTurnID(sid, msgID string) (turnID string, go
 		return "", false // taken off the queue, about to start
 	}
 	return "", true
-}
-
-// dropQueuedBotRun takes a run's message back off its chat's queue; false when it is no longer
-// queued (it is a turn, or about to start).
-func (m *agentSessionManager) dropQueuedBotRun(sid, msgID string) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	rec := m.sessions[sid]
-	if rec == nil {
-		return false
-	}
-	for i, q := range rec.QueuedMessages {
-		if q.MessageID == msgID {
-			rec.QueuedMessages = append(rec.QueuedMessages[:i:i], rec.QueuedMessages[i+1:]...)
-			rec.Sequence++
-			_ = m.saveSessionLocked(rec)
-			return true
-		}
-	}
-	return false
 }
 
 func botRunMessageID(runID string) string {
@@ -1476,7 +1430,7 @@ func (svc *AutomationService) reconcileStrandedBotRun(ctx context.Context, store
 		// queue and the run interrupted (a wait is tried again): the prompt then runs once, in the
 		// retry. A message already a turn (or about to be) cannot be taken back; the run follows it
 		// without the lane, so the prompt neither runs twice nor is left unwatched.
-		if m.dropQueuedBotRun(*r.ChatSessionID, botRunMessageID(r.ID)) {
+		if m.dropQueuedMessage(*r.ChatSessionID, botRunMessageID(r.ID)) {
 			runCancel()
 			interrupt("Orca restarted, and another run of this automation was already under way.")
 			return

@@ -173,7 +173,10 @@ func (s *runtimeServer) queryBotWork(ctx context.Context, where string, args ...
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.QueryContext(ctx, `SELECT `+botWorkColumns+` FROM bot_work WHERE `+where, args...)
+	return scanBotWorkRows(db.QueryContext(ctx, `SELECT `+botWorkColumns+` FROM bot_work WHERE `+where, args...))
+}
+
+func scanBotWorkRows(rows *sql.Rows, err error) ([]botWorkRow, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -215,19 +218,7 @@ func (s *runtimeServer) listBotWork(ctx context.Context, botID string) ([]botWor
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.QueryContext(ctx, botWorkListQuery, botID, time.Now().Add(-botWorkShowClosed).UnixMilli())
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []botWorkRow
-	for rows.Next() {
-		var r botWorkRow
-		if rows.Scan(&r.DispatchID, &r.BotID, &r.ChatID, &r.Status, &r.TaskID, &r.PRURL, &r.CloseReason, &r.PRCheckedAt, &r.ClosedAt, &r.CreatedAt) == nil {
-			out = append(out, r)
-		}
-	}
-	return out, rows.Err()
+	return scanBotWorkRows(db.QueryContext(ctx, botWorkListQuery, botID, time.Now().Add(-botWorkShowClosed).UnixMilli()))
 }
 
 // botWorkPR finds the pull request a worker opened, and remembers it on the row: a link in the
@@ -329,18 +320,11 @@ var botWorkBranchPR = func(ctx context.Context, neutralDir, repo, branch string,
 	if json.Unmarshal(out, &prs) != nil {
 		return ""
 	}
-	at := func(v string) int64 {
-		t, err := time.Parse(time.RFC3339, v)
-		if err != nil {
-			return 0
-		}
-		return t.UnixMilli()
-	}
 	for _, pr := range prs {
-		if at(pr.CreatedAt) < since {
+		if ghTime(pr.CreatedAt) < since {
 			continue // older than the worker: someone else's
 		}
-		if strings.EqualFold(pr.State, "open") || at(pr.ClosedAt) >= since {
+		if strings.EqualFold(pr.State, "open") || ghTime(pr.ClosedAt) >= since {
 			return pr.URL
 		}
 	}

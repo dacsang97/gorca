@@ -619,18 +619,8 @@ func (s *runtimeServer) allowNewBotChat(ctx context.Context, want, from string) 
 	if botID == "" {
 		return nil // resolution reports it
 	}
-	if m := s.agentSessions; m != nil {
-		m.mu.Lock()
-		open := 0
-		for _, rec := range m.sessions {
-			if rec.Bot != nil && rec.Bot.BotID == botID && !rec.Bot.Retired {
-				open++
-			}
-		}
-		m.mu.Unlock()
-		if open >= botOpenChatsMax {
-			return rpcError("bot_chats_limit", fmt.Sprintf("This bot already has %d open chats; send to its Home Chat or an existing chat", open))
-		}
+	if open := s.openBotChatCount(botID); open >= botOpenChatsMax {
+		return rpcError("bot_chats_limit", fmt.Sprintf("This bot already has %d open chats; send to its Home Chat or an existing chat", open))
 	}
 	s.botsRateMu.Lock()
 	defer s.botsRateMu.Unlock()

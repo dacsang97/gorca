@@ -1047,14 +1047,21 @@ func (p ownerItemParams) ref() string {
 	return itemParams{ID: p.ID, Item: p.Item}.ref()
 }
 
-func (s *runtimeServer) ownerItemsList(ctx context.Context, raw json.RawMessage) (any, error) {
+func (s *runtimeServer) parseOwnerItemRequest(ctx context.Context, raw json.RawMessage) (ownerItemParams, string, error) {
 	via, err := s.itemOwnerCall(ctx, raw)
+	if err != nil {
+		return ownerItemParams{}, "", err
+	}
+	var p ownerItemParams
+	_ = json.Unmarshal(raw, &p)
+	return p, via, nil
+}
+
+func (s *runtimeServer) ownerItemsList(ctx context.Context, raw json.RawMessage) (any, error) {
+	p, _, err := s.parseOwnerItemRequest(ctx, raw)
 	if err != nil {
 		return nil, err
 	}
-	_ = via
-	var p ownerItemParams
-	_ = json.Unmarshal(raw, &p)
 	if p.BotID == "" {
 		return nil, botErr("invalid_argument", "Missing bot id")
 	}
@@ -1066,26 +1073,20 @@ func (s *runtimeServer) ownerItemsList(ctx context.Context, raw json.RawMessage)
 }
 
 func (s *runtimeServer) ownerItemsShow(ctx context.Context, raw json.RawMessage) (any, error) {
-	via, err := s.itemOwnerCall(ctx, raw)
+	p, _, err := s.parseOwnerItemRequest(ctx, raw)
 	if err != nil {
 		return nil, err
 	}
-	_ = via
-	var p ownerItemParams
-	_ = json.Unmarshal(raw, &p)
 	return s.itemShowView(ctx, p.ref(), true, 0)
 }
 
 // ownerItemsComment: the owner's comment or answer. It owes the bot item mail, and an item that
 // asked or waited moves back to working.
 func (s *runtimeServer) ownerItemsComment(ctx context.Context, raw json.RawMessage) (any, error) {
-	via, err := s.itemOwnerCall(ctx, raw)
+	p, via, err := s.parseOwnerItemRequest(ctx, raw)
 	if err != nil {
 		return nil, err
 	}
-	_ = via
-	var p ownerItemParams
-	_ = json.Unmarshal(raw, &p)
 	if strings.TrimSpace(p.Text) == "" && p.Answer == nil {
 		return nil, botErr("invalid_argument", "A comment or an answer is required")
 	}
@@ -1135,13 +1136,10 @@ func (s *runtimeServer) ownerItemsComment(ctx context.Context, raw json.RawMessa
 }
 
 func (s *runtimeServer) ownerItemsStatus(ctx context.Context, raw json.RawMessage) (any, error) {
-	via, err := s.itemOwnerCall(ctx, raw)
+	p, via, err := s.parseOwnerItemRequest(ctx, raw)
 	if err != nil {
 		return nil, err
 	}
-	_ = via
-	var p ownerItemParams
-	_ = json.Unmarshal(raw, &p)
 	status := itemStatuses[p.Status]
 	if status == "" {
 		return nil, botErr("invalid_argument", "Unknown status "+p.Status)
@@ -1184,13 +1182,10 @@ func (s *runtimeServer) ownerItemsStatus(ctx context.Context, raw json.RawMessag
 }
 
 func (s *runtimeServer) ownerItemsSnooze(ctx context.Context, raw json.RawMessage) (any, error) {
-	via, err := s.itemOwnerCall(ctx, raw)
+	p, _, err := s.parseOwnerItemRequest(ctx, raw)
 	if err != nil {
 		return nil, err
 	}
-	_ = via
-	var p ownerItemParams
-	_ = json.Unmarshal(raw, &p)
 	until := sql.NullInt64{}
 	if n, ok := intValue64(p.Until); ok && n > 0 {
 		until = sql.NullInt64{Int64: n, Valid: true}
@@ -1212,13 +1207,10 @@ func (s *runtimeServer) ownerItemsSnooze(ctx context.Context, raw json.RawMessag
 }
 
 func (s *runtimeServer) ownerItemsOpened(ctx context.Context, raw json.RawMessage) (any, error) {
-	via, err := s.itemOwnerCall(ctx, raw)
+	p, _, err := s.parseOwnerItemRequest(ctx, raw)
 	if err != nil {
 		return nil, err
 	}
-	_ = via
-	var p ownerItemParams
-	_ = json.Unmarshal(raw, &p)
 	var uid string
 	err = s.itemTx(ctx, func(tx *sql.Tx) error {
 		it, err := loadItemTx(ctx, tx, p.ref())
@@ -1237,13 +1229,10 @@ func (s *runtimeServer) ownerItemsOpened(ctx context.Context, raw json.RawMessag
 
 // ownerItemsReassign hands an item to another bot: its Home Chat owns it from now, and is told.
 func (s *runtimeServer) ownerItemsReassign(ctx context.Context, raw json.RawMessage) (any, error) {
-	via, err := s.itemOwnerCall(ctx, raw)
+	p, via, err := s.parseOwnerItemRequest(ctx, raw)
 	if err != nil {
 		return nil, err
 	}
-	_ = via
-	var p ownerItemParams
-	_ = json.Unmarshal(raw, &p)
 	to := s.botIDByName(ctx, firstNonempty(p.To, p.BotID))
 	if to == "" {
 		return nil, botErr("not_found", "Name an existing bot to hand it to")
@@ -1287,11 +1276,9 @@ func (s *runtimeServer) dispatchBotItems(ctx context.Context, method string, raw
 		if botID, sid, err = s.itemCallerBot(raw); err == nil {
 			var p itemParams
 			_ = json.Unmarshal(raw, &p)
-			chat := ""
-			if p.Here || p.Chat == "here" {
+			chat := p.Chat
+			if p.Here || chat == "here" {
 				chat = sid
-			} else if p.Chat != "" {
-				chat = p.Chat
 			}
 			out, err = s.itemsList(ctx, botID, chat, p)
 		}
