@@ -274,7 +274,7 @@ func linkDiscordServer(list []map[string]any, id, name string) []map[string]any 
 var botDiscordMethods = map[string]bool{
 	"bots.discord.connectToken": true, "bots.discord.state": true, "bots.discord.guilds": true,
 	"bots.discord.install": true, "bots.discord.join": true, "bots.discord.disconnect": true,
-	"bots.discord.people": true, "bots.discord.unlink": true,
+	"bots.discord.people": true, "bots.discord.unlink": true, "bots.discord.setDefaultBot": true,
 }
 
 func (s *runtimeServer) dispatchBotDiscord(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
@@ -297,6 +297,10 @@ func (s *runtimeServer) dispatchBotDiscord(ctx context.Context, req localrpc.Req
 		out, err = s.discordPeople(ctx, req.Params)
 	case "bots.discord.unlink":
 		out, err = s.discordUnlink(ctx, req.Params)
+	case "bots.discord.setDefaultBot":
+		// A Discord bot token belongs to one GOrca bot (connectToken refuses a second), so every
+		// message of that application already goes to it: there is no other bot to default to.
+		return nil, rpcError("not_supported_yet", "One Discord bot answers for one GOrca bot here, so there is no default bot to choose."), true
 	default:
 		return nil, nil, false
 	}

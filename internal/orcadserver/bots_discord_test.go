@@ -440,3 +440,12 @@ func TestDiscordRulesAreCheckedWhenTheyAreSaved(t *testing.T) {
 		t.Fatalf("trigger options: %s", help)
 	}
 }
+
+func TestDiscordHasNoDefaultBotToChooseAndSaysWhy(t *testing.T) {
+	e := newMailEnv(t)
+	t.Cleanup(func() { e.settle() })
+	_, err := e.call(t, "bots.discord.setDefaultBot", map[string]any{"botId": e.alpha, "guildId": discordTestGuild})
+	if err == nil || err.Code != "not_supported_yet" || !strings.Contains(err.Message, "one GOrca bot") {
+		t.Fatalf("setDefaultBot: %+v", err)
+	}
+}
