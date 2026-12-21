@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
+	"github.com/dacsang97/gorca/internal/orcadserver/paired"
 	"github.com/dacsang97/gorca/internal/orcadserver/profile"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
@@ -559,15 +560,40 @@ func TestBotHomeRefusesOutsideRootAndSymlinks(t *testing.T) {
 }
 
 func TestBotSessionCLIPointsAtGOrcaLauncher(t *testing.T) {
-	// Bot chats are agent sessions; the CLI their shell runs must be GOrca's launcher.
-	launcher := filepath.Join(t.TempDir(), "cli", "bin", "orca")
-	env, _ := BuildChildProcessEnv(ChildEnvParams{
-		StructuredSession: true,
-		LauncherPath:      launcher,
-		ExtraEnv:          map[string]string{"ORCA_CLI_COMMAND": "/Applications/Orca.app/Contents/Resources/bin/orca"},
-	})
-	if env["ORCA_CLI_COMMAND"] != launcher {
-		t.Fatalf("ORCA_CLI_COMMAND = %q, want %q", env["ORCA_CLI_COMMAND"], launcher)
+	// Bot chats are agent sessions; the CLI their shell runs must be the profile launcher orcad
+	// made (gorca or gorca-dev), first on PATH and in both CLI variables, whatever Orca.app set.
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX launcher")
+	}
+	for _, name := range []string{"gorca", "gorca-dev"} {
+		t.Run(name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), `profile 'a' "b" $c`)
+			launcher, err := prepareProfileCLI(root, "/bin/sh", name == "gorca-dev")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if filepath.Base(launcher) != name || botCLIName(launcher) != name {
+				t.Fatalf("launcher %q names %q", launcher, botCLIName(launcher))
+			}
+			env, _ := BuildChildProcessEnv(ChildEnvParams{
+				StructuredSession: true,
+				LauncherPath:      launcher,
+				UserDataRoot:      root,
+				ExtraEnv: map[string]string{
+					"ORCA_CLI_COMMAND":  "/Applications/Orca.app/Contents/Resources/bin/orca",
+					"GORCA_CLI_COMMAND": "/usr/local/bin/orca",
+					"PATH":              "/usr/local/bin:/usr/bin:/bin",
+				},
+			})
+			for _, key := range []string{"ORCA_CLI_COMMAND", "GORCA_CLI_COMMAND"} {
+				if env[key] != launcher {
+					t.Fatalf("%s = %q, want %q", key, env[key], launcher)
+				}
+			}
+			if first := strings.SplitN(env["PATH"], string(os.PathListSeparator), 2)[0]; first != filepath.Dir(launcher) {
+				t.Fatalf("PATH starts with %q, want %q", first, filepath.Dir(launcher))
+			}
+		})
 	}
 }
 
@@ -650,9 +676,13 @@ func TestBotsPermissionModeAndAgentAllowlists(t *testing.T) {
 	b := e.mustCall(t, "bots.create", map[string]any{"name": "Planner", "permissionMode": "plan"})["bot"].(map[string]any)
 	id := b["id"].(string)
 	for _, mode := range []string{"default", "acceptEdits", "plan"} {
-		e.mustCall(t, "bots.update", map[string]any{"botId": id, "updates": map[string]any{"permissionMode": mode}})
+		if _, rpcErr := e.callAs(t, &paired.Principal{Scope: "mobile"}, "bots.update", map[string]any{"botId": id, "updates": map[string]any{"permissionMode": mode}}); rpcErr != nil {
+			t.Fatalf("%s: %+v", mode, rpcErr)
+		}
 	}
-	e.wantErr(t, "bots.update", map[string]any{"botId": id, "updates": map[string]any{"permissionMode": "bypassPermissions"}}, "invalid_argument")
+	if _, rpcErr := e.callAs(t, &paired.Principal{Scope: "mobile"}, "bots.update", map[string]any{"botId": id, "updates": map[string]any{"permissionMode": "bypassPermissions"}}); rpcErr == nil || rpcErr.Code != "invalid_argument" {
+		t.Fatalf("bypassPermissions: %+v", rpcErr)
+	}
 	e.wantErr(t, "bots.update", map[string]any{"botId": id, "updates": map[string]any{"agent": "gemini"}}, "invalid_argument")
 }
 

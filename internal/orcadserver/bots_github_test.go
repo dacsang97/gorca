@@ -233,7 +233,7 @@ func TestGithubPullRequestEventsFireOnceEach(t *testing.T) {
 	for _, r := range runsOf(e, t, ids["comment"]) {
 		commentRun = r
 	}
-	turn := sentTurn{text: botRunPrompt(*e.automation(t, ids["comment"]), commentRun, time.Now())}
+	turn := sentTurn{text: botRunPrompt(*e.automation(t, ids["comment"]), commentRun, time.Now(), "")}
 	for _, want := range []string{"[Orca event: GitHub · comment · ", "@dana has write access to o/r", "@dana (via GitHub) wrote:"} {
 		if !strings.Contains(turn.text, want) {
 			t.Errorf("turn lacks %q:\n%s", want, turn.text)
@@ -741,7 +741,7 @@ func TestGithubWaitTakesOneEventOrItsDeadline(t *testing.T) {
 	late := mk("Late")
 	e.tickAt(t, by.Add(time.Minute))
 	r := e.waitRunStatus(t, late, "dispatched")
-	if text := botRunPrompt(*e.automation(t, late), r, time.Now()); !strings.Contains(text, "came before the event you were waiting for") {
+	if text := botRunPrompt(*e.automation(t, late), r, time.Now(), ""); !strings.Contains(text, "came before the event you were waiting for") {
 		t.Fatalf("deadline run:\n%s", text)
 	}
 	// Rules are a bot's: a project automation takes none, and a rule with a schedule is refused.

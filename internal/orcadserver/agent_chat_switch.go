@@ -45,6 +45,8 @@ type chatHandoff struct {
 	ExcerptOwed bool `json:"excerptOwed,omitempty"`
 	// TurnID is the turn whose acceptance settles the hand-off.
 	TurnID string `json:"turnId,omitempty"`
+	// Fork: the chat was forked and owes its agent the copied conversation.
+	Fork bool `json:"fork,omitempty"`
 }
 
 // agentHarnessSwitch is what a divider row says changed: the agents by id,
@@ -474,6 +476,9 @@ func claimHandoffLocked(rec *persistedAgentSession, turnID, text string) string 
 	if !h.ExcerptOwed {
 		return ""
 	}
+	if h.Fork {
+		return handoffPromptWith(rec.Items, forkPreamble)
+	}
 	return handoffPrompt(rec.Items)
 }
 
@@ -519,6 +524,11 @@ type handoffEntry struct {
 // switch: the rows the earlier agent left, excerpted, between Orca's
 // preamble and closer. Empty when the rows hold nothing to carry.
 func handoffPrompt(items []*agentRenderItem) string {
+	return handoffPromptWith(items, handoffPreamble)
+}
+
+// handoffPromptWith is handoffPrompt opened by preamble.
+func handoffPromptWith(items []*agentRenderItem, preamble string) string {
 	state := handoffState(items)
 	reserved := 0
 	if state != "" {
@@ -529,7 +539,7 @@ func handoffPrompt(items []*agentRenderItem) string {
 		return ""
 	}
 	var out strings.Builder
-	out.WriteString(handoffPreamble)
+	out.WriteString(preamble)
 	for _, part := range []string{state, excerpt} {
 		if part != "" {
 			out.WriteString("\n\n" + part)

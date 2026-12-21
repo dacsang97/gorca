@@ -131,6 +131,9 @@ const (
 	CatalogChanged EventKind = "catalog"
 	// TitleChanged carries the provider's name for the conversation in Text.
 	TitleChanged EventKind = "title"
+	// ContextUsageChanged carries, in Context, how full the live
+	// conversation's context window is now, as the provider measured it.
+	ContextUsageChanged EventKind = "context-usage"
 )
 
 // Outcome is how a turn ended.
@@ -171,6 +174,23 @@ type Event struct {
 	Usage *Usage
 
 	Catalog *Catalog
+
+	Context *ContextUsage
+}
+
+// ContextUsage is how much of the model's context window the conversation
+// fills: Used of Window tokens. A reading has Window > 0 and 0 <= Used.
+type ContextUsage struct {
+	Used   int64
+	Window int64
+}
+
+// NewContextUsage is a reading, or nil when the numbers are no measurement.
+func NewContextUsage(used, window int64) *ContextUsage {
+	if window <= 0 || used < 0 {
+		return nil
+	}
+	return &ContextUsage{Used: used, Window: window}
 }
 
 // ItemKind is the kind of a timeline row.

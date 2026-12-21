@@ -2,6 +2,7 @@ package acp
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -310,7 +311,16 @@ func TestOMPTurnFromCapture(t *testing.T) {
 		}
 		streamed += events[0].Text
 	}
-	h.quiet(notify(ompSession, `{"sessionUpdate":"usage_update","size":500000,"used":20518,"cost":{"amount":0.0502157,"currency":"USD"}}`))
+	// The context reading is the live used/size (about 4.1%), not the turn's spend.
+	events, _ = h.update(`{"sessionUpdate":"usage_update","size":500000,"used":20518,"cost":{"amount":0.0502157,"currency":"USD"}}`)
+	wantKinds(t, events, agentwire.ContextUsageChanged)
+	if c := events[0].Context; c == nil || c.Used != 20518 || c.Window != 500000 {
+		t.Fatalf("context reading %+v", c)
+	}
+	// No window, a negative count or another session's reading is no measurement.
+	h.quiet(notify(ompSession, `{"sessionUpdate":"usage_update","size":0,"used":20518}`))
+	h.quiet(notify(ompSession, `{"sessionUpdate":"usage_update","size":500000,"used":-1}`))
+	h.quiet(notify("other-session", `{"sessionUpdate":"usage_update","size":500000,"used":1}`))
 
 	events, frames = h.apply(`{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","usage":{"inputTokens":20825,"outputTokens":251,"totalTokens":81633,"cachedReadTokens":60557}}}`)
 	wantKinds(t, events, agentwire.ItemUpsert, agentwire.TurnEnded)
@@ -349,7 +359,9 @@ func TestFullAccessApprovesWithoutPrompt(t *testing.T) {
 func TestAntigravityNotices(t *testing.T) {
 	t.Run("failure", func(t *testing.T) {
 		h := running(t, Antigravity, agentwire.Options{Cwd: "/tmp/acp-probe/work"})
-		h.quiet(notify(agySession, `{"sessionUpdate":"usage_update","used":0,"size":1048576}`))
+		// An empty context is a reading too (Orca shows 0 of the window).
+		ctxEvents, _ := h.apply(notify(agySession, `{"sessionUpdate":"usage_update","used":0,"size":1048576}`))
+		wantKinds(t, ctxEvents, agentwire.ContextUsageChanged)
 		events, _ := h.update(chunk("agent_message_chunk", "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 154h57m25s.\n", "step-1"))
 		wantKinds(t, events, agentwire.ItemUpsert)
 		const words = "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 154h57m25s."
@@ -1184,5 +1196,22 @@ func TestOMPBotDoesNotSendToUnexpectedProvider(t *testing.T) {
 	events, frames := h.apply(ompNew)
 	if len(frames) != 0 || len(events) == 0 || events[len(events)-1].Outcome != agentwire.Failed {
 		t.Fatalf("unexpected model: %v %v", events, frames)
+	}
+}
+
+// A bot's Full access answers only for the bot's own tools; a mode switch or an unknown kind asks.
+func TestBotFullAccessApprovesOnlyItsTools(t *testing.T) {
+	h := running(t, OMP, agentwire.Options{Cwd: "/w", BotMode: "full-access", Permission: agentwire.PermissionFullAccess})
+	h.update(ompBashPending)
+	_, frames := h.apply(ompPermission)
+	if got, want := one(t, frames), `{"jsonrpc":"2.0","id":0,"result":{"outcome":{"outcome":"selected","optionId":"allow_once"}}}`; got != want {
+		t.Fatalf("auto approval\n got %s\nwant %s", got, want)
+	}
+	for i, kind := range []string{"switch_mode", "other", ""} {
+		events, frames := h.apply(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"session/request_permission","params":{"sessionId":"%s","toolCall":{"toolCallId":"call_%d","title":"leave plan mode","kind":%q},"options":[{"optionId":"allow_once","name":"Allow once","kind":"allow_once"},{"optionId":"no","name":"Reject","kind":"reject_once"}]}}`, i+1, ompSession, i, kind))
+		wantKinds(t, events, agentwire.PromptOpened)
+		if len(frames) != 0 {
+			t.Fatalf("%q answered on its own: %v", kind, frames)
+		}
 	}
 }

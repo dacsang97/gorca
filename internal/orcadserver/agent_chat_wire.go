@@ -260,6 +260,9 @@ func journalWireBody(rec *persistedAgentSession, it *agentRenderItem, whole bool
 		return body
 	case rowAssistant, rowReasoning:
 		body := map[string]any{"kind": "message", "role": it.Kind, "blocks": journalTextBlocks(it.Text)}
+		if it.BotReply {
+			body["botReply"] = true
+		}
 		if it.Streaming {
 			body["state"] = "running"
 		} else {
@@ -515,6 +518,7 @@ func agentSessionHistoryPageLocked(rec *persistedAgentSession, direction string,
 		"latestTurn":          latestTurnWire(rec),
 		"actionablePromptIds": wireActionablePromptIDsLocked(rec),
 		"working":             sessionWorking(rec),
+		"contextUsage":        contextUsageWire(rec),
 	}
 }
 
@@ -749,6 +753,7 @@ func (m *agentSessionManager) publishLocked(sessionID string) {
 		"agent":        rec.Agent,
 		"stagedTarget": stagedTargetWire(rec),
 		"working":      sessionWorking(rec),
+		"contextUsage": contextUsageWire(rec),
 		"hostNow":      time.Now().UnixMilli(),
 	}
 	if b.queueChanged {

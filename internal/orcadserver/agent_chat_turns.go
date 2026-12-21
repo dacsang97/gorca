@@ -410,13 +410,21 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 	}
 	opts := chatOptions(rec)
 	if rec.Bot != nil {
+		// The bot's mode as this turn starts; a change takes effect from the next turn.
 		opts.BotMode = botPreface.permissionMode
-		if !validBotPermissionMode(opts.BotMode) || opts.BotMode == "" {
+		if !validStoredBotPermissionMode(opts.BotMode) {
+			opts.BotMode = "default"
+		}
+		if rec.Bot.LookAround {
+			// A look around only reads, whatever the bot may do in its own chats.
 			opts.BotMode = "default"
 		}
 		opts.Permission = agentwire.PermissionAsk
-		if opts.BotMode == "acceptEdits" && rec.Agent == "claude" {
+		switch {
+		case opts.BotMode == "acceptEdits" && rec.Agent == "claude":
 			opts.Permission = agentwire.PermissionAcceptEdits
+		case opts.BotMode == botFullAccess:
+			opts.Permission = agentwire.PermissionFullAccess
 		}
 	}
 
@@ -1072,6 +1080,12 @@ func (m *agentSessionManager) reduceEventsLocked(rec *persistedAgentSession, eve
 			if ev.Catalog != nil {
 				rec.Catalog = ev.Catalog
 				m.catalogs.noteLive(rec.Agent, *ev.Catalog)
+				fx.changed = true
+			}
+
+		case agentwire.ContextUsageChanged:
+			if noteContextUsageLocked(rec, ev.Context, now) {
+				m.markStateDirtyLocked(sid)
 				fx.changed = true
 			}
 

@@ -148,3 +148,56 @@ func TestChatJournalKeepsRowsInJournalOrder(t *testing.T) {
 		t.Fatal("end frame not applied")
 	}
 }
+
+// A snapshot carries the host's reading or none; a batch replaces it only with a newer one, null
+// clears it, and a frame without the field (an older host) leaves it.
+func TestChatJournalKeepsTheNewestContextReading(t *testing.T) {
+	reading := func(used, seq int64, model string) map[string]any {
+		return map[string]any{"usedTokens": used, "windowTokens": 500000, "epoch": "ep", "model": model, "sequence": seq}
+	}
+	var j ChatJournal
+	snap := chatSnapshot(true)
+	snap["page"].(map[string]any)["contextUsage"] = reading(20518, 4, "m")
+	j.Apply(chatFrameJSON(t, snap))
+	if u := j.ContextUsage; u == nil || u.UsedTokens != 20518 || u.WindowTokens != 500000 {
+		t.Fatalf("after snapshot: %+v", u)
+	}
+	b := chatBatch(true)
+	b["contextUsage"] = reading(30000, 5, "m")
+	j.Apply(chatFrameJSON(t, b))
+	late := chatBatch(true)
+	late["contextUsage"] = reading(25000, 3, "m")
+	j.Apply(chatFrameJSON(t, late))
+	if u := j.ContextUsage; u == nil || u.UsedTokens != 30000 {
+		t.Fatalf("a late reading replaced a newer one: %+v", u)
+	}
+	j.Apply(chatFrameJSON(t, chatBatch(true)))
+	if j.ContextUsage == nil {
+		t.Fatal("a frame without the field dropped the reading")
+	}
+	other := chatBatch(true)
+	other["contextUsage"] = reading(10, 1, "m")
+	other["contextUsage"].(map[string]any)["epoch"] = "old"
+	j.Apply(chatFrameJSON(t, other))
+	if j.ContextUsage != nil {
+		t.Fatal("a reading of another epoch was kept")
+	}
+	b["contextUsage"] = reading(30000, 6, "m")
+	j.Apply(chatFrameJSON(t, b))
+	cleared := chatBatch(false)
+	cleared["contextUsage"] = nil
+	j.Apply(chatFrameJSON(t, cleared))
+	if j.ContextUsage != nil {
+		t.Fatal("null did not clear the reading")
+	}
+	zero := chatBatch(false)
+	zero["contextUsage"] = map[string]any{"usedTokens": 5, "windowTokens": 0, "epoch": "ep", "sequence": 9}
+	j.Apply(chatFrameJSON(t, zero))
+	if j.ContextUsage != nil {
+		t.Fatal("a reading without a window was kept")
+	}
+	j.Apply(chatFrameJSON(t, chatSnapshot(false)))
+	if j.ContextUsage != nil {
+		t.Fatal("a snapshot without a reading kept the old one")
+	}
+}

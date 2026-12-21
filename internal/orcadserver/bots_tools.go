@@ -378,7 +378,7 @@ const (
 func (s *runtimeServer) toolsBotFor(ctx context.Context, raw json.RawMessage, p botToolParams, botMay bool) (botRecord, string, error) {
 	if strings.TrimSpace(p.CallerToolToken) != "" {
 		if !botMay {
-			return nil, "", botErr("forbidden", "Only your owner does this, in Orca or with `orca bot tools` from their terminal")
+			return nil, "", botErr("forbidden", s.botCLIText("Only your owner does this, in Orca or with `orca bot tools` from their terminal"))
 		}
 		id, sid := s.botOfCallerToken(p.CallerToolToken)
 		if id == "" {

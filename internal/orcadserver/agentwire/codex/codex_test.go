@@ -518,7 +518,11 @@ func TestTurnCompletedOfAnotherTurnIsIgnored(t *testing.T) {
 		`{"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn-0","status":"interrupted","error":null}}}`,
 		`{"method":"turn/completed","params":{"threadId":"thr_other","turn":{"id":"turn-1","status":"failed"}}}`,
 	)
-	wantKinds(t, events)
+	// Only the context reading: last.totalTokens of modelContextWindow, which sits beside last.
+	wantKinds(t, events, agentwire.ContextUsageChanged)
+	if c := events[0].Context; c == nil || c.Used != 1234 || c.Window != 258400 {
+		t.Fatalf("context reading %+v", c)
+	}
 	events, _ = d.Apply([]byte(`{"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn-1","status":"completed","error":null,"durationMs":900}}}`))
 	wantKinds(t, events, agentwire.TurnEnded)
 	end := events[0]

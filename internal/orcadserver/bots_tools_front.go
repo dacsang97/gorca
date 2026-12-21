@@ -731,7 +731,7 @@ func (s *runtimeServer) finishBotToolFlow(ctx context.Context, state, code, oaut
 	}
 	st.mu.Unlock()
 	if f == nil {
-		return nil, botErr("not_found", "That address isn't from a sign-in still waiting; run `orca bot tools connect` again")
+		return nil, botErr("not_found", s.botCLIText("That address isn't from a sign-in still waiting; run `orca bot tools connect` again"))
 	}
 	fail := func(msg string) (*botToolFlow, error) {
 		st.mu.Lock()
@@ -770,7 +770,7 @@ func (s *runtimeServer) serveBotToolCallback(w http.ResponseWriter, r *http.Requ
 	w.Header().Set("Cache-Control", "no-store")
 	if _, err := s.finishBotToolFlow(r.Context(), q.Get("state"), q.Get("code"), q.Get("error"), nil); err != nil {
 		w.WriteHeader(http.StatusBadRequest)
-		_, _ = io.WriteString(w, "Orca could not finish this sign-in. Run `orca bot tools connect` again.\n")
+		_, _ = io.WriteString(w, s.botCLIText("Orca could not finish this sign-in. Run `orca bot tools connect` again.\n"))
 		return
 	}
 	_, _ = io.WriteString(w, "Signed in. You can close this page.\n")

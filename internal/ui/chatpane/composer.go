@@ -3,7 +3,6 @@ package chatpane
 import (
 	"fmt"
 	"math"
-	"path/filepath"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
@@ -162,22 +161,6 @@ func waitingChip(c *ui.Context, text string, sending bool, p theme.Palette, onRe
 	})
 }
 
-// attach adds files to the next message, up to the limit.
-func (s *SessionState) attach(files ...PendingAttachment) {
-	room := attachmentLimit - len(s.attachments)
-	if room <= 0 {
-		return
-	}
-	s.attachments = append(s.attachments, files[:min(room, len(files))]...)
-}
-
-// attachPaths adds the files at paths, as dropped on the pane or pasted.
-func (s *SessionState) attachPaths(paths []string) {
-	for _, path := range paths {
-		s.attach(PendingAttachment{Name: filepath.Base(path), Path: path})
-	}
-}
-
 // dropTransition fades the drop target in and out, as a popup does.
 var dropTransition = ui.ElementTransition{
 	Duration:     theme.PopupTransition.Duration,
@@ -224,20 +207,7 @@ func renderComposerCard(c *ui.Context, s *SessionState, cb Callbacks) (barWidth 
 		if s.reply != nil {
 			renderReplyStrip(c, s, p)
 		}
-		if len(s.attachments) > 0 {
-			ui.Row(c).FillWidth().Gap(6).Wrap().Children(func() {
-				for i, att := range s.attachments {
-					uikit.Tag(c.Key(fmt.Sprintf("%d:%s", i, att.Name)), att.Name, p, uikit.TagProps{
-						Outlined: true,
-						Icon:     icons.Paperclip,
-						Closable: true,
-						OnClose: func() {
-							s.attachments = append(s.attachments[:i:i], s.attachments[i+1:]...)
-						},
-					})
-				}
-			})
-		}
+		renderAttachments(c, s, p)
 
 		// A chat without messages starts with the agent it is about to switch to.
 		agent := f.agentID
@@ -307,11 +277,17 @@ func renderComposerCard(c *ui.Context, s *SessionState, cb Callbacks) (barWidth 
 		barWidth = w
 		bar := optionBar{p: p, enabled: f.canSend, compact: w > 0 && w < compactBarWidth}
 		actions.Children(func() {
+			// Start: what the message carries and how freely the agent runs.
+			// End: the model, how full its context is, then Send or Stop.
+			renderAttachButton(c, s, bar, cb)
 			if cb.BotName == "" {
 				renderModeOptions(c, s, bar, cb)
+			} else if cb.RenderBotPermission != nil {
+				cb.RenderBotPermission(c, bar.p, bar.enabled)
 			}
 			ui.Box(c.Key("gap")).Grow(1)
 			renderPicker(c, s, bar, cb)
+			renderContextRing(c, s, bar.p)
 			// The filled circle is its own edge: it stands a little apart.
 			ui.Box(c.Key("apart")).Width(2)
 			renderPrimaryAction(c, s, cb)
@@ -377,6 +353,9 @@ func renderPrimaryAction(c *ui.Context, s *SessionState, cb Callbacks) {
 type Context struct {
 	// Machine names the computer the workspace runs on.
 	Machine string
+	// Bot names the bot a bot chat talks to; its line shows the machine,
+	// then the bot under it, and no folder or branch.
+	Bot string
 	// Folder labels the workspace; FolderPath is where it is on Machine.
 	Folder     string
 	FolderPath string
@@ -406,6 +385,10 @@ const (
 // about as wide as this row.
 func renderContextLine(c *ui.Context, s *SessionState, barWidth float32, cb Callbacks) {
 	ctx := cb.Context
+	if ctx.Bot != "" {
+		renderBotContextLine(c, ctx, cb.Palette)
+		return
+	}
 	machine, branch := ctx.Machine, ctx.Branch
 	if barWidth > 0 && barWidth < compactBarWidth {
 		machine = ""
@@ -431,6 +414,24 @@ func renderContextLine(c *ui.Context, s *SessionState, barWidth float32, cb Call
 		if branch != "" {
 			contextCopy(c.Key("branch"), s, copiedBranch, icons.Branch, branch, branch, "Copy branch name", true, cb.Palette)
 		}
+	})
+}
+
+// renderBotContextLine is a bot chat's caption: the machine the bot runs on, then the bot. A
+// narrow pane cuts the names, whose tooltips keep them whole.
+func renderBotContextLine(c *ui.Context, ctx Context, p theme.Palette) {
+	ui.Column(c.Key("context")).FillWidth().MinWidth(0).Shrink(0).Gap(0).PaddingX(12).Children(func() {
+		segment := func(key string, glyph *ui.SVG, text string) {
+			if text == "" {
+				return
+			}
+			ui.Row(c.Key(key)).Height(contextLineHeight).MinWidth(0).Shrink(1).Gap(4).AlignItems(ui.Center).
+				Tooltip(text).Label(text).Children(func() {
+				contextSegmentBody(c, glyph, text, false, p.TextMuted)
+			})
+		}
+		segment("machine", icons.Server, ctx.Machine)
+		segment("bot", icons.Bot, ctx.Bot)
 	})
 }
 

@@ -1,0 +1,98 @@
+package shell
+
+import (
+	"context"
+	"errors"
+
+	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/ui/bots"
+	"github.com/dacsang97/gorca/internal/ui/chatpane"
+	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/ui"
+)
+
+// botForkIntent is one Fork the owner asked for: the new chat and the operation are named once and
+// sent again unchanged on a retry, so a lost answer never makes a second chat.
+type botForkIntent struct {
+	params  orcarpc.AgentSessionForkParams // as first sent, epoch included: a retry sends it again
+	running bool
+}
+
+// renderBotFork draws Fork under a bot's finished reply when its host offers it: hidden where the
+// host can't fork the chat's agent, disabled until the host has said, and while a fork runs.
+func (a *App) renderBotFork(b bots.Bot) func(c *ui.Context, sessionID string, it *orcarpc.ChatItem, p theme.Palette) {
+	return func(c *ui.Context, sessionID string, it *orcarpc.ChatItem, p theme.Palette) {
+		sess := a.chatSession(sessionID)
+		if sess == nil || !chatpane.ForkableReply(it) {
+			return
+		}
+		support := sess.ForkSupport()
+		if support == chatpane.ForkNone {
+			return
+		}
+		key := sessionID + "|" + it.ItemID
+		intent := a.botsMeta.forks[key]
+		running := intent != nil && intent.running
+		title := "Fork from this response"
+		if running {
+			title = "Forking…"
+		}
+		if uikit.ActionIcon(c.Key("fork"), icons.GitFork, p, uikit.ActionIconProps{Size: theme.SizeSM, Title: title, Tooltip: "Fork", Disabled: support != chatpane.ForkKnown || running}).Clicked() {
+			a.forkBotReply(b, sess, it)
+		}
+	}
+}
+
+// forkBotReply opens a new chat of the bot through the reply's turn, then shows it. A refusal is
+// reported at the source and ends the intent; an unknown outcome (no answer) keeps it, so trying
+// again asks for the same fork.
+func (a *App) forkBotReply(b bots.Bot, sess *chatpane.SessionState, it *orcarpc.ChatItem) {
+	cl := a.Client()
+	if cl == nil {
+		a.PostToast("Fork failed: not connected")
+		return
+	}
+	if a.botsMeta.forks == nil {
+		a.botsMeta.forks = map[string]*botForkIntent{}
+	}
+	key := sess.SessionID + "|" + it.ItemID
+	intent := a.botsMeta.forks[key]
+	if intent == nil {
+		sid, op := orcarpc.NewAgentSessionForkIDs()
+		intent = &botForkIntent{params: orcarpc.AgentSessionForkParams{SourceSessionID: sess.SessionID, ThroughItemID: it.ItemID, Epoch: sess.Epoch(), SessionID: sid, OperationID: op}}
+		a.botsMeta.forks[key] = intent
+	}
+	if intent.running {
+		return
+	}
+	intent.running = true
+	params := intent.params
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), botsCallTimeout)
+		defer cancel()
+		res, err := cl.AgentSessionFork(ctx, params)
+		var refusal *orcarpc.AgentSessionRefusal
+		refused := errors.As(err, &refusal)
+		if err == nil {
+			a.refreshBots(false, b.ID)
+		}
+		a.postUI(func() {
+			intent.running = false
+			switch {
+			case err == nil:
+				delete(a.botsMeta.forks, key)
+				if a.Bots.SelectedID == b.ID {
+					a.Bots.Tab, a.Bots.ChatID, a.Bots.Editing = bots.TabChat, res.SessionID, ""
+				}
+			case refused:
+				delete(a.botsMeta.forks, key)
+				a.PostToast("Fork failed: " + refusal.Message)
+			default:
+				a.PostToast("Fork failed: " + err.Error() + ". Try again to finish it.")
+			}
+			a.InvalidateViews()
+		})
+	}()
+}

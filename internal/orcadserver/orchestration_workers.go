@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
@@ -93,10 +92,15 @@ func workerLaunchCommand(agent, model string, env map[string]string) (command, s
 }
 
 func (s *runtimeServer) cliCommandName() string {
-	if strings.TrimSuffix(filepath.Base(s.cliLauncher), ".exe") == "gorca-dev" {
-		return "gorca-dev"
+	if s == nil {
+		return botCLIName("")
 	}
-	return "gorca"
+	return botCLIName(s.cliLauncher)
+}
+
+// botCLIText names this profile's CLI in a note or error a bot reads.
+func (s *runtimeServer) botCLIText(text string) string {
+	return botCLIText(text, s.cliCommandName())
 }
 
 // buildWorkerBrief is the preamble Orca gives a dispatched terminal worker,

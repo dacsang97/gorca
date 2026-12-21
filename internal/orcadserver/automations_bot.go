@@ -408,9 +408,9 @@ func (svc *AutomationService) handleBotCreate(ctx context.Context, principal *pa
 	}
 	if target.Chat != nil && !target.Chat.HomeIfGone {
 		if belongs, open := s.botChatOf(botID, target.Chat.SessionID); !belongs {
-			return nil, rpcError("not_found", "No such chat for this bot; `orca bot chats` lists them")
+			return nil, rpcError("not_found", svc.s.botCLIText("No such chat for this bot; `orca bot chats` lists them"))
 		} else if !open {
-			return nil, rpcError("invalid_argument", "That chat is closed; pick an open one from `orca bot chats`")
+			return nil, rpcError("invalid_argument", svc.s.botCLIText("That chat is closed; pick an open one from `orca bot chats`"))
 		}
 	}
 	itemRef := ""
@@ -594,7 +594,7 @@ func (svc *AutomationService) handleBotCreate(ctx context.Context, principal *pa
 	})
 	svc.mu.Unlock()
 	if errors.Is(err, errBotAutomationsFull) {
-		return nil, rpcError("limit_reached", fmt.Sprintf("A bot has at most %d automations; remove one first (`orca automations list`).", botAutomationsMax))
+		return nil, rpcError("limit_reached", fmt.Sprintf(svc.s.botCLIText("A bot has at most %d automations; remove one first (`orca automations list`)."), botAutomationsMax))
 	}
 	if err != nil {
 		return nil, rpcError("runtime_error", err.Error())
@@ -606,7 +606,7 @@ func (svc *AutomationService) handleBotCreate(ctx context.Context, principal *pa
 	}
 	if itemRef != "" && !reused {
 		if err := s.linkAutomationItem(ctx, botID, callerSID, itemRef, created.ID); err != nil {
-			return nil, rpcError("invalid_argument", fmt.Sprintf("Created automation %s, but linking it to item %s failed: %s Link it with `orca bot item link %s automation:%s`.", created.ID, itemRef, botsRPCError(err).Message, itemRef, created.ID))
+			return nil, rpcError("invalid_argument", fmt.Sprintf(svc.s.botCLIText("Created automation %s, but linking it to item %s failed: %s Link it with `orca bot item link %s automation:%s`."), created.ID, itemRef, botsRPCError(err).Message, itemRef, created.ID))
 		}
 	}
 	s.emitAutomationsChanged(toChangeSelector(AutomationListItemSelector{Kind: "self"}), "mutation")
@@ -677,7 +677,7 @@ func (svc *AutomationService) handleBotUpdate(ctx context.Context, principal *pa
 		}
 		if t.Chat != nil && !t.Chat.HomeIfGone {
 			if belongs, open := s.botChatOf(t.BotID, t.Chat.SessionID); !belongs || !open {
-				return nil, rpcError("invalid_argument", "That chat is not an open chat of this bot; `orca bot chats` lists them")
+				return nil, rpcError("invalid_argument", svc.s.botCLIText("That chat is not an open chat of this bot; `orca bot chats` lists them"))
 			}
 		}
 		next.Bot, _ = json.Marshal(t)
@@ -993,7 +993,7 @@ func (svc *AutomationService) removeFinishedWait(ctx context.Context, store *pro
 // botRunPrompt is the run's message: Orca's preface, outside the fence, says which automation ran,
 // who made it, when, and for a wait which of its ends came; the prompt follows, fenced, labeled by
 // who wrote it (the owner, or the bot in the chat it was made in).
-func botRunPrompt(auto Automation, run AutomationRun, now time.Time) string {
+func botRunPrompt(auto Automation, run AutomationRun, now time.Time, cli string) string {
 	q := func(v string) string { b, _ := json.Marshal(v); return string(b) }
 	made, words := "made by your owner", "your owner's words"
 	if auto.MadeInChat != "" {
@@ -1033,7 +1033,7 @@ func botRunPrompt(auto Automation, run AutomationRun, now time.Time) string {
 	if hook != nil {
 		at, _ := hook["occurredAt"].(float64)
 		b.WriteString("\n\n")
-		b.WriteString(webhookEventSection(hook, int64(at)))
+		b.WriteString(webhookEventSection(hook, int64(at), cli))
 	}
 	return b.String()
 }
@@ -1237,7 +1237,7 @@ func (svc *AutomationService) executeBotRun(runCtx context.Context, store *profi
 	run.WorkspaceID, run.WorkspaceDisplayName = &wsID, &name
 	run.TerminalSessionID, run.TerminalPaneKey, run.TerminalPtyID = nil, nil, nil
 	save(run)
-	if err := m.deliverBotRunTurn(runCtx, sid, botRunPrompt(auto, run, time.Now()), msgID); err != nil {
+	if err := m.deliverBotRunTurn(runCtx, sid, botRunPrompt(auto, run, time.Now(), m.server.cliCommandName()), msgID); err != nil {
 		if errors.Is(err, errBotChatCapped) {
 			// Held: a wait tries again shortly; the owner hears the chat is capped.
 			s.noteBotMailCapped(sid)
