@@ -186,10 +186,6 @@ func isGorcaOnlyCodexGroup(rawGroup json.RawMessage) (isGorcaOnly bool, matchesW
 	return true, false, "", 0
 }
 
-func groupContainsGorcaCodexHandler(rawGroup json.RawMessage) bool {
-	return groupContainsManagedCommand(rawGroup, isGorcaCodexCommand)
-}
-
 func stripGorcaFromCodexGroup(rawGroup json.RawMessage) (kept json.RawMessage, hadUserHandlers bool, removed []map[string]any) {
 	return stripManagedCommandFromGroup(rawGroup, isGorcaCodexCommand)
 }
@@ -224,16 +220,7 @@ func InstallCodexHooks(homeDir, goos string, backupStore *pristineBackupStore) e
 			}
 		}
 
-		hadAnyGorcaBefore := false
-		for _, groups := range hooksMap {
-			for _, g := range groups {
-				if groupContainsGorcaCodexHandler(g) {
-					hadAnyGorcaBefore = true
-					break
-				}
-			}
-		}
-
+		hadAnyGorcaBefore := containsManagedHook(hooksMap, isGorcaCodexCommand)
 		changed := false
 		for _, spec := range codexManagedEvents {
 			wantedRaw, err := buildCodexWantedGroupRaw(goos, spec)
@@ -255,42 +242,30 @@ func InstallCodexHooks(homeDir, goos string, backupStore *pristineBackupStore) e
 				}
 			}
 
-			if keeperIdx >= 0 {
-				var nextGroups []json.RawMessage
-				for idx, g := range groups {
-					if idx == keeperIdx {
-						if keeperExact {
-							nextGroups = append(nextGroups, g)
-						} else {
-							nextGroups = append(nextGroups, wantedRaw)
-							changed = true
-						}
-						continue
-					}
-					cleaned, keep, removed := stripGorcaFromCodexGroup(g)
-					if len(removed) > 0 {
+			var nextGroups []json.RawMessage
+			for idx, g := range groups {
+				if idx == keeperIdx {
+					if !keeperExact {
+						g = wantedRaw
 						changed = true
 					}
-					if keep {
-						nextGroups = append(nextGroups, cleaned)
-					}
+					nextGroups = append(nextGroups, g)
+					continue
 				}
-				hooksMap[spec.Name] = nextGroups
-				continue
-			}
-
-			// Strip any stray Gorca handler embedded inside a mixed group, then append at the end
-			// so existing user/Orca group indices 0..N-1 never shift.
-			var nextGroups []json.RawMessage
-			for _, g := range groups {
-				cleaned, keep, _ := stripGorcaFromCodexGroup(g)
+				cleaned, keep, removed := stripGorcaFromCodexGroup(g)
+				if len(removed) > 0 {
+					changed = true
+				}
 				if keep {
 					nextGroups = append(nextGroups, cleaned)
 				}
 			}
-			nextGroups = append(nextGroups, wantedRaw)
+			if keeperIdx < 0 {
+				// Append new slots last so existing approval indices stay in place.
+				nextGroups = append(nextGroups, wantedRaw)
+				changed = true
+			}
 			hooksMap[spec.Name] = nextGroups
-			changed = true
 		}
 
 		if !changed {
@@ -351,14 +326,14 @@ func RemoveCodexHooks(homeDir, goos string, backupStore *pristineBackupStore) er
 			var nextGroups []json.RawMessage
 			evLabel := labelByName[eventName]
 			for oldIdx, g := range groups {
-				var rawMatcher struct {
-					Matcher string `json:"matcher"`
-				}
-				_ = json.Unmarshal(g, &rawMatcher)
 				cleaned, keep, removed := stripGorcaFromCodexGroup(g)
 				if len(removed) > 0 {
 					changed = true
 					if evLabel != "" {
+						var rawMatcher struct {
+							Matcher string `json:"matcher"`
+						}
+						_ = json.Unmarshal(g, &rawMatcher)
 						for _, h := range removed {
 							hIdx, _ := h["_handlerIndex"].(int)
 							cmd, _ := h["command"].(string)
@@ -403,25 +378,7 @@ func RemoveCodexHooks(homeDir, goos string, backupStore *pristineBackupStore) er
 		if !changed {
 			return previous, false, nil
 		}
-		if len(hooksMap) == 0 {
-			delete(top, "hooks")
-		} else {
-			hooksRaw, err := marshalJSONNoEscapeCompact(hooksMap)
-			if err != nil {
-				return nil, false, err
-			}
-			top["hooks"] = hooksRaw
-		}
-		nextBytes, err := marshalJSONNoEscapeIndent(top)
-		if err != nil {
-			return nil, false, err
-		}
-		if backupStore != nil {
-			if orig, ok := backupStore.restoreIfEquivalent(hooksPath, nextBytes); ok {
-				return orig, true, nil
-			}
-		}
-		return nextBytes, true, nil
+		return finishHookRemoval(hooksPath, backupStore, top, "hooks", hooksMap)
 	})
 
 	if cfgErr == nil && (len(shifts) > 0 || len(removedApprovals) > 0) {

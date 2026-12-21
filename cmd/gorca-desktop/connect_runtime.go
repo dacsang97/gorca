@@ -85,16 +85,8 @@ func connectSavedRemote(ctx context.Context, sup *orcad.Supervisor, goProfile, r
 	return client, status, nil
 }
 
-func connectRuntime(ctx context.Context, sup *orcad.Supervisor, goProfile, remoteID string, opts orcarpc.ConnectOptions, binding *remoteBinding) (*orcarpc.Client, state.RuntimeStatus, error) {
-	if remoteID != "" {
-		return connectSavedRemote(ctx, sup, goProfile, remoteID, opts, binding)
-	}
-	var status state.RuntimeStatus
-	info, err := startLocalRuntime(ctx, sup.Start)
-	if err != nil {
-		return nil, status, err
-	}
-	status = state.RuntimeStatus{
+func localRuntimeStatus(info *orcad.RuntimeInfo) state.RuntimeStatus {
+	return state.RuntimeStatus{
 		Owned:       info.Owned,
 		Bundled:     info.Bundled,
 		PID:         info.PID,
@@ -103,6 +95,17 @@ func connectRuntime(ctx context.Context, sup *orcad.Supervisor, goProfile, remot
 		BindHost:    info.BindHost,
 		BindMode:    string(info.BindMode),
 	}
+}
+
+func connectRuntime(ctx context.Context, sup *orcad.Supervisor, goProfile, remoteID string, opts orcarpc.ConnectOptions, binding *remoteBinding) (*orcarpc.Client, state.RuntimeStatus, error) {
+	if remoteID != "" {
+		return connectSavedRemote(ctx, sup, goProfile, remoteID, opts, binding)
+	}
+	info, err := startLocalRuntime(ctx, sup.Start)
+	if err != nil {
+		return nil, state.RuntimeStatus{}, err
+	}
+	status := localRuntimeStatus(info)
 	opts.RuntimeInfo = info
 	if opts.EnsureRuntime == nil && sup != nil {
 		opts.EnsureRuntime = func(ensureCtx context.Context) (*orcad.RuntimeMetadata, error) {

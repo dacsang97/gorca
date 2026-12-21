@@ -275,18 +275,10 @@ func connectHelperRuntime(ctx context.Context, start func(context.Context) (*orc
 	if err != nil {
 		return nil, state.RuntimeStatus{}, err
 	}
-	status := state.RuntimeStatus{
-		Owned:       info.Owned,
-		Bundled:     info.Bundled,
-		PID:         info.PID,
-		RuntimeID:   info.Metadata.RuntimeID,
-		UserDataDir: info.UserDataDir,
-		BindHost:    info.BindHost,
-		BindMode:    string(info.BindMode),
-	}
+	status := localRuntimeStatus(info)
 	opts.RuntimeInfo = info
 	var mismatch error
-	if !runtimeUsesHelpers(info.Metadata, set) || (image != "" && info.Metadata.RuntimeImageSHA256 != image) {
+	if !runtimeUsesHelpers(info.Metadata, set) || runtimeImagePending(info.Metadata, image) {
 		mismatch = errors.New("live Orcad does not match the requested runtime image and helpers")
 	}
 	opts.EnsureRuntime = func(ctx context.Context) (*orcad.RuntimeMetadata, error) {

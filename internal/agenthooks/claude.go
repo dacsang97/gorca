@@ -102,23 +102,17 @@ func buildClaudeWantedGroupRaw(goos string, spec claudeEventSpec, claudeVersion 
 	return marshalJSONNoEscapeCompact(group)
 }
 
-func stripGorcaFromClaudeGroup(rawGroup json.RawMessage) (kept json.RawMessage, hadOther bool, removedAny bool) {
-	kept, hadOther, removed := stripManagedCommandFromGroup(rawGroup, isGorcaClaudeCommand)
-	return kept, hadOther, len(removed) > 0
-}
-
-func groupMatchesExactClaudeWanted(rawGroup, wantedRaw json.RawMessage) bool {
-	var a, b any
-	if json.Unmarshal(rawGroup, &a) != nil || json.Unmarshal(wantedRaw, &b) != nil {
-		return false
+func stripClaudeGroups(groups []json.RawMessage) (kept []json.RawMessage, changed bool) {
+	for _, group := range groups {
+		cleaned, keep, removed := stripManagedCommandFromGroup(group, isGorcaClaudeCommand)
+		if len(removed) > 0 {
+			changed = true
+		}
+		if keep {
+			kept = append(kept, cleaned)
+		}
 	}
-	ca, _ := marshalJSONNoEscapeCompact(a)
-	cb, _ := marshalJSONNoEscapeCompact(b)
-	return bytes.Equal(ca, cb)
-}
-
-func groupContainsGorcaClaudeHandler(rawGroup json.RawMessage) bool {
-	return groupContainsManagedCommand(rawGroup, isGorcaClaudeCommand)
+	return kept, changed
 }
 
 // InstallClaudeHooks additively merges GOrca's command hooks into `~/.claude/settings.json`
@@ -150,16 +144,7 @@ func InstallClaudeHooks(homeDir, goos, claudeVersion string, backupStore *pristi
 			}
 		}
 
-		hadAnyGorcaBefore := false
-		for _, groups := range hooksMap {
-			for _, g := range groups {
-				if groupContainsGorcaClaudeHandler(g) {
-					hadAnyGorcaBefore = true
-					break
-				}
-			}
-		}
-
+		hadAnyGorcaBefore := containsManagedHook(hooksMap, isGorcaClaudeCommand)
 		changed := false
 		for _, spec := range installSpecs {
 			wantedRaw, err := buildClaudeWantedGroupRaw(goos, spec, claudeVersion)
@@ -167,11 +152,11 @@ func InstallClaudeHooks(homeDir, goos, claudeVersion string, backupStore *pristi
 				return nil, false, err
 			}
 			groups := hooksMap[spec.Name]
-			alreadyExactAtEnd := len(groups) > 0 && groupMatchesExactClaudeWanted(groups[len(groups)-1], wantedRaw)
+			alreadyExactAtEnd := len(groups) > 0 && sameJSONValue(groups[len(groups)-1], wantedRaw)
 			if alreadyExactAtEnd {
 				hasEarlierGorca := false
 				for _, g := range groups[:len(groups)-1] {
-					if groupContainsGorcaClaudeHandler(g) {
+					if groupContainsManagedCommand(g, isGorcaClaudeCommand) {
 						hasEarlierGorca = true
 						break
 					}
@@ -181,41 +166,21 @@ func InstallClaudeHooks(homeDir, goos, claudeVersion string, backupStore *pristi
 				}
 			}
 
-			var nextGroups []json.RawMessage
-			for _, g := range groups {
-				cleaned, keep, _ := stripGorcaFromClaudeGroup(g)
-				if keep {
-					nextGroups = append(nextGroups, cleaned)
-				}
-			}
-			nextGroups = append(nextGroups, wantedRaw)
-			hooksMap[spec.Name] = nextGroups
+			nextGroups, _ := stripClaudeGroups(groups)
+			hooksMap[spec.Name] = append(nextGroups, wantedRaw)
 			changed = true
 		}
 
 		for _, spec := range retireSpecs {
-			groups, exists := hooksMap[spec.Name]
-			if !exists {
+			nextGroups, removed := stripClaudeGroups(hooksMap[spec.Name])
+			if !removed {
 				continue
 			}
-			var nextGroups []json.RawMessage
-			removed := false
-			for _, g := range groups {
-				cleaned, keep, r := stripGorcaFromClaudeGroup(g)
-				if r {
-					removed = true
-				}
-				if keep {
-					nextGroups = append(nextGroups, cleaned)
-				}
-			}
-			if removed {
-				changed = true
-				if len(nextGroups) == 0 {
-					delete(hooksMap, spec.Name)
-				} else {
-					hooksMap[spec.Name] = nextGroups
-				}
+			changed = true
+			if len(nextGroups) == 0 {
+				delete(hooksMap, spec.Name)
+			} else {
+				hooksMap[spec.Name] = nextGroups
 			}
 		}
 
@@ -264,15 +229,9 @@ func RemoveClaudeHooks(homeDir, goos string, backupStore *pristineBackupStore) e
 
 		changed := false
 		for eventName, groups := range hooksMap {
-			var nextGroups []json.RawMessage
-			for _, g := range groups {
-				cleaned, keep, removed := stripGorcaFromClaudeGroup(g)
-				if removed {
-					changed = true
-				}
-				if keep {
-					nextGroups = append(nextGroups, cleaned)
-				}
+			nextGroups, removed := stripClaudeGroups(groups)
+			if removed {
+				changed = true
 			}
 			if len(nextGroups) == 0 {
 				delete(hooksMap, eventName)
@@ -283,25 +242,7 @@ func RemoveClaudeHooks(homeDir, goos string, backupStore *pristineBackupStore) e
 		if !changed {
 			return previous, false, nil
 		}
-		if len(hooksMap) == 0 {
-			delete(top, "hooks")
-		} else {
-			hooksRaw, err := marshalJSONNoEscapeCompact(hooksMap)
-			if err != nil {
-				return nil, false, err
-			}
-			top["hooks"] = hooksRaw
-		}
-		nextBytes, err := marshalJSONNoEscapeIndent(top)
-		if err != nil {
-			return nil, false, err
-		}
-		if backupStore != nil {
-			if orig, ok := backupStore.restoreIfEquivalent(settingsPath, nextBytes); ok {
-				return orig, true, nil
-			}
-		}
-		return nextBytes, true, nil
+		return finishHookRemoval(settingsPath, backupStore, top, "hooks", hooksMap)
 	})
 
 	scriptErr := RemoveOwnedArtifact(claudeManagedScriptPath(homeDir, goos), managedScriptMarker)

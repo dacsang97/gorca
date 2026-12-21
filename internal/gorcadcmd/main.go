@@ -81,22 +81,18 @@ func Main(development bool) {
 	// Fast-path detached structured agent relay worker (`--agent-relay-worker <dir>`).
 	for i := 1; i < len(os.Args); i++ {
 		arg := os.Args[i]
+		dir, inline := strings.CutPrefix(arg, "--agent-relay-worker=")
 		if (arg == "--agent-relay-worker" || arg == "-agent-relay-worker") && i+1 < len(os.Args) {
-			orcadserver.ScrubInheritedOrcaEnv()
-			if err := orcadserver.RunAgentRelayWorker(os.Args[i+1]); err != nil {
-				fmt.Fprintf(os.Stderr, "gorcad relay worker: %v\n", err)
-				os.Exit(1)
-			}
-			return
+			dir = os.Args[i+1]
+		} else if !inline || dir == "" {
+			continue
 		}
-		if dir, ok := strings.CutPrefix(arg, "--agent-relay-worker="); ok && dir != "" {
-			orcadserver.ScrubInheritedOrcaEnv()
-			if err := orcadserver.RunAgentRelayWorker(dir); err != nil {
-				fmt.Fprintf(os.Stderr, "gorcad relay worker: %v\n", err)
-				os.Exit(1)
-			}
-			return
+		orcadserver.ScrubInheritedOrcaEnv()
+		if err := orcadserver.RunAgentRelayWorker(dir); err != nil {
+			fmt.Fprintf(os.Stderr, "gorcad relay worker: %v\n", err)
+			os.Exit(1)
 		}
+		return
 	}
 
 	defaultProfile := orcad.ProfileOverride()
@@ -131,7 +127,7 @@ func Main(development bool) {
 	pairingAddr := fs.String("pairing-address", "", "explicit advertised IP/host for pairing offers")
 	allowPublic := fs.Bool("allow-public", false, "admit public TCP source addresses on WebSocket listener")
 	refusePublic := fs.Bool("refuse-public", false, "strictly refuse public TCP source addresses on WebSocket listener")
-	jsonOut := fs.Bool("json", false, "emit machine-readable JSON readiness output")
+	fs.Bool("json", false, "emit machine-readable JSON readiness output")
 	noPairing := fs.Bool("no-pairing", false, "do not generate an automatic startup pairing offer")
 	mobilePairing := fs.Bool("mobile-pairing", false, "generate a mobile pairing offer on startup")
 	grantDesktop := fs.Bool("grant-desktop-control", false, "grant desktop-control capability on startup runtime pairing offer")
@@ -146,7 +142,7 @@ func Main(development bool) {
 	providerLoadCheck := fs.Bool("orcad-structured-provider-load-check", false, "verify structured agent session subsystem load health and exit")
 	completeManagedStop := fs.Bool("complete-managed-stop", false, "signal graceful stop marker for profile and exit")
 	cancelManagedStop := fs.Bool("cancel-managed-stop", false, "remove pending stop marker for profile and exit")
-	windowsBreakaway := fs.Bool("windows-breakaway-launch", false, "accepted compatibility flag for Windows breakaway spawn")
+	fs.Bool("windows-breakaway-launch", false, "accepted compatibility flag for Windows breakaway spawn")
 	ensureWinFirewall := fs.Bool("ensure-windows-firewall", false, "ensure Private/Domain Windows Firewall rule for this orcad.exe and exit")
 
 	if !validateRawPortFlag(os.Args[1:]) {
@@ -189,8 +185,6 @@ func Main(development bool) {
 		fmt.Fprintln(os.Stderr, "gorcad: --port expects an integer 0-65535")
 		os.Exit(orcad.ExitCodeConfiguration)
 	}
-	_ = *jsonOut
-	_ = *windowsBreakaway
 
 	if *showHelp || *showHelpShort {
 		fs.SetOutput(os.Stdout)
@@ -241,14 +235,11 @@ func Main(development bool) {
 			fmt.Fprintln(os.Stderr, "gorcad: -data-dir or GORCA_PROFILE is required")
 			os.Exit(orcad.ExitCodeConfiguration)
 		}
-		stopPath := orcad.StopRequestPath(*profileDir)
 		if *cancelManagedStop {
-			_ = os.Remove(stopPath)
-		} else {
-			if err := orcad.CompleteManagedStop(context.Background(), *profileDir, 5*time.Second); err != nil {
-				fmt.Fprintf(os.Stderr, "gorcad: managed stop: %v\n", err)
-				os.Exit(1)
-			}
+			_ = os.Remove(orcad.StopRequestPath(*profileDir))
+		} else if err := orcad.CompleteManagedStop(context.Background(), *profileDir, 5*time.Second); err != nil {
+			fmt.Fprintf(os.Stderr, "gorcad: managed stop: %v\n", err)
+			os.Exit(1)
 		}
 		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"ok": true})
 		return

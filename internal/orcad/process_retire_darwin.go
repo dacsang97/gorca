@@ -18,11 +18,6 @@ func collectSameUserDescendants(roots []VerifiedProcess) []VerifiedProcess {
 	if err != nil || len(procs) == 0 {
 		return nil
 	}
-	type childInfo struct {
-		pid     int
-		ppid    int
-		startMS int64
-	}
 	byParent := make(map[int][]childInfo)
 	selfPID := os.Getpid()
 	for i := range procs {
@@ -39,34 +34,9 @@ func collectSameUserDescendants(roots []VerifiedProcess) []VerifiedProcess {
 		if ms <= 0 {
 			continue
 		}
-		byParent[ppid] = append(byParent[ppid], childInfo{pid: pid, ppid: ppid, startMS: ms})
+		byParent[ppid] = append(byParent[ppid], childInfo{pid: pid, startMS: ms})
 	}
-
-	visited := make(map[int]bool, len(roots))
-	queue := make([]VerifiedProcess, 0, len(roots))
-	for _, r := range roots {
-		visited[r.PID] = true
-		queue = append(queue, r)
-	}
-	var out []VerifiedProcess
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		for _, ch := range byParent[cur.PID] {
-			if visited[ch.pid] {
-				continue
-			}
-			// Guard against recycled parent PIDs: a true child cannot predate its parent beyond tolerance.
-			if ch.startMS < cur.StartedAtMS-startTimeToleranceMS {
-				continue
-			}
-			visited[ch.pid] = true
-			vp := VerifiedProcess{PID: ch.pid, StartedAtMS: ch.startMS, Role: "helper"}
-			out = append(out, vp)
-			queue = append(queue, vp)
-		}
-	}
-	return out
+	return collectDescendants(roots, byParent)
 }
 
 func requestGracefulProcessStop(_ context.Context, pid int, expectedStartMS int64, _ bool) {
