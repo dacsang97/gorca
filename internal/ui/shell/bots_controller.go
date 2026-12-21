@@ -558,6 +558,27 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 				})
 			}()
 		},
+		OnReviewSkillProject: func(b bots.Bot, repoID string, finish func(*bots.SkillProjectReview, error)) {
+			go func() {
+				var out struct{ Review *bots.SkillProjectReview }
+				err := a.botsCall(botsCallTimeout, "bots.skillProjects.scan", map[string]any{"botId": b.ID, "reviewRepoId": repoID}, &out)
+				a.postUI(func() { finish(out.Review, err); a.InvalidateViews() })
+			}()
+		},
+		OnChangeSkillProject: func(b bots.Bot, repoID, digest string, finish func(error)) {
+			updates := map[string]any{"skillProjectUnlink": repoID}
+			if digest != "" {
+				updates = map[string]any{"skillProjectReview": map[string]any{"repoId": repoID, "digest": digest}}
+			}
+			go func() {
+				var out map[string]any
+				err := a.botsCall(botsCallTimeout, "bots.update", map[string]any{"botId": b.ID, "updates": updates}, &out)
+				a.postUI(func() { finish(err); a.InvalidateViews() })
+				if err == nil {
+					a.refreshBots(false, b.ID)
+				}
+			}()
+		},
 		OnBindProject: func(b bots.Bot, projectID string) {
 			var v any
 			if projectID != "" {

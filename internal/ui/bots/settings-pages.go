@@ -216,11 +216,10 @@ func settingsPage(c *ui.Context, s *State, b Bot, cb Callbacks) {
 	case "Skills":
 		note("Local skills live in the skills folder of this bot’s home.")
 		ensureSkills(d, b, cb)
-		if d.skills == nil {
-			note("Skills are not available here.")
-			return
-		}
+		ensureSkillScan(d, b, cb, false)
 		switch {
+		case d.skills == nil:
+			note("Skills are not available here.")
 		case d.skills.loading:
 			note("Loading skills…")
 		case d.skills.err != nil:
@@ -234,8 +233,10 @@ func settingsPage(c *ui.Context, s *State, b Bot, cb Callbacks) {
 				}
 			}
 		}
-		if action(c, "refresh-skills", "Refresh skills", p, d.skills.loading) {
+		if d.skills != nil && action(c, "refresh-skills", "Refresh skills", p, d.skills.loading) {
 			d.skills = nil
+			ensureSkillScan(d, b, cb, true)
 		}
+		renderSkillProjects(c, s, b, cb, note)
 	}
 }

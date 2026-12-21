@@ -16,6 +16,13 @@ type SkillProjectView struct {
 	Bound                              bool
 }
 
+// SkillProjectReview is the exact text the owner is asked to approve for one project.
+type SkillProjectReview struct {
+	RepoID, Name, Digest string
+	Skills               []struct{ Name, Path, Body string }
+	Skipped              []string
+}
+
 // SkillScan is what the host reports of a bot's project skill sources: the projects linked to it
 // and every project registered on its computer.
 type SkillScan struct {
@@ -28,6 +35,7 @@ type skillScan struct {
 	loading bool
 	loaded  bool
 	err     error
+	review  *skillReviewDialog
 }
 
 // ensureSkillScan reads the bot's project skill sources unless a read is already in hand.
@@ -104,6 +112,7 @@ func boundProjectLabel(b Bot, scan *skillScan) string {
 func renderBoundProject(c *ui.Context, s *State, b Bot, cb Callbacks, note func(string)) {
 	p, prefs := cb.Palette, &s.Panel.prefs
 	note("The project this bot works in. Changing it clears the project secrets you granted to the bot.")
+	ensureSkillScan(prefs, b, cb, false)
 	scan := prefs.scan
 	switch {
 	case scan == nil:

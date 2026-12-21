@@ -57,14 +57,18 @@ type Callbacks struct {
 	LoadSkills     func(Bot, func([]string, error))
 	LoadSkillScan  func(Bot, func(SkillScan, error))
 	OnBindProject  func(Bot, string)
-	LoadTopics     func(Bot, func([]string, error))
-	RevealFolder   func(string)
-	FileDirty      func(Bot, string) bool
-	OnHostMcp      func(bot Bot, on bool)
-	OnPause        func(bot Bot, paused bool)
-	OnItemsStale   func(bot Bot, days string)
-	OnOpenFile     func(bot Bot, file string)
-	OnCloseFile    func()
+	// OnReviewSkillProject reads what a project's skills say; OnChangeSkillProject links the
+	// project with the digest the owner approved, or unlinks it when the digest is empty.
+	OnReviewSkillProject func(Bot, string, func(*SkillProjectReview, error))
+	OnChangeSkillProject func(Bot, string, string, func(error))
+	LoadTopics           func(Bot, func([]string, error))
+	RevealFolder         func(string)
+	FileDirty            func(Bot, string) bool
+	OnHostMcp            func(bot Bot, on bool)
+	OnPause              func(bot Bot, paused bool)
+	OnItemsStale         func(bot Bot, days string)
+	OnOpenFile           func(bot Bot, file string)
+	OnCloseFile          func()
 }
 
 const listWidth = float32(248)
