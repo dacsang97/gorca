@@ -1768,12 +1768,9 @@ func (m *agentSessionManager) resolvePromptResponse(
 		m.mu.Unlock()
 		return nil, rpcError("not_found", "Session not found"), true
 	}
-	if replay, refusal, ok := m.checkEnvelopeAndReplayLocked(rec, env, callerKey, false); !ok {
+	if reply := mutationReplyLocked(rec, env, callerKey, false); reply != nil {
 		m.mu.Unlock()
-		if replay != nil {
-			return replay, nil, true
-		}
-		return refusal, nil, true
+		return reply, nil, true
 	}
 	prompt := rec.PendingPrompts[itemID]
 	if prompt == nil {

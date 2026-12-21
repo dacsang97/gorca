@@ -188,7 +188,7 @@ type startupInfoEx struct {
 	AttributeList *byte
 }
 
-type winPTYSession struct {
+type nativePTYSession struct {
 	id      uint32
 	procs   *conptyProcs
 	hpc     windows.Handle
@@ -202,29 +202,6 @@ type winPTYSession struct {
 	disposed bool
 	exited   bool
 }
-
-// NativePTYBackend manages Windows ConPTY sessions directly in-process (CGO_ENABLED=0).
-type NativePTYBackend struct {
-	onData  func(ptyID uint32, fgPgid int32, data []byte)
-	onEvent func(evt BridgeEvent)
-
-	mu       sync.Mutex
-	sessions map[uint32]*winPTYSession
-	closed   bool
-	done     chan struct{}
-}
-
-// NewNativePTYBackend constructs an in-process Windows ConPTY backend.
-func NewNativePTYBackend(onData func(ptyID uint32, fgPgid int32, data []byte), onEvent func(evt BridgeEvent)) *NativePTYBackend {
-	return &NativePTYBackend{
-		onData:   onData,
-		onEvent:  onEvent,
-		sessions: make(map[uint32]*winPTYSession),
-		done:     make(chan struct{}),
-	}
-}
-
-func (b *NativePTYBackend) Done() <-chan struct{} { return b.done }
 
 func packCoord(cols, rows uint16) uintptr {
 	return uintptr(uint32(cols) | (uint32(rows) << 16))
@@ -418,7 +395,7 @@ func (b *NativePTYBackend) Spawn(_ context.Context, req BridgeSpawnRequest) (Bri
 		}
 	}
 
-	sess := &winPTYSession{
+	sess := &nativePTYSession{
 		id:      req.PtyID,
 		procs:   procs,
 		hpc:     hpc,
@@ -452,7 +429,7 @@ func (b *NativePTYBackend) Spawn(_ context.Context, req BridgeSpawnRequest) (Bri
 	return resp, nil
 }
 
-func (b *NativePTYBackend) closeSession(sess *winPTYSession) {
+func (b *NativePTYBackend) closeSession(sess *nativePTYSession) {
 	if sess.job != 0 {
 		_ = windows.TerminateJobObject(sess.job, 1)
 		_ = windows.CloseHandle(sess.job)
@@ -474,7 +451,7 @@ func (b *NativePTYBackend) closeSession(sess *winPTYSession) {
 	}
 }
 
-func (b *NativePTYBackend) pumpSession(sess *winPTYSession) {
+func (b *NativePTYBackend) pumpSession(sess *nativePTYSession) {
 	// On Windows ConPTY, conhost keeps outPipe open until ClosePseudoConsole is
 	// called. Wait for the child process in a separate goroutine and close the
 	// pseudo console once it exits so outPipe drains cleanly and reaches EOF.
@@ -545,9 +522,7 @@ func (b *NativePTYBackend) Write(ptyID uint32, data []byte) error {
 	if len(data) == 0 {
 		return nil
 	}
-	b.mu.Lock()
-	sess := b.sessions[ptyID]
-	b.mu.Unlock()
+	sess := b.session(ptyID)
 	if sess == nil {
 		return fmt.Errorf("conpty: session %d not found", ptyID)
 	}
@@ -566,9 +541,7 @@ func (b *NativePTYBackend) WriteFenced(ptyID uint32, _ int32, data []byte) error
 }
 
 func (b *NativePTYBackend) Resize(_ context.Context, ptyID uint32, cols, rows uint16) error {
-	b.mu.Lock()
-	sess := b.sessions[ptyID]
-	b.mu.Unlock()
+	sess := b.session(ptyID)
 	if sess == nil {
 		return fmt.Errorf("conpty: session %d not found", ptyID)
 	}
@@ -592,9 +565,7 @@ func (b *NativePTYBackend) Resize(_ context.Context, ptyID uint32, cols, rows ui
 }
 
 func (b *NativePTYBackend) Clear(_ context.Context, ptyID uint32) error {
-	b.mu.Lock()
-	sess := b.sessions[ptyID]
-	b.mu.Unlock()
+	sess := b.session(ptyID)
 	if sess == nil {
 		return fmt.Errorf("conpty: session %d not found", ptyID)
 	}
@@ -602,9 +573,7 @@ func (b *NativePTYBackend) Clear(_ context.Context, ptyID uint32) error {
 }
 
 func (b *NativePTYBackend) Inspect(_ context.Context, ptyID uint32) (BridgeInspectResponse, error) {
-	b.mu.Lock()
-	sess := b.sessions[ptyID]
-	b.mu.Unlock()
+	sess := b.session(ptyID)
 	if sess == nil {
 		return BridgeInspectResponse{PtyID: ptyID, Alive: false}, nil
 	}
@@ -620,9 +589,7 @@ func (b *NativePTYBackend) Inspect(_ context.Context, ptyID uint32) (BridgeInspe
 }
 
 func (b *NativePTYBackend) Dispose(_ context.Context, ptyID uint32) error {
-	b.mu.Lock()
-	sess := b.sessions[ptyID]
-	b.mu.Unlock()
+	sess := b.session(ptyID)
 	if sess == nil {
 		return nil
 	}
@@ -641,23 +608,4 @@ func (b *NativePTYBackend) Dispose(_ context.Context, ptyID uint32) error {
 	}
 	sess.disposed = err == nil
 	return err
-}
-
-func (b *NativePTYBackend) Shutdown(ctx context.Context) error {
-	b.mu.Lock()
-	if b.closed {
-		b.mu.Unlock()
-		return nil
-	}
-	b.closed = true
-	ids := make([]uint32, 0, len(b.sessions))
-	for id := range b.sessions {
-		ids = append(ids, id)
-	}
-	b.mu.Unlock()
-	for _, id := range ids {
-		_ = b.Dispose(ctx, id)
-	}
-	close(b.done)
-	return nil
 }

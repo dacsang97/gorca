@@ -1375,34 +1375,29 @@ func callerKeyForPrincipal(principal *paired.Principal) string {
 	return principal.Scope + ":" + principal.DeviceID
 }
 
-// checkEnvelopeAndReplay validates `envelope` idempotency and `expectedRuntimeFence` under `m.mu`.
-// Returns `(replayPayload, refusalPayload, okToProceed)`.
-func (m *agentSessionManager) checkEnvelopeAndReplayLocked(
-	rec *persistedAgentSession,
-	env orcarpc.AgentSessionMutationEnvelope,
-	callerKey string,
-	isCreate bool,
-) (any, any, bool) {
+// mutationReplyLocked returns a replay or refusal, or nil to proceed with the mutation.
+// Check receipts before the fence: a retry can arrive after the fence has advanced.
+func mutationReplyLocked(rec *persistedAgentSession, env orcarpc.AgentSessionMutationEnvelope, callerKey string, isCreate bool) map[string]any {
 	if env.ClientOperationID == "" || env.SessionID == "" {
-		return nil, mutationRefusal("agent_session_operation_invalid", "envelope.sessionId and clientOperationId are required", nil), false
+		return mutationRefusal("agent_session_operation_invalid", "envelope.sessionId and clientOperationId are required", nil)
 	}
-	if rec != nil {
-		rKey := callerKey + "|" + env.ClientOperationID
-		if prev, exists := rec.Receipts[rKey]; exists {
-			if env.PayloadFingerprint != "" && prev.Fingerprint != "" && env.PayloadFingerprint != prev.Fingerprint {
-				return nil, mutationRefusal("agent_session_operation_conflict", "clientOperationId reused with a different payloadFingerprint", nil), false
-			}
-			var val any
-			_ = json.Unmarshal(prev.Value, &val)
-			return mutationSuccess(true, prev.Fence, prev.Cursor, val), nil, false
-		}
-		if !isCreate && env.ExpectedRuntimeFence != nil && *env.ExpectedRuntimeFence != rec.Fence {
-			return nil, mutationRefusal("agent_session_checkpoint_stale", "Session runtime fence mismatch", map[string]any{
-				"currentFence": rec.Fence,
-			}), false
-		}
+	if rec == nil {
+		return nil
 	}
-	return nil, nil, true
+	if prev, exists := rec.Receipts[callerKey+"|"+env.ClientOperationID]; exists {
+		if env.PayloadFingerprint != "" && prev.Fingerprint != "" && env.PayloadFingerprint != prev.Fingerprint {
+			return mutationRefusal("agent_session_operation_conflict", "clientOperationId reused with a different payloadFingerprint", nil)
+		}
+		var val any
+		_ = json.Unmarshal(prev.Value, &val)
+		return mutationSuccess(true, prev.Fence, prev.Cursor, val)
+	}
+	if !isCreate && env.ExpectedRuntimeFence != nil && *env.ExpectedRuntimeFence != rec.Fence {
+		return mutationRefusal("agent_session_checkpoint_stale", "Session runtime fence mismatch", map[string]any{
+			"currentFence": rec.Fence,
+		})
+	}
+	return nil
 }
 
 func recordReceiptLocked(rec *persistedAgentSession, env orcarpc.AgentSessionMutationEnvelope, callerKey string, val any) {
@@ -1660,12 +1655,9 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 		}
 		m.mu.Lock()
 		existing := m.sessions[sid]
-		if replay, refusal, ok := m.checkEnvelopeAndReplayLocked(existing, p.Envelope, callerKey, true); !ok {
+		if reply := mutationReplyLocked(existing, p.Envelope, callerKey, true); reply != nil {
 			m.mu.Unlock()
-			if replay != nil {
-				return replay, nil, true
-			}
-			return refusal, nil, true
+			return reply, nil, true
 		}
 		if existing == nil && resume != nil {
 			// Two chats resuming one conversation would write over each other.
@@ -1790,12 +1782,9 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			m.mu.Unlock()
 			return nil, rpcError("not_found", "Session not found"), true
 		}
-		if replay, refusal, ok := m.checkEnvelopeAndReplayLocked(rec, p.Envelope, callerKey, false); !ok {
+		if reply := mutationReplyLocked(rec, p.Envelope, callerKey, false); reply != nil {
 			m.mu.Unlock()
-			if replay != nil {
-				return replay, nil, true
-			}
-			return refusal, nil, true
+			return reply, nil, true
 		}
 		text, paths := extractSendBodyTextAndPaths(bodyRaw)
 		if err := rejectClaudeResetPrompt(nextTurnAgent(rec), text); err != nil {
@@ -1897,12 +1886,9 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			m.mu.Unlock()
 			return nil, rpcError("not_found", "Session not found"), true
 		}
-		if replay, refusal, ok := m.checkEnvelopeAndReplayLocked(rec, p.Envelope, callerKey, false); !ok {
+		if reply := mutationReplyLocked(rec, p.Envelope, callerKey, false); reply != nil {
 			m.mu.Unlock()
-			if replay != nil {
-				return replay, nil, true
-			}
-			return refusal, nil, true
+			return reply, nil, true
 		}
 		m.mu.Unlock()
 
@@ -1971,12 +1957,9 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			m.mu.Unlock()
 			return nil, rpcError("not_found", "Session not found"), true
 		}
-		if replay, refusal, ok := m.checkEnvelopeAndReplayLocked(rec, p.Envelope, callerKey, false); !ok {
+		if reply := mutationReplyLocked(rec, p.Envelope, callerKey, false); reply != nil {
 			m.mu.Unlock()
-			if replay != nil {
-				return replay, nil, true
-			}
-			return refusal, nil, true
+			return reply, nil, true
 		}
 		if rec.Bot != nil && p.Key == "permissionMode" && !validBotPermissionMode(p.Value) {
 			m.mu.Unlock()
@@ -2071,12 +2054,9 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			m.mu.Unlock()
 			return nil, rpcError("not_found", "Session not found"), true
 		}
-		if replay, refusal, ok := m.checkEnvelopeAndReplayLocked(rec, p.Envelope, callerKey, false); !ok {
+		if reply := mutationReplyLocked(rec, p.Envelope, callerKey, false); reply != nil {
 			m.mu.Unlock()
-			if replay != nil {
-				return replay, nil, true
-			}
-			return refusal, nil, true
+			return reply, nil, true
 		}
 		if p.ExpectedEpoch != "" && p.ExpectedEpoch != rec.Epoch {
 			m.mu.Unlock()

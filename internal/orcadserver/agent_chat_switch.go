@@ -196,12 +196,9 @@ func (m *agentSessionManager) setTargetSelection(raw json.RawMessage, callerKey 
 		m.mu.Unlock()
 		return nil, rpcError("not_found", "Session not found")
 	}
-	if replay, refusal, ok := m.checkEnvelopeAndReplayLocked(rec, p.Envelope, callerKey, false); !ok {
+	if reply := mutationReplyLocked(rec, p.Envelope, callerKey, false); reply != nil {
 		m.mu.Unlock()
-		if replay != nil {
-			return replay, nil
-		}
-		return refusal, nil
+		return reply, nil
 	}
 	if rec.Bot != nil && pick != nil {
 		if !isBotAgent(pick.Agent) || rec.Bot.LookAround && pick.Agent != rec.Agent {

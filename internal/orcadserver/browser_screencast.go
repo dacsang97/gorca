@@ -14,7 +14,6 @@ import (
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
 	"github.com/dacsang97/gorca/internal/orcadserver/paired"
-	"github.com/dacsang97/gorca/internal/orcadserver/profile"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
@@ -1036,12 +1035,10 @@ func (h *browserHostHub) handleTabCreate(ctx context.Context, principal *paired.
 	title := firstNonempty(strings.TrimSpace(p.Title), targetURL)
 	nowMS := float64(time.Now().UnixMilli())
 
-	// Mobile / `navigation: "caller"` opens the browser tab for the caller without stealing desktop focus!
-	activateSharedDesktopFocus := true
-	if p.Activate != nil && !*p.Activate {
-		activateSharedDesktopFocus = false
-	}
-	if strings.TrimSpace(p.Navigation) == "caller" || (principal != nil && principal.Scope == "mobile" && strings.TrimSpace(p.Navigation) != "host" && strings.TrimSpace(p.Navigation) != "all") {
+	// Mobile opens for the caller by default, without stealing desktop focus.
+	navigation := strings.TrimSpace(p.Navigation)
+	activateSharedDesktopFocus := p.Activate == nil || *p.Activate
+	if navigation == "caller" || (principal != nil && principal.Scope == "mobile" && navigation != "host" && navigation != "all") {
 		activateSharedDesktopFocus = false
 	}
 
@@ -1085,65 +1082,11 @@ func (h *browserHostHub) handleTabCreate(ctx context.Context, principal *paired.
 		}
 	}
 
-	_, err := store.MutateDomains(ctx, []string{"workspaceSession"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
-		sess := parseRawSessionMap(cur["workspaceSession"])
-		groupID := ensureWorktreeGroup(sess, wt, "", tabID, activateSharedDesktopFocus)
-
-		var browsers map[string][]profile.SessionBrowserTab
-		_ = json.Unmarshal(sess["browserTabsByWorktree"], &browsers)
-		if browsers == nil {
-			browsers = make(map[string][]profile.SessionBrowserTab)
-		}
-		browsers[wt] = append(browsers[wt], profile.SessionBrowserTab{
-			ID:           wsID,
-			WorktreeID:   wt,
-			ActivePageID: &pageID,
-			PageIDs:      []string{pageID},
-			URL:          targetURL,
-			Title:        title,
-		})
-		sess["browserTabsByWorktree"], _ = json.Marshal(browsers)
-
-		var pages map[string][]profile.SessionBrowserPage
-		_ = json.Unmarshal(sess["browserPagesByWorkspace"], &pages)
-		if pages == nil {
-			pages = make(map[string][]profile.SessionBrowserPage)
-		}
-		pages[wsID] = []profile.SessionBrowserPage{{
-			ID:          pageID,
-			WorkspaceID: wsID,
-			WorktreeID:  wt,
-			URL:         targetURL,
-			Title:       title,
-		}}
-		sess["browserPagesByWorkspace"], _ = json.Marshal(pages)
-
-		var unified map[string][]profile.SessionUnifiedTab
-		_ = json.Unmarshal(sess["unifiedTabs"], &unified)
-		if unified == nil {
-			unified = make(map[string][]profile.SessionUnifiedTab)
-		}
-		unified[wt] = append(unified[wt], profile.SessionUnifiedTab{
-			ID:          tabID,
-			EntityID:    wsID,
-			GroupID:     groupID,
-			WorktreeID:  wt,
-			ContentType: "browser",
-			Label:       title,
-			SortOrder:   float64(len(unified[wt])),
-			CreatedAt:   nowMS,
-		})
-		sess["unifiedTabs"], _ = json.Marshal(unified)
-		if activateSharedDesktopFocus {
-			setNestedStringMapEntry(sess, "activeTabIdByWorktree", wt, tabID)
-			setNestedStringMapEntry(sess, "activeBrowserTabIdByWorktree", wt, wsID)
-			setNestedStringMapEntry(sess, "activeGroupIdByWorktree", wt, groupID)
-			setNestedStringMapEntry(sess, "activeTabTypeByWorktree", wt, "browser")
-		}
-		encoded, mErr := json.Marshal(sess)
-		return map[string]json.RawMessage{"workspaceSession": encoded}, mErr
-	})
-	if err != nil {
+	tab := browserTabCreation{
+		worktreeID: wt, tabID: tabID, workspaceID: wsID, pageID: pageID,
+		url: targetURL, title: title, createdAt: nowMS, activate: activateSharedDesktopFocus,
+	}
+	if err := tab.persist(ctx, store); err != nil {
 		h.onPagesClosed([]string{pageID})
 		return nil, rpcError("runtime_error", err.Error())
 	}

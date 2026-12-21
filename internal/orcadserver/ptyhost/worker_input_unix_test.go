@@ -17,7 +17,7 @@ func TestWorkerDropsLateMouseMotionAfterTUIExit(t *testing.T) {
 	defer r.Close()
 	defer out.Close()
 	backend := NewNativePTYBackend(nil, nil)
-	backend.sessions[1] = &unixPTYSession{ptmx: out}
+	backend.sessions[1] = &nativePTYSession{ptmx: out}
 	vt := newVTState(80, 24, "")
 	w := &daemonWorker{bridge: backend, sessionsByHandle: map[string]*workerSession{"term": {ptyID: 1, vt: vt}}}
 	write := func(data string) {

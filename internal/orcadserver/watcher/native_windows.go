@@ -207,23 +207,3 @@ func startNativeSubscription(ctx context.Context, sub *Subscription) error {
 	}()
 	return nil
 }
-
-func deliverNativeBatch(sub *Subscription, batch []Event) {
-	if sub.closed.Load() {
-		return
-	}
-	select {
-	case sub.batches <- batch:
-	case <-sub.done:
-	default:
-		select {
-		case <-sub.batches:
-		default:
-		}
-		select {
-		case sub.batches <- []Event{{Kind: EventOverflow, Path: sub.path}}:
-		case <-sub.done:
-		default:
-		}
-	}
-}
