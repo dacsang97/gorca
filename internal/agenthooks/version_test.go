@@ -56,3 +56,26 @@ func TestVersionAtLeastRejectsMalformedVersion(t *testing.T) {
 		t.Fatal("valid prerelease with build metadata failed the minimum version check")
 	}
 }
+
+func TestCodexVitePlusShimWithoutShellPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix shim")
+	}
+	home := t.TempDir()
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("GORCA_CODEX_BIN", "")
+	dir := filepath.Join(home, ".local", "share", "vite-plus", "bin")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	shim := filepath.Join(dir, "codex")
+	if err := os.WriteFile(filepath.Join(dir, "vp"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("vp", shim); err != nil {
+		t.Fatal(err)
+	}
+	if got := ResolveProviderBinary(ProviderCodex, home); got != shim {
+		t.Fatalf("got %q, want Codex shim %q", got, shim)
+	}
+}

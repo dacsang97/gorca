@@ -3,6 +3,7 @@ package bots
 import (
 	"bytes"
 	"embed"
+	"image/png"
 	"strings"
 	"sync"
 
@@ -20,7 +21,48 @@ var (
 	bitmaps sync.Map
 )
 
+func decodePicture(data []byte) *ui.Bitmap {
+	cfg, err := png.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width > 512 || cfg.Height > 512 {
+		return nil
+	}
+	im, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil
+	}
+	return ui.NewBitmap(im)
+}
+
+func CachePicture(key string, data []byte) {
+	if strings.HasPrefix(key, "upload:") {
+		if bitmap := decodePicture(data); bitmap != nil {
+			bitmaps.Store(key, bitmap)
+		}
+	}
+}
+
+// Retain uploaded bitmaps only while a bot refers to that avatar version.
+func prunePictures(list []Bot) {
+	active := make(map[string]bool, len(list))
+	for _, b := range list {
+		active[b.Avatar] = true
+	}
+	bitmaps.Range(func(key, value any) bool {
+		id := key.(string)
+		if strings.HasPrefix(id, "upload:") && !active[id] {
+			bitmaps.Delete(id)
+		}
+		return true
+	})
+}
+
 func Picture(avatar string) *ui.Bitmap {
+	if strings.HasPrefix(avatar, "upload:") {
+		v, _ := bitmaps.Load(avatar)
+		pic, _ := v.(*ui.Bitmap)
+		return pic
+	}
+
 	id, ok := strings.CutPrefix(avatar, "mascot:")
 	if !ok || len(id) != 2 {
 		return nil

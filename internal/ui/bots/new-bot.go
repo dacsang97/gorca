@@ -16,6 +16,9 @@ import (
 )
 
 type NewBotDraft struct {
+	generator                                  avatarDraft
+	picture                                    *ui.Bitmap
+	png                                        []byte
 	Name, Avatar, Panel, ImportApp, ImportPath string
 	Purpose                                    ui.TextBuffer
 	Agent, Mode, Tint                          int
@@ -26,6 +29,7 @@ type NewBotDraft struct {
 }
 
 type NewBotRequest struct {
+	PicturePNG                                                       []byte
 	Name, Avatar, Color, Agent, Mode, Purpose, ImportApp, ImportPath string
 	Template                                                         *bottemplates.Template
 	WithSkill                                                        bool
@@ -73,7 +77,7 @@ func (s *State) StartNewBot() {
 }
 
 func (d *NewBotDraft) request(existing []Bot) (NewBotRequest, string) {
-	r := NewBotRequest{Name: strings.TrimSpace(d.Name), Avatar: d.Avatar, Color: botTints[d.Tint], Agent: agents[d.Agent], Mode: permModes[d.Mode], Purpose: strings.TrimSpace(d.Purpose.String()), ImportApp: d.ImportApp, ImportPath: d.ImportPath, Template: d.Template, WithSkill: d.WithSkill}
+	r := NewBotRequest{PicturePNG: d.png, Name: strings.TrimSpace(d.Name), Avatar: d.Avatar, Color: botTints[d.Tint], Agent: agents[d.Agent], Mode: permModes[d.Mode], Purpose: strings.TrimSpace(d.Purpose.String()), ImportApp: d.ImportApp, ImportPath: d.ImportPath, Template: d.Template, WithSkill: d.WithSkill}
 	if d.Template != nil {
 		for i, keep := range d.WithSchedules {
 			if keep {
@@ -145,6 +149,7 @@ func RenderNewBot(c *ui.Context, s *State, cb Callbacks, available map[string]bo
 			}
 			ui.Row(c).FillWidth().Padding(14, 16, 10, 20).Gap(8).AlignItems(ui.Center).Shrink(0).LinearGradient(ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{{At: 0, Color: theme.Mix(p.BgElevated, tint, .24)}, {At: 1, Color: p.BgElevated}}}).Children(func() {
 				if d.Panel != "" && uikit.ActionIcon(c.Key("new-back"), icons.ArrowLeft, p, uikit.ActionIconProps{Title: "Back"}).Clicked() {
+					d.generator.stop()
 					d.Panel = ""
 					s.ActionError = ""
 				}
@@ -207,6 +212,7 @@ func RenderNewBot(c *ui.Context, s *State, cb Callbacks, available map[string]bo
 		})
 	})
 	if !open && !busy {
+		d.generator.stop()
 		s.NewBot = nil
 		s.ActionError = ""
 	}
@@ -220,7 +226,7 @@ func (d *NewBotDraft) fields(c *ui.Context, cb Callbacks, busy bool, tint ui.Col
 		if tile.Hovered() {
 			tile.Border(2, tint)
 		}
-		tile.Children(func() { ui.Image(c, Picture(d.Avatar)).Size(56, 56) })
+		tile.Children(func() { ui.Image(c, d.botPicture()).Size(56, 56) })
 		if tile.Clicked() && !busy {
 			d.Panel = "picture"
 		}
@@ -293,12 +299,19 @@ func (d *NewBotDraft) fields(c *ui.Context, cb Callbacks, busy bool, tint ui.Col
 	return submit
 }
 
+func (d *NewBotDraft) botPicture() *ui.Bitmap {
+	if d.picture != nil {
+		return d.picture
+	}
+	return Picture(d.Avatar)
+}
+
 func (d *NewBotDraft) renderOptions(c *ui.Context, s *State, cb Callbacks) {
 	p := cb.Palette
 	switch d.Panel {
 	case "picture":
 		ui.Row(c).FillWidth().Justify(ui.Center).Children(func() {
-			ui.Box(c).Size(88, 88).Radius(22).Background(theme.Mix(p.BgElevated, ui.Hex(botTints[d.Tint]), .3)).Children(func() { ui.Image(c, Picture(d.Avatar)).Size(82, 82) })
+			ui.Box(c).Size(88, 88).Radius(22).Background(theme.Mix(p.BgElevated, ui.Hex(botTints[d.Tint]), .3)).Children(func() { ui.Image(c, d.botPicture()).Size(82, 82) })
 		})
 		ui.Row(c).FillWidth().Gap(10).Justify(ui.Center).Children(func() {
 			for i, col := range botTints {
@@ -313,9 +326,13 @@ func (d *NewBotDraft) renderOptions(c *ui.Context, s *State, cb Callbacks) {
 		})
 		theme.HDivider(c, p.BorderSubtle)
 		ui.Row(c).FillWidth().Justify(ui.Center).Children(func() {
-			ui.Column(c).Width(336).MaxWidthPercent(100).Children(func() { picturePicker(c, p, d.Avatar, func(avatar string) { d.Avatar = avatar }) })
+			ui.Column(c).Width(336).MaxWidthPercent(100).Children(func() {
+				picturePicker(c, p, d.Avatar, func(avatar string) { d.generator.stop(); d.Avatar = avatar; d.picture, d.png = nil, nil })
+			})
 		})
+		d.generator.render(c, cb, func(data []byte, pic *ui.Bitmap) { d.picture, d.png = pic, data; d.Panel = "" })
 		if uikit.Button(c.Key("picture-done"), "Done", p, uikit.ButtonProps{Variant: uikit.BtnPrimary, Block: true}).Clicked() {
+			d.generator.stop()
 			d.Panel = ""
 		}
 	case "import":

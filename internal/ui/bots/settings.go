@@ -11,6 +11,7 @@ import (
 )
 
 type botPreferences struct {
+	generator             avatarDraft
 	page, focus, at, name string
 	renaming, remove      bool
 	connectors            *connectorPage
@@ -28,6 +29,7 @@ type homeListing struct {
 }
 
 func (d *DetailPanel) openPreferences(b Bot, page string) {
+	d.prefs.generator.stop()
 	d.settings = true
 	d.prefs = botPreferences{page: page, focus: b.LookFocus, at: b.TidyAt}
 }
@@ -36,6 +38,7 @@ func renderSettings(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callback
 	d := &s.Panel
 	prefs := &d.prefs
 	back := func() {
+		prefs.generator.stop()
 		s.ClearKeys()
 		switch {
 		case prefs.removeTool != "":
@@ -80,7 +83,7 @@ func renderSettings(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callback
 			}
 			ui.Text(c, "/").FontSize(theme.FontBase).TextColor(p.TextMuted)
 		}
-		crumb("bot-home", b.Name, func() { s.ClearKeys(); d.settings = false })
+		crumb("bot-home", b.Name, func() { s.ClearKeys(); prefs.generator.stop(); d.settings = false })
 		label := "Settings"
 		if prefs.page != "" {
 			if header.LayoutBounds().W > 300 || prefs.page == "Tools" {

@@ -73,6 +73,7 @@ func renderRightPanel(c *ui.Context, s *State, b Bot, cb Callbacks) {
 }
 
 func (d *DetailPanel) home() {
+	d.prefs.generator.stop()
 	d.settings, d.item, d.automation, d.suggestion = false, 0, "", ""
 }
 

@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"log"
 	"slices"
@@ -145,6 +146,14 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 	var sidebarIDs []string
 	for _, rec := range list.Bots {
 		b := bots.BotFromRecord(rec)
+		if strings.HasPrefix(b.Avatar, "upload:") && bots.Picture(b.Avatar) == nil {
+			var img struct{ Avatar, PNG string }
+			if a.botsCall(botsCallTimeout, "bots.avatar.read", map[string]string{"botId": b.ID}, &img) == nil && img.Avatar == b.Avatar {
+				if data, err := base64.StdEncoding.DecodeString(img.PNG); err == nil {
+					bots.CachePicture(b.Avatar, data)
+				}
+			}
+		}
 		r.Bots = append(r.Bots, b)
 		if !pages && list.BotsEnabled && b.Status != "imported" && b.Status != "home_missing" {
 			sidebarIDs = append(sidebarIDs, b.ID)
