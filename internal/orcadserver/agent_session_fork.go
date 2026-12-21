@@ -4,11 +4,12 @@ package orcadserver
 // context runs through the end of the chosen reply's turn. The source chat and the bot's Home chat
 // are left as they are.
 //
-// The copy is portable for every agent GOrca runs bots on: the new chat gets the source's rows
-// through that turn, a divider naming the source, and its agent gets those messages, excerpted as
-// for an agent switch, at the start of its first turn. No provider conversation is resumed or
-// copied, so nothing after the chosen turn can reach it, and the source's tool calls are never
-// replayed. The new chat starts as any new chat of the bot does: it is told the bot's current rules
+// The new chat gets the source's rows through that turn and a divider naming the source. Its agent
+// gets the conversation one of two ways as its first turn starts: its own copy of the source's
+// conversation through that turn, where the agent can make one (agent_session_fork_native.go), or
+// else those messages, excerpted as for an agent switch, at the start of the turn. The source's
+// conversation is never resumed, so nothing after the chosen turn can reach the new chat, and the
+// source's tool calls are never replayed. The new chat starts as any new chat of the bot does: it is told the bot's current rules
 // once, runs in the bot's current permission mode, and has none of the source's queue, approvals,
 // tokens or automations.
 //
@@ -115,6 +116,8 @@ func copyForkRows(rows []*agentRenderItem) ([]*agentRenderItem, error) {
 	for _, it := range out {
 		it.Streaming = false
 		it.SendReceipt = nil
+		// The source's provider turns are not the new chat's: its own conversation names its own.
+		it.ProviderTurnID, it.ProviderThreadID = "", ""
 		if (it.Kind == rowApproval || it.Kind == rowQuestion) && it.Resolution == "" {
 			it.Resolution = "cancelled"
 		}
@@ -224,6 +227,7 @@ func (m *agentSessionManager) createFork(ctx context.Context, env orcarpc.AgentS
 			through = append(through, row)
 		}
 	}
+	native := nativeForkSourceLocked(src, turn, through)
 	rows, err := copyForkRows(through)
 	if err != nil {
 		return nil, rpcError("internal_error", "Could not copy the chat: "+err.Error())
@@ -262,6 +266,7 @@ func (m *agentSessionManager) createFork(ctx context.Context, env orcarpc.AgentS
 		UpdatedAt:      now,
 		ForkedFrom:     &sessionForkOrigin{SessionID: f.SessionID, ThroughItemID: f.ThroughItemID, Epoch: f.Epoch, At: now},
 		Handoff:        &chatHandoff{ExcerptOwed: true, Fork: true},
+		NativeFork:     native,
 	}
 	for id, detail := range src.DetailByItemID {
 		for _, it := range rows {
@@ -272,7 +277,7 @@ func (m *agentSessionManager) createFork(ctx context.Context, env orcarpc.AgentS
 		}
 	}
 	m.sessions[sid] = rec
-	m.appendNoticeLocked(rec, "", "", "Forked from “"+srcTitle+"”. The messages above go to the agent with your next message; nothing after this reply does.", now)
+	m.appendNoticeLocked(rec, "", "", "Forked from “"+srcTitle+"”. The agent gets the conversation above with your next message; nothing after this reply.", now)
 	rec.Sequence++
 	cur := journalCursor{Epoch: rec.Epoch, Sequence: rec.Sequence}
 	val := map[string]any{

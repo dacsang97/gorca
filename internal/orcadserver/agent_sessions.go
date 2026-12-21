@@ -460,6 +460,9 @@ type persistedAgentSession struct {
 	Bot *botSessionState `json:"bot,omitempty"`
 	// ForkedFrom names the chat and reply this chat was forked from (agent_session_fork.go).
 	ForkedFrom *sessionForkOrigin `json:"forkedFrom,omitempty"`
+	// NativeFork is the provider's own copy a forked chat's first turn asks for, until the
+	// provider has made it or failed to (agent_session_fork_native.go).
+	NativeFork *nativeForkSource `json:"nativeFork,omitempty"`
 
 	queuedDispatches int // Protected by agentSessionManager.mu; includes queue handoffs waiting for the turn lock.
 }
@@ -479,6 +482,8 @@ type agentSessionManager struct {
 	relayRoot     string
 	attachmentDir string
 
+	// relayTurnForTest, when set, takes a turn's options and turn in place of a provider.
+	relayTurnForTest  func(sessionID string, opts agentwire.Options, turn agentwire.Turn) error
 	relaySendForTest  func(ctx context.Context, sessionID, agent, binPath, cwd, wtID, modelOpt, effortOpt, permOpt string, addDirs []string, provSessID, msgID, text string, paths []string) error
 	botApprovalTimers []*time.Timer
 	catalogs          *modelCatalogs

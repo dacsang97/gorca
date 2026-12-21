@@ -23,6 +23,7 @@ import (
 	"github.com/dacsang97/gorca/internal/linediff"
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcadserver/agentwire"
+	"github.com/dacsang97/gorca/internal/orcadserver/agentwire/claude"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
@@ -358,8 +359,13 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 		m.mu.Unlock()
 		return nil, rpcError("bot_chat_closed", "This bot chat is closed (replaced by a new Home Chat, or its bot was deleted); it is kept as history only.")
 	}
-	if rec.Bot != nil && rec.Bot.Stopping {
-		// A quiet background turn's relay is stopping: this turn waits for it in the queue.
+	forkHold := m.forkCopyPendingLocked(sessionID)
+	if (rec.Bot != nil && rec.Bot.Stopping) || forkHold {
+		// A quiet background turn's relay is stopping, or a copy of this chat is being made: this
+		// turn waits in the queue.
+		if forkHold {
+			m.holdForForkCopyLocked(sessionID)
+		}
 		rec.QueuedMessages = append(rec.QueuedMessages, queuedUserMessage{
 			MessageID: msgID, Text: text, Paths: paths, State: "waiting",
 			Unattended: botTurnUnattended(ctx), MailIDs: botTurnMail(ctx), Automation: botTurnAutomation(ctx), Group: botTurnGroup(ctx), GroupHandoff: botTurnGroupHandoff(ctx), LookAround: botTurnLookAround(ctx), Kickoff: botTurnKickoff(ctx),
@@ -372,6 +378,8 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 	}
 	// Read before the message joins the rows it would otherwise quote.
 	handoff := claimHandoffLocked(rec, turnID, text)
+	// A forked chat's first turn asks its agent for its own copy, the excerpt held in reserve.
+	fork := m.claimNativeForkLocked(rec, text)
 	userItem := &agentRenderItem{ID: msgID, TurnID: turnID, Kind: rowUser, Text: text, Images: paths, ObservedAt: now}
 	if rec.Bot != nil && botTurnKickoff(ctx) {
 		userItem.Origin = botCreatedOrigin
@@ -409,6 +417,7 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 		}
 	}
 	opts := chatOptions(rec)
+	opts.Fork = fork
 	if rec.Bot != nil {
 		// The bot's mode as this turn starts; a change takes effect from the next turn.
 		opts.BotMode = botPreface.permissionMode
@@ -445,13 +454,21 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 		prompt += "\n\n[Attached file: " + file + "]"
 	}
 	prompt = strings.TrimSpace(prompt)
-	if handoff != "" {
+	var fallback string
+	if handoff != "" && fork != nil {
+		fallback = handoff // only if the agent cannot make its copy
+	} else if handoff != "" {
 		// Only the provider reads the excerpt; the user's row keeps what was typed.
 		prompt = handoff + "\n\n" + prompt
 	}
-	turn := agentwire.Turn{MessageID: msgID, Text: prompt, Images: images}
+	turn := agentwire.Turn{MessageID: msgID, Text: prompt, Images: images, ForkFallback: fallback}
+	if spec.id == "claude" {
+		m.resolveClaudeFork(sessionID, &opts, &turn)
+	}
 	var err error
-	if send := m.relaySendForTest; send != nil {
+	if send := m.relayTurnForTest; send != nil {
+		err = send(sessionID, opts, turn)
+	} else if send := m.relaySendForTest; send != nil {
 		err = send(ctx, sessionID, spec.id, binPath, opts.Cwd, wtID, opts.Model, opts.Effort, opts.BotMode, opts.AddDirs, opts.ResumeID, msgID, prompt, paths)
 	} else {
 		err = m.startTurn(ctx, sessionID, spec, binPath, opts, wtID, turn)
@@ -524,7 +541,8 @@ func (m *agentSessionManager) startTurn(
 		ld.mu.Lock()
 		stale := ld.drv.Stale(opts)
 		ld.mu.Unlock()
-		if alive && !stale && !m.botToolsStale(ctx, sessionID, spec.id, relayDir) {
+		// A copy is made only as a process starts.
+		if alive && !stale && opts.Fork == nil && !m.botToolsStale(ctx, sessionID, spec.id, relayDir) {
 			return m.drive(ctx, sessionID, func(d agentwire.Driver) []string { return d.Turn(turn, opts) })
 		}
 	}
@@ -608,6 +626,9 @@ func (m *agentSessionManager) spawnRelay(
 				return oErr
 			}
 			args = append(args, extra...)
+		}
+		if agent == "claude" {
+			args = append(args, claude.ForkArgs(opts)...)
 		}
 		if readOnly {
 			if args = lookAroundAgentArgs(agent, opts.Model, opts.Effort, opts.ResumeID, opts.Cwd, m.server.root); args == nil {
@@ -949,6 +970,7 @@ func (m *agentSessionManager) reduceEventsLocked(rec *persistedAgentSession, eve
 				fx.urgent = true
 			}
 			if ev.ProviderSessionID != "" && acceptHandoffLocked(rec) {
+				m.settleNativeForkLocked(rec) // the copy, or the excerpt, reached the agent
 				fx.urgent = true
 			}
 
@@ -957,7 +979,19 @@ func (m *agentSessionManager) reduceEventsLocked(rec *persistedAgentSession, eve
 				rec.Bot.NeedsPreamble = true
 			}
 			rec.ProviderSessionID = ""
+			m.settleNativeForkLocked(rec) // the next turn carries the excerpt
 			fx.urgent = true
+
+		case agentwire.ForkFailed:
+			// The agent started a new conversation and the turn carried the excerpt instead.
+			m.settleNativeForkLocked(rec)
+			fx.urgent = true
+
+		case agentwire.TurnBound:
+			if it := rowByID(rec, rec.ActiveTurnID); it != nil && it.Kind == rowTurn && ev.ProviderTurnID != "" && it.ProviderTurnID != ev.ProviderTurnID {
+				it.ProviderTurnID, it.ProviderThreadID = ev.ProviderTurnID, rec.ProviderSessionID
+				m.markStateDirtyLocked(sid)
+			}
 
 		case agentwire.TextDelta:
 			if ev.Text == "" || ev.ItemID == "" || !rec.AwaitingTurnEnd {
@@ -1202,6 +1236,10 @@ func (m *agentSessionManager) finishTurnLocked(
 	errText = strings.TrimSpace(errText)
 	alreadyToldWhy := false
 	wasStopping := rec.Stopping
+	if nf := rec.NativeFork; nf != nil && nf.Tried {
+		// The turn that asked for the copy is over; a later one carries the excerpt.
+		m.settleNativeForkLocked(rec)
+	}
 	for i := len(rec.Items) - 1; i >= 0; i-- {
 		it := rec.Items[i]
 		if it.TurnID != turnID {

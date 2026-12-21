@@ -42,6 +42,21 @@ type Options struct {
 	ResumeID string
 	// ClientVersion names this build in protocol handshakes.
 	ClientVersion string
+	// Fork, with no ResumeID, starts the conversation as the provider's own
+	// copy of another one, through a point in it. A driver that cannot make
+	// the copy starts a new conversation, reports ForkFailed, and opens its
+	// held turn with Turn.ForkFallback instead.
+	Fork *Fork
+}
+
+// Fork names the provider conversation a new one copies, and how far.
+type Fork struct {
+	// SessionID is the provider conversation to copy; it is never resumed.
+	SessionID string
+	// ThroughTurnID is the provider's id of the last turn to copy (Codex).
+	ThroughTurnID string
+	// ThroughMessageID is the transcript entry the copy ends at (Claude).
+	ThroughMessageID string
 }
 
 // Launch describes the provider process.
@@ -58,6 +73,9 @@ type Turn struct {
 	MessageID string
 	Text      string
 	Images    []Image
+	// ForkFallback opens Text when Options.Fork could not be copied: the
+	// earlier conversation, told in words.
+	ForkFallback string
 }
 
 // Image is a picture attached to a turn.
@@ -134,6 +152,12 @@ const (
 	// ContextUsageChanged carries, in Context, how full the live
 	// conversation's context window is now, as the provider measured it.
 	ContextUsageChanged EventKind = "context-usage"
+	// TurnBound names, in ProviderTurnID, the provider's id of the running
+	// turn.
+	TurnBound EventKind = "turn-bound"
+	// ForkFailed says Options.Fork could not be copied; Text says why. The
+	// conversation started new, and the held turn carries its ForkFallback.
+	ForkFailed EventKind = "fork-failed"
 )
 
 // Outcome is how a turn ended.
@@ -158,6 +182,7 @@ type Event struct {
 	Kind EventKind
 
 	ProviderSessionID string
+	ProviderTurnID    string
 
 	ItemID  string
 	Channel Channel

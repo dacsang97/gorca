@@ -107,6 +107,17 @@ func newState() state {
 	}
 }
 
+// ForkArgs start a new conversation as Claude's copy of o.Fork through its
+// entry: the saved conversation is read, never continued. None without a
+// fork to make.
+func ForkArgs(o agentwire.Options) []string {
+	f := o.Fork
+	if f == nil || o.ResumeID != "" || f.SessionID == "" || f.ThroughMessageID == "" {
+		return nil
+	}
+	return []string{"--resume", f.SessionID, "--fork-session", "--resume-session-at", f.ThroughMessageID}
+}
+
 func (d *driver) Launch(o agentwire.Options) agentwire.Launch {
 	d.launched(o)
 	args := []string{"--output-format", "stream-json", "--verbose", "--input-format", "stream-json"}
@@ -120,6 +131,7 @@ func (d *driver) Launch(o agentwire.Options) agentwire.Launch {
 	if o.ResumeID != "" {
 		args = append(args, "--resume", o.ResumeID)
 	}
+	args = append(args, ForkArgs(o)...)
 	args = append(args, "--setting-sources", "user,project,local")
 	if mode := permissionMode(o.Permission); mode != "" {
 		args = append(args, "--permission-mode", mode)

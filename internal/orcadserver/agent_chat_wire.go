@@ -60,12 +60,16 @@ type agentRenderItem struct {
 	// SendReceipt is the admission record of a message sent by `agent.send`.
 	SendReceipt *agentChatAdmission `json:"sendReceipt,omitempty"`
 
-	ID       string `json:"id"`
-	TurnID   string `json:"turnId,omitempty"`
-	Kind     string `json:"kind"`
-	ParentID string `json:"parentId,omitempty"`
-	Title    string `json:"title,omitempty"`
-	Text     string `json:"text,omitempty"`
+	ID     string `json:"id"`
+	TurnID string `json:"turnId,omitempty"`
+	// ProviderTurnID is the provider's id of a turn row's turn, where the provider names it, in
+	// the provider conversation ProviderThreadID.
+	ProviderTurnID   string `json:"providerTurnId,omitempty"`
+	ProviderThreadID string `json:"providerThreadId,omitempty"`
+	Kind             string `json:"kind"`
+	ParentID         string `json:"parentId,omitempty"`
+	Title            string `json:"title,omitempty"`
+	Text             string `json:"text,omitempty"`
 	// Streaming marks a reply or reasoning row that may still gain text.
 	Streaming bool     `json:"streaming,omitempty"`
 	Tone      string   `json:"tone,omitempty"`

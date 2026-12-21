@@ -27,7 +27,7 @@ func (d *driver) notification(method string, p obj) ([]agentwire.Event, []string
 	switch method {
 	case "turn/started":
 		// Normally the turn/start response names the turn first.
-		return nil, d.bindTurn(p.obj("turn").str("id"))
+		return d.bindTurn(p.obj("turn").str("id"))
 	case "turn/completed":
 		return d.turnCompleted(t, p.obj("turn")), nil
 	case "thread/tokenUsage/updated":
