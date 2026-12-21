@@ -354,6 +354,7 @@ func localHostList(ctx context.Context, tr *cliTransport, userDataPath string) (
 			Name:     environment.Name,
 			ID:       environment.ID,
 			Selector: "--environment " + strconv.Quote(environment.Name),
+			Platform: environment.HostPlatform,
 		})
 	}
 	encoded, err := json.Marshal(map[string]any{"hosts": hosts})
