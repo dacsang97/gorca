@@ -235,7 +235,9 @@ type botTurnPreface struct {
 	groupTurn    bool
 	groupHandoff bool
 	// lookAroundTurn: a look-around run's prompt, Orca's own with the focus fenced; as it is.
-	lookAroundTurn                      bool
+	lookAroundTurn bool
+	// kickoffTurn: Orca's first turn to a new bot, Orca's own words; as it is. It never ends first run.
+	kickoffTurn                         bool
 	stderrOffset                        int64
 	text                                string
 	rulesHash                           string
@@ -267,7 +269,7 @@ func (p botTurnPreface) wrap(text string) string {
 		return text
 	}
 	quoted := botPersonLabel + "\n" + quotePersonText(text)
-	if p.mailTurn || p.automationTurn || p.groupTurn || p.lookAroundTurn {
+	if p.mailTurn || p.automationTurn || p.groupTurn || p.lookAroundTurn || p.kickoffTurn {
 		quoted = text
 	}
 	if p.text == "" {
@@ -286,7 +288,7 @@ func (p botTurnPreface) applyLocked(rec *persistedAgentSession, turnID string, u
 	if p.sentPreamble {
 		st.NeedsPreamble = false
 	}
-	if p.firstRun && !unattended && st.Home && st.FirstRunTurn == "" {
+	if p.firstRun && !p.kickoffTurn && !unattended && st.Home && st.FirstRunTurn == "" {
 		st.FirstRunTurn = turnID
 	}
 	if unattended {
@@ -338,8 +340,8 @@ func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessio
 		return botTurnPreface{isBot: true, botGone: true}
 	}
 	name := botString(b, "name")
-	p := botTurnPreface{isBot: true, permissionMode: botLaunchPermissionMode(b), mailTurn: len(botTurnMail(ctx)) > 0, automationTurn: botTurnAutomation(ctx), groupTurn: botTurnGroup(ctx), groupHandoff: botTurnGroupHandoff(ctx), lookAroundTurn: botTurnLookAround(ctx)}
-	directOnDevice := onDevice && !p.mailTurn && !p.automationTurn && !p.groupTurn && !p.lookAroundTurn
+	p := botTurnPreface{isBot: true, permissionMode: botLaunchPermissionMode(b), mailTurn: len(botTurnMail(ctx)) > 0, automationTurn: botTurnAutomation(ctx), groupTurn: botTurnGroup(ctx), groupHandoff: botTurnGroupHandoff(ctx), lookAroundTurn: botTurnLookAround(ctx), kickoffTurn: botTurnKickoff(ctx)}
+	directOnDevice := onDevice && !p.mailTurn && !p.automationTurn && !p.groupTurn && !p.lookAroundTurn && !p.kickoffTurn
 	rules := botRulesBody(name, st.BotID, agent, directOnDevice)
 	p.rulesHash = botRulesHash(rules)
 	if m.relayRoot != "" && isValidSafeIdentifier(sessionID) {
@@ -1072,6 +1074,19 @@ func (m *agentSessionManager) botChatLive(sessionID string) bool {
 	return rec != nil && rec.Bot != nil && !rec.Bot.Retired
 }
 
+// reattachBotChat undoes a workspace tab close that detached a bot's chat (older builds listed
+// bot chats in Activity, whose close did that), so the chat counts as open again.
+func (m *agentSessionManager) reattachBotChat(sessionID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if rec := m.sessions[sessionID]; rec != nil && rec.Bot != nil && rec.TabClosed && !rec.WorkspaceRemoved {
+		rec.TabClosed = false
+		if m.saveSessionLocked(rec) != nil {
+			rec.TabClosed = true
+		}
+	}
+}
+
 // botForChatLocked checks a bot may have a chat now. Callers hold s.botsMu.
 func (s *runtimeServer) botForChatLocked(ctx context.Context, id string) (botRecord, error) {
 	bots, err := s.normalizedBotsLocked(ctx)
@@ -1119,6 +1134,7 @@ func (s *runtimeServer) ensureBotHomeChat(ctx context.Context, botID string) (st
 		return "", false, err
 	}
 	if cur := botString(b, "chatSessionId"); cur != "" && s.agentSessions != nil && s.agentSessions.botChatLive(cur) {
+		s.agentSessions.reattachBotChat(cur)
 		return cur, false, nil
 	}
 	sid, err := s.createBotChatLocked(ctx, b, true, "", "")
@@ -1302,13 +1318,18 @@ func (s *runtimeServer) botsChats(ctx context.Context, raw json.RawMessage) (any
 			chats = append(chats, map[string]any{
 				"id": sid, "title": rec.Title, "agent": rec.Agent, "home": rec.Bot.Home,
 				"closed": rec.Bot.Retired, "status": rec.Status, "asking": sid == callerSession,
-				"lastAsk": lastItemText(rec, "user"), "lastAnswer": answer,
+				"lastAsk": botLastAsk(rec), "lastAnswer": answer,
 				"createdAt": rec.CreatedAt, "updatedAt": rec.UpdatedAt,
 			})
 		}
 		m.mu.Unlock()
 	}
+	// The open Home Chat leads; the rest follow, newest first.
+	leads := func(c map[string]any) bool { return c["home"] == true && c["closed"] != true }
 	sort.Slice(chats, func(i, j int) bool {
+		if a, b := leads(chats[i]), leads(chats[j]); a != b {
+			return a
+		}
 		return chats[i]["updatedAt"].(int64) > chats[j]["updatedAt"].(int64)
 	})
 	return map[string]any{"bot": b["name"], "chats": chats}, nil

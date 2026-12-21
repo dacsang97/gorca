@@ -49,6 +49,8 @@ type Callbacks struct {
 	OnApprove       func(sessionID, itemID string, revision int, optionID string)
 	OnAnswer        func(sessionID, itemID string, revision int, answers []orcarpc.QuestionAnswer)
 	OnDismissPrompt func(sessionID, itemID string, revision int)
+	// OnRetryKickoff sends a bot's kickoff again after its first turn ended without a word.
+	OnRetryKickoff func(sessionID string)
 }
 
 // contentWidth bounds the column of the timeline and the composer, so
@@ -136,7 +138,7 @@ func buildTimeline(rows []*orcarpc.ChatItem) timeline {
 				flush()
 			}
 		}
-		if it.Body.Kind == "message" && it.Body.Role == "user" {
+		if it.Body.Kind == "message" && it.Body.Role == "user" && !botCreated(&it.Body) {
 			t.prompts = append(t.prompts, len(t.rows))
 		}
 		t.rows = append(t.rows, it)
@@ -159,6 +161,14 @@ func buildTimeline(rows []*orcarpc.ChatItem) timeline {
 		}
 	}
 	return t
+}
+
+// botCreatedNotice stands in for the runtime's first turn to a new bot, in the chat and in lists.
+const botCreatedNotice = "Getting set up"
+
+// botCreated reports the runtime's own first turn to a new bot.
+func botCreated(body *orcarpc.ChatBody) bool {
+	return body.Kind == "message" && body.Role == "user" && body.Origin == "bot-created"
 }
 
 // blank reports rows that would draw nothing.
@@ -231,6 +241,12 @@ func renderTimeline(c *ui.Context, s *SessionState, cb Callbacks) {
 		case len(rows) == 0:
 			renderEmptyChat(c, s, cb)
 			return
+		}
+		if cb.BotName != "" {
+			if fs, ok := kickoffScreen(rows, s.f.working); ok {
+				renderFirstScreen(c, s, fs, cb)
+				return
+			}
 		}
 		s.list.Key = func(i int) any { return rows[i].ItemID }
 		nearEnd := false
@@ -389,6 +405,11 @@ func renderItem(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, row int, c
 	case "message":
 		switch body.Role {
 		case "user":
+			if botCreated(body) {
+				// The runtime's own first turn to a new bot: the owner never typed it.
+				renderNotice(c, "", botCreatedNotice, p)
+				return
+			}
 			renderUser(c, s, it, row, p)
 		case "assistant":
 			renderAssistant(c, s, it, row, p)

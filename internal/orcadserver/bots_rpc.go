@@ -62,7 +62,7 @@ var botsMobileNotFoundReads = map[string]bool{
 
 // botsMobileWriteStubs: write methods Orca Mobile calls that later phases build. Never {"ok":true}.
 var botsMobileWriteStubs = map[string]bool{
-	"bots.sendRunAgain": true, "bots.kickoff.retry": true,
+	"bots.sendRunAgain":     true,
 	"bots.items.owner.mark": true,
 	"bots.takeOver":         true, "bots.offer.answer": true, "bots.connect.start": true,
 	"bots.access.decide": true, "bots.access.redeem": true,
@@ -93,6 +93,7 @@ var botsBuiltWrites = map[string]bool{
 	"bots.create": true, "bots.update": true, "bots.delete": true,
 	"bots.import.orca": true, "bots.chat.open": true, "bots.home.restore": true,
 	"bots.chat.reset": true, "bots.chats.open": true, "bots.session.start": true,
+	"bots.kickoff.retry": true,
 }
 
 func errBotsDisabled() *orcarpc.RPCError {
@@ -178,6 +179,10 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 		}, nil, true
 	case "bots.create":
 		out, err := s.botsCreate(ctx, req.Params)
+		if err == nil {
+			// The bot speaks first: its first-run rules turn Orca's kickoff into a greeting.
+			s.kickoffNewBot(out)
+		}
 		return wrapBots(out, err)
 	case "bots.update":
 		out, err := s.botsUpdate(ctx, req.Params)
@@ -238,6 +243,14 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 		return wrapBots(out, err)
 	case "bots.chat.open":
 		out, err := s.botsChatOpenHome(ctx, req.Params)
+		if opened, ok := out.(map[string]any); ok && err == nil {
+			if id, _ := opened["botId"].(string); id != "" {
+				s.retryKickoffOnOpen(id)
+			}
+		}
+		return wrapBots(out, err)
+	case "bots.kickoff.retry":
+		out, err := s.botsKickoffRetry(ctx, req.Params)
 		return wrapBots(out, err)
 	case "bots.chat.reset":
 		out, err := s.botsChatReset(ctx, req.Params)
@@ -652,6 +665,7 @@ func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (an
 		if tmpl == nil || from != nil {
 			return nil, botErr("invalid_argument", "Choose a built-in template or import a bot separately")
 		}
+		b["templateId"] = tmpl.ID
 		if strings.TrimSpace(p.Purpose) == "" {
 			p.Purpose = tmpl.Line
 		}

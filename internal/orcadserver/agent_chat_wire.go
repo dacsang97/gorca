@@ -70,6 +70,9 @@ type agentRenderItem struct {
 	Streaming bool     `json:"streaming,omitempty"`
 	Tone      string   `json:"tone,omitempty"`
 	Images    []string `json:"images,omitempty"`
+	// Origin names a user row Orca sent itself ("bot-created": a new bot's kickoff), which
+	// clients show as a notice instead of the owner's words.
+	Origin string `json:"origin,omitempty"`
 
 	ToolName   string `json:"toolName,omitempty"`
 	ToolStatus string `json:"toolStatus,omitempty"`
@@ -250,7 +253,11 @@ func journalWireBody(rec *persistedAgentSession, it *agentRenderItem, whole bool
 		for _, path := range it.Images {
 			blocks = append(blocks, map[string]any{"type": "image-ref", "path": path})
 		}
-		return map[string]any{"kind": "message", "role": "user", "blocks": blocks}
+		body := map[string]any{"kind": "message", "role": "user", "blocks": blocks}
+		if it.Origin != "" {
+			body["origin"] = it.Origin
+		}
+		return body
 	case rowAssistant, rowReasoning:
 		body := map[string]any{"kind": "message", "role": it.Kind, "blocks": journalTextBlocks(it.Text)}
 		if it.Streaming {

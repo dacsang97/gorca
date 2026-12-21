@@ -380,6 +380,8 @@ type queuedUserMessage struct {
 	GroupHandoff bool `json:"groupHandoff,omitempty"`
 	// LookAround: a look-around run's prompt (P12).
 	LookAround bool `json:"lookAround,omitempty"`
+	// Kickoff: Orca's first turn to a bot it just created.
+	Kickoff bool `json:"kickoff,omitempty"`
 	// Options are the picks the message was sent with, applied when its turn starts.
 	Options map[string]string `json:"options,omitempty"`
 	session *persistedAgentSession

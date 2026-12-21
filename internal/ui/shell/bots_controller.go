@@ -613,6 +613,9 @@ func (a *App) renderBotChat(c *ui.Context, b bots.Bot, pal theme.Palette) {
 	inventory := cb.Agents
 	cb.Agents = func() []orcarpc.RegisteredAgent { return bots.ChatAgents(inventory()) }
 	cb.Context = chatpane.Context{}
+	cb.OnRetryKickoff = func(string) {
+		a.botsDo("Trying again", b.ID, "retry-kickoff", botsCallTimeout, "bots.kickoff.retry", map[string]any{"botId": b.ID}, nil)
+	}
 	if a.Bots.AskFor == b.ID && a.Bots.PendingAsk != "" && a.Bots.ChatID == "" {
 		sess.AddDraft(a.Bots.PendingAsk)
 		a.Bots.AskFor, a.Bots.PendingAsk = "", ""

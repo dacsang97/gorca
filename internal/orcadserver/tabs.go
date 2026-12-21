@@ -1922,6 +1922,10 @@ func (c catalog) retireSessionTab(ctx context.Context, store *profile.Store, wt 
 			if stale {
 				return false, rpcError("stale_tab", "The chat tab was already closed or reopened")
 			}
+			if sessionID != "" && chats.botChatLive(sessionID) {
+				// A bot's chat is no workspace tab: Bots opens it, and only Bots closes it.
+				return false, rpcError("bot_chat_not_a_tab", "A bot's chat is closed from Bots, not as a workspace tab")
+			}
 			if sessionID != "" {
 				if p.LeafID != "" || p.Terminal != "" || p.PtyID != "" {
 					return false, rpcError("invalid_argument", "A chat close must address the tab, not a terminal pane")
