@@ -60,7 +60,7 @@ func TestProjectSkillsNeedExplicitApprovalOfTheExactText(t *testing.T) {
 		t.Fatalf("cancelling wrote: %v", writes)
 	}
 	click("Review")
-	click("Approve these skills")
+	click("Approve skills")
 	if len(writes) != 1 || writes[0] != "project:reviewed-digest" {
 		t.Fatalf("wrong review approved: %v", writes)
 	}
@@ -98,7 +98,7 @@ func TestProjectSkillReviewFailureStaysInTheDialog(t *testing.T) {
 		ui.Column(c).Fill().Children(func() { renderSettings(c, s, b, cb.Palette, cb) })
 	}, 900, 900)
 	tt.Frame()
-	for _, label := range []string{"Review", "Approve these skills"} {
+	for _, label := range []string{"Review", "Approve skills"} {
 		if err := tt.Click(label); err != nil {
 			t.Fatal(err, tt.Texts())
 		}

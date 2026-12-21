@@ -98,7 +98,7 @@ func renderSkillProjects(c *ui.Context, s *State, b Bot, cb Callbacks, note func
 func renderSkillReview(c *ui.Context, prefs *botPreferences, b Bot, cb Callbacks, scan *skillScan, dialog *skillReviewDialog) {
 	p := cb.Palette
 	open := true
-	label := "Approve these skills"
+	label := "Approve skills"
 	if dialog.unlink {
 		label = "Unlink project"
 	}
