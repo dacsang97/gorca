@@ -27,6 +27,9 @@ func TestSplitTerminalFileLocation(t *testing.T) {
 		{raw: `./src/app.nim(12)   main`, path: `./src/app.nim`, line: 12},
 		{raw: `C:\my work\build.NIMS(8) at run`, path: `C:\my work\build.NIMS`, line: 8},
 		{raw: `pkg.nimble(5, 3) template/generic instantiation from here`, path: `pkg.nimble`, line: 5, column: 3},
+		{raw: `app.nim(12, 4) Error: tools/check.vbs(3, 1) Type mismatch`, path: `app.nim`, line: 12, column: 4},
+		{raw: `tools/check.vbs(3, 1) Error: app.nim(12, 4) failed`, path: `tools/check.vbs`, line: 3, column: 1},
+		{raw: `app.nim(12, 4) Error: spec/calc_spec.rb[1:3]`, path: `app.nim`, line: 12, column: 4},
 		{raw: `main.cpp(12)   main`, path: `main.cpp(12)   main`},
 	} {
 		if path, line, column := SplitTerminalFileLocation(tc.raw); path != tc.path || line != tc.line || column != tc.column {
