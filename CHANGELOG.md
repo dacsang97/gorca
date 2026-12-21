@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.21.1](https://github.com/dacsang97/gorca/compare/v0.21.0...v0.21.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **cli:** show the saved platform for paired servers ([#237](https://github.com/dacsang97/gorca/issues/237)) ([0003ab6](https://github.com/dacsang97/gorca/commit/0003ab6ba476d4c57f0047ddef7fe619e83ba923))
+* **ui:** Bots seam height and orca canvas backgrounds ([#239](https://github.com/dacsang97/gorca/issues/239)) ([c4e9ab1](https://github.com/dacsang97/gorca/commit/c4e9ab13fdec751bf35a877922716dba04e632e8))
+
 ## [0.21.0](https://github.com/dacsang97/gorca/compare/v0.20.0...v0.21.0) (2026-12-21)
 
 
