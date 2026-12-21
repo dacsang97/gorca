@@ -1336,7 +1336,11 @@ func TestOpenFileTabPersistsInHostSnapshots(t *testing.T) {
 		}
 		return out
 	}
-	local("repo.add", map[string]string{"path": t.TempDir(), "kind": "folder"})
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("# Mobile"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	local("repo.add", map[string]string{"path": dir, "kind": "folder"})
 	var listed worktreeList
 	if err := json.Unmarshal(mustJSON(local("worktree.list", nil)), &listed); err != nil || len(listed.Worktrees) != 1 {
 		t.Fatalf("expected one fixture workspace, got %+v, %v", listed, err)
@@ -1360,6 +1364,23 @@ func TestOpenFileTabPersistsInHostSnapshots(t *testing.T) {
 	readme := open("README.md")
 	if first.ID == "" || again.ID != first.ID || readme.Type != "markdown" {
 		t.Fatalf("unexpected open results: %+v %+v %+v", first, again, readme)
+	}
+	var doc struct {
+		Content, Version  string
+		IsDirty, Editable *bool
+	}
+	params := map[string]string{"worktree": "id:" + wt, "tabId": readme.ID}
+	if err := json.Unmarshal(mustJSON(local("markdown.readTab", params)), &doc); err != nil || doc.Content != "# Mobile" || doc.Version == "" || doc.IsDirty == nil || *doc.IsDirty || doc.Editable == nil || *doc.Editable {
+		t.Fatalf("mobile markdown document: %+v, %v", doc, err)
+	}
+	for _, tabID := range []string{first.ID, "missing"} {
+		if _, rpcErr := s.dispatchLocal(ctx, localrpc.Request{ID: "bad", Method: "markdown.readTab", Params: mustJSON(map[string]string{"worktree": "id:" + wt, "tabId": tabID, "path": "README.md"})}); rpcErr == nil {
+			t.Fatal("invalid tab fell back to an unrelated path")
+		}
+	}
+	params["path"] = "README.md"
+	if _, rpcErr := s.dispatchLocal(ctx, localrpc.Request{ID: "save", Method: "markdown.saveTab", Params: mustJSON(params)}); rpcErr == nil {
+		t.Fatal("read-only tab accepted a write")
 	}
 	files := func(snap orcarpc.SessionTabsSnapshot) map[string]orcarpc.SessionTabItem {
 		out := map[string]orcarpc.SessionTabItem{}

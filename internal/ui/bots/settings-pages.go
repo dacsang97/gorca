@@ -107,8 +107,16 @@ func settingsPage(c *ui.Context, s *State, b Bot, cb Callbacks) {
 			})
 			if folder != "" {
 				ui.Column(c).FillWidth().Padding(0, 12, 10, 12).Children(func() { note(folder) })
+				if cb.RevealFolder != nil && action(c, "reveal-home", "Show in file manager", p, false) {
+					cb.RevealFolder(folder)
+				}
 			}
 		})
+		if b.WorkspaceID != "" && action(c, "browse-home", "Browse bot files", p, false) {
+			s.Panel.tab = panelFiles
+			s.Panel.settings = false
+			s.ClearKeys()
+		}
 		note("This computer runs the bot’s chats, tools and automations.")
 	case "Look around":
 		note("Use this agent’s allowance to look for useful next steps. These runs are read-only.")
@@ -164,19 +172,32 @@ func settingsPage(c *ui.Context, s *State, b Bot, cb Callbacks) {
 			cb.OnOpenFile(b, file)
 		}
 		if d.page == "Memory" {
+			renderTopics(c, s, b, cb)
 			rows := s.Detail(b.ID).Memory
+			note("Memory history")
 			if len(rows) == 0 {
 				note("No memory changes yet.")
 			}
+			undone := map[string]bool{}
+			for _, r := range rows {
+				if r.By.Kind == "undo" {
+					undone[r.By.Of] = true
+				}
+			}
 			for _, r := range rows {
 				ui.Column(c).FillWidth().Gap(6).Padding(10).Radius(10).Background(p.FillTertiary).Children(func() {
+					if r.At > 0 {
+						note(time.UnixMilli(r.At).Format("2 Jan 2006, 15:04") + " · " + r.By.Kind)
+					}
 					for _, l := range r.Change.Added {
 						note("+ " + l.Line)
 					}
 					for _, l := range r.Change.Removed {
 						note("− " + l.Line)
 					}
-					if r.Undoable && action(c, "undo-"+r.ID, "Undo", p, s.Busy[r.ID]) {
+					if undone[r.ID] {
+						note("Undone")
+					} else if r.Undoable && action(c, "undo-"+r.ID, "Undo", p, s.Busy[r.ID]) {
 						cb.OnUndo(b, r.ID)
 					}
 				})
@@ -185,34 +206,11 @@ func settingsPage(c *ui.Context, s *State, b Bot, cb Callbacks) {
 	case "Connectors":
 		renderConnectors(c, s, b, cb, note)
 	case "Tools":
-		if b.Agent != "omp" {
-			inset(c, p, "", func() {
-				prefRow(c, p, icons.Server, "Your own MCP servers", "", nil, prefSwitch(c, p, "Your own MCP servers", b.HostMcp, func(v bool) { cb.OnHostMcp(b, v) }))
-			})
-		}
-		data := s.Detail(b.ID)
-		if data.HostMcpNote != "" {
-			note(data.HostMcpNote)
-		}
-		if len(data.Tools) == 0 {
-			note("No tools of its own")
-		}
-		for _, t := range data.Tools {
-			status := "On"
-			if t.Pending {
-				status = "Needs approval"
-			}
-			if panelRow(c, "tool-"+t.Name, t.Name, status, icons.Hammer, p) {
-				cb.OnTab(TabApprovals)
-			}
-		}
-		if action(c, "manage-tools", "Manage tools and approvals", p, false) {
-			cb.OnTab(TabApprovals)
-		}
+		renderTools(c, s, b, cb)
 	case "Skills":
 		note("Local skills live in the skills folder of this bot’s home.")
 		if d.skills == nil {
-			f := &skillFolders{loading: true}
+			f := &homeListing{loading: true}
 			d.skills = f
 			if cb.LoadSkills != nil {
 				cb.LoadSkills(b, func(names []string, err error) { f.names, f.err, f.loading = names, err, false })

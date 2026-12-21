@@ -157,4 +157,56 @@ func TestMultiplexMultiDesktopViewportOwnershipAndFitOverride(t *testing.T) {
 	// When Remote B disconnects/releases ownership, Local A returns to desktop-fit.
 	mux.releaseDesktopOwner(ctx, "term_win", remoteB.conn, remoteB.stream.id)
 	waitFit(localA, "desktop-fit", 0, 0)
+
+	// Block one desktop's delivery lane. The live-input path and the
+	// other desktop must both make progress before that lane drains.
+	release := make(chan struct{})
+	var unblock sync.Once
+	defer unblock.Do(func() { close(release) })
+	started := make(chan struct{})
+	localA.stream.desktopState.enqueue(func() { close(started); <-release })
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	mux.markMobileActor(ctx, "term_win", "phone", 72, 30)
+	waitFit(remoteB, "mobile-fit", 72, 30)
+	unblock.Do(func() { close(release) })
+	waitFit(localA, "mobile-fit", 72, 30)
+}
+
+func TestStalledDesktopDoesNotDelayMobileInput(t *testing.T) {
+	var d desktopStateDelivery
+	started, release := make(chan struct{}), make(chan struct{})
+	var unblock sync.Once
+	defer unblock.Do(func() { close(release) })
+	go d.enqueue(func() { close(started); <-release })
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("desktop writer did not start")
+	}
+	delivered := make(chan int, 100)
+	returned := make(chan struct{})
+	go func() {
+		for i := 1; i <= 100; i++ {
+			d.enqueue(func() { delivered <- i })
+		}
+		close(returned)
+	}()
+	select {
+	case <-returned:
+	case <-time.After(time.Second):
+		t.Fatal("waiting on a desktop write blocked mobile input")
+	}
+	unblock.Do(func() { close(release) })
+	select {
+	case n := <-delivered:
+		if n != 100 {
+			t.Fatalf("sent obsolete viewport %d", n)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("latest viewport was lost")
+	}
 }

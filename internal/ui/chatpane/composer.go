@@ -87,7 +87,8 @@ func renderComposerState(c *ui.Context, s *SessionState, cb Callbacks) {
 
 // messageLine is a message in one line, for a chip.
 func messageLine(body *orcarpc.ChatBody) string {
-	if line := firstLine(body.MessageText()); line != "" {
+	_, words := splitReply(body.MessageText())
+	if line := firstLine(words); line != "" {
 		return line
 	}
 	switch n := len(pictures(body.Blocks)); n {
@@ -220,6 +221,9 @@ func renderComposerCard(c *ui.Context, s *SessionState, cb Callbacks) (barWidth 
 		Background(p.ChatComposer).Border(1, p.ChatComposerBorder)
 	p.Elevate(card, theme.ElevationCard)
 	card.Children(func() {
+		if s.reply != nil {
+			renderReplyStrip(c, s, p)
+		}
 		if len(s.attachments) > 0 {
 			ui.Row(c).FillWidth().Gap(6).Wrap().Children(func() {
 				for i, att := range s.attachments {

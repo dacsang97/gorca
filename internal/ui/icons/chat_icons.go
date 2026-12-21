@@ -2,6 +2,7 @@ package icons
 
 // Glyphs of the chat pane: tool categories, plan marks and composer options.
 var (
+	ChatReply    = lucideSVG(`<path d="m9 17-5-5 5-5"/><path d="M4 12h9a7 7 0 0 1 7 7v1"/>`)
 	ChatThinking = lucideSVG(`<path d="M12 18V5"/><path d="M15 13a4.17 4.17 0 0 1 -3 -4 4.17 4.17 0 0 1 -3 4"/><path d="M17.707 6.294A3 3 0 1 0 12 5a3 3 0 1 0 -5.707 1.294"/><path d="M17.996 5.125a4 4 0 0 1 2.526 5.77"/><path d="M18 18a4 4 0 0 0 2 -7.465"/><path d="M19.967 17.482a4 4 0 1 1 -7.967 .517 4 4 0 1 1 -7.967 -.517"/><path d="M6 18a4 4 0 0 1 -2 -7.465"/><path d="M6.004 5.125a4 4 0 0 0 -2.526 5.77"/>`)
 	ChatRead     = lucideSVG(`<path d="M2.062 12.348a1 1 0 0 1 0 -.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1 -19.876 0"/><circle cx="12" cy="12" r="3"/>`)
 	ChatEdit     = lucideSVG(`<path d="M21.174 6.812a1 1 0 0 0 -3.986 -3.987L3.842 16.174a2 2 0 0 0 -.5 .83l-1.321 4.352a.5 .5 0 0 0 .623 .622l4.353 -1.32a2 2 0 0 0 .83 -.497z"/><path d="m15 5 4 4"/>`)

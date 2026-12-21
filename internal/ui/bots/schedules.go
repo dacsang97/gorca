@@ -32,30 +32,7 @@ func renderSchedules(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbac
 		uikit.SectionGroup(c, "Automations", "Tasks that run for "+b.Name+" on this computer.", p, func() {
 			for _, a := range s.Detail(b.ID).Automations {
 				uikit.SettingRow(c, a.Name, automationDetail(a), nil, p, func() {
-					busy := s.Busy[a.ID]
-					if s.Confirm == a.ID {
-						if action(c, "keep-"+a.ID, "Cancel", p, busy) {
-							s.Confirm = ""
-						}
-						if action(c, "delete-"+a.ID, "Confirm delete", p, busy) {
-							cb.OnAutomation(a, "delete")
-							s.Confirm = ""
-						}
-						return
-					}
-					if action(c, "run-"+a.ID, "Run now", p, busy || b.Paused) {
-						cb.OnAutomation(a, "runNow")
-					}
-					toggle := "Resume"
-					if a.Enabled {
-						toggle = "Pause"
-					}
-					if action(c, "toggle-"+a.ID, toggle, p, busy) {
-						cb.OnAutomation(a, "update")
-					}
-					if action(c, "remove-"+a.ID, "Delete…", p, busy) {
-						s.Confirm = a.ID
-					}
+					automationActions(c, s, b, a, p, cb)
 				})
 			}
 			if s.Schedule.BotID != b.ID {
@@ -81,6 +58,34 @@ func renderSchedules(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbac
 				}
 			})
 		})
+		d := s.Detail(b.ID)
+		if len(d.Automations) == 0 {
+			return
+		}
+		noDesktop := !s.IsDesktop
+		if noDesktop {
+			panelNote(c, NoDesktopNote, p)
+		}
+		uikit.SectionGroup(c, "Prechecks", "A precheck is a shell command that runs as you before an automation starts, outside any agent's permission mode. Orca asks you to confirm it.", p, func() {
+			for _, a := range d.Automations {
+				a := a
+				draft, ok := s.PrecheckDrafts[a.ID]
+				if !ok {
+					draft = a.Precheck
+				}
+				uikit.SettingRow(c, a.Name, "", nil, p, func() {
+					ui.Box(c).Width(280).Children(func() {
+						uikit.Input(c.Key("precheck-"+a.ID), &draft, p, uikit.InputProps{Placeholder: "No precheck", Label: "Precheck for " + a.Name})
+					})
+					s.PrecheckDrafts[a.ID] = draft
+					key := "precheck-set-" + a.ID
+					if uikit.Button(c.Key(key), "Set", p, uikit.ButtonProps{Size: theme.SizeSM, Loading: s.Busy[key], Disabled: draft == a.Precheck || noDesktop}).Clicked() && !noDesktop && cb.OnSetPrecheck != nil {
+						s.Busy[key] = true
+						cb.OnSetPrecheck(b, a, draft)
+					}
+				})
+			}
+		})
 	})
 }
 
@@ -93,4 +98,31 @@ func automationDetail(a Automation) string {
 		}
 	}
 	return detail
+}
+
+func automationActions(c *ui.Context, s *State, b Bot, a Automation, p theme.Palette, cb Callbacks) {
+	busy := s.Busy[a.ID]
+	if s.Confirm == a.ID {
+		if action(c, "keep-"+a.ID, "Cancel", p, busy) {
+			s.Confirm = ""
+		}
+		if action(c, "delete-"+a.ID, "Confirm delete", p, busy) {
+			cb.OnAutomation(a, "delete")
+			s.Confirm = ""
+		}
+		return
+	}
+	if action(c, "run-"+a.ID, "Run now", p, busy || b.Paused) {
+		cb.OnAutomation(a, "runNow")
+	}
+	toggle := "Resume"
+	if a.Enabled {
+		toggle = "Pause"
+	}
+	if action(c, "toggle-"+a.ID, toggle, p, busy) {
+		cb.OnAutomation(a, "update")
+	}
+	if action(c, "remove-"+a.ID, "Delete…", p, busy) {
+		s.Confirm = a.ID
+	}
 }

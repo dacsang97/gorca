@@ -11,6 +11,8 @@ import (
 )
 
 type Chat struct {
+	Unseen, NeedsReply                bool
+	LastAnswer                        string
 	ID, Title, Agent, Status, LastAsk string
 	UpdatedAt                         int64
 	Home, Closed                      bool
@@ -42,8 +44,10 @@ type Room struct {
 }
 type (
 	Suggestion struct{ ID, Title, Why string }
-	Work       struct{ DispatchID, ChatID, TaskID, WorkerStatus, PR string }
+	Work       struct{ DispatchID, ChatID, TaskID, WorkerStatus, PR, Title string }
 	MemoryRow  struct {
+		At       int64
+		By       struct{ Kind, Of string }
 		ID       string
 		Undoable bool
 		Change   struct{ Added, Removed []struct{ Line string } }
@@ -51,12 +55,12 @@ type (
 )
 
 type LocalState struct {
+	view                            sidebarView
 	Collapsed, ShowOlder            map[string]bool
 	Folded, SearchOpen, NewMenu     bool
 	NewBot                          *NewBotDraft
 	EditGroup                       Group
 	Schedule                        Schedule
-	ToolSource, ToolFor             string
 	PendingAsk, AskFor, OpenFailure string
 
 	Search, Page, DraftName string
@@ -71,7 +75,9 @@ type LocalState struct {
 type LocalActions struct {
 	OnSchedule   func(Bot, string, string, string)
 	OnAutomation func(Automation, string)
-	OnToolAdd    func(Bot, string)
+	OnToolSignIn func(Bot, Tool, string)
+	LoadTool     func(Bot, *ToolEditor)
+	SaveTool     func(Bot, *ToolEditor)
 	OnItemChange func(Bot, Item, string, string)
 
 	OnPicture     func(Bot, string)

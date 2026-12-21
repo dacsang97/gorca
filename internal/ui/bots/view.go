@@ -13,6 +13,8 @@ import (
 
 // Callbacks are what the Bots area asks the shell (and so orcad) to do.
 type Callbacks struct {
+	LoadItemEvents     func(Bot, Item, func([]ItemEvent, bool, error))
+	SearchChats        func(Bot, string, func([]string, int, error))
 	RenderCloudWebhook func(*ui.Context, string)
 	OnCloudSettings    func()
 	CloudEmail         string
@@ -33,7 +35,7 @@ type Callbacks struct {
 	RenderChat                 func(c *ui.Context, bot Bot)
 	RenderEditor               func(c *ui.Context, bot Bot, file string)
 
-	OnAnswer       func(bot Bot, item Item, ask int, option string)
+	OnAnswer       func(bot Bot, item Item, ask int, option, busyKey string)
 	OnApproveTool  func(bot Bot, tool Tool)
 	OnRemoveTool   func(bot Bot, tool Tool)
 	OnRevealKey    func(bot Bot, hook Hook)
@@ -53,6 +55,9 @@ type Callbacks struct {
 	LoadConnectors func(Bot, bool, func(ConnectorStatus, error))
 	OnAddConnector func(Bot, string, string, string, func())
 	LoadSkills     func(Bot, func([]string, error))
+	LoadTopics     func(Bot, func([]string, error))
+	RevealFolder   func(string)
+	FileDirty      func(Bot, string) bool
 	OnHostMcp      func(bot Bot, on bool)
 	OnPause        func(bot Bot, paused bool)
 	OnItemsStale   func(bot Bot, days string)
@@ -178,8 +183,6 @@ func renderBotPage(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks
 			}
 		case TabItems:
 			renderItems(c, s, b, p, cb)
-		case TabApprovals:
-			renderApprovals(c, s, b, p, cb)
 		case TabSchedules:
 			renderSchedules(c, s, b, p, cb)
 
@@ -265,19 +268,28 @@ func renderItem(c *ui.Context, s *State, b Bot, it Item, cb Callbacks) {
 			ui.Text(c, it.Title).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary).Wrap().Grow(1).MinWidth(0)
 			uikit.StatusBadge(c, strings.ReplaceAll(it.Status, "_", " "), statusTone(it.Status), p)
 		})
+		if it.Description != "" {
+			ui.Text(c, it.Description).FontSize(theme.FontBase).TextColor(p.TextPrimary).Wrap().Selectable()
+		}
+		if it.WaitingOn != "" {
+			ui.Text(c, "Waiting on "+it.WaitingOn).FontSize(theme.FontSM).TextColor(p.TextSecondary).Wrap()
+		}
+		if it.Stale {
+			uikit.Tag(c, "Stale", p, uikit.TagProps{Tone: uikit.ToneWarning})
+		}
 		if it.DoneMeans != "" {
 			ui.Text(c, "Done means: "+it.DoneMeans).FontSize(theme.FontSM).TextColor(p.TextMuted).Wrap()
 		}
 		key := fmt.Sprintf("item-%s-%d", b.ID, it.Number)
-		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-			text := s.Drafts[key]
-			submit := uikit.Input(c.Key(key), &text, p, uikit.InputProps{Label: "Reply to item", Placeholder: "Leave a comment", Grow: true}).Submitted()
-			s.Drafts[key] = text
-			busy := s.Busy[key]
+		text := s.Drafts[key]
+		submit := uikit.Input(c.Key(key), &text, p, uikit.InputProps{Label: "Reply to item", Placeholder: "Leave a comment"}).Submitted()
+		s.Drafts[key] = text
+		busy := s.Busy[key]
+		ui.Row(c).FillWidth().Gap(theme.Space2).Wrap().Children(func() {
 			if (action(c, key+"-comment", "Reply", p, busy || strings.TrimSpace(text) == "") || submit) && !busy && strings.TrimSpace(text) != "" {
 				cb.OnItemChange(b, it, key, text)
 			}
-			if action(c, key+"-done", "Mark done", p, busy) {
+			if it.Status != "done" && it.Status != "canceled" && action(c, key+"-done", "Mark done", p, busy) {
 				cb.OnItemChange(b, it, key, "")
 			}
 		})
@@ -295,122 +307,15 @@ func renderItem(c *ui.Context, s *State, b Bot, it Item, cb Callbacks) {
 						label += " (recommended)"
 						variant = uikit.BtnPrimary
 					}
-					key := fmt.Sprintf("answer-%s-%d-%d-%d", b.ID, it.Number, qi, oi)
-					if uikit.Button(c.Key(key), label, p, uikit.ButtonProps{Variant: variant, Size: theme.SizeSM, Loading: s.Busy[key]}).Clicked() && cb.OnAnswer != nil {
+					key := fmt.Sprintf("answer-%s-%d-%d", b.ID, it.Number, qi)
+					if uikit.Button(c.Key(fmt.Sprintf("%s-%d", key, oi)), label, p, uikit.ButtonProps{Variant: variant, Size: theme.SizeSM, Disabled: s.Busy[key]}).Clicked() && cb.OnAnswer != nil {
 						s.Busy[key] = true
-						cb.OnAnswer(b, it, qi, opt)
+						cb.OnAnswer(b, it, qi, opt, key)
 					}
 				}
 			})
 		}
 	})
-}
-
-// ---------- approvals ----------
-
-func renderApprovals(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
-	d := s.Detail(b.ID)
-	noDesktop := !s.IsDesktop // orcad does not know this GOrca as the owner's app: it would refuse each of these
-	page(c, func() {
-		if noDesktop {
-			uikit.SectionGroup(c, "Use your paired phone", NoDesktopNote, p, func() {})
-		}
-		uikit.SectionGroup(c, "Tools", "A command's tool the bot proposed, or one added from a terminal, runs only once you approve it here. On macOS, Orca asks you to confirm the command it will run.", p, func() {
-			if s.ToolFor != b.ID {
-				s.ToolFor = b.ID
-				s.ToolSource = ""
-			}
-			if b.Agent != "omp" {
-				ui.Row(c).FillWidth().Gap(6).Children(func() {
-					uikit.Input(c.Key("tool-source"), &s.ToolSource, p, uikit.InputProps{Label: "Tool command or URL", Placeholder: "MCP command or URL", Grow: true})
-					if action(c, "add-tool", "Add tool", p, s.Busy["add-tool"] || strings.TrimSpace(s.ToolSource) == "") {
-						cb.OnToolAdd(b, strings.TrimSpace(s.ToolSource))
-					}
-				})
-			}
-			if len(d.Tools) == 0 {
-				uikit.SettingRow(c, "No tools of its own", d.HostMcpNote, nil, p, nil)
-			}
-			for _, t := range d.Tools {
-				t := t
-				detail := t.Detail
-				if len(t.Env) > 0 {
-					detail += " · env: " + strings.Join(t.Env, ", ")
-				}
-				if t.Remote && t.SignIn && !t.SignedIn {
-					detail += " · needs sign-in"
-				}
-				uikit.SettingRow(c, t.Name, detail, icons.Sparkles, p, func() {
-					if t.Pending {
-						key := "approve-" + b.ID + "-" + t.Name
-						if uikit.Button(c.Key(key), "Approve", p, uikit.ButtonProps{Variant: uikit.BtnPrimary, Size: theme.SizeSM, Loading: s.Busy[key], Disabled: noDesktop}).Clicked() && cb.OnApproveTool != nil {
-							s.Busy[key] = true
-							cb.OnApproveTool(b, t)
-						}
-					} else {
-						uikit.Tag(c, "on", p, uikit.TagProps{Tone: uikit.ToneSuccess})
-					}
-					if uikit.Button(c.Key("remove-"+b.ID+"-"+t.Name), "Remove", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM}).Clicked() && cb.OnRemoveTool != nil {
-						cb.OnRemoveTool(b, t)
-					}
-				})
-			}
-			if d.HostMcpNote != "" {
-				uikit.SettingRow(c, "Your own MCP servers", d.HostMcpNote, nil, p, nil)
-			}
-		})
-
-		uikit.SectionGroup(c, "Prechecks", "A precheck is a shell command that runs as you before an automation starts, outside any agent's permission mode. Orca asks you to confirm it.", p, func() {
-			if len(d.Automations) == 0 {
-				uikit.SettingRow(c, "No automations", "", nil, p, nil)
-			}
-			for _, a := range d.Automations {
-				a := a
-				draft, ok := s.PrecheckDrafts[a.ID]
-				if !ok {
-					draft = a.Precheck
-				}
-				uikit.SettingRow(c, a.Name, "", nil, p, func() {
-					ui.Box(c).Width(280).Children(func() {
-						uikit.Input(c.Key("precheck-"+a.ID), &draft, p, uikit.InputProps{Placeholder: "No precheck", Label: "Precheck for " + a.Name})
-					})
-					s.PrecheckDrafts[a.ID] = draft
-					key := "precheck-set-" + a.ID
-					if uikit.Button(c.Key(key), "Set", p, uikit.ButtonProps{Size: theme.SizeSM, Loading: s.Busy[key], Disabled: draft == a.Precheck || noDesktop}).Clicked() && cb.OnSetPrecheck != nil {
-						s.Busy[key] = true
-						cb.OnSetPrecheck(b, a, draft)
-					}
-				})
-			}
-		})
-
-		if b.Agent != "claude" {
-			return
-		}
-		uikit.SectionGroup(c, "Look around", "A few times a day, "+b.Name+" looks around (reading only) and lists next steps for you. It uses your agent's usage.", p, func() {
-			if b.LookAroundOn && action(c, "look-now", "Look now", p, s.Busy["look-now"]) && cb.OnLookNow != nil {
-				cb.OnLookNow(b)
-			}
-			on := b.LookAroundOn
-			uikit.SettingRow(c, "Look around", lookAroundDetail(b), nil, p, func() {
-				if uikit.Switch(c.Key("lookaround-"+b.ID), &on, p, uikit.SwitchProps{Label: "Look around"}) && cb.OnLookAround != nil {
-					cb.OnLookAround(b, on)
-				}
-			})
-		})
-	})
-}
-
-func lookAroundDetail(b Bot) string {
-	if !b.LookAroundOn {
-		return "Off"
-	}
-	for _, opt := range lookFrequencies {
-		if opt.id == b.LookAroundAt {
-			return opt.name
-		}
-	}
-	return "Every 4 hours"
 }
 
 // ---------- settings ----------

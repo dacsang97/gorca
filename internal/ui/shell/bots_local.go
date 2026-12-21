@@ -36,13 +36,76 @@ func (a *App) localBotActions() bots.LocalActions {
 				}
 			})
 		},
-		OnToolAdd: func(b bots.Bot, source string) {
-			s.Busy["add-tool"] = true
-			a.botsDo("Adding tool", b.ID, "add-tool", botsConfirmTimeout, "bots.tools.add", map[string]any{"botId": b.ID, "source": source}, func(_ map[string]any) {
-				if s.ToolFor == b.ID && s.ToolSource == source {
-					s.ToolSource = ""
+		OnToolSignIn: func(b bots.Bot, t bots.Tool, address string) {
+			key := "sign-in-" + b.ID + "-" + t.Name
+			if s.Busy[key] {
+				return
+			}
+			s.Busy[key] = true
+			params := map[string]any{"botId": b.ID, "name": t.Name}
+			if address != "" {
+				params["address"] = address
+				a.botsDo("Finishing sign-in", b.ID, key, botsConfirmTimeout, "bots.tools.finishSignIn", params, nil)
+				return
+			}
+			a.botsDo("Signing in to "+t.Name, b.ID, key, botsConfirmTimeout, "bots.tools.connect", params, func(out map[string]any) {
+				link, _ := out["authorizationUrl"].(string)
+				if link == "" || a.OpenSafeURL == nil {
+					a.PostToast("Could not open the sign-in page.")
+					return
 				}
+				a.openSystemURL(link)
 			})
+		},
+		LoadTool: func(b bots.Bot, e *bots.ToolEditor) {
+			go func() {
+				var out struct {
+					Tool struct {
+						URL, Command string
+						Args         []string
+						Version      int
+					}
+				}
+				err := a.botsCall(botsCallTimeout, "bots.tools.details", map[string]any{"botId": b.ID, "name": e.Name}, &out)
+				a.postUI(func() {
+					e.Loading = false
+					if err != nil {
+						e.Error = err.Error()
+					} else {
+						e.Remote = out.Tool.URL != ""
+						e.URL, e.Command, e.Args, e.Version = out.Tool.URL, out.Tool.Command, out.Tool.Args, out.Tool.Version
+					}
+					a.InvalidateViews()
+				})
+			}()
+		},
+		SaveTool: func(b bots.Bot, e *bots.ToolEditor) {
+			method := "bots.tools.add"
+			params := map[string]any{"botId": b.ID}
+			if e.Name == "" {
+				params["source"] = strings.TrimSpace(e.Source)
+			} else {
+				method = "bots.tools.update"
+				params["name"], params["version"] = e.Name, e.Version
+				params["config"] = map[string]any{"url": strings.TrimSpace(e.URL), "command": strings.TrimSpace(e.Command), "args": append([]string(nil), e.Args...)}
+			}
+			e.Saving, e.Error = true, ""
+			go func() {
+				var out map[string]any
+				err := a.botsCall(botsConfirmTimeout, method, params, &out)
+				a.postUI(func() {
+					e.Saving = false
+					if err != nil {
+						e.Error = err.Error()
+					} else {
+						e.Saved = true
+					}
+					a.InvalidateViews()
+				})
+				if err == nil {
+					a.refreshBots(false, b.ID)
+				}
+			}()
 		},
 		OnSchedule: func(b bots.Bot, name, prompt, rule string) {
 			run("schedule", "automation.create", map[string]any{"name": name, "prompt": prompt, "rrule": rule, "bot": map[string]string{"botId": b.ID, "runsIn": "chat", "resultsTo": "chat"}}, func(_ map[string]any) {
@@ -96,6 +159,8 @@ func (a *App) localBotActions() bots.LocalActions {
 		OnNewChat: func(b bots.Bot) {
 			run("new-chat", "bots.session.start", map[string]any{"botId": b.ID}, func(out map[string]any) {
 				if s.SelectedID == b.ID && s.GroupID == "" {
+					a.botsMeta.editorSeq++
+					a.botsMeta.stashEditor()
 					s.ChatID, _ = out["sessionId"].(string)
 					s.Tab = bots.TabChat
 					s.Editing = ""
@@ -131,6 +196,8 @@ func (a *App) localBotActions() bots.LocalActions {
 		OnSuggestion: func(b bots.Bot, id, action string) {
 			run(id, "bots.suggestions."+action, map[string]any{"botId": b.ID, "suggestionId": id}, func(out map[string]any) {
 				if action == "start" && s.SelectedID == b.ID {
+					a.botsMeta.editorSeq++
+					a.botsMeta.stashEditor()
 					s.ChatID = ""
 					s.AskFor = b.ID
 					s.PendingAsk, _ = out["ask"].(string)

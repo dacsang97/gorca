@@ -15,15 +15,18 @@ import (
 
 // DetailPanel belongs to Bots. Changing its split or tab leaves Projects alone.
 type DetailPanel struct {
-	prefs               botPreferences
-	Hidden              bool
-	split               float32
-	owner, search       string
-	tab, item           int
-	settings, needsOnly bool
-	folded              map[string]bool
-	strip               tabstrip.State
-	open                []string
+	activity               *itemActivity
+	history                *historySearch
+	prefs                  botPreferences
+	Hidden                 bool
+	split                  float32
+	owner, search          string
+	tab, item              int
+	settings, needsOnly    bool
+	folded                 map[string]bool
+	strip                  tabstrip.State
+	open, files            []string
+	automation, suggestion string
 }
 
 func (s *State) HasDetail() bool {
@@ -79,17 +82,22 @@ func renderDetailTabs(c *ui.Context, s *State, b Bot, cb Callbacks) {
 		}
 		leaf.Tabs = append(leaf.Tabs, splittree.Tab{ID: id, Kind: splittree.TabChat, SessionID: id, Title: chatLabel(b, ch), Agent: ch.Agent})
 	}
-	if s.Tab != TabChat || s.Editing != "" {
-		extra := splittree.Tab{ID: "bot-page", Kind: splittree.TabEditor, Title: TabNames[s.Tab]}
-		if s.Tab == TabChat {
-			extra.Title = path.Base(s.Editing)
-			extra.FilePath = s.Editing
+	if s.Editing != "" && !slices.Contains(d.files, s.Editing) {
+		d.files = append(d.files, s.Editing)
+	}
+	for _, file := range d.files {
+		if file == s.Editing {
+			leaf.ActiveTab = len(leaf.Tabs)
 		}
+		dirty := cb.FileDirty != nil && cb.FileDirty(b, file)
+		leaf.Tabs = append(leaf.Tabs, splittree.Tab{ID: "file-" + file, Kind: splittree.TabEditor, Title: path.Base(file), FilePath: file, Dirty: dirty})
+	}
+	if s.Tab != TabChat {
 		leaf.ActiveTab = len(leaf.Tabs)
-		leaf.Tabs = append(leaf.Tabs, extra)
+		leaf.Tabs = append(leaf.Tabs, splittree.Tab{ID: "bot-page", Kind: splittree.TabEditor, Title: TabNames[s.Tab]})
 	}
 	selectChat := func(id string) {
-		if s.Editing != "" && cb.OnCloseFile != nil {
+		if cb.OnCloseFile != nil {
 			cb.OnCloseFile()
 		}
 		s.Tab, s.ChatID, s.Editing = TabChat, id, ""
@@ -103,11 +111,20 @@ func renderDetailTabs(c *ui.Context, s *State, b Bot, cb Callbacks) {
 				selectChat("")
 			} else if i <= len(d.open) {
 				selectChat(d.open[i-1])
+			} else if file := leaf.Tabs[i].FilePath; file != "" && cb.OnOpenFile != nil {
+				cb.OnOpenFile(b, file)
 			}
 		},
 		OnClose: func(_ string, i int) {
+			if file := leaf.Tabs[i].FilePath; file != "" {
+				d.files = slices.Delete(d.files, i-len(d.open)-1, i-len(d.open))
+				if s.Editing == file && cb.OnCloseFile != nil {
+					cb.OnCloseFile()
+				}
+				return
+			}
 			if i > len(d.open) {
-				selectChat(s.ChatID)
+				s.Tab = TabChat
 				return
 			}
 			if i > 0 {
@@ -126,7 +143,6 @@ func renderDetailTabs(c *ui.Context, s *State, b Bot, cb Callbacks) {
 					}
 				}},
 				{ID: "items", Label: "All items", Icon: icons.CircleCheck, Run: func() { cb.OnTab(TabItems) }},
-				{ID: "approvals", Label: "Approvals", Icon: icons.Shield, Run: func() { cb.OnTab(TabApprovals) }},
 				{ID: "automations", Label: "Automations", Icon: icons.CalendarClock, Run: func() { cb.OnTab(TabSchedules) }},
 				{ID: "back", Label: "Back to workspace", Icon: icons.ArrowLeft, Run: cb.OnBack},
 				{ID: "refresh", Label: "Refresh", Icon: icons.Refresh, Run: cb.OnRefresh},

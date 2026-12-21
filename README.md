@@ -82,6 +82,8 @@ A chat tab talks to the agent's CLI on the workspace host without a terminal. **
 
 - **Timeline:** replies stream in as they are written, with the agent's thinking, tool calls (command, file and search summaries that expand to input and output), file changes as diffs, its task list, and how long each turn worked.
 - **Composer:** **Enter** sends and **Shift+Enter** adds a line. While the agent works, **Esc** or **Stop** ends the turn, and a message you send waits in a queue above the composer until the turn ends; remove a waiting message with its **×**. If a message cannot be sent it stays in the composer with the reason shown above it.
+- **Reply** under a message adds a quote of up to 500 characters to your next message. Click the quote above the composer to see the original, or × to cancel. The quote travels as plain text. A slash command sent without attachments leaves the quote for your next message.
+- **Find prompts** opens the list of your messages. Use **⌘F** on macOS or **Ctrl+F** elsewhere, type to filter, then use **↑/↓** and **Enter** to jump. **Esc** closes the list. Use **Load earlier** for older history. The marks on the right edge jump directly to prompts.
 - **Approvals and questions:** when the agent asks to run something or asks you a question, answer in the timeline. Dismissing a prompt declines it and lets the turn go on.
 - **Model, effort and permissions:** the model button in the composer opens one picker: the agents the host can run as chats down the left, the chosen agent's models beside them, a search across every agent's models, and the effort level and **Fast** mode at the bottom. The permission mode (**Ask every time**, **Accept edits**, **Auto**, **Full access**, as far as the agent has them) has its own menu. A change applies from the next message.
 - **Switching agent in a chat:** pick a model of another agent in that picker. The chat stays on the current agent until your next message (**Cancel** in the picker undoes the pick); then the new agent takes over in the same tab, a divider marks the change, and the new agent is given an excerpt of the conversation so far (up to about 36,000 characters) with your message. Switching back before the new agent has answered resumes the first agent's own conversation.
@@ -106,13 +108,21 @@ Select **Bot templates** beside Bots, or **Template** before typing in New bot. 
 
 Bot and group home folders stay under **Bots** while Bots is enabled. Opening another chat reuses the same home folder. Use the chevron beside each bot to show or hide its chats while browsing Projects. Idle chats older than a day appear under **Show older**. Home chat and the active chat stay visible. Search Bots to reveal matching chats without changing which bots stay expanded.
 
+**Bot options** beside Bots sorts local bots by name, recent activity or **Agent Activity**. The last option puts requests for attention and unread chats first, then running work. Hide paused or sleeping bots independently. The active bot stays visible. These choices last until you quit.
+
 **Oh My Pi** bot chats use `omp acp`. The standard chat picker lets you switch between Claude Code, Codex and Oh My Pi for the current conversation. Select a model or leave **Default** to use the agent’s configuration. New OMP chats remember your last OMP model choice for that bot. If its provider is offline, stop the turn, choose a reachable model and send again. Changing a bot’s model leaves the system-wide OMP configuration alone.
 
 **Import from another app** in the Bots **+** menu opens detected local bots. **Rescan agents** refreshes the local CLI inventory. Installed CLIs without a Bot driver are listed separately.
 
-The center tab strip keeps **Home** open alongside chats and files. Drag the divider to resize the right sidebar or use **Toggle right sidebar** to hide it. **Home** on the right groups items by status, shows upcoming automations and opens bot settings from the gear. **Chats** searches chats and workers. **Files** browses the bot’s own folder and opens files in the center editor. The **+** on the tab strip opens a chat or takes you to all items, approvals and automations.
+The center tab strip keeps **Home** open alongside chats and files. Drag the divider to resize the right sidebar or use **Toggle right sidebar** to hide it. **Home** on the right groups items by status, shows upcoming automations and opens bot settings from the gear. Select an item to read its activity and open its related chat. Select an automation to inspect its instructions and precheck, run it, pause or resume it, or confirm deletion. Select an **Up next** suggestion to start or dismiss it.
+
+**Chats** lists Home first, shows unread chats and requests for attention, and groups workers under the chat that started them. Search includes past messages on the local host. Narrow the query if more than 100 chats match.
+
+**Files** browses the bot’s own folder. Use **Find bot file** to open a file by name or **Search** to find text and jump to the matching line. Files open in separate center tabs. A dot marks unsaved changes. During this session, reopening an edited file restores its draft. Right-click a file to copy its path or reveal it in the system file manager when the local path is available. The **+** on the tab strip opens a chat or takes you to all items and automations, including prechecks.
 
 Open the gear in the right **Home** panel to change the bot’s picture, name, agent, permissions and notifications. Select a row for details. Press Esc to go back one level. **Active** pauses or resumes the bot. For Claude Code bots, **Schedule** controls **Look around** and **Memory upkeep**. Switching upkeep off and on preserves its frequency and local time.
+
+In bot settings, **Computer** opens the bot’s file browser. **Memory** lists topic files and the archive, and shows when each memory change happened. **Tools** lists the bot’s own tools and inherited tools. Add or edit a command or URL, review a pending approval, or remove a tool with confirmation in the right panel. **Needs you → Approvals** opens the same list. Oh My Pi uses only its built-in tools. Approval still requires a recognized owner device.
 
 Sign in once under **Settings → Profiles → Orca Cloud** for both Cloud webhooks and Orca Mobile. The account row in **Connectors** opens these app settings. Finish in your system browser on this computer. GOrca listens on a temporary loopback port for up to five minutes and saves the session separately for each local profile in the system credential store (Keychain, Credential Manager or Secret Service). **Sign out** removes the local session and requests revocation. GitHub uses its own sign-in.
 
@@ -155,6 +165,8 @@ On macOS ARM64 and Windows x64, `ns dev` uses the same per-user helper installat
 A new `ns dev` profile starts empty even if Orca is installed. Add a project directly; no migration is required. Existing dev profiles keep their projects.
 
 For mobile pairing in `ns dev`, use Embedded Tailscale below, or keep using the host's Tailscale: connect the development machine and phone to the same tailnet before launching `ns dev`.
+
+Orca Mobile opens Markdown tabs as read-only previews of the saved file. Save desktop edits before refreshing the preview on your phone.
 
 ### Orca Relay
 

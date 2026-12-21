@@ -38,6 +38,7 @@ func sampleBotsApp(t *testing.T) *App {
 	app.Bots.SetBots([]bots.Bot{alpha, beta})
 	app.Bots.Details = map[string]*bots.Detail{
 		"b1": {
+			HostServers: new(bool),
 			Items: []bots.Item{
 				{Number: 1, Title: "Ship 1.2", Status: "needs_you", DoneMeans: "1.2 is on the store", Questions: []bots.Question{{Text: "Retry or rewrite?", Options: []string{"Retry", "Rewrite"}, Recommended: 2}}},
 				{Number: 2, Title: "Watch the release checks", Status: "waiting"},
@@ -89,13 +90,13 @@ func TestBotsAreaShowsWhatABotNeeds(t *testing.T) {
 		texts []string
 	}{
 		{bots.TabItems, "bots-items", []string{"Ship 1.2", "needs you", "Retry or rewrite?", "Rewrite (recommended)", "Done means: 1.2 is on the store", "Watch the release checks"}},
-		{bots.TabApprovals, "bots-approvals", []string{"fetch", "uvx mcp-server-fetch · env: API_KEY", "Approve", "Prechecks", "Morning brief", "Look around"}},
+		{bots.TabSchedules, "bots-automations", []string{"Prechecks", "Morning brief"}},
 	} {
 		app.Bots.Tab = step.tab
 		tester.Frame()
 		has(step.texts...)
-		if step.tab == bots.TabApprovals && (tester.HasText("Show key") || tester.HasText("New key") || tester.HasText("Local listener")) {
-			t.Fatal("webhook management leaked into Approvals")
+		if step.tab == bots.TabSchedules && (tester.HasText("Show key") || tester.HasText("New key") || tester.HasText("Local listener")) {
+			t.Fatal("webhook management leaked into Automations")
 		}
 		snapshot(t, tester, step.name)
 	}
@@ -178,13 +179,21 @@ func TestAutomationsAreGroupedByBot(t *testing.T) {
 	}
 }
 
-// Where orcad does not know this GOrca as the owner's app, the Approvals tab says to use the paired
-// phone and does not offer buttons that would each be refused.
 func TestApprovalsPointToThePhoneWhenTheDesktopIsNotRecognised(t *testing.T) {
 	app := sampleBotsApp(t)
-	app.Bots.Tab = bots.TabApprovals
+
 	tester := ui.NewTester(func(c *ui.Context) { app.View(c) }, 1280, 800)
 	tester.Frame()
+	for _, label := range []string{"Approvals (1)", "Review fetch"} {
+		if err := tester.Click(label); err != nil {
+			t.Fatal(err, tester.Texts())
+		}
+		tester.Frame()
+	}
+	if app.Bots.Tab != bots.TabChat || !tester.HasText("Approve") || !tester.HasText("Environment variables · API_KEY") || !tester.HasText("uvx mcp-server-fetch") || tester.HasText("Show key") || tester.HasText("Local listener") {
+		t.Fatal(tester.Texts())
+	}
+	snapshot(t, tester, "bot-review")
 	if strings.Contains(strings.Join(tester.Texts(), "\n"), "paired phone") {
 		t.Fatal("the phone note shown to a recognised desktop")
 	}
@@ -413,7 +422,7 @@ func TestBotDetailPanelNavigation(t *testing.T) {
 	check("Open SOUL.md")
 	click("Back to Settings")
 	click("Tools")
-	check("Your own MCP servers")
+	check("Your MCP servers", "Add a tool")
 	click("Back to Settings")
 	click("Back to bot home")
 	click("Bot Chats")
@@ -589,5 +598,116 @@ func TestBotConnectorSidebar(t *testing.T) {
 		if !tester.HasText("Run gh auth login on this computer, then refresh.") {
 			t.Fatal(tester.Texts())
 		}
+	}
+}
+
+func TestBotFileSearchAndTopicScope(t *testing.T) {
+	app := sampleBotsApp(t)
+	b := *app.Bots.Selected()
+	app.Explorer.ResetForWorktree("project", "Project", "/project")
+	app.client = newTestLocalClient(t, func(_ context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
+		var params struct{ Worktree, RelativePath, Query string }
+		if json.Unmarshal(req.Params, &params) != nil || params.Worktree != orcarpc.WorktreeSelector(b.WorkspaceID) {
+			t.Errorf("wrong search scope %s", req.Params)
+		}
+		switch req.Method {
+		case "files.readDir":
+			if params.RelativePath == "memory" {
+				return []orcarpc.DirEntry{{Name: "release.md"}, {Name: "archive.md"}, {Name: "hidden.md", IsSymlink: true}, {Name: "data"}, {Name: "notes.md", IsDirectory: true}, {Name: "../outside.md"}}, nil
+			}
+			return []orcarpc.DirEntry{{Name: "SOUL.md"}}, nil
+		case "files.searchPaths":
+			return map[string]any{"paths": []string{"SOUL.md"}}, nil
+		case "files.search":
+			return map[string]any{"files": []any{map[string]any{"relativePath": "SOUL.md", "matches": []any{map[string]any{"line": 2, "column": 2, "lineContent": "a match"}}}}}, nil
+		case "files.read":
+			return map[string]any{"content": "first\na match"}, nil
+		}
+		t.Errorf("unexpected method %s", req.Method)
+		return nil, nil
+	})
+	queued := make(chan func(), 16)
+	app.PostUI = func(fn func()) { queued <- fn }
+	flush := func() {
+		t.Helper()
+		select {
+		case fn := <-queued:
+			fn()
+		case <-time.After(10 * time.Second):
+			t.Fatal("missing UI callback")
+		}
+	}
+	cb := app.botsCallbacks(theme.Dark, true)
+	var topics []string
+	cb.LoadTopics(b, func(names []string, err error) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		topics = names
+	})
+	flush()
+	if strings.Join(topics, ",") != "archive.md,release.md" {
+		t.Fatal(topics)
+	}
+	tt := ui.NewTester(func(c *ui.Context) { cb.RenderFiles(c, b) }, 340, 600)
+	tt.Frame()
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err, tt.Texts())
+		}
+		tt.Frame()
+	}
+	click("Search")
+	click("Search in workspace")
+	tt.Type("match")
+	tt.Frame()
+	flush()
+	tt.Frame()
+	click("SOUL.md:2")
+	flush()
+	doc := app.botsMeta.editorDoc
+	if doc == nil || doc.FilePath != "SOUL.md" {
+		t.Fatal("missing bot document")
+	}
+	doc.State.Insert("X")
+	if doc.FileText() != "first\naX match" || app.Explorer.CurrentWorktreeID() != "project" {
+		t.Fatal(doc.FileText(), app.Explorer.CurrentWorktreeID())
+	}
+	click("Find bot file")
+	flush()
+	tt.Frame()
+	click("SOUL.md")
+	if app.botsMeta.editorDoc != doc || !doc.Dirty() {
+		t.Fatal("quick open lost unsaved edits")
+	}
+}
+
+func TestBotToolsForOMP(t *testing.T) {
+	app := sampleBotsApp(t)
+	app.Bots.Bots[0].Agent = "omp"
+	app.Bots.Details["b1"].Tools = nil
+	tt := ui.NewTester(func(c *ui.Context) { app.View(c) }, 1120, 850)
+	tt.Frame()
+	for _, label := range []string{"Bot settings", "Open Tools", "Add a tool", "Cancel"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err, tt.Texts())
+		}
+		tt.Frame()
+		if label == "Open Tools" {
+			if !tt.HasText("None") || !tt.HasText("Add a tool") || tt.HasText("No tools of its own") || tt.HasText("Manage tools and approvals") || tt.HasText("Prechecks") {
+				t.Fatal(tt.Texts())
+			}
+			snapshot(t, tt, "bot-omp-tools")
+		}
+		if label == "Add a tool" {
+			if !tt.HasText("Tool command or URL") {
+				t.Fatal(tt.Texts())
+			}
+			snapshot(t, tt, "bot-add-tool")
+		}
+	}
+	if app.Bots.Tab != bots.TabChat || tt.HasText("Tool command or URL") {
+		t.Fatal(tt.Texts())
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -14,11 +15,12 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/bots"
 	"github.com/dacsang97/gorca/internal/ui/chatpane"
 	"github.com/dacsang97/gorca/internal/ui/editorpane"
-	"github.com/dacsang97/gorca/internal/ui/explorer"
+
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -36,6 +38,7 @@ const (
 )
 
 type botsMeta struct {
+	files       botFilesPanel
 	focusNewBot string
 	roomSeq     uint64
 	editorSeq   uint64
@@ -212,6 +215,7 @@ func (a *App) loadBotPage(b bots.Bot) *bots.Detail {
 		d.Work = work.Work
 	}
 
+	a.loadChatActivity(b.ID, d)
 	var items struct {
 		Items []bots.Item `json:"items"`
 	}
@@ -219,11 +223,20 @@ func (a *App) loadBotPage(b bots.Bot) *bots.Detail {
 		d.Items = items.Items
 	}
 	var tools struct {
-		Own         []bots.Tool `json:"own"`
-		HostMcpNote string      `json:"hostMcpNote"`
+		Own            []bots.Tool `json:"own"`
+		Inherited      []bots.InheritedTool
+		HostMcpServers *bool
+		Problems       map[string]struct{ Kind, Detail string }
 	}
-	if a.botsCall(botsCallTimeout, "bots.tools.list", map[string]any{"botId": b.ID}, &tools) == nil {
-		d.Tools, d.HostMcpNote = tools.Own, tools.HostMcpNote
+	if err := a.botsCall(botsCallTimeout, "bots.tools.list", target, &tools); err == nil {
+		d.Tools, d.Inherited, d.HostServers = tools.Own, tools.Inherited, tools.HostMcpServers
+		for i, tool := range d.Tools {
+			if problem := tools.Problems[tool.Name]; problem.Kind == "start" || problem.Kind == "unconfirmed" {
+				d.Tools[i].Problem = problem.Detail
+			}
+		}
+	} else {
+		d.ToolsError = err.Error()
 	}
 	var hooks struct {
 		Hooks []bots.Hook `json:"hooks"`
@@ -268,7 +281,8 @@ func botsAutomationsOf(records []map[string]any) map[string][]bots.Automation {
 		}
 		enabled, _ := au["enabled"].(bool)
 		next, _ := au["nextRunAt"].(float64)
-		out[id] = append(out[id], bots.Automation{ID: aid, Name: name, Precheck: pre, Enabled: enabled, NextRunAt: int64(next)})
+		prompt, _ := au["prompt"].(string)
+		out[id] = append(out[id], bots.Automation{Prompt: prompt, ID: aid, Name: name, Precheck: pre, Enabled: enabled, NextRunAt: int64(next)})
 	}
 	return out
 }
@@ -326,8 +340,46 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 		a.Bots.ActionError = ""
 		a.botsDo("Saving "+b.Name, b.ID, "", botsCallTimeout, "bots.update", map[string]any{"botId": b.ID, "updates": updates}, nil)
 	}
+	listHome := func(dir string) func(bots.Bot, func([]string, error)) {
+		return func(b bots.Bot, finish func([]string, error)) {
+			cl := a.Client()
+			if cl == nil || cl.Local == nil || b.WorkspaceID == "" {
+				finish(nil, errBotsNotHere)
+				return
+			}
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), botsCallTimeout)
+				defer cancel()
+				entries, err := cl.FilesReadDir(ctx, b.WorkspaceID, dir)
+				var rpcErr *orcarpc.RPCError
+				if errors.As(err, &rpcErr) && rpcErr.Message == "file_not_found" {
+					err = nil
+				}
+				var names []string
+				for _, entry := range entries {
+					if entry.IsSymlink || entry.Name == "" || entry.Name == "." || entry.Name == ".." || strings.ContainsAny(entry.Name, "/\\") {
+						continue
+					}
+					if dir == "skills" && entry.Directory() || dir == "memory" && !entry.Directory() && strings.HasSuffix(entry.Name, ".md") {
+						names = append(names, entry.Name)
+					}
+				}
+				slices.Sort(names)
+				a.postUI(func() {
+					if cl == a.Client() {
+						finish(names, err)
+					} else {
+						finish(nil, errors.New("Connection changed. Refresh the list."))
+					}
+					a.InvalidateViews()
+				})
+			}()
+		}
+	}
 	return bots.Callbacks{
 		RenderCloudWebhook: a.renderCloudWebhook,
+		SearchChats:        a.searchBotChats,
+		LoadItemEvents:     a.loadItemEvents,
 		OnCloudSettings:    a.openCloudSettings, CloudEmail: a.cloudEmail(),
 		LocalActions: a.localBotActions(),
 		Palette:      pal,
@@ -350,6 +402,7 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 			return ch
 		},
 		OnSelect: func(id string) {
+			a.botsMeta.stashEditor()
 			a.botsMeta.editorSeq++
 			a.Bots.ClearKeys()
 			a.Bots.OpenFailure = ""
@@ -357,43 +410,22 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 			a.Bots.SelectedID, a.Bots.Editing, a.Bots.Tab = id, "", bots.TabChat
 			a.InvalidateViews()
 		},
-		OnTab: func(tab int) { a.Bots.ClearKeys(); a.Bots.Tab = tab; a.InvalidateViews() },
-		RenderFiles: func(c *ui.Context, b bots.Bot) {
-			cl := a.Client()
-			if b.WorkspaceID == "" || cl == nil || cl.Local == nil {
-				uikit.EmptyState(c, icons.Folder, "Bot folder unavailable", "Reconnect to this computer to browse files.", "", pal, nil)
-				return
-			}
-			panel := ui.Column(c.Key("bot-files-" + b.ID)).Fill()
-			tree := *ui.Local(panel, "bot-home", explorer.NewTreeState)
-			tree.ConfigureWorkspaceScope(cl, b.WorkspaceID, b.Name, "", "")
-			panel.Children(func() {
-				explorer.RenderTree(c, tree, explorer.TreeCallbacks{
-					BrowseOnly: true, Palette: pal, ActiveFile: a.Bots.Editing,
-					OnLoadDir: func(id, dir string, reload bool) { go a.loadTreeDir(tree, id, dir, reload) },
-					OnOpenFile: func(id, file string) {
-						if id == b.WorkspaceID {
-							a.openBotFile(b, file)
-						}
-					},
-				})
-			})
-		},
+		OnTab:       func(tab int) { a.botsMeta.editorSeq++; a.Bots.ClearKeys(); a.Bots.Tab = tab; a.InvalidateViews() },
+		RenderFiles: func(c *ui.Context, b bots.Bot) { a.renderBotFiles(c, b, pal) },
 		RenderChat: func(c *ui.Context, b bots.Bot) {
 			a.renderBotChat(c, b, pal)
 		},
 		RenderEditor: func(c *ui.Context, b bots.Bot, file string) {
 			a.renderBotEditor(c, b, file, pal)
 		},
-		OnAnswer: func(b bots.Bot, it bots.Item, ask int, option string) {
-			key := ""
+		OnAnswer: func(b bots.Bot, it bots.Item, ask int, option, key string) {
 			a.botsDo("Answering", b.ID, key, botsCallTimeout, "bots.items.owner.comment", map[string]any{
 				"botId": b.ID, "item": it.Number, "text": option,
 				"answer": map[string]any{"ask": ask, "option": option}, "questionEvent": it.QuestionEvent,
 			}, nil)
 		},
 		OnApproveTool: func(b bots.Bot, t bots.Tool) {
-			a.botsDo("Approving "+t.Name, b.ID, "approve-"+b.ID+"-"+t.Name, botsConfirmTimeout, "bots.tools.update", map[string]any{"botId": b.ID, "name": t.Name, "approve": true}, nil)
+			a.botsDo("Approving "+t.Name, b.ID, "approve-"+b.ID+"-"+t.Name, botsConfirmTimeout, "bots.tools.update", map[string]any{"botId": b.ID, "name": t.Name, "version": t.Version, "approve": true}, nil)
 		},
 		OnRemoveTool: func(b bots.Bot, t bots.Tool) {
 			a.botsDo("Removing "+t.Name, b.ID, "", botsCallTimeout, "bots.tools.remove", map[string]any{"botId": b.ID, "name": t.Name}, nil)
@@ -496,29 +528,13 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 				"bot": map[string]string{"botId": b.ID, "runsIn": "chat", "resultsTo": "chat"},
 			}, func(_ map[string]any) { done() })
 		},
-		LoadSkills: func(b bots.Bot, finish func([]string, error)) {
-			cl := a.Client()
-			if cl == nil || cl.Local == nil || b.WorkspaceID == "" {
-				finish(nil, errBotsNotHere)
-				return
+		LoadSkills: listHome("skills"), LoadTopics: listHome("memory"),
+		RevealFolder: mygo.Shell.ShowItemInFolder,
+		FileDirty: func(b bots.Bot, file string) bool {
+			if d := a.botsMeta.editorDoc; d != nil && d.WorktreeID == b.WorkspaceID && d.FilePath == file {
+				return d.Dirty()
 			}
-			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), botsCallTimeout)
-				defer cancel()
-				entries, err := cl.FilesReadDir(ctx, b.WorkspaceID, "skills")
-				var names []string
-				for _, entry := range entries {
-					if entry.Directory() && !entry.IsSymlink && entry.Name != "." && entry.Name != ".." && !strings.ContainsAny(entry.Name, "/\\") {
-						names = append(names, entry.Name)
-					}
-				}
-				a.postUI(func() {
-					if cl == a.Client() {
-						finish(names, err)
-						a.InvalidateViews()
-					}
-				})
-			}()
+			return a.botsMeta.drafts[botFileKey{b.WorkspaceID, file}].doc.Dirty()
 		},
 		OnHostMcp: func(b bots.Bot, on bool) {
 			a.botsDo("Saving "+b.Name, b.ID, "", botsCallTimeout, "bots.tools.setHostMcpServers", map[string]any{"botId": b.ID, "on": on}, nil)
@@ -578,6 +594,7 @@ func (a *App) renderBotChat(c *ui.Context, b bots.Bot, pal theme.Palette) {
 	if sess == nil {
 		return
 	}
+	a.markChatSeen(b)
 	if a.botsMeta.focusNewBot == b.ID && a.Bots.ChatID == "" {
 		sess.FocusComposer()
 		a.botsMeta.focusNewBot = ""
@@ -624,6 +641,15 @@ func (a *App) showBotFile(doc *editorpane.DocState, memory string) {
 
 // openBotFile loads a file from the selected bot's folder workspace.
 func (a *App) openBotFile(b bots.Bot, file string) {
+	a.openBotFileAt(b, file, -1, 0)
+}
+
+func (a *App) openBotFileAt(b bots.Bot, file string, line, col int) {
+	position := func(doc *editorpane.DocState) {
+		if line >= 0 {
+			doc.GoTo(line, col)
+		}
+	}
 	cl := a.Client()
 	if cl == nil || b.WorkspaceID == "" {
 		a.PostToast("This bot's home is not reachable from here")
@@ -634,12 +660,14 @@ func (a *App) openBotFile(b bots.Bot, file string) {
 	key := botFileKey{b.WorkspaceID, file}
 	if d := a.botsMeta.editorDoc; d.Dirty() && d.WorktreeID == b.WorkspaceID && d.FilePath == file {
 		a.Bots.Editing, a.Bots.Tab = file, bots.TabChat
+		position(d)
 		a.InvalidateViews()
 		return
 	}
 	if draft, ok := a.botsMeta.drafts[key]; ok {
 		delete(a.botsMeta.drafts, key)
 		if draft.doc.Dirty() {
+			position(draft.doc)
 			a.showBotFile(draft.doc, draft.memory)
 			return
 		}
@@ -658,6 +686,7 @@ func (a *App) openBotFile(b bots.Bot, file string) {
 			if file == "MEMORY.md" && doc.State.Buffer != nil {
 				memory = doc.FileText()
 			}
+			position(doc)
 			a.showBotFile(doc, memory)
 		})
 	}()

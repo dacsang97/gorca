@@ -14,10 +14,14 @@ type botPreferences struct {
 	page, focus, at, name string
 	renaming, remove      bool
 	connectors            *connectorPage
-	skills                *skillFolders
+	skills, topics        *homeListing
+	tool, removeTool      string
+	signInTool, address   string
+	inheritedOpen         bool
+	editor                *ToolEditor
 }
 
-type skillFolders struct {
+type homeListing struct {
 	names   []string
 	err     error
 	loading bool
@@ -34,6 +38,10 @@ func renderSettings(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callback
 	back := func() {
 		s.ClearKeys()
 		switch {
+		case prefs.removeTool != "":
+			prefs.removeTool = ""
+		case prefs.tool != "":
+			prefs.tool = ""
 		case prefs.renaming:
 			prefs.renaming = false
 		case prefs.remove:
@@ -44,7 +52,7 @@ func renderSettings(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callback
 			d.settings = false
 		}
 	}
-	if s.NewBot == nil {
+	if s.NewBot == nil && prefs.editor == nil {
 		c.OnWindowShortcut(0, ui.KeyEscape, back)
 	}
 	header := ui.Row(c).FillWidth().Height(44).Shrink(0).PaddingX(6).Gap(4).AlignItems(ui.Center)
@@ -52,6 +60,9 @@ func renderSettings(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callback
 		title := "Back to bot home"
 		if prefs.page != "" {
 			title = "Back to Settings"
+			if prefs.tool != "" {
+				title = "Back to Tools"
+			}
 		}
 		if panelIcon(c, title, icons.ChevronLeft, p) {
 			back()
@@ -72,8 +83,8 @@ func renderSettings(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callback
 		crumb("bot-home", b.Name, func() { s.ClearKeys(); d.settings = false })
 		label := "Settings"
 		if prefs.page != "" {
-			if header.LayoutBounds().W > 300 {
-				crumb("bot-settings", "Settings", back)
+			if header.LayoutBounds().W > 300 || prefs.page == "Tools" {
+				crumb("bot-settings", "Settings", func() { s.ClearKeys(); d.openPreferences(b, "") })
 			}
 			label = prefs.page
 		}
@@ -89,6 +100,9 @@ func renderSettings(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callback
 			}
 		})
 	})
+	if prefs.editor != nil {
+		renderToolEditor(c, s, b, cb, prefs.editor)
+	}
 }
 
 func inset(c *ui.Context, p theme.Palette, title string, body func()) {
@@ -249,7 +263,7 @@ func settingsRoot(c *ui.Context, s *State, b Bot, cb Callbacks) {
 	inset(c, p, "Access", func() {
 		prefRow(c, p, icons.Plug, "Connectors", "GitHub, Webhooks", goTo("Connectors"), nil)
 		theme.HDivider(c, p.BorderSubtle)
-		prefRow(c, p, icons.Hammer, "Tools", fmt.Sprint(len(s.Detail(b.ID).Tools)), goTo("Tools"), nil)
+		prefRow(c, p, icons.Hammer, "Tools", fmt.Sprint(len(s.Detail(b.ID).Tools)+len(s.Detail(b.ID).Inherited)), goTo("Tools"), nil)
 		if b.WorkspaceID != "" {
 			theme.HDivider(c, p.BorderSubtle)
 			prefRow(c, p, icons.File, "Skills", "", goTo("Skills"), nil)

@@ -80,6 +80,7 @@ var (
 
 // timeline is the journal's rows as the pane draws them.
 type timeline struct {
+	prompts []int
 	// rows are the rows of the list, top to bottom.
 	rows []*orcarpc.ChatItem
 	// children are the rows drawn inside a tool row, by its ItemID.
@@ -135,6 +136,9 @@ func buildTimeline(rows []*orcarpc.ChatItem) timeline {
 				flush()
 			}
 		}
+		if it.Body.Kind == "message" && it.Body.Role == "user" {
+			t.prompts = append(t.prompts, len(t.rows))
+		}
 		t.rows = append(t.rows, it)
 	}
 	flush()
@@ -187,7 +191,12 @@ func Render(c *ui.Context, s *SessionState, cb Callbacks) {
 
 	root := ui.Column(c).Fill().Background(p.ChatCanvas)
 	s.bounds = root.LayoutBounds()
-	if s.f.working && cb.OnStop != nil && root.Shortcut(0, ui.KeyEscape) {
+	if len(s.tl.rows) > 0 && root.Shortcut(ui.Cmd, ui.KeyF) {
+		s.outline.open, s.outline.focus = true, true
+	}
+	if s.outline.open && root.Shortcut(0, ui.KeyEscape) {
+		s.closeOutline()
+	} else if s.f.working && cb.OnStop != nil && root.Shortcut(0, ui.KeyEscape) {
 		cb.OnStop(s.SessionID)
 	}
 	// A prompt takes the keys from this pane or from no one, never from
@@ -210,7 +219,8 @@ func Render(c *ui.Context, s *SessionState, cb Callbacks) {
 func renderTimeline(c *ui.Context, s *SessionState, cb Callbacks) {
 	p := cb.Palette
 	rows := s.tl.rows
-	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
+	viewport := ui.Column(c).FillWidth().Grow(1).MinHeight(0)
+	viewport.Children(func() {
 		switch {
 		case len(rows) == 0 && s.f.ended:
 			uikit.EmptyState(c, icons.MessageSquare, "This chat is no longer on the host", endedReason(&s.f), "", p, nil)
@@ -224,9 +234,13 @@ func renderTimeline(c *ui.Context, s *SessionState, cb Callbacks) {
 		}
 		s.list.Key = func(i int) any { return rows[i].ItemID }
 		nearEnd := false
+		gutter := float32(16)
+		if len(s.tl.prompts) > 1 {
+			gutter = theme.ControlXS + theme.Space2
+		}
 		ui.List(c, &s.list, len(rows), func(i int) {
 			// One centered column holds every row, so prose and cards share an edge.
-			ui.Row(c).FillWidth().PaddingX(16).Justify(ui.Center).Children(func() {
+			ui.Row(c).FillWidth().PaddingX(gutter).Justify(ui.Center).Children(func() {
 				ui.Column(c).FillWidth().MaxWidth(contentWidth).Children(func() {
 					renderItem(c, s, rows[i], i, cb)
 				})
@@ -243,6 +257,8 @@ func renderTimeline(c *ui.Context, s *SessionState, cb Callbacks) {
 		shown := last >= first
 		renderOlder(c, s, shown && first == 0, cb)
 		renderJump(c, s, shown && !s.list.AtEnd() && !nearEnd, p)
+		s.renderRail(c, first, int(viewport.LayoutBounds().H), p)
+		s.renderOutline(c, cb)
 	})
 }
 
@@ -450,7 +466,13 @@ func renderUser(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, row int, p
 				})
 			}
 			if text := body.MessageText(); text != "" {
-				renderUserText(c, s, it, row, text, p)
+				quote, words := splitReply(text)
+				if quote != nil {
+					ui.Row(c).MinWidth(0).Gap(theme.Space1).AlignItems(ui.Center).Children(func() { renderQuote(c, quote, p, false) })
+				}
+				if words != "" {
+					renderUserText(c, s, it, row, words, p)
+				}
 			}
 		})
 		if row >= 0 {
@@ -556,6 +578,9 @@ func renderMessageActions(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, 
 		}
 		// A message of pictures alone has no words to copy.
 		if text := it.Body.MessageText(); text != "" {
+			if s.f.canSend && uikit.ActionIcon(c.Key("reply"), icons.ChatReply, p, uikit.ActionIconProps{Size: theme.SizeSM, Title: "Reply to message", Tooltip: "Reply"}).Clicked() {
+				s.startReply(row, mine)
+			}
 			glyph, title := icons.Copy, "Copy message"
 			if s.copied == it.ItemID && c.Now().Before(s.copiedUntil) {
 				glyph, title = icons.Check, "Copied"
