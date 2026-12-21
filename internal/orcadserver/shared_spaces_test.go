@@ -58,6 +58,50 @@ func TestSharedFolderSpaceWithoutGit(t *testing.T) {
 	}
 }
 
+func TestWorktreeListWithSeparateGitDir(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is unavailable")
+	}
+	for _, dirName := range []string{"metadata", ".git"} {
+		t.Run(dirName, func(t *testing.T) {
+			root := t.TempDir()
+			checkout := filepath.Join(root, "checkout")
+			linked := filepath.Join(root, "linked")
+			gitDir := filepath.Join(root, dirName)
+			if dirName == ".git" {
+				parent := filepath.Join(root, "metadata")
+				if err := os.Mkdir(parent, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				gitDir = filepath.Join(parent, dirName)
+			}
+			if err := os.Mkdir(checkout, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			git := func(args ...string) {
+				t.Helper()
+				_, stderr, err := runGitCommand(context.Background(), checkout, 5*time.Second, args...)
+				if err != nil {
+					t.Fatalf("git %v: %v: %s", args, err, stderr)
+				}
+			}
+			git("init", "--separate-git-dir", gitDir)
+			git("config", "core.worktree", checkout)
+			git("-c", "user.email=test@example.invalid", "-c", "user.name=Test", "commit", "--allow-empty", "-m", "initial")
+			git("worktree", "add", "-b", "linked", linked)
+
+			s, _ := newTestParityServer(t)
+			call := spaceRPCCaller(t, s)
+			repo := call("repo.add", map[string]string{"path": checkout}).(map[string]any)["repo"].(orcarpc.RepoInfo)
+			rows := call("worktree.list", map[string]string{"repo": "id:" + repo.ID}).(worktreeList).Worktrees
+			if len(rows) != 2 || !rows[0].IsMainWorktree || !workspace.PathsEqual(rows[0].Path, checkout) ||
+				rows[1].IsMainWorktree || !workspace.PathsEqual(rows[1].Path, linked) {
+				t.Fatalf("expected main checkout and linked worktree, got %+v", rows)
+			}
+		})
+	}
+}
+
 func TestGitProjectSharedSpaceAndOptionalWorktree(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git is unavailable")

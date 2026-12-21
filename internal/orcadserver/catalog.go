@@ -732,6 +732,7 @@ func parseGitWorktrees(repo orcarpc.RepoInfo, data []byte, ws profile.Workspace,
 	var row orcarpc.WorktreeInfo
 	bare := false
 	prunable := false
+	first := true
 	commit := func() {
 		if row.Path != "" && !bare {
 			candidateID := repo.ID + "::" + row.Path
@@ -771,6 +772,16 @@ func parseGitWorktrees(repo orcarpc.RepoInfo, data []byte, ws profile.Workspace,
 		case "worktree":
 			commit()
 			row.Path = string(value)
+			if first && !workspace.PathsEqual(row.Path, repo.Path) {
+				// Git reports the metadata path for a separate gitdir and
+				// strips a trailing .git, even when core.worktree points elsewhere.
+				gitDir := resolveGitDirPureGo(repo.Path)
+				if gitDir != "" && (workspace.PathsEqual(row.Path, gitDir) ||
+					(filepath.Base(gitDir) == ".git" && workspace.PathsEqual(row.Path, filepath.Dir(gitDir)))) {
+					row.Path = repo.Path
+				}
+			}
+			first = false
 		case "HEAD":
 			row.Head = string(value)
 		case "branch":
