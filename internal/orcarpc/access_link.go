@@ -235,6 +235,10 @@ func AddRemoteAccessLinkWithName(ctx context.Context, root, link, name string, o
 	if offer.PairedDeviceID != "" {
 		record["pairedDeviceId"] = offer.PairedDeviceID
 	}
+	platform := knownHostPlatform(status.HostPlatform)
+	if platform != "" {
+		record["hostPlatform"] = platform
+	}
 	records = append(records, nil)
 	save := func() error {
 		raw, err := json.Marshal(record)
@@ -271,7 +275,7 @@ func AddRemoteAccessLinkWithName(ctx context.Context, root, link, name string, o
 	if err := save(); err != nil {
 		return SavedRemoteSummary{}, err
 	}
-	summary := SavedRemoteSummary{ID: id, Name: name, Host: u.Host, HostKeyFingerprint: HostKeyFingerprint(offer.PublicKeyB64)}
+	summary := SavedRemoteSummary{ID: id, Name: name, Host: u.Host, HostPlatform: platform, HostKeyFingerprint: HostKeyFingerprint(offer.PublicKeyB64)}
 	if slices.Contains(status.Capabilities, "pairing.ticket-exchange.v1") {
 		var token [24]byte
 		if _, err := rand.Read(token[:]); err != nil {

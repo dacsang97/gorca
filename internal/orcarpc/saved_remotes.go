@@ -25,6 +25,7 @@ type SavedRemoteSummary struct {
 	ID                 string `json:"id"`
 	Name               string `json:"name"`
 	Host               string `json:"host,omitempty"`
+	HostPlatform       string `json:"hostPlatform,omitempty"`
 	HostKeyFingerprint string `json:"hostKeyFingerprint,omitempty"`
 	Unavailable        string `json:"unavailable,omitempty"`
 }
@@ -73,11 +74,12 @@ type environmentBinding struct {
 
 type savedEnvironment struct {
 	environmentBinding
-	ID                   string `json:"id"`
-	Name                 string `json:"name"`
-	Source               string `json:"source"`
-	DeviceID             string `json:"pairedDeviceId"`
-	ConnectionDependency string `json:"connectionDependency"`
+	ID                   string          `json:"id"`
+	Name                 string          `json:"name"`
+	Source               string          `json:"source"`
+	DeviceID             string          `json:"pairedDeviceId"`
+	ConnectionDependency string          `json:"connectionDependency"`
+	HostPlatform         json.RawMessage `json:"hostPlatform"`
 	Endpoints            []struct {
 		ID       string `json:"id"`
 		Kind     string `json:"kind"`
@@ -259,8 +261,23 @@ func hasUnknownFutureSidecarFlag(m map[string]json.RawMessage) bool {
 	return false
 }
 
+func knownHostPlatform(platform string) string {
+	switch platform {
+	case "aix", "android", "darwin", "freebsd", "haiku", "linux", "openbsd", "sunos", "win32", "cygwin", "netbsd":
+		return platform
+	default:
+		return ""
+	}
+}
+
+func (env savedEnvironment) hostPlatform() string {
+	var platform string
+	_ = json.Unmarshal(env.HostPlatform, &platform)
+	return knownHostPlatform(platform)
+}
+
 func unavailableRemote(env savedEnvironment, reason string) savedRemote {
-	return savedRemote{summary: SavedRemoteSummary{ID: env.ID, Name: env.Name, Unavailable: reason}}
+	return savedRemote{summary: SavedRemoteSummary{ID: env.ID, Name: env.Name, HostPlatform: env.hostPlatform(), Unavailable: reason}}
 }
 
 func resolveSavedRemote(env savedEnvironment, entry environmentOverlay, hasOverlay bool) savedRemote {
@@ -306,6 +323,7 @@ func resolveSavedRemote(env savedEnvironment, entry environmentOverlay, hasOverl
 				ID:                 env.ID,
 				Name:               env.Name,
 				Host:               u.Host,
+				HostPlatform:       env.hostPlatform(),
 				HostKeyFingerprint: fp,
 			},
 			url:          u.String(),

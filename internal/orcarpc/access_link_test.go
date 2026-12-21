@@ -47,7 +47,7 @@ func TestAddRemoteAccessLinkExchangesAndPreservesCatalog(t *testing.T) {
 		res := orcarpc.Response{ID: req.ID, OK: true}
 		switch req.Method {
 		case "status.get":
-			res.Result = json.RawMessage(`{"runtimeId":"remote","pairedDeviceId":"device","deviceScope":"runtime","machineName":"Lab","capabilities":["pairing.ticket-exchange.v1"]}`)
+			res.Result = json.RawMessage(`{"runtimeId":"remote","pairedDeviceId":"device","deviceScope":"runtime","machineName":"Lab","hostPlatform":"win32","capabilities":["pairing.ticket-exchange.v1"]}`)
 		case "pairing.exchangeTicket":
 			catalog, err := orcarpc.ReadSavedRemoteCatalog(root)
 			if err != nil {
@@ -93,12 +93,15 @@ func TestAddRemoteAccessLinkExchangesAndPreservesCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if summary.Name != "Lab" || summary.ID == "" {
+	if summary.Name != "Lab" || summary.ID == "" || summary.HostPlatform != "win32" {
 		t.Fatalf("unexpected summary: %+v", summary)
 	}
 	catalog, err := orcarpc.ReadSavedRemoteCatalog(root)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if summaries := catalog.Summaries(); len(summaries) != 1 || summaries[0].HostPlatform != "win32" {
+		t.Fatalf("saved platform missing: %+v", summaries)
 	}
 	resolved, err := catalog.Resolve(summary.ID)
 	if err != nil {

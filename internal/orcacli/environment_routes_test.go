@@ -202,7 +202,7 @@ func TestLocalHostListCombinesRuntimeAndSavedEnvironments(t *testing.T) {
 	if result.Hosts[1].Selector != "--host ssh:ssh-1" || result.Hosts[1].Connected == nil || *result.Hosts[1].Connected {
 		t.Fatalf("SSH target missing selector/status: %+v", result.Hosts[1])
 	}
-	if result.Hosts[2].Selector != `--environment "Build Box"` || !reflect.DeepEqual(called, []string{"ssh.listTargets", "status.get"}) {
+	if result.Hosts[2].Selector != `--environment "Build Box"` || result.Hosts[2].Platform != "win32" || !reflect.DeepEqual(called, []string{"ssh.listTargets", "status.get"}) {
 		t.Fatalf("saved environment or calls differ: hosts=%+v calls=%v", result.Hosts, called)
 	}
 }
@@ -257,6 +257,7 @@ func writeTestEnvironmentCatalog(t *testing.T, root string) {
 	entry := map[string]any{
 		"id":                  "environment-1",
 		"name":                "Build Box",
+		"hostPlatform":        "win32",
 		"createdAt":           1,
 		"preferredEndpointId": "ws-1",
 		"endpoints": []map[string]any{{
