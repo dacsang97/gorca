@@ -7,22 +7,16 @@ import (
 )
 
 var (
-	terminalFileLocation = regexp.MustCompile(`(?::(\d+)(?::(\d+))?:?|\((\d+)(?:,\s*(\d+))?\)|#L(\d+)(?:C(\d+))?(?:-L?\d+(?:C\d+)?)?)$`)
-	terminalFileExt      = regexp.MustCompile(`\.[A-Za-z][A-Za-z0-9_+]*$`)
-	terminalRSpecID      = regexp.MustCompile(`\.rb\[\d+(?:[:,]\d+)*\]$`)
-	terminalScriptHost   = regexp.MustCompile(`(?i)\.(?:vb[es]|jse?|ws[cf])\(\d+, \d+\) \S`)
-	terminalNimLocation  = regexp.MustCompile(`(?i)\.nim(?:s|ble)?\(\d+(?:, \d+)?\) +\S`)
+	terminalFileLocation       = regexp.MustCompile(`(?::(\d+)(?::(\d+))?:?|\((\d+)(?:,\s*(\d+))?\)|#L(\d+)(?:C(\d+))?(?:-L?\d+(?:C\d+)?)?)$`)
+	terminalFileExt            = regexp.MustCompile(`\.[A-Za-z][A-Za-z0-9_+]*$`)
+	terminalRSpecID            = regexp.MustCompile(`\.rb\[\d+(?:[:,]\d+)*\]$`)
+	terminalDiagnosticLocation = regexp.MustCompile(`(?i)(?:\.(?:vb[es]|jse?|ws[cf])\(\d+, \d+\) \S|\.nim(?:s|ble)?\(\d+(?:, \d+)?\) +\S)`)
 )
 
 // SplitTerminalFileLocation separates a terminal file path from its optional
 // one-based line and column. RSpec example IDs identify examples, not lines.
 func SplitTerminalFileLocation(raw string) (path string, line, column int) {
 	path = strings.TrimSpace(raw)
-	if strings.HasSuffix(path, "]") {
-		if match := terminalRSpecID.FindStringIndex(path); match != nil {
-			return path[:match[0]+len(".rb")], 0, 0
-		}
-	}
 	location := path
 	// Qt Test prints Loc: [path(line)]. Accept both the diagnostic and
 	// the bracketed link text without treating arbitrary brackets as a suffix.
@@ -30,12 +24,13 @@ func SplitTerminalFileLocation(raw string) (path string, line, column int) {
 	bracketed := strings.HasPrefix(enclosed, "[") && strings.HasSuffix(enclosed, ")]")
 	if bracketed {
 		location = enclosed[1 : len(enclosed)-1]
-	} else if match := terminalScriptHost.FindStringIndex(path); match != nil {
-		// cscript appends an arbitrary diagnostic source after the location.
+	} else if match := terminalDiagnosticLocation.FindStringIndex(path); match != nil {
+		// cscript and Nim messages can quote another location. Take the first match.
 		location = path[:match[0]+strings.IndexByte(path[match[0]:match[1]], ')')+1]
-	} else if match := terminalNimLocation.FindStringIndex(path); match != nil {
-		// Nim appends the procedure name or generic instantiation message.
-		location = path[:match[0]+strings.IndexByte(path[match[0]:match[1]], ')')+1]
+	} else if strings.HasSuffix(path, "]") {
+		if match := terminalRSpecID.FindStringIndex(path); match != nil {
+			return path[:match[0]+len(".rb")], 0, 0
+		}
 	}
 	loc := terminalFileLocation.FindStringSubmatchIndex(location)
 	if loc == nil || loc[0] == 0 {
