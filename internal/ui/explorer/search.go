@@ -192,7 +192,7 @@ func RenderQuickOpenModal(c *ui.Context, s *SearchState, cb SearchCallbacks) {
 
 func RenderContentSearchPanel(c *ui.Context, s *SearchState, cb SearchCallbacks) {
 	p := cb.Palette
-	ui.Column(c).Fill().Background(p.BgPanel).Children(func() {
+	ui.Column(c).Fill().Background(p.BgBase).Children(func() {
 		ui.Row(c).FillWidth().Height(theme.ToolbarH).PaddingX(10).AlignItems(ui.Center).Shrink(0).Children(func() {
 			uikit.Input(c, &s.ContentQuery, p, uikit.InputProps{
 				Size:        theme.SizeSM,
