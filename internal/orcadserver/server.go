@@ -110,6 +110,7 @@ type runtimeServer struct {
 	runtimeMeta     orcad.RuntimeMetadata
 	github          *githubState     // GitHub through gh (bots P7), under metaMu
 	webhookState    *webhookState    // local webhooks (bots P8), under metaMu
+	discordRT       *discordRuntime  // Discord connections, under metaMu
 	groupRuntime    *botGroupRuntime // bot group rooms (bots P10), under metaMu
 	memoryState     *botMemoryState  // bots' memory locks (P11), under metaMu
 	tidyUpRuns      *tidyUpRunning   // tidy-ups under way (P11), under metaMu
@@ -434,6 +435,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		s.startBotItemsSweep(ctx)
 		s.startGithubPoller(ctx)
 		s.startWebhookListenerKeeper(ctx)
+		s.startDiscordKeeper(ctx)
 		go s.reconcileBotGroupTurns(ctx)
 		go s.reconcileLookArounds(ctx)
 		go s.cleanBotToolRuns()

@@ -226,9 +226,12 @@ func (s *runtimeServer) botsConnectors(ctx context.Context, raw json.RawMessage)
 		})
 	}
 	text += fmt.Sprintf("\nwebhooks: %d configured for this bot.", len(hooks))
+	discordService, discordEntries := s.discordConnectors(b)
+	entries = append(entries, discordEntries...)
+	text += "\ndiscord: " + discordSummary(discordService) + "."
 	return map[string]any{
-		"bot": botString(b, "name"), "services": []any{gh}, "connectors": entries,
-		"available":  []map[string]string{{"kind": "github", "title": "GitHub"}, {"kind": "webhooks", "title": "Webhooks"}},
+		"bot": botString(b, "name"), "services": []any{gh, discordService}, "connectors": entries,
+		"available":  []map[string]string{{"kind": "github", "title": "GitHub"}, {"kind": "webhooks", "title": "Webhooks"}, {"kind": "discord", "title": "Discord"}},
 		"workspaces": []any{}, "content": text,
 	}, nil
 }
@@ -252,8 +255,12 @@ func checkBotGithubSettings(key string, v any) error {
 			if m == nil || strings.TrimSpace(id) == "" || len(id) > 200 {
 				return botErr("invalid_argument", "Each member has an id")
 			}
-			if src, _ := m["source"].(string); src == "github" && !githubNumericID.MatchString(id) {
+			src, _ := m["source"].(string)
+			if src == "github" && !githubNumericID.MatchString(id) {
 				return botErr("invalid_argument", "A GitHub member's id is their numeric GitHub user id")
+			}
+			if src == connDiscord && !discordSnowflake(strings.TrimPrefix(id, "&")) {
+				return botErr("invalid_argument", "A Discord member's id is their user id, or & and a role id")
 			}
 		}
 	}
@@ -304,4 +311,30 @@ func (s *runtimeServer) resolveGithubMembers(ctx context.Context, raw json.RawMe
 		m["name"] = u.Login
 	}
 	return json.Marshal(list)
+}
+
+// memberConnectors are the connectors a person can be added from; people already on a bot's list
+// from a connector GOrca does not have stay on it until removed.
+var memberConnectors = map[string]bool{connDiscord: true, "github": true}
+
+// checkNewMemberSources refuses a person added from a connector GOrca does not have. A member the
+// bot already lists is kept as is, whatever its source.
+func checkNewMemberSources(cur botRecord, v any) error {
+	list, _ := v.([]any)
+	have := map[string]bool{}
+	old, _ := cur["members"].([]any)
+	for _, raw := range old {
+		if m, ok := raw.(map[string]any); ok {
+			have[mapStringOf(m, "source")+"\x00"+mapStringOf(m, "id")] = true
+		}
+	}
+	for _, raw := range list {
+		m, _ := raw.(map[string]any)
+		src := strings.ToLower(strings.TrimSpace(mapStringOf(m, "source")))
+		if have[mapStringOf(m, "source")+"\x00"+mapStringOf(m, "id")] || memberConnectors[src] {
+			continue
+		}
+		return botErr("invalid_argument", "People can be added from Discord or GitHub")
+	}
+	return nil
 }

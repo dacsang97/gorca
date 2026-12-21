@@ -692,7 +692,7 @@ func TestTriggerOptionsAndConnectorsSayWhatGitHubCanDo(t *testing.T) {
 	_, hook := e.webhookHook(t, "webhook.call")
 	c := e.mustCall(t, "bots.connectors", map[string]any{"callerToolToken": "tt_alpha"})
 	available := c["available"].([]any)
-	if len(available) != 2 || available[0].(map[string]any)["kind"] != "github" || available[1].(map[string]any)["kind"] != "webhooks" {
+	if len(available) != 3 || available[0].(map[string]any)["kind"] != "github" || available[1].(map[string]any)["kind"] != "webhooks" || available[2].(map[string]any)["kind"] != "discord" {
 		t.Fatalf("available: %v", available)
 	}
 	entries := c["connectors"].([]any)

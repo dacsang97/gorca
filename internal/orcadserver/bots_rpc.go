@@ -76,8 +76,9 @@ var botsMobileWriteStubs = map[string]bool{
 	"bots.composio.disconnect": true, "bots.composio.eventsByHand": true, "bots.composio.eventsStatus": true,
 	"bots.composio.key": true, "bots.composio.remove": true, "bots.composio.removeKey": true,
 	"bots.composio.setKey": true, "bots.composio.setUpEvents": true, "bots.composio.startSetup": true,
-	"bots.composio.status":      true,
-	"bots.github.setDefaultBot": true, "bots.github.unlink": true,
+	"bots.composio.status":       true,
+	"bots.discord.setDefaultBot": true,
+	"bots.github.setDefaultBot":  true, "bots.github.unlink": true,
 	"bots.linear.setDefaultBot": true, "bots.linear.unlink": true,
 	"bots.googleSetup.answer": true, "bots.googleSetup.read": true, "bots.googleSetup.start": true,
 	"bots.share.prepare": true, "bots.share.publish": true, "bots.share.review": true, "bots.share.stop": true,
@@ -136,6 +137,12 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 		}
 		out, rpcErr, _ := s.dispatchBotItems(ctx, m, req.Params)
 		return out, rpcErr, true
+	}
+	if botDiscordMethods[m] {
+		if !enabled {
+			return nil, errBotsDisabled(), true
+		}
+		return s.dispatchBotDiscord(ctx, req)
 	}
 	if botWorkMethods[m] {
 		if !enabled {
@@ -970,6 +977,11 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 			if err := checkBotGithubSettings(k, v); err != nil {
 				return nil, err
 			}
+			if k == "members" {
+				if err := checkNewMemberSources(cur, v); err != nil {
+					return nil, err
+				}
+			}
 		case "lookAround":
 			set, err := checkLookAroundSetting(v, lookAroundSettingOf(cur))
 			if err != nil {
@@ -1113,6 +1125,7 @@ func (s *runtimeServer) botsDelete(ctx context.Context, raw json.RawMessage) (an
 		s.removeBotAutomations(context.WithoutCancel(ctx), id)
 		// Its tools and their sign-ins too.
 		s.dropBotTools(context.WithoutCancel(ctx), id)
+		_ = s.forgetBotDiscord(context.WithoutCancel(ctx), id)
 		s.botToolsState().cancelFlows(id, "")
 	}
 	// The record is gone first, so a failed removal leaves a stray folder, never a bot without one.
