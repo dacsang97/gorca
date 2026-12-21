@@ -2193,11 +2193,20 @@ func (c catalog) dispatchGitExtra(ctx context.Context, principal *paired.Princip
 			gitArgs = []string{"pull", "--ff-only"}
 		case "git.push":
 			gitArgs = []string{"push"}
-			if p.Publish {
-				gitArgs = append(gitArgs, "-u", "origin", "HEAD")
-			}
 			if p.ForceWithLease {
 				gitArgs = append(gitArgs, "--force-with-lease")
+			}
+			if p.Publish {
+				stdout, stderr, err := runGitCommand(ctx, w.Path, 10*time.Second, "remote")
+				if err != nil {
+					return nil, rpcError("runtime_error", firstNonempty(strings.TrimSpace(string(stderr)), err.Error())), true
+				}
+				remote := "origin"
+				// Match Git's default without guessing between multiple non-origin remotes.
+				if names := strings.Fields(string(stdout)); len(names) == 1 {
+					remote = names[0]
+				}
+				gitArgs = append(gitArgs, "-u", "--end-of-options", remote, "HEAD")
 			}
 		}
 		stdout, stderr, err := runGitCommand(ctx, w.Path, 45*time.Second, gitArgs...)

@@ -191,6 +191,51 @@ func TestGitStatusReportsRenameSeparateStagingAndUntracked(t *testing.T) {
 	}
 }
 
+func TestGitPublishSelectsDefaultRemote(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("Git not installed")
+	}
+	for _, tc := range []struct {
+		name    string
+		remotes []string
+		want    string
+	}{
+		{"sole non-origin", []string{"fork"}, "fork"},
+		{"multiple with origin", []string{"fork", "origin"}, "origin"},
+		{"multiple without origin", []string{"fork", "upstream"}, ""},
+		{"no remotes", nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			runGitTestCmd(t, dir, "init", "-b", "main")
+			runGitTestCmd(t, dir, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "initial")
+			for _, name := range tc.remotes {
+				remote := t.TempDir()
+				runGitTestCmd(t, remote, "init", "--bare")
+				runGitTestCmd(t, dir, "remote", "add", name, remote)
+			}
+			s := runtimeServer{catalog: catalog{repos: []orcarpc.RepoInfo{{ID: "fixture", Path: dir}}}}
+			params, _ := json.Marshal(map[string]any{"worktree": "id:fixture::" + filepath.ToSlash(dir), "publish": true})
+			_, rpcErr := s.dispatch(t.Context(), nil, localrpc.Request{Method: "git.push", Params: params})
+			if tc.want == "" {
+				if rpcErr == nil {
+					t.Fatal("publish succeeded without a default remote")
+				}
+				return
+			}
+			if rpcErr != nil {
+				t.Fatal(rpcErr)
+			}
+			if got := runGitTestCmd(t, dir, "rev-parse", "--abbrev-ref", "@{upstream}"); got != tc.want+"/main" {
+				t.Fatalf("upstream = %q, want %s/main", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestGitStatusDoesNotReadEnclosingRepositoryForFolderProject(t *testing.T) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

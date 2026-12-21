@@ -445,6 +445,11 @@ func parseCronFieldSet(spec cronFieldSpec) ([]int, error) {
 			if err != nil {
 				return nil, err
 			}
+			// A named SUN upper bound can use the Sunday alias at the end of the week.
+			if named, ok := spec.names[strings.ToUpper(rp[1])]; ok &&
+				start > end && spec.normalize != nil && named == spec.normalize(spec.max) {
+				end = spec.max
+			}
 		} else {
 			var err error
 			start, err = parseCronNumber(rangePart, spec.names, spec.field, spec.strictInput)
