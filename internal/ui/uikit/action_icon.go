@@ -3,7 +3,9 @@ package uikit
 import (
 	"strconv"
 
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -17,107 +19,122 @@ const (
 )
 
 // ActionIconProps configures an icon-only button with mandatory accessible label & progressive ink brightening.
+// Function fields are followed; nil is false, or none.
 type ActionIconProps struct {
 	Variant      IconVariant
 	Size         theme.Size
-	BoxSize      float32 // Optional explicit square box size in DIPs (overrides Size)
-	GlyphSize    float32 // Optional explicit glyph size in DIPs
-	Title        string  // Accessible label & tooltip text
-	Tooltip      string  // Optional distinct tooltip text (defaults to Title)
-	TooltipRight bool    // Places tooltip to the right of the anchor (ideal for narrow left rails)
-	Active       bool
+	BoxSize      float32        // Optional explicit square box size in DIPs (overrides Size)
+	GlyphSize    float32        // Optional explicit glyph size in DIPs
+	Title        string         // Accessible label & tooltip text
+	TitleFunc    func() string  // Title that changes, in place of Title
+	Tooltip      string         // Optional distinct tooltip text (defaults to Title)
+	TooltipRight bool           // Places tooltip to the right of the anchor (ideal for narrow left rails)
+	Glyph        func() *ui.SVG // Glyph that changes, in place of the svg argument
+	Active       func() bool
 	Danger       bool
-	Disabled     bool
-	Static       bool     // Deprecated: icon buttons keep their size on press
-	BadgeCount   int      // Optional numeric count pill next to glyph
-	Dot          ui.Color // Optional 6px status dot in top-right corner
+	Disabled     func() bool
+	BadgeCount   func() int         // Optional numeric count pill next to glyph
+	Dot          func() style.Color // Optional 6px status dot in top-right corner
 }
 
-// ActionIcon renders a square icon button, or a pill when BadgeCount is set.
-func ActionIcon(c *ui.Context, svg *ui.SVG, p theme.Palette, props ActionIconProps) ui.Element {
-	b := ui.ButtonBase(c)
-	return StyleActionIcon(c, b, svg, p, props)
+// ActionIcon renders a square icon button, or a pill while BadgeCount is above zero.
+func ActionIcon(svg *ui.SVG, p theme.Palette, props ActionIconProps) ui.Element {
+	return StyleActionIcon(ui.ButtonBase(), svg, p, props)
 }
 
-// StyleActionIcon applies ActionIcon styling onto an existing trigger element (e.g. PopoverMenuButton).
-func StyleActionIcon(c *ui.Context, b ui.Element, svg *ui.SVG, p theme.Palette, props ActionIconProps) ui.Element {
+// StyleActionIcon applies ActionIcon styling onto an existing trigger element (e.g. a menu's).
+func StyleActionIcon(b ui.Element, svg *ui.SVG, p theme.Palette, props ActionIconProps) ui.Element {
 	box, glyph, rad := actionIconMetrics(props.Size)
 	if props.BoxSize > 0 {
-		box = props.BoxSize
+		box, rad = props.BoxSize, theme.RadiusSM
 		if box <= 24 {
 			rad = theme.RadiusXS
-		} else {
-			rad = theme.RadiusSM
 		}
 	}
 	if props.GlyphSize > 0 {
 		glyph = props.GlyphSize
 	}
 
-	if props.Title != "" {
+	if props.TitleFunc != nil {
+		b.Label(props.TitleFunc)
+	} else if props.Title != "" {
 		b.Label(props.Title)
 	}
-	tip := props.Tooltip
-	if tip == "" {
-		tip = props.Title
+	switch {
+	case props.Tooltip != "":
+		b.Tooltip(props.Tooltip)
+	case props.TitleFunc != nil:
+		b.Tooltip(props.TitleFunc)
+	case props.Title != "":
+		b.Tooltip(props.Title)
 	}
-	if tip != "" {
-		if props.TooltipRight {
-			b.Description(tip)
-			ui.TooltipBase(c, b, func(tipEl ui.Element) {
-				tipEl.AttachTo(b, ui.AnchorEnd, ui.AnchorStart).MarginStart(6).
-					Padding(6, theme.Space3).Radius(theme.RadiusMD).
-					Background(p.TextPrimary).TextColor(p.BgPanel)
-				p.Elevate(tipEl, theme.ElevationTooltip)
-				tipEl.Children(func() {
-					ui.Text(c, tip).FontSize(theme.FontSM).TextColor(p.BgPanel).SingleLine()
-				})
-			})
+	if props.TooltipRight {
+		b.TooltipPlacement(ui.Placement{Side: ui.SideRight, Align: style.Center, Offset: 6})
+	}
+	if props.Disabled != nil {
+		b.Disabled(props.Disabled)
+	}
+
+	variant := BtnGhost
+	switch props.Variant {
+	case IconFilled:
+		variant = BtnFilled
+	case IconOutlined:
+		variant = BtnDefault
+	}
+	ink, inkHover, inkPressed := p.TextMuted, p.TextSecondary, p.TextPrimary
+	if props.Danger {
+		ink, inkHover, inkPressed = p.Danger.Alpha(.75), p.Danger, p.Danger
+	}
+	b.Style(controlBase, style.Height(box), style.NoShrink(true), style.Radius(rad),
+		buttonLook(p, variant),
+		style.TextColor(ink), style.Hover(style.TextColor(inkHover)), style.Pressed(style.TextColor(inkPressed)),
+		style.Disabled(style.TextColor(p.TextMuted)))
+	if props.Active != nil {
+		active := style.Of(activeLook(p), style.TextColor(p.TextPrimary), style.Hover(style.TextColor(p.TextPrimary)))
+		b.Style(style.When(props.Active, active))
+	}
+
+	icon := func() {
+		look := style.Of(style.Width(glyph), style.Height(glyph), style.NoShrink(true))
+		if props.Glyph != nil {
+			ui.Icon(props.Glyph).Style(look)
 		} else {
-			b.Tooltip(tip)
+			ui.Icon(svg).Style(look)
 		}
 	}
-
-	if props.BadgeCount > 0 {
-		b.Height(box).MinWidth(box).PaddingX(6)
+	if props.BadgeCount == nil {
+		b.Style(style.Width(box))
 	} else {
-		b.Size(box, box)
+		b.Style(style.Dynamic(func() style.Attr {
+			if props.BadgeCount() > 0 {
+				return style.Of(style.MinWidth(box), style.PaddingX(6))
+			}
+			return style.Width(box)
+		}))
 	}
-	b.Shrink(0).Radius(rad).AlignItems(ui.Center).Justify(ui.Center).
-		Disabled(props.Disabled).Transition(theme.ButtonTransition)
-
-	if props.Disabled {
-		b.Cursor(ui.CursorNotAllowed)
-	} else {
-		b.Cursor(ui.CursorPointer)
-	}
-
-	st := elemState(b, props.Disabled)
-	bg, border := actionIconSurface(p, props.Variant, st, props.Active)
-	ink := actionIconInk(p, st, props.Active, props.Danger, props.Disabled)
-
-	b.Background(bg).TextColor(ink)
-	if border.A > 0 {
-		outline(b, p, border)
-	}
-
 	b.Children(func() {
-		if props.BadgeCount > 0 {
-			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, svg).Size(glyph, glyph).TextColor(ink).Shrink(0)
-				ui.Text(c, strconv.Itoa(props.BadgeCount)).
-					FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).
-					FontFeatures("tnum").TextColor(ink).SingleLine()
+		ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
+			icon()
+			if props.BadgeCount != nil {
+				ui.Show(func() bool { return props.BadgeCount() > 0 }, func() {
+					ui.Text(func() string { return strconv.Itoa(props.BadgeCount()) }).
+						Style(style.FontSize(theme.FontXS), style.FontWeight(style.Weight(theme.WeightSemibold)), style.FontFeatures("tnum"), style.SingleLine(true))
+				})
+			}
+		})
+		if props.Dot != nil {
+			ui.Show(func() bool { return props.Dot().A > 0 }, func() {
+				ui.Box().Style(style.Position(style.Absolute), style.Top(4), style.Right(4), style.Width(6), style.Height(6), style.Radius(theme.RadiusPill), style.Background(props.Dot))
 			})
-		} else {
-			ui.Icon(c, svg).Size(glyph, glyph).TextColor(ink).Shrink(0)
-		}
-		if props.Dot.A > 0 {
-			ui.Box(c).Absolute().Top(4).Right(4).Size(6, 6).Radius(theme.RadiusPill).Background(props.Dot)
 		}
 	})
 	return b
 }
+
+// controlBase is the layout, transition and cursor every button shares.
+var controlBase = style.Of(style.Align(style.Center), style.Justify(style.Center),
+	style.Cursor(style.CursorPointer), style.Disabled(style.Cursor(style.CursorNotAllowed)), theme.ButtonTransition)
 
 func actionIconMetrics(s theme.Size) (box, glyph, radius float32) {
 	switch s {
@@ -132,37 +149,5 @@ func actionIconMetrics(s theme.Size) (box, glyph, radius float32) {
 	}
 }
 
-func actionIconSurface(p theme.Palette, v IconVariant, st interactState, active bool) (bg, border ui.Color) {
-	variant := BtnGhost
-	switch v {
-	case IconFilled:
-		variant = BtnFilled
-	case IconOutlined:
-		variant = BtnDefault
-	}
-	bg, border, _ = buttonPalette(p, variant, st, active)
-	return bg, border
-}
-
-func actionIconInk(p theme.Palette, st interactState, active, danger, disabled bool) ui.Color {
-	if disabled {
-		return p.TextMuted
-	}
-	if danger {
-		switch st {
-		case stateActive, stateHover:
-			return p.Danger
-		default:
-			return p.Danger.Alpha(0.75)
-		}
-	}
-	if active || st == stateActive {
-		return p.TextPrimary
-	}
-	switch st {
-	case stateHover:
-		return p.TextSecondary
-	default:
-		return p.TextMuted
-	}
-}
+// Yes is a condition that always holds, for props that take one.
+var Yes = rx.Const(true)

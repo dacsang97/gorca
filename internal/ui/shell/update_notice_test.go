@@ -9,6 +9,7 @@ import (
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/settings"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -109,9 +110,9 @@ func TestUpdateNoticeSitsInTheBottomRightCornerAndCloses(t *testing.T) {
 	app.updates.appVersion = "0.9.0"
 	app.settings.Helpers = settings.HelperStatus{Managed: true, Installed: "1.2.0", Available: "1.3.0"}
 	const w, h = 1000, 700
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Box(c).Fill()
-		app.renderUpdateNotices(c, theme.Dark)
+	tester := newAppTester(app, func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill))
+		app.renderUpdateNotices(theme.Dark)
 	}, w, h)
 	tester.Frame()
 	if path := os.Getenv("GORCA_UPDATE_NOTICE_PNG"); path != "" {
@@ -156,13 +157,13 @@ func TestSettingsUsesInstalledDesktopReleaseAfterNoticeDismissal(t *testing.T) {
 	restarts := 0
 	relaunchProcess = func() { restarts++ }
 	app.openUpdatesSettings()
-	tester := ui.NewTester(app.View, 700, 450)
+	tester := newAppTester(app, app.View, 700, 450)
 	tester.Frame()
 	if !tester.HasText("Update GOrca…") || tester.HasText("Restart GOrca") {
 		t.Fatalf("download should precede relaunch: %v", tester.Texts())
 	}
 	app.updates.appInstalled = "0.16.1"
-	tester.Frame()
+	tester.changed()
 	if err := tester.Click("Restart GOrca"); err != nil || restarts != 1 || helperAction != "" {
 		t.Fatalf("desktop restart: %v, calls=%d, runtime action=%q", err, restarts, helperAction)
 	}

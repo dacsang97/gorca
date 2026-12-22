@@ -4,287 +4,390 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/editorpane"
 	"github.com/dacsang97/gorca/internal/ui/gitpane"
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palette) {
-	wtID := a.Layout.ActiveWorkspaceID
-	sleeping, waking := a.workspaceTerminalSleepStatus(wtID)
-	renderSleeping := func(c *ui.Context) {
-		ui.Column(c).Fill().Padding(24).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-			ui.Column(c).Width(380).Gap(10).Children(func() {
-				ui.Text(c, "Workspace terminals are asleep.").FontSize(theme.FontBase).TextColor(p.TextMuted)
-				if waking {
-					ui.Text(c, "Waking Workspace…").FontSize(theme.FontBase).TextColor(p.TextSecondary)
-				} else if a.Client() == nil {
-					ui.Text(c, "Reconnect to the host to wake this workspace.").FontSize(theme.FontBase).TextColor(p.TextSecondary)
-				} else if welcomeActionRow(c, icons.Terminal, "Wake Workspace", "Restore the saved terminals and scrollback", "", true, p) {
-					a.wakeWorkspaceAsync(wtID)
-				}
+// contentKind is what a pane shows in the place of its tab.
+type contentKind int
+
+const (
+	contentWelcome contentKind = iota
+	contentAsleep
+	contentSavedTerminal
+	contentTerminal
+	contentStoppedTerminal
+	contentChat
+	contentEditor
+	contentDiff
+	contentBrowser
+)
+
+// paneContentKey names the content of a pane: it is made again only when this changes.
+type paneContentKey struct {
+	kind  contentKind
+	tabID string
+	id    string // The terminal, chat, file, diff or browser of the tab
+}
+
+func (a *App) paneContentKey(pane splittree.Pane) paneContentKey {
+	a.rev.Track()
+	sleeping, _ := a.workspaceTerminalSleepStatus(a.Layout.ActiveWorkspaceID)
+	tab, ok := pane.Tab()
+	if !ok {
+		if sleeping {
+			return paneContentKey{kind: contentAsleep}
+		}
+		return paneContentKey{}
+	}
+	key := paneContentKey{tabID: tab.ID}
+	switch tab.Kind {
+	case splittree.TabTerminal:
+		switch {
+		case sleeping && tab.TerminalHandle == "":
+			key.kind = contentAsleep
+		case tab.SavedOnly:
+			key.kind = contentSavedTerminal
+		case a.TermManager != nil && a.TermManager.Render != nil && tab.TerminalHandle != "":
+			key.kind, key.id = contentTerminal, tab.TerminalHandle
+		case tab.RemoteTabID != "" && tab.WorktreeID != "":
+			key.kind = contentStoppedTerminal
+		}
+	case splittree.TabChat:
+		key.kind, key.id = contentChat, tab.SessionID
+	case splittree.TabEditor:
+		key.kind, key.id = contentEditor, tab.WorktreeID+":"+tab.FilePath
+	case splittree.TabDiff:
+		key.kind, key.id = contentDiff, diffKey(tab)
+	case splittree.TabBrowser:
+		key.kind, key.id = contentBrowser, browserStateKey(tab)
+	}
+	return key
+}
+
+func diffKey(tab splittree.Tab) string {
+	return fmt.Sprintf("%s:%s:%v", tab.WorktreeID, tab.FilePath, tab.DiffStaged)
+}
+
+// activeTab is the focused pane and the tab it shows.
+type activeTab struct{ paneID, tabID string }
+
+func (a *App) activeTab() activeTab {
+	a.rev.Track()
+	a.Layout.Lock()
+	defer a.Layout.Unlock()
+	at := activeTab{paneID: a.Layout.FocusedPaneID}
+	if pane := a.Layout.FindPane(at.paneID); pane != nil && pane.ActiveTab >= 0 && pane.ActiveTab < len(pane.Tabs) {
+		at.tabID = pane.Tabs[pane.ActiveTab].ID
+	}
+	return at
+}
+
+// renderWorkbench shows the layout, a new one after a switch of machine or profile.
+func (a *App) renderWorkbench(p theme.Palette) {
+	ui.Watch(a.activeTab, func(_, _ activeTab) { a.workbenchFocus.Set(true) })
+	agent, shell := a.agentOfTab, a.shellOfTab
+	ui.DynamicOn(func() *splittree.Layout { a.rev.Track(); return a.Layout }, func(layout *splittree.Layout) {
+		splittree.Render(layout, splittree.RenderCallbacks{
+			Palette: p,
+			Agent:   agent,
+			Shell:   shell,
+			OnFocus: a.focusWorkspacePane,
+			OnSplit: func(paneID string, axis splittree.Axis) { a.splitPane(paneID, axis, a.activeWorktree()) },
+			OnZoom: func(paneID string) {
+				a.focusWorkspacePane(paneID)
+				a.Layout.ToggleZoom(paneID)
+				a.layoutChanged()
+			},
+			OnCloseTab:     a.closePaneTab,
+			ContinueInChat: a.continueInChatOffer(agent),
+			OnDropTab: func(drag splittree.TabDrag, dstPaneID string) {
+				a.Layout.MoveTab(drag.SourcePaneID, drag.TabIndex, dstPaneID, -1)
+				a.layoutChanged()
+				a.publishCurrentSessionLayoutAsync()
+			},
+			OnChanged: func() {
+				a.layoutChanged()
+				a.publishCurrentSessionLayoutAsync()
+			},
+			RenderLeaf: func(pane splittree.Pane) {
+				ui.DynamicOn(func() paneContentKey { return a.paneContentKey(pane) }, func(key paneContentKey) { a.renderPaneContent(pane, key, p) })
+			},
+		})
+	})
+}
+
+func (a *App) renderPaneContent(pane splittree.Pane, key paneContentKey, p theme.Palette) {
+	tab := ui.Untrack(func() splittree.Tab { tab, _ := pane.Tab(); return tab })
+	switch key.kind {
+	case contentWelcome:
+		a.renderWelcomeWorkbench(pane.ID, p)
+	case contentAsleep:
+		a.renderAsleep(p)
+	case contentSavedTerminal:
+		paneNotice("This terminal is still separate from GOrca.", p, func() {
+			welcomeActionRow(icons.Terminal, "New Terminal", "Start a separate shell in this workspace", "mod+t", true, p, func() {
+				a.createTerminalTabAsync(pane.ID, tab.WorktreeID)
 			})
 		})
+	case contentTerminal:
+		a.renderTerminalTab(pane, tab, p)
+	case contentStoppedTerminal:
+		a.renderStoppedTerminal(tab, p)
+	case contentChat:
+		a.renderChatTab(tab, p)
+	case contentEditor:
+		a.renderEditorTab(key, p)
+	case contentDiff:
+		a.renderDiffTab(key, p)
+	case contentBrowser:
+		a.renderBrowserTab(tab, p)
 	}
-	paneID, tabID := a.Layout.FocusedPaneID, ""
-	if pane := a.Layout.FindPane(paneID); pane != nil && pane.ActiveTab >= 0 && pane.ActiveTab < len(pane.Tabs) {
-		tabID = pane.Tabs[pane.ActiveTab].ID
+}
+
+// paneNotice says why a pane shows no terminal, and what to do about it.
+func paneNotice(text string, p theme.Palette, action func()) {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(24), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+		ui.Column().Style(s.Width(380), s.Gap(10)).Children(func() {
+			ui.Text(text).Style(s.FontSize(theme.FontBase), s.TextColor(p.TextMuted))
+			action()
+		})
+	})
+}
+
+// noticeAction shows what is under way, what keeps it from starting, or else the action.
+func noticeAction(busy, offline func() bool, busyText, offlineText string, p theme.Palette, action func()) {
+	note := func(text string) {
+		ui.Text(text).Style(s.FontSize(theme.FontBase), s.TextColor(p.TextSecondary))
 	}
-	if paneID != a.workbenchFocusPane || tabID != a.workbenchFocusTab {
-		a.workbenchFocusPane, a.workbenchFocusTab, a.workbenchFocusPending = paneID, tabID, true
+	ui.Show(busy, func() { note(busyText) }, func() {
+		ui.Show(offline, func() { note(offlineText) }, action)
+	})
+}
+
+func (a *App) offline() bool { return a.trackedClient() == nil }
+
+func (a *App) renderAsleep(p theme.Palette) {
+	paneNotice("Workspace terminals are asleep.", p, func() {
+		waking := func() bool {
+			a.rev.Track()
+			_, waking := a.workspaceTerminalSleepStatus(a.Layout.ActiveWorkspaceID)
+			return waking
+		}
+		noticeAction(waking, a.offline, "Waking Workspace…", "Reconnect to the host to wake this workspace.", p, func() {
+			welcomeActionRow(icons.Terminal, "Wake Workspace", "Restore the saved terminals and scrollback", "", true, p, func() {
+				a.wakeWorkspaceAsync(a.Layout.ActiveWorkspaceID)
+			})
+		})
+	})
+}
+
+func (a *App) renderStoppedTerminal(tab splittree.Tab, p theme.Palette) {
+	paneNotice("This terminal is not running.", p, func() {
+		restoring := func() bool {
+			a.rev.Track()
+			a.mu.RLock()
+			defer a.mu.RUnlock()
+			return a.restoringTabs[terminalWakeKey(tab)] != nil
+		}
+		noticeAction(restoring, a.offline, "Restoring terminal…", "Reconnect to the host to restore this terminal.", p, func() {
+			welcomeActionRow(icons.Terminal, "Restore Terminal", "Ask the host to restore this terminal tab", "", true, p, func() {
+				a.wakeSessionTabAsync(tab)
+			})
+		})
+	})
+}
+
+func (a *App) renderTerminalTab(pane splittree.Pane, tab splittree.Tab, p theme.Palette) {
+	c := ui.Current()
+	handle, wtID := tab.TerminalHandle, tab.WorktreeID
+	attach := func() {
+		if a.TermManager.Attach != nil {
+			a.TermManager.Attach(context.Background(), handle, wtID)
+		}
 	}
-	agent, shell := a.tabIconResolvers(snap)
-	splittree.Render(c, a.Layout, splittree.RenderCallbacks{
+	a.follow(func() {
+		if a.TermManager.Status == nil || a.Client() == nil {
+			return
+		}
+		if connected, attaching, errMsg := a.TermManager.Status(handle); !connected && !attaching && errMsg == "" {
+			attach()
+		}
+	})
+	a.TermManager.Render(handle, TerminalViewProps{
 		Palette: p,
-		Agent:   agent,
-		Shell:   shell,
-		OnFocus: a.focusWorkspacePane,
-		OnSplit: func(paneID string, axis splittree.Axis) {
-			a.splitPane(paneID, axis, snap.ActiveWorktreeID)
+		ContinueInChat: rx.Derive(func() bool {
+			a.rev.Track()
+			now, ok := pane.Tab()
+			return ok && a.canContinueInChat(now, a.agentOfTab)
+		}).Get,
+		WantsFocus:   func() bool { return a.workbenchFocus.Get() && pane.Focused() },
+		OnFocusTaken: func() { a.workbenchFocus.Set(false) },
+		OnRetry: func() {
+			if a.TermManager.ClearErr != nil {
+				a.TermManager.ClearErr(handle)
+			}
+			attach()
+			a.touch()
 		},
-		OnZoom: func(paneID string) {
-			a.focusWorkspacePane(paneID)
-			a.Layout.ToggleZoom(paneID)
-			a.persistLayoutAsync()
-		},
-		OnCloseTab:     a.closePaneTab,
-		ContinueInChat: a.continueInChatOffer(agent),
-		OnDropTab: func(drag splittree.TabDrag, dstPaneID string) {
-			a.Layout.MoveTab(drag.SourcePaneID, drag.TabIndex, dstPaneID, -1)
-			a.persistLayoutAsync()
-			a.publishCurrentSessionLayoutAsync()
-		},
-		OnChanged: func() {
-			a.persistLayoutAsync()
-			a.publishCurrentSessionLayoutAsync()
-		},
-		RenderLeaf: func(c *ui.Context, leaf *splittree.Node, _ bool) {
-			if len(leaf.Tabs) == 0 || leaf.ActiveTab < 0 || leaf.ActiveTab >= len(leaf.Tabs) {
-				if sleeping {
-					renderSleeping(c)
-					return
+		OnNewTerm: func() { a.createTerminalTabAsync(pane.ID, wtID) },
+		OnAction: func(action string) {
+			if action == "Copy ID" {
+				a.Layout.Lock()
+				leaf := a.Layout.FindPane(pane.ID)
+				id := ""
+				if leaf != nil {
+					id = leaf.CopyID()
 				}
-				a.renderWelcomeWorkbench(c, snap, leaf.PaneID, p)
+				a.Layout.Unlock()
+				c.WriteClipboard(id)
 				return
 			}
-
-			tab := leaf.Tabs[leaf.ActiveTab]
-			switch tab.Kind {
-			case splittree.TabTerminal:
-				if sleeping && tab.TerminalHandle == "" {
-					renderSleeping(c)
-					return
-				}
-				if tab.SavedOnly {
-					ui.Column(c).Fill().Padding(24).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-						ui.Column(c).Width(380).Gap(10).Children(func() {
-							ui.Text(c, "This terminal is still separate from GOrca.").FontSize(theme.FontBase).TextColor(p.TextMuted)
-							if welcomeActionRow(c, icons.Terminal, "New Terminal", "Start a separate shell in this workspace", "mod+t", true, p) {
-								a.createTerminalTabAsync(leaf.PaneID, tab.WorktreeID)
-							}
-						})
-					})
-					return
-				}
-				if a.TermManager != nil && a.TermManager.Render != nil && tab.TerminalHandle != "" {
-					if a.TermManager.Status != nil && a.TermManager.Attach != nil && a.Client() != nil {
-						connected, attaching, errMsg := a.TermManager.Status(tab.TerminalHandle)
-						if !connected && !attaching && errMsg == "" {
-							a.TermManager.Attach(context.Background(), tab.TerminalHandle, tab.WorktreeID)
-						}
-					}
-					handle := tab.TerminalHandle
-					wtID := tab.WorktreeID
-					paneID := leaf.PaneID
-					a.TermManager.Render(c, handle, p,
-						func() {
-							if a.TermManager.ClearErr != nil {
-								a.TermManager.ClearErr(handle)
-							}
-							if a.TermManager.Attach != nil {
-								a.TermManager.Attach(context.Background(), handle, wtID)
-							}
-						},
-						func() {
-							a.createTerminalTabAsync(paneID, wtID)
-						},
-						func(action string) {
-							if action == "Copy ID" {
-								c.WriteClipboard(leaf.CopyID())
-								return
-							}
-							a.terminalMenuAction(paneID, tab.ID, action)
-						},
-						a.canContinueInChat(tab, agent),
-						func() bool {
-							if a.workbenchFocusPending && paneID == a.Layout.FocusedPaneID {
-								a.workbenchFocusPending = false
-								return true
-							}
-							return false
-						},
-					)
-				} else if tab.RemoteTabID != "" && tab.WorktreeID != "" {
-					a.mu.RLock()
-					restoring := a.restoringTabs[terminalWakeKey(tab)] != nil
-					a.mu.RUnlock()
-					ui.Column(c).Fill().Padding(24).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-						ui.Column(c).Width(380).Gap(10).Children(func() {
-							ui.Text(c, "This terminal is not running.").FontSize(theme.FontBase).TextColor(p.TextMuted)
-							if restoring {
-								ui.Text(c, "Restoring terminal…").FontSize(theme.FontBase).TextColor(p.TextSecondary)
-							} else if a.Client() == nil {
-								ui.Text(c, "Reconnect to the host to restore this terminal.").FontSize(theme.FontBase).TextColor(p.TextSecondary)
-							} else if welcomeActionRow(c, icons.Terminal, "Restore Terminal", "Ask the host to restore this terminal tab", "", true, p) {
-								a.wakeSessionTabAsync(tab)
-							}
-						})
-					})
-				} else {
-					a.renderWelcomeWorkbench(c, snap, leaf.PaneID, p)
-				}
-
-			case splittree.TabChat:
-				a.renderChatTab(c, snap, tab, p)
-
-			case splittree.TabEditor:
-				a.mu.RLock()
-				doc := a.Docs[tab.WorktreeID+":"+tab.FilePath]
-				a.mu.RUnlock()
-				if doc != nil {
-					leaf.Tabs[leaf.ActiveTab].Dirty = doc.Dirty()
-				}
-				c.SetTheme(p.UIThemeForCode(a.settings.FontSize))
-				editorpane.Render(c, doc, editorpane.Callbacks{
-					Palette: p,
-					OnSave: func(d *editorpane.DocState, force bool) {
-						go a.saveEditorDoc(d, force)
-					},
-					OnReload: func(d *editorpane.DocState) {
-						a.openFileAsync(d.WorktreeID, d.FilePath, 0, 0)
-					},
-				})
-				c.SetTheme(p.UITheme())
-
-			case splittree.TabDiff:
-				key := fmt.Sprintf("%s:%s:%v", tab.WorktreeID, tab.FilePath, tab.DiffStaged)
-				diffSt := a.Diffs[key]
-				c.SetTheme(p.UIThemeForCode(a.settings.FontSize))
-				gitpane.RenderDiffReview(c, diffSt, gitpane.DiffCallbacks{
-					Palette: p,
-					OnSaveNewSide: func(wtID, fp, content string) {
-						go a.saveRawContent(wtID, fp, content)
-					},
-					OnSaveComments: func(wtID string, all []gitpane.ReviewComment) {
-						a.Comments[wtID] = all
-						go func() {
-							if cl := a.Client(); cl != nil {
-								_ = cl.WorktreeSetDiffComments(context.Background(), wtID, all, nil)
-							}
-						}()
-					},
-					OnStageFile: func(wtID, fp string) {
-						go a.gitStage(wtID, fp)
-					},
-				})
-				c.SetTheme(p.UITheme())
-
-			case splittree.TabBrowser:
-				a.renderBrowserTab(c, leaf, tab, p)
-			}
+			a.terminalMenuAction(pane.ID, tab.ID, action)
 		},
 	})
 }
 
-func (a *App) renderWelcomeWorkbench(c *ui.Context, snap state.Snapshot, paneID string, p theme.Palette) {
-	ui.Column(c).Fill().Padding(32).AlignItems(ui.Center).Justify(ui.Center).Background(p.BgPanel).Children(func() {
-		card := ui.Column(c).Width(428).MaxWidthPercent(100).Radius(theme.RadiusLG).
-			Background(p.BgSurface).Clip()
-		p.Elevate(card, theme.ElevationCard)
-		card.Children(func() {
-			ui.Row(c).FillWidth().Padding(18, 18, 14, 18).Gap(12).AlignItems(ui.Center).Children(func() {
-				if logo := icons.BrandLogo(); logo != nil {
-					ui.Image(c, logo).Size(38, 38).Shrink(0)
-				}
-				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-					title := "GOrca"
-					if wt, ok := snap.WorktreeByID[snap.ActiveWorktreeID]; ok && wt.Name != "" {
-						title = wt.Name
-					}
-					ui.Text(c, title).FontSize(theme.FontLG).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine().Ellipsis("…")
-					sub := "Native GPU terminal & coding-agent workbench"
-					if wt, ok := snap.WorktreeByID[snap.ActiveWorktreeID]; ok && wt.Path != "" {
-						sub = wt.Path
-					}
-					ui.Text(c, sub).FontSize(theme.FontSM).TextColor(p.TextMuted).Wrap().MaxLines(2).Ellipsis("…")
-				})
-			})
-			theme.HDivider(c, p.BorderSubtle)
-			// Keep actions inset from the card edge.
-			ui.Column(c).FillWidth().Padding(6).Gap(2).Children(func() {
-				if welcomeActionRow(c, icons.Terminal, "New Terminal", "Launch a live shell in the active space", "mod+t", true, p) {
-					a.createTerminalTabAsync(paneID, snap.ActiveWorktreeID)
-				}
-				if welcomeActionRow(c, icons.FolderPlus, "Open Project Folder…", "Add a local git repository or directory", "mod+o", false, p) {
-					a.triggerBrowseProjectFolder()
-				}
-				if welcomeActionRow(c, icons.Sparkles, "New Agent Chat", "Start a Claude, Codex, or ACP session", "", false, p) {
-					a.createChatTabAsync(paneID, snap.ActiveWorktreeID)
-				}
-				if welcomeActionRow(c, icons.Search, "Quick Open File", "Jump directly to any file in this space", "mod+p", false, p) {
-					a.Search.OpenQuickOpen()
-				}
+// inCodeFont shows an editor in the size of the code font.
+func (a *App) inCodeFont(p theme.Palette, render func()) {
+	size := func() int { a.settings.Rev.Track(); return a.settings.FontSize }
+	ui.Themed(func() *ui.Theme { return p.UIThemeForCode(size()) }).
+		Style(s.Width(s.Fill), s.Height(s.Fill), s.MinWidth(0), s.MinHeight(0), s.Background(s.Transparent)).Children(render)
+}
+
+func (a *App) renderEditorTab(key paneContentKey, p theme.Palette) {
+	doc := func() *editorpane.DocState {
+		a.rev.Track()
+		a.mu.RLock()
+		defer a.mu.RUnlock()
+		return a.Docs[key.id]
+	}
+	a.inCodeFont(p, func() {
+		ui.DynamicOn(doc, func(doc *editorpane.DocState) {
+			if doc != nil {
+				ui.Watch(doc.WatchDirty, func(dirty, _ bool) { a.setTabDirty(key.tabID, dirty) })
+			}
+			editorpane.Render(doc, editorpane.Callbacks{
+				Palette:  p,
+				OnSave:   func(d *editorpane.DocState, force bool) { go a.saveEditorDoc(d, force) },
+				OnReload: func(d *editorpane.DocState) { a.openFileAsync(d.WorktreeID, d.FilePath, 0, 0) },
 			})
 		})
 	})
 }
 
-func welcomeActionRow(c *ui.Context, glyph *ui.SVG, title, desc, hotkey string, primary bool, p theme.Palette) bool {
-	b := ui.ButtonBase(c.Key("welcome-" + title)).FillWidth().PaddingX(10).PaddingY(8).Radius(theme.RadiusSM).
-		Label(title).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
-
-	var bg ui.Color
-	iconBg, iconCol, titleCol := p.FillTertiary, p.TextSecondary, p.TextPrimary
-	if primary {
-		bg = p.FillQuaternary
-		iconBg, iconCol = p.FillSecondary, p.TextPrimary
-	}
-	if b.Pressed() {
-		bg = p.FillSecondary
-		iconCol = p.TextPrimary
-	} else if b.Hovered() || b.Focused() {
-		bg = p.FillTertiary
-		iconBg = p.FillSecondary
-		iconCol = p.TextPrimary
-	}
-	if bg.A > 0 {
-		b.Background(bg)
-	}
-	theme.PressFeedback(c, b, b.Pressed(), false)
-
-	b.Children(func() {
-		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Row(c).Size(28, 28).Radius(theme.RadiusXS + 1).Shrink(0).
-				Background(iconBg).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-				ui.Icon(c, glyph).Size(14, 14).TextColor(iconCol)
-			})
-			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, title).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(titleCol).SingleLine()
-				ui.Text(c, desc).FontSize(theme.FontXS + 0.5).TextColor(p.TextMuted).SingleLine().Ellipsis("…")
-			})
-			if hotkey != "" {
-				uikit.Hotkey(c, hotkey, true, p)
-			} else {
-				ui.Icon(c, icons.ChevronRight).Size(14, 14).TextColor(p.TextMuted).Shrink(0)
+// setTabDirty marks a tab whose file has edits not saved.
+func (a *App) setTabDirty(tabID string, dirty bool) {
+	changed := false
+	a.Layout.Lock()
+	a.Layout.ForEachPane(func(pane *splittree.Node) {
+		for i := range pane.Tabs {
+			if tab := &pane.Tabs[i]; tab.ID == tabID && tab.Dirty != dirty {
+				tab.Dirty, changed = dirty, true
 			}
+		}
+	})
+	a.Layout.Unlock()
+	if changed {
+		a.Layout.Rev.Touch()
+		a.touch()
+	}
+}
+
+func (a *App) renderDiffTab(key paneContentKey, p theme.Palette) {
+	diff := func() *gitpane.DiffReviewState {
+		a.rev.Track()
+		a.mu.RLock()
+		defer a.mu.RUnlock()
+		return a.Diffs[key.id]
+	}
+	a.inCodeFont(p, func() {
+		ui.DynamicOn(diff, func(diff *gitpane.DiffReviewState) {
+			gitpane.RenderDiffReview(diff, gitpane.DiffCallbacks{
+				Palette:       p,
+				OnSaveNewSide: func(wtID, fp, content string) { go a.saveRawContent(wtID, fp, content) },
+				OnSaveComments: func(wtID string, all []gitpane.ReviewComment) {
+					a.Comments[wtID] = all
+					go func() {
+						if cl := a.Client(); cl != nil {
+							_ = cl.WorktreeSetDiffComments(context.Background(), wtID, all, nil)
+						}
+					}()
+				},
+				OnStageFile: func(wtID, fp string) { go a.gitStage(wtID, fp) },
+			})
 		})
 	})
-	return b.Clicked()
+}
+
+func (a *App) renderWelcomeWorkbench(paneID string, p theme.Palette) {
+	workspace := rx.Derive(func() [2]string {
+		snap := a.snapshot()
+		wt := snap.WorktreeByID[snap.ActiveWorktreeID]
+		return [2]string{firstNonEmptyString(wt.Name, "GOrca"), firstNonEmptyString(wt.Path, "Native GPU terminal & coding-agent workbench")}
+	})
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(32), s.Align(s.Center), s.Justify(s.Center), s.Background(p.BgPanel)).Children(func() {
+		ui.Column().Style(s.Width(428), s.MaxWidth(s.Percent(100)), s.Radius(theme.RadiusLG), s.Background(p.BgSurface), s.Overflow(s.Clip), p.Elevate(theme.ElevationCard)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Padding(18, 18, 14, 18), s.Gap(12), s.Align(s.Center)).Children(func() {
+				if logo := icons.BrandLogo(); logo != nil {
+					ui.Image(func() ui.ImageSource { return logo }).Style(s.Width(38), s.Height(38), s.NoShrink(true))
+				}
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+					ui.Text(func() string { return workspace.Get()[0] }).Style(s.FontSize(theme.FontLG), s.FontWeight(s.Weight(theme.WeightSemibold)), s.TextColor(p.TextPrimary), s.SingleLine(true), s.Ellipsis("…"))
+					ui.Text(func() string { return workspace.Get()[1] }).Style(s.FontSize(theme.FontSM), s.TextColor(p.TextMuted), s.MaxLines(2), s.Ellipsis("…"))
+				})
+			})
+			theme.HDivider(p.BorderSubtle)
+			// Keep actions inset from the card edge.
+			ui.Column().Style(s.Width(s.Fill), s.Padding(6), s.Gap(2)).Children(func() {
+				welcomeActionRow(icons.Terminal, "New Terminal", "Launch a live shell in the active space", "mod+t", true, p, func() {
+					a.createTerminalTabAsync(paneID, a.activeWorktree())
+				})
+				welcomeActionRow(icons.FolderPlus, "Open Project Folder…", "Add a local git repository or directory", "mod+o", false, p, a.triggerBrowseProjectFolder)
+				welcomeActionRow(icons.Sparkles, "New Agent Chat", "Start a Claude, Codex, or ACP session", "", false, p, func() {
+					a.createChatTabAsync(paneID, a.activeWorktree())
+				})
+				welcomeActionRow(icons.Search, "Quick Open File", "Jump directly to any file in this space", "mod+p", false, p, a.Search.OpenQuickOpen)
+			})
+		})
+	})
+}
+
+func welcomeActionRow(glyph *ui.SVG, title, desc, hotkey string, primary bool, p theme.Palette, run func()) {
+	bg, iconBg, iconCol := s.Transparent, p.FillTertiary, p.TextSecondary
+	if primary {
+		bg, iconBg, iconCol = p.FillQuaternary, p.FillSecondary, p.TextPrimary
+	}
+	lit := s.Background(p.FillTertiary)
+	ui.ButtonBase().Key("welcome-"+title).Label(title).Group().OnClick(run).
+		Style(s.Width(s.Fill), s.Padding(8, 10, 8, 10), s.Radius(theme.RadiusSM), s.Cursor(s.CursorPointer), theme.ButtonTransition, theme.PressFeedback,
+			s.Background(bg), s.Hover(lit), s.Focused(lit), s.Pressed(s.Background(p.FillSecondary))).
+		Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+				litIcon := s.Background(p.FillSecondary)
+				ui.Row().Style(s.Width(28), s.Height(28), s.Radius(theme.RadiusXS+1), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
+					s.Background(iconBg), s.GroupHover(litIcon), s.GroupFocusWithin(litIcon)).Children(func() {
+					ink := s.TextColor(p.TextPrimary)
+					ui.Icon(glyph).Style(s.Width(14), s.Height(14), s.TextColor(iconCol), s.GroupHover(ink), s.GroupFocusWithin(ink), s.GroupPressed(ink))
+				})
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+					ui.Text(title).Style(s.FontSize(theme.FontBase), s.FontWeight(s.Weight(theme.WeightMedium)), s.TextColor(p.TextPrimary), s.SingleLine(true))
+					ui.Text(desc).Style(s.FontSize(theme.FontXS+0.5), s.TextColor(p.TextMuted), s.SingleLine(true), s.Ellipsis("…"))
+				})
+				if hotkey != "" {
+					uikit.Hotkey(hotkey, true, p)
+				} else {
+					ui.Icon(icons.ChevronRight).Style(s.Width(14), s.Height(14), s.TextColor(p.TextMuted), s.NoShrink(true))
+				}
+			})
+		})
 }
 
 var rightActivities = [...]struct {

@@ -2,12 +2,14 @@ package gitpane
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -32,10 +34,13 @@ type DiffReviewState struct {
 	commentByID    map[string]ReviewComment
 	modifiedHasBOM bool
 
-	DraftOpen  bool
+	// loads counts the diffs applied: the view makes its editors anew for each.
+	loads *ui.Signal[int]
+
+	DraftOpen  *ui.Signal[bool]
 	DraftSide  editor.DiffSide
-	DraftLine  int
-	DraftInput string
+	DraftLine  int // Set before DraftOpen
+	DraftInput *ui.Signal[string]
 }
 
 func NewDiffReviewState(worktreeID, hostKind, filePath string, staged bool, res *orcarpc.GitDiffResult, comments []ReviewComment) *DiffReviewState {
@@ -45,12 +50,17 @@ func NewDiffReviewState(worktreeID, hostKind, filePath string, staged bool, res 
 		FilePath:   filePath,
 		Staged:     staged,
 		Comments:   append([]ReviewComment(nil), comments...),
+		loads:      ui.NewSignal(0),
+		DraftOpen:  ui.NewSignal(false),
+		DraftInput: ui.NewSignal(""),
 	}
 	st.ApplyDiffResult(res)
 	return st
 }
 
+// ApplyDiffResult shows res in place of the diff loaded before. It runs on the UI thread once the view is up.
 func (d *DiffReviewState) ApplyDiffResult(res *orcarpc.GitDiffResult) {
+	defer func() { d.loads.Set(d.loads.Peek() + 1) }()
 	if res == nil {
 		d.Notice = "No diff loaded"
 		return
@@ -83,10 +93,10 @@ func (d *DiffReviewState) ApplyDiffResult(res *orcarpc.GitDiffResult) {
 		Editable:    !d.Staged,
 		HunkActions: !d.Staged,
 		OnGutterButton: func(lr editor.DiffLineRange) {
-			d.DraftOpen = true
 			d.DraftSide = lr.Side
 			d.DraftLine = lr.Start
-			d.DraftInput = ""
+			d.DraftInput.Set("")
+			d.DraftOpen.Set(true)
 		},
 	}
 	d.syncAnnotations()
@@ -112,6 +122,16 @@ func (d *DiffReviewState) syncAnnotations() {
 	d.Diff.Annotations = anns
 }
 
+// setComments replaces the comments, of every file, and saves them.
+func (d *DiffReviewState) setComments(all []ReviewComment, cb DiffCallbacks) {
+	d.Comments = all
+	d.syncAnnotations()
+	d.Diff.Refresh()
+	if cb.OnSaveComments != nil {
+		cb.OnSaveComments(d.WorktreeID, d.Comments)
+	}
+}
+
 type DiffCallbacks struct {
 	Palette        theme.Palette
 	OnSaveNewSide  func(worktreeID, filePath, newContent string)
@@ -119,146 +139,118 @@ type DiffCallbacks struct {
 	OnStageFile    func(worktreeID, filePath string)
 }
 
-func RenderDiffReview(c *ui.Context, d *DiffReviewState, cb DiffCallbacks) {
+// RenderDiffReview shows d for as long as it is the tab's diff: a diff of
+// another file is another state, which the caller shows in this one's place.
+func RenderDiffReview(d *DiffReviewState, cb DiffCallbacks) {
 	p := cb.Palette
 	if d == nil {
-		ui.Column(c).Fill().Background(p.BgPanel).Children(func() {
-			uikit.EmptyState(c, icons.Diff, "No diff selected", "Select a changed file in Source Control to inspect its diff.", "", p, nil)
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.BgPanel)).Children(func() {
+			uikit.EmptyState(icons.Diff, "No diff selected", "Select a changed file in Source Control to inspect its diff.", "", p, nil)
 		})
 		return
 	}
-
-	ui.Column(c).Fill().Background(p.BgPanel).Children(func() {
-		uikit.Toolbar(c, p, func() {
-			ui.Icon(c, icons.FileSVG(d.FilePath, p.IsDark)).TextColor(p.TextMuted).Size(15, 15).Shrink(0)
-			ui.Text(c, d.FilePath).FontSize(theme.FontSM + 0.5).FontWeight(theme.WeightSemibold).
-				TextColor(p.TextPrimary).SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
-			if d.Staged {
-				uikit.Tag(c, "Staged", p, uikit.TagProps{Tone: uikit.ToneSuccess})
-			}
-			if d.HostKind == "ssh" {
-				uikit.Tag(c, "SSH", p, uikit.TagProps{Tone: uikit.ToneAccent})
-			}
-			segIdx := 0
-			if d.Diff.Layout == editor.DiffUnified {
-				segIdx = 1
-			}
-			uikit.Segmented(c, &segIdx, []string{"Split", "Unified"}, p, uikit.SegmentedProps{Size: theme.SizeSM})
-			if segIdx == 1 {
-				d.Diff.Layout = editor.DiffUnified
-			} else {
-				d.Diff.Layout = editor.DiffSplit
-			}
-			if d.Diff.Editable && d.Diff.New != nil {
-				if uikit.Button(c, "Save New", p, uikit.ButtonProps{
-					Variant: uikit.BtnDefault,
-					Size:    theme.SizeSM,
-				}).Clicked() && cb.OnSaveNewSide != nil {
-					content := d.Diff.New.String()
-					if d.modifiedHasBOM && content != "" {
-						content = "\ufeff" + content
-					}
-					cb.OnSaveNewSide(d.WorktreeID, d.FilePath, content)
+	ui.DynamicOn(d.loads.Get, func(int) {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.BgPanel)).Children(func() {
+			uikit.Toolbar(p, func() { d.renderToolbar(cb) })
+			if d.IsBinary {
+				msg := fmt.Sprintf("Binary or oversized diff (%d bytes).", d.SizeBytes)
+				if d.TooLargeForConnection {
+					msg = "Diff exceeded the remote connection budget. Open locally or inspect via git."
 				}
-			}
-			if !d.Staged && cb.OnStageFile != nil {
-				if uikit.Button(c, "Stage", p, uikit.ButtonProps{
-					Variant: uikit.BtnPrimary,
-					Size:    theme.SizeSM,
-					Icon:    icons.Plus,
-				}).Clicked() {
-					cb.OnStageFile(d.WorktreeID, d.FilePath)
-				}
-			}
-		})
-
-		if d.IsBinary {
-			msg := fmt.Sprintf("Binary or oversized diff (%d bytes).", d.SizeBytes)
-			if d.TooLargeForConnection {
-				msg = "Diff exceeded the remote connection budget. Open locally or inspect via git."
-			}
-			ui.Box(c).Fill().Children(func() {
-				uikit.EmptyState(c, icons.Diff, d.FilePath, msg, "", p, nil)
-			})
-			return
-		}
-
-		if d.commentByID == nil && len(d.Comments) > 0 {
-			d.syncAnnotations()
-		}
-		d.Diff.RenderAnnotation = func(c *ui.Context, a editor.DiffAnnotation) {
-			id, _ := a.Key.(string)
-			rc, ok := d.commentByID[id]
-			if !ok {
+				ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+					uikit.EmptyState(icons.Diff, d.FilePath, msg, "", p, nil)
+				})
 				return
 			}
-			ui.Row(c).FillWidth().Padding(8, 10).Radius(theme.RadiusMD).
-				Background(theme.Mix(p.BgPanel, p.Info, 0.06)).Border(1, p.InfoBorder).
-				Gap(8).AlignItems(ui.Center).Children(func() {
-				uikit.Tag(c, fmt.Sprintf("L%d", rc.LineNumber), p, uikit.TagProps{
-					Tone:    uikit.ToneInfo,
-					Tabular: true,
-				})
-				ui.Text(c, rc.Body).FontSize(theme.FontSM).TextColor(p.TextPrimary).SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
-				if uikit.Button(c, "Delete", p, uikit.ButtonProps{
-					Variant: uikit.BtnDanger,
-					Size:    theme.SizeSM,
-					Icon:    icons.Trash,
-				}).Clicked() {
-					next := make([]ReviewComment, 0, len(d.Comments))
-					for _, x := range d.Comments {
-						if x.ID != rc.ID {
-							next = append(next, x)
-						}
-					}
-					d.Comments = next
-					d.syncAnnotations()
-					if cb.OnSaveComments != nil {
-						cb.OnSaveComments(d.WorktreeID, d.Comments)
-					}
-				}
-			})
-		}
-
-		editor.DiffView(c, &d.Diff).Fill()
+			d.Diff.RenderAnnotation = func(a editor.DiffAnnotation) { d.renderComment(a, cb) }
+			editor.DiffView(&d.Diff).Style(s.Width(s.Fill), s.Height(s.Fill))
+		})
 	})
+	d.renderDraft(cb)
+}
 
-	if d.DraftOpen {
-		trimmed := strings.TrimSpace(d.DraftInput)
-		var saveNow bool
-		if uikit.Modal(c, &d.DraftOpen, p, uikit.ModalProps{
-			Title:      fmt.Sprintf("Add Review Comment · %s:%d", d.FilePath, d.DraftLine+1),
-			Width:      440,
-			OkText:     "Save Comment",
-			OkDisabled: trimmed == "",
-		}, func() {
-			uikit.Field(c, "Review note", "Shared across agents, CLI, and mobile sessions.", "", p, func() {
-				inp := uikit.Input(c, &d.DraftInput, p, uikit.InputProps{
-					Placeholder: "Leave a review note…",
-					Label:       "Review comment",
-					Clearable:   true,
-				})
-				if inp.Submitted() && strings.TrimSpace(d.DraftInput) != "" {
-					saveNow = true
-				}
-			})
-		}) {
-			saveNow = true
-		}
-		if saveNow {
-			body := strings.TrimSpace(d.DraftInput)
-			if body != "" {
-				scope := "unstaged"
-				if d.Staged {
-					scope = "staged"
-				}
-				d.Comments = append(d.Comments, NewReviewComment(d.WorktreeID, d.FilePath, scope, d.DraftLine, body))
-				d.syncAnnotations()
-				if cb.OnSaveComments != nil {
-					cb.OnSaveComments(d.WorktreeID, d.Comments)
-				}
-			}
-			d.DraftOpen = false
-		}
+func (d *DiffReviewState) renderToolbar(cb DiffCallbacks) {
+	p := cb.Palette
+	ui.Icon(icons.FileSVG(d.FilePath, false)).Style(s.TextColor(p.TextMuted), s.Width(15), s.Height(15), s.NoShrink(true))
+	ui.Text(d.FilePath).Style(s.FontSize(theme.FontSM+0.5), s.FontWeight(s.Weight(theme.WeightSemibold)), s.TextColor(p.TextPrimary), s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.Ellipsis("…"))
+	if d.Staged {
+		uikit.Tag("Staged", p, uikit.TagProps{Tone: uikit.ToneSuccess})
 	}
+	if d.HostKind == "ssh" {
+		uikit.Tag("SSH", p, uikit.TagProps{Tone: uikit.ToneAccent})
+	}
+	layouts := []editor.DiffLayout{editor.DiffSplit, editor.DiffUnified}
+	chosen := ui.NewSignal(max(slices.Index(layouts, d.Diff.Layout), 0))
+	uikit.Segmented(chosen, []string{"Split", "Unified"}, p, uikit.SegmentedProps{Size: theme.SizeSM, OnChange: func(i int) {
+		d.Diff.Layout = layouts[i]
+		d.Diff.Refresh()
+	}})
+	if d.Diff.Editable && d.Diff.New != nil {
+		uikit.Button("Save New", p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeSM}).OnClick(func() {
+			if cb.OnSaveNewSide == nil {
+				return
+			}
+			content := d.Diff.New.String()
+			if d.modifiedHasBOM && content != "" {
+				content = "\ufeff" + content
+			}
+			cb.OnSaveNewSide(d.WorktreeID, d.FilePath, content)
+		})
+	}
+	if !d.Staged && cb.OnStageFile != nil {
+		uikit.Button("Stage", p, uikit.ButtonProps{Variant: uikit.BtnPrimary, Size: theme.SizeSM, Icon: icons.Plus}).OnClick(func() {
+			cb.OnStageFile(d.WorktreeID, d.FilePath)
+		})
+	}
+}
+
+func (d *DiffReviewState) renderComment(a editor.DiffAnnotation, cb DiffCallbacks) {
+	p := cb.Palette
+	id, _ := a.Key.(string)
+	rc, ok := d.commentByID[id]
+	if !ok {
+		return
+	}
+	ui.Row().Style(s.Width(s.Fill), s.Padding(8, 10), s.Radius(theme.RadiusMD), s.Background(theme.Mix(p.BgPanel, p.Info, 0.06)), s.BorderWidth(1), s.BorderColor(p.InfoBorder), s.Gap(8), s.Align(s.Center)).Children(func() {
+		uikit.Tag(fmt.Sprintf("L%d", rc.LineNumber), p, uikit.TagProps{Tone: uikit.ToneInfo, Tabular: true})
+		ui.Text(rc.Body).Style(s.FontSize(theme.FontSM), s.TextColor(p.TextPrimary), s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.Ellipsis("…"))
+		uikit.Button("Delete", p, uikit.ButtonProps{Variant: uikit.BtnDanger, Size: theme.SizeSM, Icon: icons.Trash}).OnClick(func() {
+			d.setComments(slices.DeleteFunc(slices.Clone(d.Comments), func(x ReviewComment) bool { return x.ID == id }), cb)
+		})
+	})
+}
+
+func (d *DiffReviewState) renderDraft(cb DiffCallbacks) {
+	p := cb.Palette
+	empty := func() bool { return strings.TrimSpace(d.DraftInput.Get()) == "" }
+	save := func() {
+		body := strings.TrimSpace(d.DraftInput.Peek())
+		if body == "" {
+			return
+		}
+		scope := "unstaged"
+		if d.Staged {
+			scope = "staged"
+		}
+		d.setComments(append(slices.Clone(d.Comments), NewReviewComment(d.WorktreeID, d.FilePath, scope, d.DraftLine, body)), cb)
+		d.DraftOpen.Set(false)
+	}
+	uikit.Modal(d.DraftOpen, p, uikit.ModalProps{
+		TitleFunc: func() string {
+			d.DraftOpen.Get()
+			return fmt.Sprintf("Add Review Comment · %s:%d", d.FilePath, d.DraftLine+1)
+		},
+		Width:      440,
+		OkText:     "Save Comment",
+		OkDisabled: empty,
+		OnOk:       save,
+	}, func() {
+		uikit.Field("Review note", "Shared across agents, CLI, and mobile sessions.", nil, p, func() {
+			uikit.Input(d.DraftInput, p, uikit.InputProps{
+				Placeholder: "Leave a review note…",
+				Label:       "Review comment",
+				Clearable:   true,
+			}).OnSubmit(save)
+		})
+	})
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -303,7 +304,7 @@ func drawMascotLook(p *ui.Painter, r ui.Rect, l mascotLook) {
 
 // mascotLookBox is a mascot with its tile color and outfit at size. Sizes over about 48 px wear the
 // large art bake, like Orca. It reports false when the id is unknown.
-func mascotLookBox(c *ui.Context, id, color, outfit string, size, radius float32) (ui.Element, bool) {
+func mascotLookBox(id, color, outfit string, size, radius float32) (ui.Element, bool) {
 	if !mascotKnown[id] {
 		return ui.Element{}, false
 	}
@@ -316,14 +317,14 @@ func mascotLookBox(c *ui.Context, id, color, outfit string, size, radius float32
 		radius = MascotTileRadius(size)
 	}
 	look := mascotLook{id: id, color: color, outfit: outfit, large: size > 48}
-	return ui.Box(c).Size(size, size).Radius(radius).Background(ui.Hex(color)).Shrink(0).Clip().Draw(func(pa *ui.Painter, r ui.Rect) {
+	return ui.Box().Style(s.Width(size), s.Height(size), s.Radius(radius), s.Background(s.Hex(color)), s.NoShrink(true), s.Overflow(s.Clip)).Draw(func(pa *ui.Painter, r ui.Rect) {
 		drawMascotLook(pa, r, look)
 	}), true
 }
 
 // RenderMascotLook draws a mascot with its tile color and outfit at size.
-func RenderMascotLook(c *ui.Context, id, color, outfit string, size, radius float32) bool {
-	_, ok := mascotLookBox(c, id, color, outfit, size, radius)
+func RenderMascotLook(id, color, outfit string, size, radius float32) bool {
+	_, ok := mascotLookBox(id, color, outfit, size, radius)
 	return ok
 }
 
@@ -335,13 +336,4 @@ func botLookOf(b Bot) (id string, ok bool) {
 		return "", false
 	}
 	return id, IsMascotOutfit(b.AvatarOutfit) || slices.Contains(MascotColors, b.AvatarColor)
-}
-
-// botLookBox draws a bot's mascot look at size, or reports false when it has none.
-func botLookBox(c *ui.Context, b Bot, size float32) (ui.Element, bool) {
-	id, ok := botLookOf(b)
-	if !ok {
-		return ui.Element{}, false
-	}
-	return mascotLookBox(c, id, b.AvatarColor, b.AvatarOutfit, size, 0)
 }

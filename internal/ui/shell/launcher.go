@@ -84,7 +84,10 @@ func (a *App) newTabLauncher(pane *splittree.Node, worktreeID string, zoomed, mu
 		{ID: "split-down", Label: "Split Pane Down", Icon: icons.SplitDown, Hotkey: "mod+shift+d", Run: split(splittree.AxisVertical)},
 	}
 	if multiPane || zoomed {
-		zoom := tabstrip.LauncherAction{ID: "zoom", Label: "Zoom Pane", Icon: icons.Zoom, Run: func() { a.Layout.ToggleZoom(paneID) }}
+		zoom := tabstrip.LauncherAction{ID: "zoom", Label: "Zoom Pane", Icon: icons.Zoom, Run: func() {
+			a.Layout.ToggleZoom(paneID)
+			a.layoutChanged()
+		}}
 		if zoomed {
 			zoom.Label, zoom.Icon = "Unzoom Pane", icons.Unzoom
 		}
@@ -132,10 +135,10 @@ func (a *App) offerLauncherAgents(l *tabstrip.Launcher, pane *splittree.Node, wo
 	// Both launches go to cl, the host these agents, models and picks were
 	// read from: after a switch to another host they send nothing.
 	started := func(launched func()) {
-		launched()
-		if a.Invalidate != nil {
-			a.Invalidate()
-		}
+		a.postUI(func() {
+			launched()
+			a.InvalidateViews()
+		})
 	}
 	l.LaunchTerminal = func(agent tabstrip.LauncherAgent, picks tabstrip.LaunchPicks, launched func()) {
 		go func() {

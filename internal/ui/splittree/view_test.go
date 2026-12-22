@@ -4,11 +4,12 @@ import (
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-// TestSplitTreeSiblingCloseNoPanicAndStateRetention verifies our c.Key(split.ID)
-// and c.Key(leaf.PaneID) discipline under headless ui.NewTester.
+// TestSplitTreeSiblingCloseNoPanicAndStateRetention verifies that a pane outlives
+// the split it was in.
 func TestSplitTreeSiblingCloseNoPanicAndStateRetention(t *testing.T) {
 	layout := NewDefaultLayout()
 	p1 := layout.FocusedPaneID
@@ -18,12 +19,12 @@ func TestSplitTreeSiblingCloseNoPanicAndStateRetention(t *testing.T) {
 	}
 
 	renderedPanes := map[string]int{}
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, layout, RenderCallbacks{
-			Palette: theme.Dark,
-			RenderLeaf: func(c *ui.Context, leaf *Node, focused bool) {
-				renderedPanes[leaf.PaneID]++
-				ui.Text(c, leaf.PaneID)
+	tester := ui.NewTester(func() {
+		Render(layout, RenderCallbacks{
+			Palette: theme.Colors,
+			RenderLeaf: func(pane Pane) {
+				renderedPanes[pane.ID]++
+				ui.Text(pane.ID)
 			},
 		})
 	}, 1200, 800)
@@ -33,15 +34,16 @@ func TestSplitTreeSiblingCloseNoPanicAndStateRetention(t *testing.T) {
 		t.Fatalf("expected both panes rendered, got %+v", renderedPanes)
 	}
 
-	// Close sibling p1 -> p2 promoted to root without panicking ("Key on a Split").
+	// Close sibling p1 -> p2 promoted to root, keeping what it shows.
 	if !layout.ClosePane(p1) {
 		t.Fatal("ClosePane(p1) failed")
 	}
-	beforeP2 := renderedPanes[p2]
+	layout.Rev.Touch()
 	tester.Frame()
-	if renderedPanes[p2] <= beforeP2 {
-		t.Fatalf("expected surviving pane %s to render cleanly after sibling close", p2)
+	if renderedPanes[p2] != 1 || !tester.HasExactText(p2) || tester.HasExactText(p1) {
+		t.Fatalf("expected surviving pane %s to stay as it was after sibling close: made %v, texts %q", p2, renderedPanes, tester.Texts())
 	}
+	clean(t, tester)
 }
 
 func TestSplitPanePointerFocusResizeAndClose(t *testing.T) {
@@ -51,24 +53,24 @@ func TestSplitPanePointerFocusResizeAndClose(t *testing.T) {
 	bottom, _ := layout.SplitPane(right, AxisVertical, Tab{Kind: TabTerminal, Title: "bottom"})
 	layout.FocusedPaneID = right
 	var presses, saved int
-	tt := ui.NewTester(func(c *ui.Context) {
-		Render(c, layout, RenderCallbacks{
-			Palette:   theme.Dark,
+	tt := ui.NewTester(func() {
+		Render(layout, RenderCallbacks{
+			Palette:   theme.Colors,
 			OnFocus:   func(id string) { layout.FocusedPaneID = id },
 			OnChanged: func() { saved++ },
 			OnCloseTab: func(id string, index int) {
 				layout.CloseTab(id, index)
 			},
-			RenderLeaf: func(c *ui.Context, leaf *Node, _ bool) {
-				ui.Box(c).Fill().Focusable().Label(leaf.PaneID).HandleInput(func(ev ui.InputEvent) bool {
-					if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
+			RenderLeaf: func(pane Pane) {
+				ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Focusable().Label(pane.ID).OnPointer(func(ev ui.PointerEvent) {
+					if ev.Kind == ui.PointerPress && ev.Button == 0 {
 						presses++
 					}
-					return true
 				})
 			},
 		})
 	}, 900, 600)
+	defer func() { clean(t, tt) }()
 	img := tt.Image()
 	background := img.RGBAAt(100, 150)
 	for _, point := range [][2]int{{447, 150}, {453, 150}, {700, 297}, {700, 303}, {0, 80}} {
@@ -88,27 +90,27 @@ func TestSplitPanePointerFocusResizeAndClose(t *testing.T) {
 	if vertical != 1 || horizontal != 1 {
 		t.Fatalf("want one-pixel split dividers, got %d vertical and %d horizontal", vertical, horizontal)
 	}
-	tt.Press(100, 80)
+	tt.Press(ui.Point{X: 100, Y: 80}, 0)
 	if layout.FocusedPaneID != left || presses != 1 {
 		t.Fatalf("press did not focus the left pane and reach its terminal: %s, %d", layout.FocusedPaneID, presses)
 	}
-	tt.Release(100, 80)
-	tt.Press(450, 150)
-	tt.Move(500, 150)
-	tt.Move(540, 150)
+	tt.Release(ui.Point{X: 100, Y: 80})
+	tt.Press(ui.Point{X: 450, Y: 150}, 0)
+	tt.MoveTo(ui.Point{X: 500, Y: 150})
+	tt.MoveTo(ui.Point{X: 540, Y: 150})
 	if layout.Root.Percent <= 50 || saved != 0 {
 		t.Fatalf("divider did not resize live without saving: %v, %d saves", layout.Root.Percent, saved)
 	}
-	tt.Release(540, 150)
+	tt.Release(ui.Point{X: 540, Y: 150})
 	if saved != 1 {
 		t.Fatalf("divider release persisted %d times, want 1", saved)
 	}
-	tt.Press(800, 460)
-	tt.Release(800, 460)
+	tt.Press(ui.Point{X: 800, Y: 460}, 0)
+	tt.Release(ui.Point{X: 800, Y: 460})
 	if layout.FocusedPaneID != bottom {
 		t.Fatalf("expected bottom split focus, got %s", layout.FocusedPaneID)
 	}
-	tt.ClickAt(890, 314)
+	tt.ClickAt(ui.Point{X: 890, Y: 314})
 	if layout.FindPane(bottom) != nil || layout.FocusedPaneID != right {
 		t.Fatalf("closing the bottom split did not promote its neighbor: focus %s", layout.FocusedPaneID)
 	}
@@ -120,9 +122,9 @@ func TestPaneQuickActions(t *testing.T) {
 	right, _ := layout.SplitPane(left, AxisHorizontal, Tab{Kind: TabEditor, Title: "Right"})
 	layout.FocusedPaneID = left
 	toolbarClicks := 0
-	tt := ui.NewTester(func(c *ui.Context) {
-		Render(c, layout, RenderCallbacks{
-			Palette: theme.Dark,
+	tt := ui.NewTester(func() {
+		Render(layout, RenderCallbacks{
+			Palette: theme.Colors,
 			OnSplit: func(id string, axis Axis) {
 				layout.SplitPane(id, axis, Tab{Kind: TabTerminal, Title: "Terminal"})
 			},
@@ -130,21 +132,22 @@ func TestPaneQuickActions(t *testing.T) {
 			OnCloseTab: func(id string, index int) {
 				layout.CloseTab(id, index)
 			},
-			RenderLeaf: func(c *ui.Context, leaf *Node, _ bool) {
-				if leaf.PaneID == right {
-					ui.Row(c).FillWidth().Children(func() {
-						if ui.ButtonBase(c).Size(28, 28).Label("Tab toolbar action").Clicked() {
+			RenderLeaf: func(pane Pane) {
+				if pane.ID == right {
+					ui.Row().Style(s.Width(s.Fill)).Children(func() {
+						ui.ButtonBase().Style(s.Width(28), s.Height(28)).Label("Tab toolbar action").OnClick(func() {
 							toolbarClicks++
-						}
+						})
 					})
 				}
 			},
 		})
 	}, 900, 600)
+	defer func() { clean(t, tt) }()
 	click := func(x, y float32) {
 		t.Helper()
-		tt.Move(x, y)
-		tt.ClickAt(x, y)
+		tt.MoveTo(ui.Point{X: x, Y: y})
+		tt.ClickAt(ui.Point{X: x, Y: y})
 	}
 
 	if bounds, ok := tt.Find("Tab toolbar action"); !ok || bounds.Y != theme.ControlSM {
@@ -166,13 +169,13 @@ func TestPaneQuickActions(t *testing.T) {
 		}
 		return pixels
 	}
-	tt.Move(800, 80)
+	tt.MoveTo(ui.Point{X: 800, Y: 80})
 	resting := headerInk()
-	tt.Move(500, 14) // Over the title, well outside the action cluster.
+	tt.MoveTo(ui.Point{X: 500, Y: 14}) // Over the title, well outside the action cluster.
 	if headerInk() <= resting {
 		t.Fatal("hovering the title did not reveal the pane actions")
 	}
-	tt.Move(800, 80)
+	tt.MoveTo(ui.Point{X: 800, Y: 80})
 	if headerInk() != resting {
 		t.Fatal("moving into the pane content did not hide the pane actions")
 	}
@@ -189,6 +192,7 @@ func TestPaneQuickActions(t *testing.T) {
 		t.Fatal("Restore should leave zoom")
 	}
 	layout.FocusedPaneID = left
+	layout.Rev.Touch()
 	tt.Frame()
 	click(830, 14)
 	branch := layout.Root.Second
@@ -228,37 +232,38 @@ func TestPaneGripReordersWithoutClosingTabs(t *testing.T) {
 			layout.OpenOrFocusTab(Tab{ID: "notes", Kind: TabEditor, Title: "Notes"}, nil)
 			target, _ := layout.SplitPane(source, AxisHorizontal, Tab{ID: "target", Kind: TabEditor, Title: "Target"})
 			saves := 0
-			tt := ui.NewTester(func(c *ui.Context) {
-				Render(c, layout, RenderCallbacks{Palette: theme.Dark, OnChanged: func() { saves++ }})
+			tt := ui.NewTester(func() {
+				Render(layout, RenderCallbacks{Palette: theme.Colors, OnChanged: func() { saves++ }})
 			}, 600, 400)
+			defer func() { clean(t, tt) }()
 			if tt.HasText("Build shell") || !tt.HasText("Notes") {
 				t.Fatal("pane header did not follow its active tab")
 			}
 			if tt.HasText("Move pane") {
 				t.Fatal("grip should be hidden until the header is hovered")
 			}
-			tt.Move(70, 14)
+			tt.MoveTo(ui.Point{X: 70, Y: 14})
 			grip, ok := tt.Find("Move pane")
 			if center := grip.X + grip.W/2; !ok || center < 149 || center > 151 {
 				t.Fatalf("grip must appear at the center of the hovered pane header: %+v", grip)
 			}
 			x, y := grip.X+grip.W/2, grip.Y+grip.H/2
-			tt.Move(x, y)
-			if tt.Cursor() != ui.CursorGrab {
+			tt.MoveTo(ui.Point{X: x, Y: y})
+			if tt.Cursor() != s.CursorGrab {
 				t.Fatal("pane grip did not show the grab cursor")
 			}
 			before := tt.Image()
-			tt.Press(x, y)
-			tt.Move(x+12, y+25)
-			tt.Move(340, 70)
-			tt.Move(tc.x, tc.y)
+			tt.Press(ui.Point{X: x, Y: y}, 0)
+			tt.MoveTo(ui.Point{X: x + 12, Y: y + 25})
+			tt.MoveTo(ui.Point{X: 340, Y: 70})
+			tt.MoveTo(ui.Point{X: tc.x, Y: tc.y})
 			preview := tt.Image()
 			for i, pt := range [2][2]int{{370, 100}, {530, 300}} {
 				if shaded := preview.RGBAAt(pt[0], pt[1]) != before.RGBAAt(pt[0], pt[1]); shaded != tc.shades[i] {
 					t.Fatalf("preview shading at %v = %v, want %v", pt, shaded, tc.shades[i])
 				}
 			}
-			tt.Release(tc.x, tc.y)
+			tt.Release(ui.Point{X: tc.x, Y: tc.y})
 			pane := layout.FindPane(source)
 			if pane == nil || len(pane.Tabs) != 2 || pane.Tabs[0].TerminalHandle != "pty-build" || pane.Tabs[pane.ActiveTab].ID != "notes" {
 				t.Fatalf("move lost the source pane's tabs or active tab: %+v", pane)
@@ -280,20 +285,21 @@ func TestPaneGripReordersWithoutClosingTabs(t *testing.T) {
 func TestCompactPaneKeepsGripAndSplitActionsSeparate(t *testing.T) {
 	layout := NewDefaultLayout()
 	layout.SplitPane(layout.FocusedPaneID, AxisHorizontal, Tab{Kind: TabTerminal})
-	tt := ui.NewTester(func(c *ui.Context) {
-		Render(c, layout, RenderCallbacks{
-			Palette: theme.Dark, OnSplit: func(string, Axis) {},
+	tt := ui.NewTester(func() {
+		Render(layout, RenderCallbacks{
+			Palette: theme.Colors, OnSplit: func(string, Axis) {},
 			OnZoom: layout.ToggleZoom, OnCloseTab: func(string, int) {},
 		})
 	}, 300, 220)
-	tt.Move(75, 14)
+	defer func() { clean(t, tt) }()
+	tt.MoveTo(ui.Point{X: 75, Y: 14})
 	grip, gripOK := tt.Find("Move pane")
 	lastSplit, splitOK := tt.Find("Split pane down")
 	firstWindow, windowOK := tt.Find("Expand pane")
 	if !gripOK || !splitOK || !windowOK || lastSplit.X+lastSplit.W > grip.X || firstWindow.X < grip.X+grip.W {
 		t.Fatalf("narrow toolbar overlaps its centered grip: split=%+v grip=%+v zoom=%+v", lastSplit, grip, firstWindow)
 	}
-	tt.Move(75, 90)
+	tt.MoveTo(ui.Point{X: 75, Y: 90})
 	if tt.HasText("Move pane") {
 		t.Fatal("grip stayed visible after leaving the header")
 	}
@@ -305,10 +311,11 @@ func TestPaneGripCancelsAndDisappearsWhenZoomed(t *testing.T) {
 	layout.OpenOrFocusTab(Tab{Kind: TabEditor, Title: "Left pane"}, nil)
 	right, _ := layout.SplitPane(left, AxisHorizontal, Tab{Kind: TabEditor, Title: "Right pane"})
 	saves := 0
-	tt := ui.NewTester(func(c *ui.Context) {
-		Render(c, layout, RenderCallbacks{Palette: theme.Dark, OnChanged: func() { saves++ }})
+	tt := ui.NewTester(func() {
+		Render(layout, RenderCallbacks{Palette: theme.Colors, OnChanged: func() { saves++ }})
 	}, 600, 400)
-	tt.Move(70, 14)
+	defer func() { clean(t, tt) }()
+	tt.MoveTo(ui.Point{X: 70, Y: 14})
 	grip, _ := tt.Find("Move pane")
 	x, y := grip.X+grip.W/2, grip.Y+grip.H/2
 	for _, tc := range []struct {
@@ -316,30 +323,30 @@ func TestPaneGripCancelsAndDisappearsWhenZoomed(t *testing.T) {
 		test func()
 	}{
 		{"escape", func() {
-			tt.Press(x, y)
-			tt.Move(450, 200)
+			tt.Press(ui.Point{X: x, Y: y}, 0)
+			tt.MoveTo(ui.Point{X: 450, Y: 200})
 			tt.Key(0, ui.KeyEscape)
-			tt.Release(450, 200)
+			tt.Release(ui.Point{X: 450, Y: 200})
 		}},
 		{"same pane", func() {
-			tt.Press(x, y)
-			tt.Move(150, 200)
-			tt.Release(150, 200)
+			tt.Press(ui.Point{X: x, Y: y}, 0)
+			tt.MoveTo(ui.Point{X: 150, Y: 200})
+			tt.Release(ui.Point{X: 150, Y: 200})
 		}},
 		{"outside", func() {
-			tt.Press(x, y)
-			tt.Move(150, 200)
-			tt.Move(-20, 200)
-			tt.Release(-20, 200)
+			tt.Press(ui.Point{X: x, Y: y}, 0)
+			tt.MoveTo(ui.Point{X: 150, Y: 200})
+			tt.MoveTo(ui.Point{X: -20, Y: 200})
+			tt.Release(ui.Point{X: -20, Y: 200})
 		}},
 		{"title is not a handle", func() {
-			tt.Press(70, y)
-			tt.Move(450, 200)
-			tt.Release(450, 200)
+			tt.Press(ui.Point{X: 70, Y: y}, 0)
+			tt.MoveTo(ui.Point{X: 450, Y: 200})
+			tt.Release(ui.Point{X: 450, Y: 200})
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tt.Move(x, y)
+			tt.MoveTo(ui.Point{X: x, Y: y})
 			tc.test()
 			if layout.Root.First.PaneID != left || layout.Root.Second.PaneID != right || saves != 0 {
 				t.Fatal("cancelled drag changed the layout")
@@ -347,12 +354,14 @@ func TestPaneGripCancelsAndDisappearsWhenZoomed(t *testing.T) {
 		})
 	}
 	layout.ToggleZoom(right)
+	layout.Rev.Touch()
 	tt.Frame()
 	if tt.HasText("Move pane") || !tt.HasText("Right pane") {
 		t.Fatal("zoomed pane must keep its title without offering drag")
 	}
 	layout.ClosePane(left)
 	layout.ToggleZoom(right)
+	layout.Rev.Touch()
 	tt.Frame()
 	if tt.HasText("Move pane") {
 		t.Fatal("a single pane must not offer drag")
@@ -360,18 +369,20 @@ func TestPaneGripCancelsAndDisappearsWhenZoomed(t *testing.T) {
 }
 
 func TestSplitDividerHoverShowsMutedAccent(t *testing.T) {
-	for _, pal := range []theme.Palette{theme.Light, theme.Dark} {
+	for _, dark := range []bool{false, true} {
 		layout := NewDefaultLayout()
 		layout.SplitPane(layout.FocusedPaneID, AxisHorizontal, Tab{Kind: TabTerminal})
-		tt := ui.NewTester(func(c *ui.Context) {
-			c.SetTheme(pal.UITheme())
-			Render(c, layout, RenderCallbacks{
-				Palette:    pal,
-				RenderLeaf: func(c *ui.Context, _ *Node, _ bool) { ui.Box(c).Fill() },
+		tt := ui.NewTester(func() {
+			ui.Current().SetThemes(theme.Light.UITheme(), theme.Dark.UITheme())
+			Render(layout, RenderCallbacks{
+				Palette:    theme.Colors,
+				RenderLeaf: func(Pane) { ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)) },
 			})
 		}, 600, 400)
+		defer func() { clean(t, tt) }()
+		tt.SetDark(dark)
 		idle := tt.Image()
-		tt.Move(300, 200)
+		tt.MoveTo(ui.Point{X: 300, Y: 200})
 		hover := tt.Image()
 		changed := 0
 		for x := 298; x <= 302; x++ {
@@ -379,12 +390,12 @@ func TestSplitDividerHoverShowsMutedAccent(t *testing.T) {
 			if pixel != idle.RGBAAt(x, 200) {
 				changed++
 				if int(pixel.B)-int(pixel.R) < 8 {
-					t.Errorf("dark=%v: hovered divider has no visible blue tint: %v", pal.IsDark, pixel)
+					t.Errorf("dark=%v: hovered divider has no visible blue tint: %v", dark, pixel)
 				}
 			}
 		}
 		if changed != 1 {
-			t.Errorf("dark=%v: hover changed %d pixels across the divider, want 1", pal.IsDark, changed)
+			t.Errorf("dark=%v: hover changed %d pixels across the divider, want 1", dark, changed)
 		}
 	}
 }
@@ -399,15 +410,16 @@ func TestSplitPaneCopyIDUsesClickedPane(t *testing.T) {
 		t.Fatal("SplitPane failed")
 	}
 	layout.FocusedPaneID = left
-	tt := ui.NewTester(func(c *ui.Context) {
-		Render(c, layout, RenderCallbacks{
-			Palette: theme.Dark,
+	tt := ui.NewTester(func() {
+		Render(layout, RenderCallbacks{
+			Palette: theme.Colors,
 			OnFocus: func(id string) { layout.FocusedPaneID = id },
-			RenderLeaf: func(c *ui.Context, leaf *Node, _ bool) {
-				ui.Text(c, leaf.PaneID)
+			RenderLeaf: func(pane Pane) {
+				ui.Text(pane.ID)
 			},
 		})
 	}, 600, 300)
+	defer func() { clean(t, tt) }()
 	for _, tc := range []struct{ label, id string }{
 		{right, "terminal-tab:right-leaf"},
 		{left, left},
@@ -433,11 +445,11 @@ func TestPaneContextMenuOffersContinueInChatForItsActiveTab(t *testing.T) {
 		t.Fatal("SplitPane failed")
 	}
 	var handed []string
-	tt := ui.NewTester(func(c *ui.Context) {
-		Render(c, layout, RenderCallbacks{
-			Palette: theme.Dark,
-			RenderLeaf: func(c *ui.Context, leaf *Node, _ bool) {
-				ui.Text(c, leaf.PaneID)
+	tt := ui.NewTester(func() {
+		Render(layout, RenderCallbacks{
+			Palette: theme.Colors,
+			RenderLeaf: func(pane Pane) {
+				ui.Text(pane.ID)
 			},
 			ContinueInChat: func(tab Tab) func() {
 				if tab.Agent == "" {
@@ -447,6 +459,7 @@ func TestPaneContextMenuOffersContinueInChatForItsActiveTab(t *testing.T) {
 			},
 		})
 	}, 600, 300)
+	defer func() { clean(t, tt) }()
 	if err := tt.RightClick(shell); err != nil {
 		t.Fatal(err)
 	}
@@ -468,13 +481,15 @@ func TestPaneContextMenuOffersContinueInChatForItsActiveTab(t *testing.T) {
 func TestEmptyWorkspaceReservesNoPaneHeader(t *testing.T) {
 	layout := NewDefaultLayout()
 	layout.Root.Tabs = nil
-	tt := ui.NewTester(func(c *ui.Context) {
-		Render(c, layout, RenderCallbacks{Palette: theme.Dark, RenderLeaf: func(c *ui.Context, _ *Node, _ bool) {
-			ui.Box(c).Fill().Label("Pane body")
+	tt := ui.NewTester(func() {
+		Render(layout, RenderCallbacks{Palette: theme.Colors, RenderLeaf: func(Pane) {
+			ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Label("Pane body")
 		}})
 	}, 400, 180)
+	defer func() { clean(t, tt) }()
 	checkTop := func(want float32) {
 		t.Helper()
+		layout.Rev.Touch()
 		tt.Frame()
 		if body, ok := tt.Find("Pane body"); !ok || body.Y != want {
 			t.Fatalf("body bounds %+v, want top %g", body, want)

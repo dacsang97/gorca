@@ -7,8 +7,10 @@ import (
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 )
@@ -31,15 +33,16 @@ type GroupPost struct {
 	At      int64
 }
 
-// GroupRoom is what a bot group's chat shows.
+// GroupRoom is what a bot group's chat shows. The pane follows its data; which of the functions
+// are nil is settled as the pane is made.
 type GroupRoom struct {
 	Name  string
 	Posts []GroupPost
 	// Working says a turn is in flight, so there is something to stop.
 	Working, HasOlder bool
-	// Face draws a member's avatar, Faces the room's stack of them.
-	Face    func(c *ui.Context, botID string, size float32)
-	Faces   func(c *ui.Context)
+	// Face makes a member's avatar, Faces the room's stack of them.
+	Face    func(botID string, size float32)
+	Faces   func()
 	OnOlder func()
 	// Names are the members an @Name in a message addresses.
 	Names []orcarpc.MentionName
@@ -55,47 +58,83 @@ const (
 )
 
 // ScrollToLatest forgets the reader's place: the pane opens at the newest row again.
-func (s *SessionState) ScrollToLatest() { s.list = ui.ListState{FollowEnd: true} }
+func (s *SessionState) ScrollToLatest() {
+	s.atEnd, s.topRow, s.place = true, "", ui.NewScrollState()
+	if s.list != nil {
+		s.list.ScrollToEnd()
+	}
+}
 
-// RenderGroup draws a bot group as a chat: the timeline of its posts over the composer, both as
-// a chat's own. s keeps the draft and the reader's place; cb.OnSend posts to the room and
-// cb.OnStop stops its turns.
-func RenderGroup(c *ui.Context, s *SessionState, room GroupRoom, cb Callbacks) {
+// RenderGroup makes a bot group a chat: the timeline of its posts over the composer, both as a
+// chat's own. It runs once for as long as the pane shows s; room is read now and after every
+// change of what it reads. s keeps the draft and the reader's place; cb.OnSend posts to the room
+// and cb.OnStop stops its turns.
+func RenderGroup(s *SessionState, room func() GroupRoom, cb Callbacks) {
 	p := cb.Palette
-	s.syncGroup(room, cb.Offline)
-	s.MDOpts.LinkColor = func(dest string) (ui.Color, bool) {
+	s.MDOpts.LinkColor = func(dest string) (style.Color, bool) {
 		return p.Accent, strings.HasPrefix(dest, MentionScheme)
 	}
-	cb.BotName = room.Name
-
-	root := ui.Column(c).Fill().Background(p.ChatCanvas)
-	s.bounds = root.LayoutBounds()
-	if s.f.working && cb.OnStop != nil && root.Shortcut(0, ui.KeyEscape) {
-		cb.OnStop(s.SessionID)
+	cb.BotName = func() string {
+		s.shown.Track()
+		return s.room.Name
 	}
-	s.focusFree = root.FocusWithin() || !c.Root().FocusWithin()
-	root.Children(func() {
-		ui.Row(c).FillWidth().Height(theme.HeaderH).Shrink(0).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-			title := nameButton(c.Key("room-title"), "Show "+room.Name+" details", room.OnTitle != nil, p)
-			title.Children(func() {
-				if room.Faces != nil {
-					room.Faces(c)
-				}
-				ui.Text(c, room.Name).FontSize(theme.FontSM).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary).SingleLine()
-			})
-			if room.OnTitle != nil && title.Clicked() {
-				room.OnTitle()
-			}
-		})
-		renderGroupTimeline(c, s, room, cb)
-		renderComposer(c, s, cb)
+	v := &view{s: s, cb: cb, p: p, c: ui.Current(), day: ui.NewSignal(0), actionsShown: true}
+	n := 0
+	ui.WatchFunc(func() groupCause {
+		s.Rev.Track()
+		n++
+		return groupCause{n, rx.On(cb.Offline), room()}
+	}, func(now, _ groupCause) {
+		s.syncGroup(now.room, now.offline)
+		s.shown.Touch()
+	}, nil)
+	v.tickAtMidnight()
+	v.expireCopied()
+	v.memos()
+	v.post = v.renderGroupPost
+	v.older = v.renderOlderButton
+
+	v.root = ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.ChatCanvas))
+	v.root.OnKey(func(ev ui.KeyEvent) bool {
+		if ev.Mods != 0 || ev.Key != ui.KeyEscape || !s.f.working || cb.OnStop == nil {
+			return false
+		}
+		cb.OnStop(s.SessionID)
+		return true
 	})
+	v.root.Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(theme.HeaderH), style.NoShrink(true), style.Justify(style.Center), style.Align(style.Center)).Children(func() {
+			name := v.bot.Get
+			title := nameButton(func() string { return "Show " + name() + " details" }, s.room.OnTitle, p)
+			title.Children(func() {
+				if s.room.Faces != nil {
+					s.room.Faces()
+				}
+				ui.Text(name).Style(style.FontSize(theme.FontSM), style.FontWeight(style.Weight(theme.WeightMedium)), style.TextColor(p.TextPrimary), style.SingleLine(true))
+			})
+		})
+		v.renderGroupTimeline()
+		v.renderComposer()
+	})
+}
+
+type groupCause struct {
+	n       int
+	offline bool
+	room    GroupRoom
 }
 
 // syncGroup makes the room's posts the pane's rows, in place of a journal's.
 func (s *SessionState) syncGroup(room GroupRoom, offline bool) {
-	rows := make([]*orcarpc.ChatItem, len(room.Posts))
-	byID := make(map[string]*orcarpc.ChatItem, len(rows))
+	s.room = room
+	t := timeline{
+		rows:   make([]*orcarpc.ChatItem, len(room.Posts)),
+		ids:    make([]string, len(room.Posts)),
+		at:     make(map[string]int, len(room.Posts)),
+		byID:   make(map[string]*orcarpc.ChatItem, len(room.Posts)),
+		latest: -1,
+	}
+	t.closes = make([]bool, len(room.Posts))
 	for i, post := range room.Posts {
 		body := orcarpc.ChatBody{Kind: "message", Role: "user", Blocks: []orcarpc.ChatBlock{{Type: "text", Text: post.Text}}}
 		switch {
@@ -104,19 +143,19 @@ func (s *SessionState) syncGroup(room GroupRoom, offline bool) {
 		case post.Bot != "":
 			body.Role, body.Blocks[0].Text = "assistant", strings.Join(post.Parts, "\n\n")
 		}
-		rows[i] = &orcarpc.ChatItem{ItemID: post.ID, ObservedAt: post.At, Body: body}
-		byID[post.ID] = rows[i]
+		it := &orcarpc.ChatItem{ItemID: post.ID, ObservedAt: post.At, Body: body}
+		t.rows[i], t.ids[i], t.at[post.ID], t.byID[post.ID] = it, post.ID, i, it
 	}
 	if !slices.Equal(s.mentions, room.Names) {
 		s.mentions, s.linked = room.Names, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.tl = timeline{rows: rows, byID: byID, latest: -1}
+	s.tl = t
 	f := &s.f
 	f.built, f.link = true, linkLive
 	f.working = room.Working && !offline
-	f.reachable, f.canSend = !offline, !offline
+	f.offline, f.reachable, f.canSend = offline, !offline, !offline
 	f.hasOlder = room.HasOlder
 	f.sending, f.notice = s.sending, s.notice
 	if restore := s.restore; restore != nil {
@@ -125,116 +164,146 @@ func (s *SessionState) syncGroup(room GroupRoom, offline bool) {
 	}
 }
 
-func renderGroupTimeline(c *ui.Context, s *SessionState, room GroupRoom, cb Callbacks) {
-	p := cb.Palette
-	viewport := ui.Column(c).FillWidth().Grow(1).MinHeight(0)
+func (v *view) renderGroupTimeline() {
+	p := v.p
+	viewport := ui.Column().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0))
 	viewport.Children(func() {
-		if len(room.Posts) == 0 {
-			uikit.EmptyState(c, icons.MessageSquare, room.Name, "Mention bots with @Name or @everyone.", "", p, nil)
-			return
-		}
-		s.list.FollowEnd = true
-		s.list.Key = func(i int) any { return room.Posts[i].ID }
-		top := float32(listPadY)
-		if room.HasOlder {
-			top = groupOlderRoom
-		}
-		nearEnd := false
-		ui.List(c, &s.list, len(room.Posts), func(i int) {
-			ui.Row(c).FillWidth().PaddingX(16).Justify(ui.Center).Children(func() {
-				ui.Column(c).FillWidth().MaxWidth(contentWidth).Children(func() {
-					renderGroupPost(c, s, room, i, cb)
-				})
-				if i == len(room.Posts)-1 {
-					nearEnd = ui.Box(c).Absolute().Right(0).Bottom(0).Left(0).Height(1).
-						InViewMargin(0, 0, jumpAfter-listPadY, 0)
-				}
-			})
-		}).Fill().Padding(top, 0, listPadY, 0)
-
-		first, last := s.list.Visible()
-		shown := last >= first
-		if shown && first == 0 && room.HasOlder && room.OnOlder != nil {
-			ui.Row(c).Absolute().Top(8).Left(0).Right(0).Justify(ui.Center).PassThrough().Children(func() {
-				if uikit.Button(c.Key("older"), "Load earlier messages", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM}).Clicked() {
-					room.OnOlder()
-				}
-			})
-		}
-		renderJump(c, s, shown && !s.list.AtEnd() && !nearEnd, p)
+		ui.Show(func() bool { return len(v.ids.Get()) == 0 }, func() {
+			uikit.EmptyState(icons.MessageSquare, v.bot.Get, "Mention bots with @Name or @everyone.", "", p, nil)
+		}, func() { v.renderRows(viewport) })
 	})
 }
 
-func renderGroupPost(c *ui.Context, s *SessionState, room GroupRoom, row int, cb Callbacks) {
-	p := cb.Palette
-	post, it := room.Posts[row], s.tl.rows[row]
-	switch {
-	case post.Caption:
-		ui.Row(c).FillWidth().PaddingY(8).Justify(ui.Center).Children(func() {
-			line := ui.Text(c, post.Text).FontSize(theme.FontXS).TextColor(p.TextMuted).TextAlign(ui.Center).Wrap()
-			if post.Tip != "" {
-				line.Tooltip(post.Tip)
-			}
-		})
-	case post.Bot == "":
-		renderUser(c, s, it, row, p)
-	default:
-		renderGroupTurn(c, s, room, post, it, row, cb)
+// renderOlderButton offers the earlier posts over the top of the list.
+func (v *view) renderOlderButton(list *ui.ListElement[string, string], atTop func() bool) {
+	s, p := v.s, v.p
+	if s.room.OnOlder == nil {
+		return
 	}
+	more := follow(s, func() bool { return s.f.hasOlder })
+	list.Style(style.PaddingTop(func() float32 {
+		if more.Get() {
+			return groupOlderRoom
+		}
+		return listPadY
+	}))
+	ui.Row().Style(style.Position(style.Absolute), style.Top(8), style.Left(0), style.Right(0), style.Justify(style.Center)).PassThrough(true).Children(func() {
+		ui.Show(func() bool { return more.Get() && atTop() }, func() {
+			uikit.Button("Load earlier messages", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM}).
+				OnClick(func() { s.room.OnOlder() })
+		})
+	})
+}
+
+func samePost(a, b GroupPost) bool {
+	return a.ID == b.ID && a.BotID == b.BotID && a.Bot == b.Bot && a.Text == b.Text && a.Caption == b.Caption && a.Tip == b.Tip &&
+		a.Note == b.Note && a.Worked == b.Worked && a.Working == b.Working && a.At == b.At && slices.Equal(a.Parts, b.Parts)
+}
+
+func (v *view) renderGroupPost(id string) {
+	s, p := v.s, v.p
+	last := GroupPost{ID: id}
+	post := ui.NewMemoFunc(func() GroupPost {
+		s.shown.Track()
+		if at, ok := s.tl.at[id]; ok && at < len(s.room.Posts) {
+			last = s.room.Posts[at]
+		}
+		return last
+	}, samePost)
+	const (
+		captionPost = iota
+		ownerPost
+		turnPost
+	)
+	ui.DynamicOn(func() int {
+		switch at := post.Get(); {
+		case at.Caption:
+			return captionPost
+		case at.Bot == "":
+			return ownerPost
+		}
+		return turnPost
+	}, func(kind int) {
+		switch kind {
+		case captionPost:
+			ui.Row().Style(style.Width(style.Fill), style.PaddingY(8), style.Justify(style.Center)).Children(func() {
+				ui.Text(func() string { return post.Get().Text }).
+					Style(style.FontSize(theme.FontXS), style.TextColor(p.TextMuted), style.TextAlign(style.Center)).
+					Tooltip(func() string { return post.Get().Tip })
+			})
+		case ownerPost:
+			v.row(id, false).renderUser()
+		default:
+			v.renderGroupTurn(id, post)
+		}
+	})
 }
 
 // renderGroupTurn is a member's turn: who, how long it worked and a way to mention it, then its
 // words with a reply's actions.
-func renderGroupTurn(c *ui.Context, s *SessionState, room GroupRoom, post GroupPost, it *orcarpc.ChatItem, row int, cb Callbacks) {
-	p := cb.Palette
-	ui.Column(c).FillWidth().PaddingY(8).Gap(8).Children(func() {
-		ui.Row(c).FillWidth().Height(theme.ControlMD).AlignItems(ui.Center).Gap(theme.Space2).Children(func() {
-			who := nameButton(c.Key("who"), "Show "+post.Bot, room.OnBot != nil && post.BotID != "", p).MarginLeft(-4)
+func (v *view) renderGroupTurn(id string, post *ui.Memo[GroupPost]) {
+	s, p := v.s, v.p
+	room := s.room
+	botID := ui.Untrack(post.Get).BotID // a turn stays its bot's
+	name := func() string { return post.Get().Bot }
+	ui.Column().Style(style.Width(style.Fill), style.PaddingY(8), style.Gap(8)).Group().Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(theme.ControlMD), style.Align(style.Center), style.Gap(theme.Space2)).Children(func() {
+			var show func()
+			if room.OnBot != nil && botID != "" {
+				show = func() { room.OnBot(botID) }
+			}
+			who := nameButton(func() string { return "Show " + name() }, show, p).Style(style.MarginLeft(-4))
 			who.Children(func() {
 				if room.Face != nil {
-					room.Face(c, post.BotID, groupFaceSize)
+					room.Face(botID, groupFaceSize)
 				}
-				ui.Text(c, post.Bot).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary).SingleLine().Shrink(1).MinWidth(0)
+				ui.Text(name).Style(style.FontSize(theme.FontBase), style.FontWeight(style.Weight(theme.WeightMedium)), style.TextColor(p.TextPrimary), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 			})
-			if room.OnBot != nil && post.BotID != "" && who.Clicked() {
-				room.OnBot(post.BotID)
-			}
-			switch {
-			case post.Working:
-				uikit.Spinner(c, 11, p.TextMuted)
-				ui.Text(c, "Working…").FontSize(theme.FontBase).TextColor(p.TextMuted)
-			case post.Worked > 0:
-				ui.Text(c, "Worked for "+formatDuration(max(post.Worked, time.Second))).FontSize(theme.FontBase).FontFeatures("tnum").TextColor(p.TextMuted).SingleLine()
-			}
-			ui.Box(c).Grow(1)
-			if uikit.ActionIcon(c.Key("mention"), icons.ChatReply, p, uikit.ActionIconProps{Size: theme.SizeSM, Title: "Reply to " + post.Bot}).Clicked() {
-				s.mention(post.Bot)
-			}
+			ui.Show(func() bool { return post.Get().Working }, func() {
+				uikit.Spinner(11, p.TextMuted)
+				ui.Text("Working…").Style(style.FontSize(theme.FontBase), style.TextColor(p.TextMuted))
+			}, func() {
+				ui.Show(func() bool { return post.Get().Worked > 0 }, func() {
+					ui.Text(func() string { return "Worked for " + formatDuration(max(post.Get().Worked, time.Second)) }).
+						Style(style.FontSize(theme.FontBase), style.FontFeatures("tnum"), style.TextColor(p.TextMuted), style.SingleLine(true))
+				})
+			})
+			ui.Box().Style(style.Grow(1))
+			uikit.ActionIcon(icons.ChatReply, p, uikit.ActionIconProps{Size: theme.SizeSM, Title: "Reply to " + ui.Untrack(name)}).
+				OnClick(func() { s.mention(ui.Untrack(name)) })
 		})
-		if len(post.Parts) == 0 {
-			ui.Text(c, post.Note).FontSize(theme.FontBase).TextColor(p.TextMuted).Wrap()
-			return
-		}
-		for i, part := range post.Parts {
-			markdown.View(c.Key(i), s.linkMentions(part), s.mdOpts(p)).FillWidth()
-		}
-		turn := cb
-		turn.BotName, turn.RenderFork = post.Bot, nil
-		renderMessageActions(c, s, it, row, false, true, turn)
+		ui.Show(func() bool { return len(post.Get().Parts) == 0 }, func() {
+			ui.Text(func() string { return post.Get().Note }).Style(style.FontSize(theme.FontBase), style.TextColor(p.TextMuted))
+		}, func() {
+			eachIndexed(func() []string {
+				s.shown.Track()
+				parts := post.Get().Parts
+				linked := make([]string, len(parts))
+				for i, part := range parts {
+					linked[i] = s.linkMentions(part)
+				}
+				return linked
+			}, func(_ int, part string) {
+				markdown.View(part, &s.MDOpts).Style(style.Width(style.Fill))
+			})
+			// The reply actions of a turn address the bot, and offer no fork.
+			turn := *v
+			turn.cb.BotName, turn.cb.RenderFork = name, nil
+			turn.row(id, false).renderMessageActions(false, true)
+		})
 	})
 }
 
-// nameButton holds a face and a name, and presses as one when clickable.
-func nameButton(c *ui.Context, label string, clickable bool, p theme.Palette) ui.Element {
-	if !clickable {
-		return ui.Row(c).PaddingX(4).Gap(theme.Space2).AlignItems(ui.Center).Shrink(1).MinWidth(0)
+// nameButton holds a face and a name, and presses as one when there is something to show.
+func nameButton(label func() string, show func(), p theme.Palette) ui.Element {
+	look := style.Of(style.PaddingX(4), style.Gap(theme.Space2), style.Align(style.Center), style.Shrink(1), style.MinWidth(0))
+	if show == nil {
+		return ui.Row().Style(look)
 	}
-	b := ui.ButtonBase(c).Label(label).Height(theme.ControlMD).PaddingX(4).Gap(theme.Space2).Radius(theme.RadiusMD).
-		AlignItems(ui.Center).Shrink(1).MinWidth(0).Cursor(ui.CursorPointer)
-	if b.Hovered() || b.FocusVisible() {
-		b.Background(p.FillTertiary)
-	}
-	return b
+	lit := style.Background(p.FillTertiary)
+	return ui.ButtonBase().Label(label).
+		Style(look, style.Height(theme.ControlMD), style.Radius(theme.RadiusMD), style.Cursor(style.CursorPointer), style.Hover(lit), style.FocusVisible(lit)).
+		OnClick(show)
 }
 
 // MentionScheme starts the link an @Name in a member's reply becomes; a member's id follows.
@@ -273,22 +342,23 @@ func (s *SessionState) linkMentions(text string) string {
 	return linked
 }
 
-// mentionSpans is the owner's words with each @Name of a member marked; nil when none is named.
-func (s *SessionState) mentionSpans(text string, color ui.Color) []ui.Span {
+// mentionSpans is the owner's words with each @Name of a member marked.
+func (s *SessionState) mentionSpans(text string, color style.Color) []ui.Span {
 	var spans []ui.Span
 	last := 0
+	mark := style.Of(style.TextColor(color), style.FontWeight(style.Weight(theme.WeightSemibold)))
 	for _, m := range orcarpc.FindMentions(text, s.mentions) {
-		spans = append(spans, ui.Span{Text: text[last:m.Start]}, ui.Span{Text: text[m.Start:m.End], Color: color, Weight: theme.WeightSemibold})
+		spans = append(spans, ui.Span{Text: text[last:m.Start]}, ui.Span{Text: text[m.Start:m.End], Style: mark})
 		last = m.End
 	}
-	if spans != nil {
-		spans = append(spans, ui.Span{Text: text[last:]})
-	}
-	return spans
+	return append(spans, ui.Span{Text: text[last:]})
 }
 
-// Draft is the message being written.
-func (s *SessionState) Draft() string { return s.composer.String() }
+// Draft is the message being written. A view reading it follows the typing.
+func (s *SessionState) Draft() string {
+	s.composer.Edits()
+	return s.composer.String()
+}
 
 // mention adds "@name " to the message being written.
 func (s *SessionState) mention(name string) {

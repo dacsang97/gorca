@@ -14,11 +14,7 @@ func projectsTester(t *testing.T, b Bot, cb Callbacks) (*State, *ui.Tester, func
 	s.SetBots([]Bot{b})
 	s.Panel.openPreferences(b, "")
 	cb.Palette = theme.Dark
-	tt := ui.NewTester(func(c *ui.Context) {
-		c.SetTheme(cb.Palette.UITheme())
-		ui.Column(c).Fill().Children(func() { renderSettings(c, s, b, cb.Palette, cb) })
-	}, 320, 1300)
-	tt.Frame()
+	tt := mountBot(t, s, cb, b.ID, (*view).settings, 320, 1300)
 	return s, tt, func(label string) {
 		t.Helper()
 		if err := tt.Click(label); err != nil {

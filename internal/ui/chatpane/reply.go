@@ -7,6 +7,7 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -114,35 +115,50 @@ func (s *SessionState) startReply(row int, mine bool) {
 	s.FocusComposer()
 }
 
-func renderQuote(c *ui.Context, r *replyTarget, p theme.Palette, composing bool) {
-	author := "your message"
-	if r.agent != "" {
-		author = r.agent
-	}
+func renderQuote(quote func() replyTarget, p theme.Palette, composing bool) {
 	verb := "Replied to "
 	if composing {
 		verb = "Replying to "
 	}
-	ui.Icon(c, icons.ChatReply).Size(rowGlyph, rowGlyph).Shrink(0).TextColor(p.TextMuted)
-	ui.Text(c, verb+author+" · "+firstLine(r.excerpt)).FontSize(theme.FontSM).TextColor(p.TextSecondary).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1).Tooltip(r.excerpt)
+	ui.Icon(icons.ChatReply).Style(style.Width(rowGlyph), style.Height(rowGlyph), style.NoShrink(true), style.TextColor(p.TextMuted))
+	ui.Text(func() string {
+		r := quote()
+		author := "your message"
+		if r.agent != "" {
+			author = r.agent
+		}
+		return verb + author + " · " + firstLine(r.excerpt)
+	}).Style(style.FontSize(theme.FontSM), style.TextColor(p.TextSecondary), style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0), style.Shrink(1)).
+		Tooltip(func() string { return quote().excerpt })
 }
 
-func renderReplyStrip(c *ui.Context, s *SessionState, p theme.Palette) {
-	r := s.reply
-	ui.Row(c.Key("reply-strip")).FillWidth().AlignItems(ui.Center).Gap(theme.Space1).PaddingX(theme.Space2).Radius(theme.RadiusMD).Background(p.FillTertiary).Children(func() {
-		jump := ui.ButtonBase(c).Grow(1).MinWidth(0).Height(theme.ControlMD).Gap(theme.Space2).Justify(ui.Start).Label("Show original message").Cursor(ui.CursorPointer).Tooltip(r.excerpt)
-		jump.Children(func() { renderQuote(c, r, p, true) })
-		if jump.Clicked() {
-			for i, it := range s.tl.rows {
-				if it.ItemID == r.id {
-					s.list.ScrollTo(i, ui.Start)
-					break
-				}
-			}
+// renderReplyStrip is the message the next one answers, over the composer's field.
+func (v *view) renderReplyStrip() {
+	s, p := v.s, v.p
+	type strip struct {
+		shown bool
+		reply replyTarget
+	}
+	now := follow(s, func() strip {
+		if s.reply == nil {
+			return strip{}
 		}
-		if uikit.ActionIcon(c, icons.Close, p, uikit.ActionIconProps{Title: "Cancel reply", Size: theme.SizeSM}).Clicked() {
-			s.reply = nil
-			s.FocusComposer()
-		}
+		return strip{true, *s.reply}
+	})
+	ui.Show(func() bool { return now.Get().shown }, func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space1), style.Padding(0, theme.Space2, 0, theme.Space2), style.Radius(theme.RadiusMD), style.Background(p.FillTertiary)).Children(func() {
+			ui.ButtonBase().Style(style.Grow(1), style.MinWidth(0), style.Height(theme.ControlMD), style.Gap(theme.Space2), style.Justify(style.Start), style.Cursor(style.CursorPointer)).
+				Label("Show original message").Tooltip(func() string { return now.Get().reply.excerpt }).
+				Children(func() { renderQuote(func() replyTarget { return now.Get().reply }, p, true) }).
+				OnClick(func() {
+					if s.reply != nil {
+						s.scrollToRow(s.reply.id, style.Start)
+					}
+				})
+			uikit.ActionIcon(icons.Close, p, uikit.ActionIconProps{Title: "Cancel reply", Size: theme.SizeSM}).OnClick(func() {
+				s.reply = nil
+				s.FocusComposer()
+			})
+		})
 	})
 }

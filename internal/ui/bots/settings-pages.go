@@ -1,13 +1,16 @@
 package bots
 
 import (
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -20,213 +23,360 @@ var lookFrequencies = []struct{ id, name, short string }{
 
 var modeNames = []string{"Ask first", "Accept edits", "Plan"}
 
-func settingsPage(c *ui.Context, s *State, b Bot, cb Callbacks) {
-	p, d := cb.Palette, &s.Panel.prefs
-	note := func(text string) { ui.Text(c, text).FontSize(theme.FontSM).TextColor(p.TextMuted).Wrap() }
-	choose := func(title, detail string, checked, disabled bool, agent string) bool {
-		row := ui.ButtonBase(c.Key("choice-" + title)).FillWidth().Padding(12).Label(title).Disabled(disabled).Cursor(ui.CursorPointer)
-		if row.Hovered() && !disabled {
-			row.Background(p.FillTertiary)
-		}
-		row.Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-				if agent != "" {
-					icons.RenderAgent(c, agent, 16, p.TextPrimary)
+func (v *view) note[S ui.StringValue](text S) {
+	ui.Text(text).Style(v.small(v.p.TextMuted))
+}
+
+// option is one of the choices of a settings page.
+type option struct {
+	title, detail string
+	agent         string // its mark, if any
+	missing       bool   // cannot be chosen
+}
+
+// choice draws an option, which picking runs unless it is the one in force.
+func (v *view) choice(at option, checked func() bool, pick func()) {
+	p := v.p
+	ui.ButtonBase().Key("choice-"+at.title).Label(at.title).Disabled(at.missing).
+		Style(fill, style.Padding(12), style.Cursor(style.CursorPointer), v.hoverFill(), style.Disabled(style.Background(style.Transparent))).
+		OnClick(func() {
+			if !ui.Untrack(checked) {
+				v.change(pick)
+			}
+		}).
+		Children(func() {
+			ui.Row().Style(fill, style.Align(style.Center), style.Gap(8)).Children(func() {
+				if at.agent != "" {
+					icons.RenderAgent(at.agent, 16, p.TextPrimary)
 				}
-				ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-					ui.Text(c, title).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary)
-					if detail != "" {
-						note(detail)
+				ui.Column().Style(grow, style.Gap(4)).Children(func() {
+					ui.Text(at.title).Style(style.FontSize(theme.FontBase), medium, style.TextColor(p.TextPrimary))
+					if at.detail != "" {
+						v.note(at.detail)
 					}
 				})
-				if checked {
-					ui.Icon(c, icons.Check).Size(15, 15).Shrink(0).TextColor(p.TextPrimary)
-				}
+				ui.Show(checked, func() { ui.Icon(icons.Check).Style(square(15), style.TextColor(p.TextPrimary)) })
 			})
 		})
-		return row.Clicked() && !checked && !disabled
-	}
-	switch d.page {
+}
+
+func (v *view) settingsPage(page string) {
+	d, cb := v.prefs(), v.cb
+	switch page {
 	case "Picture":
 		if cb.UploadAvatar != nil {
-			d.generator.render(c, cb, func(data []byte, _ *ui.Bitmap) { cb.UploadAvatar(b, data); d.page = "" })
-		}
-		renderPictureLook(c, s, b, cb)
-	case "Agent":
-		var available map[string]bool
-		if cb.SettingsAgents != nil {
-			available = cb.SettingsAgents()
-		}
-		note("Changing the agent starts new sessions for this bot’s chats.")
-		inset(c, p, "", func() {
-			for i, id := range agents {
-				if i > 0 {
-					theme.HDivider(c, p.BorderSubtle)
-				}
-				missing := available != nil && !available[id]
-				detail := ""
-				if missing {
-					detail = "Unavailable on this computer"
-				}
-				if choose(agentNames[i], detail, id == b.Agent, missing, id) {
-					cb.OnSetAgent(b, id)
-					d.page = ""
-				}
-			}
-		})
-	case "Permissions":
-		inset(c, p, "", func() {
-			for i, ch := range PermissionChoices(b.Agent, b.PermissionMode) {
-				if i > 0 {
-					theme.HDivider(c, p.BorderSubtle)
-				}
-				if choose(ch.Name, ch.Detail, ch.ID == b.PermissionMode, false, "") && ch.ID != b.PermissionMode {
-					cb.OnSetPermMode(b, ch.ID)
-					d.page = ""
-				}
-			}
-		})
-	case "Computer":
-		inset(c, p, "", func() {
-			prefRow(c, p, icons.Desktop, "This computer", "Local", nil, nil)
-			theme.HDivider(c, p.BorderSubtle)
-			folder := ""
-			if cb.FolderPath != nil {
-				folder = cb.FolderPath(b)
-			}
-			prefRow(c, p, icons.Folder, "Folder", b.Folder, nil, func() {
-				if folder != "" && panelIcon(c, "Copy path", icons.Copy, p) {
-					c.WriteClipboard(folder)
-				}
+			v.avatarGenerator(&d.generator, func(data []byte, _ *ui.Bitmap) {
+				cb.UploadAvatar(v.bot(), data)
+				d.page = ""
 			})
-			if folder != "" {
-				ui.Column(c).FillWidth().Padding(0, 12, 10, 12).Children(func() { note(folder) })
-				if cb.RevealFolder != nil && action(c, "reveal-home", "Show in file manager", p, false) {
-					cb.RevealFolder(folder)
-				}
-			}
-		})
-		if b.WorkspaceID != "" && action(c, "browse-home", "Browse bot files", p, false) {
-			s.Panel.tab = panelFiles
-			s.Panel.settings = false
-			s.ClearKeys()
 		}
-		note("This computer runs the bot’s chats, tools and automations.")
+		v.pictureLookPage()
+	case "Agent":
+		v.agentPage()
+	case "Permissions":
+		v.permissionsPage()
+	case "Computer":
+		v.computerPage()
 	case "Look around":
-		note("Use this agent’s allowance to look for useful next steps. These runs are read-only.")
-		inset(c, p, "", func() {
-			prefRow(c, p, icons.Search, "Look around", "", nil, prefSwitch(c, p, "Look around", b.LookAroundOn, func(v bool) { cb.OnLookAround(b, v) }))
-			prefRow(c, p, nil, "Weekdays only", "", nil, prefSwitch(c, p, "Weekdays only", b.WeekdaysOnly, func(v bool) { cb.OnLookOptions(b, map[string]any{"weekdaysOnly": v}) }))
-		})
-		inset(c, p, "Frequency", func() {
-			for _, opt := range lookFrequencies {
-				if choose(opt.name, "", b.LookAroundAt == opt.id, false, "") {
-					cb.OnLookOptions(b, map[string]any{"every": opt.id})
-				}
-			}
-		})
-		note("Focus")
-		uikit.Input(c.Key("focus"), &d.focus, p, uikit.InputProps{Label: "Focus", Placeholder: "What should the bot look for?", Invalid: utf8.RuneCountInString(d.focus) > 500})
-		if action(c, "save-focus", "Save focus", p, strings.TrimSpace(d.focus) == b.LookFocus || utf8.RuneCountInString(d.focus) > 500) {
-			cb.OnLookOptions(b, map[string]any{"focus": strings.TrimSpace(d.focus)})
-		}
-		if b.LookAroundOn && action(c, "look-now", "Look now", p, s.Busy["look-now"] || b.Paused) {
-			cb.OnLookNow(b)
-		}
+		v.lookPage()
 	case "Memory upkeep":
-		note("Organize old or detailed entries in MEMORY.md. You can undo changes from Memory history.")
-		inset(c, p, "", func() {
-			prefRow(c, p, icons.Clock, "Memory upkeep", "", nil, prefSwitch(c, p, "Memory upkeep", b.TidyUpOn, func(v bool) { cb.OnTidyUp(b, v, b.TidyEvery, b.TidyAt) }))
-			for _, opt := range []struct{ id, name string }{{"night", "Nightly"}, {"week", "Weekly"}} {
-				if choose(opt.name, "", b.TidyEvery == opt.id, false, "") {
-					cb.OnTidyUp(b, b.TidyUpOn, opt.id, b.TidyAt)
-				}
-			}
-		})
-		note("Local time · HH:MM")
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			uikit.Input(c.Key("upkeep-at"), &d.at, p, uikit.InputProps{Label: "Local time", Grow: true})
-			at, err := time.Parse("15:04", d.at)
-			if action(c, "save-time", "Save time", p, err != nil || at.Format("15:04") != d.at || d.at == b.TidyAt) {
-				cb.OnTidyUp(b, b.TidyUpOn, b.TidyEvery, d.at)
-			}
-		})
-		if action(c, "run-upkeep", "Run now", p, b.Paused || s.Busy["upkeep"]) {
-			cb.OnUpkeepNow(b)
-		}
-	case "Soul", "Memory":
-		file := "SOUL.md"
-		if d.page == "Memory" {
-			file = "MEMORY.md"
-			note("Saving changes records them in the bot’s memory history.")
-		} else {
-			note("Edit the bot’s identity, instructions and working style.")
-		}
-		if uikit.Button(c.Key(file), "Open "+file, p, uikit.ButtonProps{Icon: icons.File, Block: true, AlignStart: true}).Clicked() {
-			cb.OnOpenFile(b, file)
-		}
-		if d.page == "Memory" {
-			renderTopics(c, s, b, cb)
-			rows := s.Detail(b.ID).Memory
-			note("Memory history")
-			if len(rows) == 0 {
-				note("No memory changes yet.")
-			}
-			undone := map[string]bool{}
-			for _, r := range rows {
-				if r.By.Kind == "undo" {
-					undone[r.By.Of] = true
-				}
-			}
-			for _, r := range rows {
-				ui.Column(c).FillWidth().Gap(6).Padding(10).Radius(10).Background(p.FillTertiary).Children(func() {
-					if r.At > 0 {
-						note(time.UnixMilli(r.At).Format("2 Jan 2006, 15:04") + " · " + r.By.Kind)
-					}
-					for _, l := range r.Change.Added {
-						note("+ " + l.Line)
-					}
-					for _, l := range r.Change.Removed {
-						note("− " + l.Line)
-					}
-					if undone[r.ID] {
-						note("Undone")
-					} else if r.Undoable && action(c, "undo-"+r.ID, "Undo", p, s.Busy[r.ID]) {
-						cb.OnUndo(b, r.ID)
-					}
-				})
-			}
-		}
+		v.upkeepPage()
+	case "Soul":
+		v.note("Edit the bot’s identity, instructions and working style.")
+		v.openFile("SOUL.md")
+	case "Memory":
+		v.note("Saving changes records them in the bot’s memory history.")
+		v.openFile("MEMORY.md")
+		v.topics()
+		v.memoryHistory()
 	case "Bound project":
-		renderBoundProject(c, s, b, cb, note)
+		v.boundProjectPage()
 	case "Connectors":
-		renderConnectors(c, s, b, cb, note)
+		v.connectors()
 	case "Tools":
-		renderTools(c, s, b, cb)
+		v.tools()
 	case "Skills":
-		note("Local skills live in the skills folder of this bot’s home.")
-		ensureSkills(d, b, cb)
-		ensureSkillScan(d, b, cb, false)
-		switch {
-		case d.skills == nil:
-			note("Skills are not available here.")
-		case d.skills.loading:
-			note("Loading skills…")
-		case d.skills.err != nil:
-			note(d.skills.err.Error())
-		case len(d.skills.names) == 0:
-			note("No local skills yet.")
-		default:
-			for _, name := range d.skills.names {
-				if panelRow(c, "skill-"+name, name, "SKILL.md", icons.File, p) {
-					cb.OnOpenFile(b, "skills/"+name+"/SKILL.md")
-				}
-			}
-		}
-		if d.skills != nil && action(c, "refresh-skills", "Refresh skills", p, d.skills.loading) {
-			d.skills = nil
-			ensureSkillScan(d, b, cb, true)
-		}
-		renderSkillProjects(c, s, b, cb, note)
+		v.skillsPage()
 	}
 }
+
+func (v *view) openFile(file string) {
+	uikit.Button("Open "+file, v.p, uikit.ButtonProps{Icon: icons.File, Block: true, AlignStart: true}).
+		Key(file).OnClick(func() { v.change(func() { v.cb.OnOpenFile(v.bot(), file) }) })
+}
+
+func (v *view) agentPage() {
+	missing := rx.DeriveDeep(func() []bool {
+		missing := make([]bool, len(agents))
+		if v.cb.SettingsAgents != nil {
+			if available := v.cb.SettingsAgents(); available != nil {
+				for i, id := range agents {
+					missing[i] = !available[id]
+				}
+			}
+		}
+		return missing
+	}, &v.s.Rev)
+	v.note("Changing the agent starts new sessions for this bot’s chats.")
+	v.inset("", func() {
+		for i, id := range agents {
+			if i > 0 {
+				theme.HDivider(v.p.BorderSubtle)
+			}
+			ui.DynamicOn(func() bool { return missing.Get()[i] }, func(missing bool) {
+				at := option{title: agentNames[i], agent: id, missing: missing, detail: choose(missing, "Unavailable on this computer", "")}
+				v.choice(at, func() bool { return v.bot().Agent == id }, func() {
+					v.cb.OnSetAgent(v.bot(), id)
+					v.prefs().page = ""
+				})
+			})
+		}
+	})
+}
+
+func (v *view) permissionsPage() {
+	choices := rx.DeriveDeep(func() []PermissionChoice { return PermissionChoices(v.bot().Agent, v.bot().PermissionMode) })
+	v.inset("", func() {
+		ui.For(choices, func(ch PermissionChoice) string { return ch.ID }, func(ch PermissionChoice) {
+			ui.Show(func() bool { return choices.Get()[0].ID != ch.ID }, func() { theme.HDivider(v.p.BorderSubtle) })
+			v.choice(option{title: ch.Name, detail: ch.Detail}, func() bool { return modeOf(v.bot()) == ch.ID }, func() {
+				v.cb.OnSetPermMode(v.bot(), ch.ID)
+				v.prefs().page = ""
+			})
+		})
+	})
+}
+
+func (v *view) computerPage() {
+	s, cb, c := v.s, v.cb, ui.Current()
+	folder := rx.Derive(func() string {
+		if cb.FolderPath == nil {
+			return ""
+		}
+		return cb.FolderPath(v.bot())
+	}, &s.Rev).Get
+	found := func() bool { return folder() != "" }
+	v.inset("", func() {
+		v.prefRow(pref{icon: icons.Desktop, title: "This computer", value: rx.Const("Local")})
+		theme.HDivider(v.p.BorderSubtle)
+		v.prefRow(pref{icon: icons.Folder, title: "Folder", value: func() string { return v.bot().Folder }, control: func() {
+			ui.Show(found, func() { v.panelIcon("Copy path", icons.Copy, func() { c.WriteClipboard(folder()) }) })
+		}})
+		ui.Show(found, func() {
+			ui.Column().Style(fill, style.Padding(0, 12, 10, 12)).Children(func() { v.note(folder) })
+			if cb.RevealFolder != nil {
+				v.action("reveal-home", "Show in file manager", nil, func() { cb.RevealFolder(folder()) })
+			}
+		})
+	})
+	ui.Show(func() bool { return v.bot().WorkspaceID != "" }, func() {
+		v.action("browse-home", "Browse bot files", nil, func() {
+			s.Panel.tab, s.Panel.settings = panelFiles, false
+			s.ClearKeys()
+		})
+	})
+	v.note("This computer runs the bot’s chats, tools and automations.")
+}
+
+func (v *view) lookPage() {
+	d, cb := v.prefs(), v.cb
+	set := func(key string, value any) { cb.OnLookOptions(v.bot(), map[string]any{key: value}) }
+	v.note("Use this agent’s allowance to look for useful next steps. These runs are read-only.")
+	v.inset("", func() {
+		v.prefRow(pref{icon: icons.Search, title: "Look around", control: v.lookSwitch()})
+		v.prefRow(pref{title: "Weekdays only", control: v.prefSwitch("Weekdays only", func(b Bot) bool { return b.WeekdaysOnly }, func(on bool) { set("weekdaysOnly", on) })})
+	})
+	v.inset("Frequency", func() {
+		for _, opt := range lookFrequencies {
+			v.choice(option{title: opt.name}, func() bool { return v.bot().LookAroundAt == opt.id }, func() { set("every", opt.id) })
+		}
+	})
+	v.note("Focus")
+	focus := v.read(func() string { return d.focus })
+	tooLong := func() bool { return utf8.RuneCountInString(focus()) > 500 }
+	v.input(focus, func(text string) { d.focus = text }, uikit.InputProps{Label: "Focus", Placeholder: "What should the bot look for?", Invalid: tooLong}).Key("focus")
+	v.action("save-focus", "Save focus", func() bool { return tooLong() || strings.TrimSpace(focus()) == v.bot().LookFocus }, func() { set("focus", strings.TrimSpace(d.focus)) })
+	ui.Show(func() bool { return v.bot().LookAroundOn }, func() {
+		busy := v.busy("look-now")
+		v.action("look-now", "Look now", func() bool { return busy() || v.bot().Paused }, func() { cb.OnLookNow(v.bot()) })
+	})
+}
+
+func (v *view) upkeepPage() {
+	d, cb := v.prefs(), v.cb
+	v.note("Organize old or detailed entries in MEMORY.md. You can undo changes from Memory history.")
+	v.inset("", func() {
+		v.prefRow(pref{icon: icons.Clock, title: "Memory upkeep", control: v.upkeepSwitch()})
+		for _, opt := range []struct{ id, name string }{{"night", "Nightly"}, {"week", "Weekly"}} {
+			v.choice(option{title: opt.name}, func() bool { return v.bot().TidyEvery == opt.id }, func() {
+				b := v.bot()
+				cb.OnTidyUp(b, b.TidyUpOn, opt.id, b.TidyAt)
+			})
+		}
+	})
+	v.note("Local time · HH:MM")
+	ui.Row().Style(fill, style.Align(style.Center), style.Gap(8)).Children(func() {
+		at := v.read(func() string { return d.at })
+		v.input(at, func(text string) { d.at = text }, uikit.InputProps{Label: "Local time", Grow: true}).Key("upkeep-at")
+		v.action("save-time", "Save time", func() bool {
+			t, err := time.Parse("15:04", at())
+			return err != nil || t.Format("15:04") != at() || at() == v.bot().TidyAt
+		}, func() {
+			b := v.bot()
+			cb.OnTidyUp(b, b.TidyUpOn, b.TidyEvery, d.at)
+		})
+	})
+	busy := v.busy("upkeep")
+	v.action("run-upkeep", "Run now", func() bool { return busy() || v.bot().Paused }, func() { cb.OnUpkeepNow(v.bot()) })
+}
+
+// memoryHistory lists the changes of the bot's memory, which the owner can undo.
+func (v *view) memoryHistory() {
+	type change struct {
+		id, head       string
+		added, removed []string
+		undone, undo   bool
+	}
+	changes := rx.DeriveDeep(func() []change {
+		rows := v.detail().Memory
+		undone := map[string]bool{}
+		for _, r := range rows {
+			if r.By.Kind == "undo" {
+				undone[r.By.Of] = true
+			}
+		}
+		out := make([]change, len(rows))
+		for i, r := range rows {
+			ch := change{id: r.ID, undone: undone[r.ID], undo: r.Undoable}
+			if r.At > 0 {
+				ch.head = time.UnixMilli(r.At).Format("2 Jan 2006, 15:04") + " · " + r.By.Kind
+			}
+			for _, l := range r.Change.Added {
+				ch.added = append(ch.added, l.Line)
+			}
+			for _, l := range r.Change.Removed {
+				ch.removed = append(ch.removed, l.Line)
+			}
+			out[i] = ch
+		}
+		return out
+	})
+	v.note("Memory history")
+	ui.Show(func() bool { return len(changes.Get()) == 0 }, func() { v.note("No memory changes yet.") })
+	ui.For(changes, func(ch change) string { return ch.id }, func(ch change) {
+		ui.Column().Style(fill, style.Gap(6), style.Padding(10), style.Radius(10), style.Background(v.p.FillTertiary)).Children(func() {
+			if ch.head != "" {
+				v.note(ch.head)
+			}
+			for _, line := range ch.added {
+				v.note("+ " + line)
+			}
+			for _, line := range ch.removed {
+				v.note("− " + line)
+			}
+			if ch.undone {
+				v.note("Undone")
+			} else if ch.undo {
+				v.action("undo-"+ch.id, "Undo", v.busy(ch.id), func() { v.cb.OnUndo(v.bot(), ch.id) })
+			}
+		})
+	})
+}
+
+// homeList follows a listing of the bot's home, which load reads while it is missing.
+func (v *view) homeList(at **homeListing, load func(Bot, func([]string, error))) (names *ui.Memo[[]string], state func() (loading bool, problem string)) {
+	ui.Watch(v.read(func() bool { return *at == nil }), func(missing, _ bool) {
+		if !missing {
+			return
+		}
+		list := &homeListing{loading: load != nil}
+		v.change(func() { *at = list })
+		if load != nil {
+			load(v.bot(), func(names []string, err error) {
+				v.change(func() { list.names, list.err, list.loading = names, err, false })
+			})
+		}
+	})
+	names = rx.DeriveDeep(func() []string {
+		if *at == nil {
+			return nil
+		}
+		return slices.Clone((*at).names)
+	}, &v.s.Rev)
+	return names, func() (bool, string) {
+		v.s.Rev.Track()
+		list := *at
+		if list == nil || list.loading {
+			return true, ""
+		}
+		if list.err != nil {
+			return false, list.err.Error()
+		}
+		return false, ""
+	}
+}
+
+// homeStatus shows a listing's state, or what it holds.
+func (v *view) homeStatus(names *ui.Memo[[]string], state func() (bool, string), loading, none string, note func(string), list func()) {
+	type status struct {
+		text string // "" while there are names
+	}
+	ui.DynamicOn(func() status {
+		busy, problem := state()
+		switch {
+		case busy:
+			return status{loading}
+		case problem != "":
+			return status{problem}
+		case len(names.Get()) == 0:
+			return status{none}
+		}
+		return status{}
+	}, func(at status) {
+		if at.text != "" {
+			note(at.text)
+			return
+		}
+		list()
+	})
+}
+
+func (v *view) skillsPage() {
+	d := v.prefs()
+	v.note("Local skills live in the skills folder of this bot’s home.")
+	names, state := v.homeList(&d.skills, v.cb.LoadSkills)
+	v.homeStatus(names, state, "Loading skills…", "No local skills yet.", func(text string) { v.note(text) }, func() {
+		ui.For(names, itself, func(name string) {
+			v.panelRow("skill-"+name, rx.Const(name), rx.Const("SKILL.md"), icons.File, func() { v.cb.OnOpenFile(v.bot(), "skills/"+name+"/SKILL.md") })
+		})
+	})
+	v.action("refresh-skills", "Refresh skills", func() bool { busy, _ := state(); return busy }, func() {
+		d.skills = nil
+		v.ensureSkillScan(true)
+	})
+	v.skillProjects()
+}
+
+func (v *view) topics() {
+	if v.cb.LoadTopics == nil {
+		return
+	}
+	const archive = "archive.md"
+	d := v.prefs()
+	names, state := v.homeList(&d.topics, v.cb.LoadTopics)
+	open := func(name string) func() { return func() { v.cb.OnOpenFile(v.bot(), "memory/"+name) } }
+	v.inset("Topic files", func() {
+		v.homeStatus(names, state, "Loading topics…", "No topic files yet.", func(text string) { v.panelNote(text) }, func() {
+			files := rx.DeriveDeep(func() []string {
+				return slices.DeleteFunc(slices.Clone(names.Get()), func(name string) bool { return name == archive })
+			})
+			ui.For(files, itself, func(name string) { v.panelRow("topic-"+name, rx.Const(name), nil, icons.File, open(name)) })
+			ui.Show(func() bool { return slices.Contains(names.Get(), archive) }, func() {
+				v.panelRow("archive", rx.Const(archive), rx.Const("Archived memories"), icons.Clock, open(archive))
+			})
+		})
+		v.action("reload-topics", "Refresh topics", func() bool { busy, _ := state(); return busy }, func() { d.topics = nil })
+	})
+}
+
+func itself(s string) string { return s }

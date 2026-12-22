@@ -16,11 +16,7 @@ func pictureTester(t *testing.T, b Bot) (*State, *ui.Tester, *[]lookSave, func(s
 	s.Panel.openPreferences(b, "Picture")
 	var saves []lookSave
 	cb := Callbacks{Palette: theme.Dark, LocalActions: LocalActions{OnLook: func(_ Bot, avatar, color, outfit string) { saves = append(saves, lookSave{avatar, color, outfit}) }}}
-	tt := ui.NewTester(func(c *ui.Context) {
-		c.SetTheme(cb.Palette.UITheme())
-		ui.Column(c).Fill().Children(func() { renderSettings(c, s, b, cb.Palette, cb) })
-	}, 380, 800)
-	tt.Frame()
+	tt := mountBot(t, s, cb, b.ID, (*view).settings, 380, 800)
 	return s, tt, &saves, func(label string) {
 		t.Helper()
 		if err := tt.Click(label); err != nil {

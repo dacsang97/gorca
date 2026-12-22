@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
 )
@@ -18,18 +19,9 @@ func TestSidebarChatsAcrossSections(t *testing.T) {
 	active := false
 	created := ""
 	cb := Callbacks{Palette: theme.Dark, OnOpen: func() { active = true }, OnSelect: func(id string) { s.SelectedID = id; s.ChatID = "" }, LocalActions: LocalActions{OnNewChat: func(b Bot) { created = b.ID }}}
-	tt := ui.NewTester(func(c *ui.Context) {
-		c.SetTheme(cb.Palette.UITheme())
-		ui.Column(c).Fill().Background(cb.Palette.BgSidebar).Children(func() { RenderSidebar(c, s, cb, active) })
-	}, 280, 340)
+	tt := ui.NewTester(func() { RenderSidebar(s, cb, func() bool { s.Rev.Track(); return active }) }, 280, 340)
 	tt.Frame()
-	click := func(label string) {
-		t.Helper()
-		if err := tt.Click(label); err != nil {
-			t.Fatal(err, tt.Texts())
-		}
-		tt.Frame()
-	}
+	click := clicker(t, tt)
 	click("Collapse Pull request review")
 	if active || tt.HasText("Home chat") || !tt.HasText("Summarize commits") {
 		t.Fatal(tt.Texts())
@@ -47,6 +39,7 @@ func TestSidebarChatsAcrossSections(t *testing.T) {
 	if created != "b" || s.SelectedID != "b" {
 		t.Fatal("new chat routed to the wrong bot")
 	}
+	checkReactive(t, tt)
 }
 
 func TestSidebarSearchShowsMatchingChatsWithoutChangingFolds(t *testing.T) {
@@ -55,16 +48,18 @@ func TestSidebarSearchShowsMatchingChatsWithoutChangingFolds(t *testing.T) {
 	s.Collapsed = map[string]bool{"a": true}
 	s.Details["a"] = &Detail{Chats: []Chat{{ID: "open", Title: "Find docs"}, {ID: "other", Title: "Review project"}, {ID: "closed", Closed: true, Title: "Old docs"}}}
 	s.SearchOpen, s.Search = true, "docs"
-	tt := ui.NewTester(func(c *ui.Context) { RenderSidebar(c, s, Callbacks{Palette: theme.Light}, false) }, 210, 400)
+	tt := ui.NewTester(func() { RenderSidebar(s, Callbacks{Palette: theme.Light}, rx.Const(false)) }, 210, 400)
 	tt.Frame()
 	if !tt.HasText("Find docs") || tt.HasText("Review project") || tt.HasText("Old docs") {
 		t.Fatal(tt.Texts())
 	}
 	s.Search = ""
+	s.Rev.Touch()
 	tt.Frame()
 	if tt.HasText("Find docs") || !s.Collapsed["a"] {
 		t.Fatal("search changed expansion")
 	}
+	checkReactive(t, tt)
 }
 
 func TestSidebarOlderChatsKeepHomeAndActiveVisible(t *testing.T) {
@@ -78,7 +73,7 @@ func TestSidebarOlderChatsKeepHomeAndActiveVisible(t *testing.T) {
 		{ID: "old", Title: "Previous", Status: "idle", UpdatedAt: old},
 		{ID: "live", Title: "In progress", Status: "running", UpdatedAt: old},
 	}}
-	tt := ui.NewTester(func(c *ui.Context) { RenderSidebar(c, s, Callbacks{Palette: theme.Dark}, true) }, 240, 360)
+	tt := ui.NewTester(func() { RenderSidebar(s, Callbacks{Palette: theme.Dark}, rx.Const(true)) }, 240, 360)
 	tt.Frame()
 	if !tt.HasText("Home chat") || !tt.HasText("Current") || !tt.HasText("In progress") || tt.HasText("Previous") {
 		t.Fatal(tt.Texts())
@@ -90,6 +85,7 @@ func TestSidebarOlderChatsKeepHomeAndActiveVisible(t *testing.T) {
 	if !tt.HasText("Previous") || !tt.HasText("Hide older") {
 		t.Fatal(tt.Texts())
 	}
+	checkReactive(t, tt)
 }
 
 func TestBotOptionsAndActivity(t *testing.T) {
@@ -104,7 +100,7 @@ func TestBotOptionsAndActivity(t *testing.T) {
 		}
 		return ch
 	}}
-	tt := ui.NewTester(func(c *ui.Context) { c.SetTheme(cb.Palette.UITheme()); RenderSidebar(c, s, cb, false) }, 280, 460)
+	tt := ui.NewTester(func() { RenderSidebar(s, cb, rx.Const(false)) }, 280, 460)
 	tt.Frame()
 	choose := func(label string) {
 		t.Helper()
@@ -112,7 +108,7 @@ func TestBotOptionsAndActivity(t *testing.T) {
 			if err := tt.Click(target); err != nil {
 				t.Fatal(err, tt.Texts())
 			}
-			tt.Frame()
+			settle(tt)
 		}
 	}
 	choose("Agent Activity")
@@ -128,6 +124,7 @@ func TestBotOptionsAndActivity(t *testing.T) {
 		t.Fatal(got)
 	}
 	s.SelectedID = "z"
+	s.Rev.Touch()
 	choose("Hide paused bots")
 	if got := s.sidebarEntries(cb, true); len(got) != 3 {
 		t.Fatal(got)
@@ -136,6 +133,7 @@ func TestBotOptionsAndActivity(t *testing.T) {
 	if got := s.sidebarEntries(cb, false); len(got) != 4 || got[0].bot.ID != "a" || got[3].bot.ID != "z" || s.view.order != "" || s.Details["b"].Chats[0].Status != "" {
 		t.Fatal(got)
 	}
+	checkReactive(t, tt)
 }
 
 func TestBotPanelSearchAnswers(t *testing.T) {
@@ -143,7 +141,7 @@ func TestBotPanelSearchAnswers(t *testing.T) {
 	b := Bot{ID: "b", Name: "Scout"}
 	s.Details[b.ID] = &Detail{Chats: []Chat{{ID: "home", Home: true, LastAnswer: "Summary\nTests passed"}, {ID: "side", Title: "Another chat"}, {ID: "closed", Closed: true, Title: "Tests"}}}
 	s.Panel.search = "tests"
-	tt := ui.NewTester(func(c *ui.Context) { renderPanelChats(c, s, b, Callbacks{Palette: theme.Light}) }, 300, 400)
+	tt := ui.NewTester(func() { newView(s, Callbacks{Palette: theme.Light}).about(func() Bot { return b }).panelChats() }, 300, 400)
 	tt.Frame()
 	if !tt.HasText("Home chat") || !tt.HasText("Summary") || tt.HasText("Another chat") || tt.HasText("Tests") {
 		t.Fatal(tt.Texts())
@@ -165,7 +163,7 @@ func TestSidebarHomeChatLeadsAndNeverFoldsUnderOlder(t *testing.T) {
 	if got := homeFirst(s.Details["a"].Chats); got[0].ID != "home" || got[1].ID != "x" || got[2].ID != "y" {
 		t.Fatalf("order: %+v", got)
 	}
-	tt := ui.NewTester(func(c *ui.Context) { RenderSidebar(c, s, Callbacks{Palette: theme.Dark}, false) }, 260, 400)
+	tt := ui.NewTester(func() { RenderSidebar(s, Callbacks{Palette: theme.Dark}, rx.Const(false)) }, 260, 400)
 	tt.Frame()
 	if !tt.HasText("Home chat") || !tt.HasText("Recent thread") || tt.HasText("Stale thread") || !tt.HasText("Show 1 older") {
 		t.Fatal(tt.Texts())
@@ -176,15 +174,9 @@ func TestSidebarHeaderFoldsTheSectionAndEveryBot(t *testing.T) {
 	s := NewState()
 	s.SetBots([]Bot{{ID: "a", Name: "Scout"}, {ID: "b", Name: "Notes"}})
 	s.Details["a"] = &Detail{Chats: []Chat{{ID: "home", Home: true}}}
-	tt := ui.NewTester(func(c *ui.Context) { RenderSidebar(c, s, Callbacks{Palette: theme.Dark}, false) }, 280, 400)
+	tt := ui.NewTester(func() { RenderSidebar(s, Callbacks{Palette: theme.Dark}, rx.Const(false)) }, 280, 400)
 	tt.Frame()
-	click := func(label string) {
-		t.Helper()
-		if err := tt.Click(label); err != nil {
-			t.Fatal(err, tt.Texts())
-		}
-		tt.Frame()
-	}
+	click := clicker(t, tt)
 	click("Collapse all bots")
 	if !s.Collapsed["a"] || !s.Collapsed["b"] || tt.HasText("Home chat") || !tt.HasText("Scout") {
 		t.Fatal(s.Collapsed, tt.Texts())
@@ -201,6 +193,7 @@ func TestSidebarHeaderFoldsTheSectionAndEveryBot(t *testing.T) {
 	if s.Folded || !tt.HasText("Scout") {
 		t.Fatal(tt.Texts())
 	}
+	checkReactive(t, tt)
 }
 
 // Folded Bots keeps each bot a face away: bots that need you first, and a face opens its bot.
@@ -211,7 +204,7 @@ func TestFoldedBotsShowEachBotsFace(t *testing.T) {
 	s.Folded = true
 	selected := ""
 	cb := Callbacks{Palette: theme.Dark, OnSelect: func(id string) { selected = id }}
-	tt := ui.NewTester(func(c *ui.Context) { RenderSidebar(c, s, cb, false) }, 280, 200)
+	tt := ui.NewTester(func() { RenderSidebar(s, cb, rx.Const(false)) }, 280, 200)
 	tt.Frame()
 	texts := tt.Texts()
 	notes, scout := slices.Index(texts, "Notes · Needs you"), slices.Index(texts, "Scout · Idle")
@@ -221,4 +214,5 @@ func TestFoldedBotsShowEachBotsFace(t *testing.T) {
 	if err := tt.Click("Scout · Idle"); err != nil || selected != "a" {
 		t.Fatal(err, selected)
 	}
+	checkReactive(t, tt)
 }

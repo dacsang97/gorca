@@ -9,8 +9,10 @@ import (
 	"unicode"
 
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -97,182 +99,240 @@ func previewPublicHostname(host string) bool {
 	return true
 }
 
+// terminalLinkPreview is the state of the hover card. The UI thread owns it;
+// changes that show touch the session's rev.
 type terminalLinkPreview struct {
-	shown, keyboard, invalidated bool
-	focusRequested               bool
-	raw                          string
-	destination                  linkDestination
-	anchor, viewport             ui.Rect
-	windowSize                   ui.Point
-	grid                         [2]int
-	due                          time.Time
-	output                       uint64
-	control                      ui.Handle
-
-	pointer      ui.Point
-	pointerKnown bool
+	card linkCard
+	// hover is the link the terminal says a click would open now.
+	hover linkHover
+	// seen is the output the terminal had shown at its last report: a link
+	// that output put under a still pointer starts no preview.
+	seen uint64
+	// since is when the terminal was put on screen, perhaps under a still pointer.
+	since time.Time
+	// grid and output are what the card was made over: neither may change.
+	grid    [2]int
+	output  uint64
+	cancel  func() // the dwell, or the end of a card that outlived Cmd/Ctrl
+	control ui.Element
 }
 
-func (p *terminalLinkPreview) clear() {
-	*p = terminalLinkPreview{control: p.control, pointer: p.pointer, pointerKnown: p.pointerKnown}
+type linkHover struct {
+	raw  string
+	path bool
+	at   ui.Rect
 }
 
-func (p *terminalLinkPreview) observe(ev ui.InputEvent) {
+// linkCard is the card on screen, or waiting for the dwell while not shown.
+type linkCard struct {
+	raw             string
+	destination     linkDestination
+	anchor          ui.Rect
+	shown, keyboard bool
+}
+
+// terminalLinkSettle is how long after the terminal appears a link reported
+// under the pointer is where the pointer already was.
+const terminalLinkSettle = 100 * time.Millisecond
+
+// terminalLinkLinger is how long a card stays after Cmd/Ctrl is let go, for
+// Tab to focus it: the terminal reports no pointer moves from then on.
+const terminalLinkLinger = 3 * time.Second
+
+func (s *PaneSession) clearLinkPreview() {
+	p := &s.linkPreview
+	if p.cancel != nil {
+		p.cancel()
+	}
+	p.cancel = nil
+	if p.card != (linkCard{}) {
+		p.card = linkCard{}
+		s.rev.Touch()
+	}
+	if s.Conn != nil {
+		s.Conn.onNextOutput(nil)
+	}
+}
+
+// dismissLinkPreview clears the card and gives the terminal back the focus the card had.
+func (s *PaneSession) dismissLinkPreview() {
+	if s.linkPreview.card.keyboard && s.mounted.Valid() {
+		s.mounted.Focus(ui.FocusOptions{PreventScroll: true})
+	}
+	s.clearLinkPreview()
+}
+
+func (s *PaneSession) observePreviewInput(ev ui.InputEvent) {
 	switch ev.Kind {
 	case ui.InputPointerDown, ui.InputPointerUp, ui.InputText, ui.InputCompose, ui.InputCommand:
-		p.invalidate()
+		s.dismissLinkPreview()
 	case ui.InputKeyDown:
 		if ev.Key != ui.KeyUnknown && (ev.Key != ui.KeyTab || ev.Mods != 0) {
-			p.invalidate()
+			s.dismissLinkPreview()
 		}
 	}
 }
 
-func (p *terminalLinkPreview) invalidate() {
-	p.invalidated = p.raw != ""
-}
-
-// Handle Tab at dispatch rather than claiming the previous frame's shortcut:
-// typing and Tab may arrive together, before the invalidated card is removed.
+// takeLinkPreviewKey gives Tab to a preview on screen, which it focuses.
 func (s *PaneSession) takeLinkPreviewKey(mods ui.Modifiers, key ui.Key) bool {
 	p := &s.linkPreview
-	if mods != 0 || key != ui.KeyTab || s.openLink == nil || !p.shown || p.keyboard || p.invalidated {
+	if mods != 0 || key != ui.KeyTab || s.openLink == nil || !p.card.shown || p.card.keyboard {
 		return false
 	}
 	if p.grid != s.linkPreviewGrid() || p.output != s.previewOutputRevision() {
-		p.invalidate()
+		s.clearLinkPreview()
 		return false
 	}
-	p.focusRequested = true
+	if p.cancel != nil {
+		p.cancel()
+		p.cancel = nil
+	}
+	p.card.keyboard = true
+	s.rev.Touch()
 	return true
 }
 
-func (s *PaneSession) renderLinkPreview(c *ui.Context, term ui.Element, pal theme.Palette) {
+// hoverLink hears from the terminal which link a click would open, as the
+// pointer, the modifier or the text under them changes.
+func (s *PaneSession) hoverLink(raw string, path bool, at ui.Rect) {
 	p := &s.linkPreview
-	viewport := term.Bounds()
-	// Bounds still describes the previous frame during the resize render.
-	w, h := c.Size()
-	windowSize := ui.Point{X: w, Y: h}
-	x, y, over := term.PointerPosition()
-	pointer := ui.Point{X: viewport.X + x, Y: viewport.Y + y}
-	moved := over && p.pointerKnown && pointer != p.pointer
-	p.pointer, p.pointerKnown = pointer, viewport.W > 0
-	_, pressed := term.PressedButton()
-	resized := p.raw != "" && (windowSize != p.windowSize || viewport != p.viewport || p.grid != s.linkPreviewGrid())
-	if p.invalidated || pressed || resized || !c.WindowActive() || term.FocusLeft() && !p.keyboard {
-		p.dismiss(c, term)
+	was, output := p.hover, s.previewOutputRevision()
+	replaced := was.raw != "" && raw != "" && (at.X == was.at.X && at.Y == was.at.Y || output != p.seen)
+	p.hover, p.seen = linkHover{raw, path, at}, output
+	c := s.context.Load()
+	if c == nil || p.card.keyboard {
 		return
 	}
-	if p.keyboard {
-		if !p.control.Focused(c) {
-			p.clear()
-			return
-		}
-		if p.output != s.previewOutputRevision() {
-			p.dismiss(c, term)
-			return
-		}
-	} else {
-		if !term.Hovered() {
-			p.clear()
-			return
-		}
-		// MyGo exposes the native hit only during Cmd/Ctrl hover. Use that
-		// instead of independently interpreting the terminal display or input.
-		raw, path, at := s.Term.HoveredLink()
-		switch {
-		case path:
-			p.clear()
-			return
-		case raw != "" && raw == p.raw && at == p.anchor:
-			// Keep the dwell deadline while moving within the same link.
-		case raw == "" && p.shown && !moved && c.Modifiers()&ui.Cmd == 0 && p.output == s.previewOutputRevision():
-			// Let the user release Cmd/Ctrl and press Tab without moving the mouse.
-		default:
-			p.clear()
-			if !moved || raw == "" {
-				return
+	if raw == "" && p.card.shown && c.Modifiers()&ui.Cmd == 0 && p.output == output {
+		// Let the user release Cmd/Ctrl and press Tab without moving the mouse.
+		p.cancel = c.After(terminalLinkLinger, func() {
+			p.cancel = nil
+			if !p.card.keyboard {
+				s.clearLinkPreview()
 			}
-			destination, ok := previewLinkDestination(raw)
-			if !ok {
-				return
-			}
-			p.raw, p.destination, p.anchor = raw, destination, at
-			p.viewport, p.windowSize = viewport, windowSize
-			p.grid = s.linkPreviewGrid()
-			p.output = s.previewOutputRevision()
-			p.due = c.Now().Add(terminalLinkHoverDelay)
-		}
-		if wait := p.due.Sub(c.Now()); wait > 0 {
-			c.After(wait)
-			return
-		}
-		p.shown = true
-	}
-
-	if viewport.W < 96 || viewport.H < 72 {
-		p.dismiss(c, term)
-		return
-	}
-	focus := p.focusRequested
-	p.focusRequested = false
-	if focus {
-		p.keyboard = true
-	}
-	width := min(float32(348), viewport.W)
-	x = min(p.anchor.X, viewport.W-width)
-	y = p.anchor.Y + p.anchor.H + 6
-	if viewport.H-y < 112 && p.anchor.Y > viewport.H-y {
-		y = max(0, p.anchor.Y-118)
-	}
-	card := ui.Column(c.Key("terminal-link-preview")).Absolute().Left(x).Top(y).
-		Width(width).Padding(10).Gap(4).Radius(theme.RadiusMD).Background(pal.BgElevated).ZIndex(40).
-		Role(ui.RoleGroup).Label("Link destination")
-	pal.Elevate(card, theme.ElevationOverlay)
-	if !p.keyboard {
-		// A passive preview must not take a click or mouse report away from the PTY.
-		card.PassThrough()
-	} else if card.Shortcut(0, ui.KeyEscape) || card.Shortcut(0, ui.KeyTab) || card.Shortcut(ui.Shift, ui.KeyTab) {
-		card.Hidden(true)
-		p.dismiss(c, term)
-		return
-	}
-	card.Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(6).PassThrough().Children(func() {
-			ui.Icon(c, icons.Globe).Size(13, 13).TextColor(pal.TextMuted).Shrink(0).PassThrough()
-			ui.Text(c, p.destination.origin).MinWidth(0).Wrap().
-				FontSize(theme.FontSM).FontWeight(theme.WeightSemibold).TextColor(pal.TextPrimary).PassThrough()
 		})
-		if p.destination.item != "" {
-			ui.Text(c, p.destination.item).SingleLine().Ellipsis("…").FontSize(theme.FontSM).TextColor(pal.TextSecondary).PassThrough()
+		return
+	}
+	s.clearLinkPreview()
+	if !replaced && c.Now().Sub(p.since) > terminalLinkSettle {
+		s.startLinkPreview(c)
+	}
+}
+
+func (s *PaneSession) startLinkPreview(c *ui.Context) {
+	p := &s.linkPreview
+	if p.hover.raw == "" || p.hover.path {
+		return
+	}
+	destination, ok := previewLinkDestination(p.hover.raw)
+	if !ok {
+		return
+	}
+	p.card = linkCard{raw: p.hover.raw, destination: destination, anchor: p.hover.at}
+	p.grid, p.output = s.linkPreviewGrid(), s.previewOutputRevision()
+	p.cancel = c.After(terminalLinkHoverDelay, func() {
+		p.cancel = nil
+		if p.card.raw == "" || p.card.shown {
+			return
 		}
-		if p.destination.hidden {
-			ui.Text(c, "Some URL details are hidden").FontSize(theme.FontXS).TextColor(pal.TextMuted).PassThrough()
+		if box := s.mounted.LayoutBounds(); box.W < 96 || box.H < 72 || p.grid != s.linkPreviewGrid() {
+			s.clearLinkPreview()
+			return
 		}
-		if p.keyboard {
-			button := uikit.Button(c, "Open link", pal, uikit.ButtonProps{
-				Size: theme.SizeSM, Icon: icons.ExternalLink, Label: "Open link to " + p.destination.origin,
-			}).Description(p.destination.item).Bind(&p.control).TabStop(false)
-			if focus {
-				button.Focus(ui.FocusOptions{PreventScroll: true})
-			}
-			if button.Clicked() {
-				raw := p.raw
-				card.Hidden(true)
-				p.dismiss(c, term)
-				s.openLink(raw)
-			}
-		} else if s.openLink != nil {
-			ui.Text(c, "Tab to focus preview").FontSize(theme.FontXS).TextColor(pal.TextMuted).PassThrough()
+		p.card.shown = true
+		s.rev.Touch()
+		if s.Conn == nil {
+			return
+		}
+		// Output moves the text the card is about. Until Command is let go
+		// the terminal keeps saying what is under the pointer by itself.
+		s.Conn.onNextOutput(func() {
+			c.Post(func() {
+				if p.card.keyboard || p.hover.raw == "" {
+					s.dismissLinkPreview()
+				}
+			})
+		})
+	})
+}
+
+// followLinkPreview clears the card on what makes it stale.
+func (s *PaneSession) followLinkPreview(c *ui.Context, host, term ui.Element) {
+	p := &s.linkPreview
+	host.OnHover(func(in bool) {
+		if !in && !p.card.keyboard {
+			s.clearLinkPreview()
+		}
+	})
+	host.OnFocusLeave(func() { s.clearLinkPreview() })
+	ui.Watch(c.WindowActive().Get, func(active, _ bool) {
+		if !active {
+			s.dismissLinkPreview()
+		}
+	})
+	type sizes struct{ window, pane ui.Size }
+	pane := term.Size()
+	ui.Watch(func() sizes { return sizes{c.Size().Get(), pane.Get()} }, func(_, prev sizes) {
+		if prev != (sizes{}) {
+			s.dismissLinkPreview()
 		}
 	})
 }
 
-func (p *terminalLinkPreview) dismiss(c *ui.Context, term ui.Element) {
-	if p.keyboard && p.control.FocusWithin(c) {
-		term.Focus(ui.FocusOptions{PreventScroll: true})
-	}
-	p.clear()
+func renderLinkPreview(s *PaneSession, term ui.Element, pal theme.Palette) {
+	card := rx.Derive(func() linkCard {
+		if !s.linkPreview.card.shown {
+			return linkCard{}
+		}
+		return s.linkPreview.card
+	}, &s.rev)
+	ui.DynamicOn(card.Get, func(card linkCard) {
+		if card.raw == "" {
+			return
+		}
+		viewport := term.LayoutBounds()
+		width := min(float32(348), viewport.W)
+		x := min(card.anchor.X, viewport.W-width)
+		y := card.anchor.Y + card.anchor.H + 6
+		if viewport.H-y < 112 && card.anchor.Y > viewport.H-y {
+			y = max(0, card.anchor.Y-118)
+		}
+		box := ui.Column().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(width), style.Padding(10), style.Gap(4),
+			style.Radius(theme.RadiusMD), style.Background(pal.BgElevated), style.ZIndex(40), pal.Elevate(theme.ElevationOverlay)).
+			Role(ui.RoleGroup).Label("Link destination")
+		if card.keyboard {
+			box.OnShortcut(0, ui.KeyEscape, s.dismissLinkPreview).
+				OnShortcut(0, ui.KeyTab, s.dismissLinkPreview).
+				OnShortcut(ui.Shift, ui.KeyTab, s.dismissLinkPreview)
+		} else {
+			// A passive preview must not take a click or mouse report away from the PTY.
+			box.PassThrough(true)
+		}
+		box.Children(func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(6)).PassThrough(true).Children(func() {
+				ui.Icon(icons.Globe).Style(style.Width(13), style.Height(13), style.TextColor(pal.TextMuted), style.NoShrink(true)).PassThrough(true)
+				ui.Text(card.destination.origin).Style(style.MinWidth(0), style.FontSize(theme.FontSM), style.FontWeight(style.Weight(
+					theme.WeightSemibold)), style.TextColor(pal.TextPrimary)).PassThrough(true)
+			})
+			if card.destination.item != "" {
+				ui.Text(card.destination.item).Style(style.SingleLine(true), style.Ellipsis("…"), style.FontSize(theme.FontSM), style.TextColor(pal.TextSecondary)).PassThrough(true)
+			}
+			if card.destination.hidden {
+				ui.Text("Some URL details are hidden").Style(style.FontSize(theme.FontXS), style.TextColor(pal.TextMuted)).PassThrough(true)
+			}
+			if card.keyboard {
+				uikit.Button("Open link", pal, uikit.ButtonProps{
+					Size: theme.SizeSM, Icon: icons.ExternalLink, Label: "Open link to " + card.destination.origin,
+				}).Description(card.destination.item).TabStop(false).Ref(&s.linkPreview.control).AutoFocus().
+					OnClick(func() {
+						s.dismissLinkPreview()
+						s.openLink(card.raw)
+					})
+			} else if s.openLink != nil {
+				ui.Text("Tab to focus preview").Style(style.FontSize(theme.FontXS), style.TextColor(pal.TextMuted)).PassThrough(true)
+			}
+		})
+	})
 }
 
 func (s *PaneSession) linkPreviewGrid() [2]int {

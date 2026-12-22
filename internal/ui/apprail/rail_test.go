@@ -4,6 +4,7 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
 )
@@ -38,22 +39,26 @@ func TestAppRailNavigationPreservesSidebarCollapsedAndTogglesOnReclick(t *testin
 }
 
 func TestAppRailRenderAndDarwinTrafficLightClearance(t *testing.T) {
-	active := SectionWorkspaces
-	collapsed := false
+	active := ui.NewSignal(SectionWorkspaces)
+	collapsed := ui.NewSignal(false)
 	pairedOpened := false
 	settingsOpened := false
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, Props{
-			ActiveSection:        active,
-			SidebarCollapsed:     collapsed,
-			AutomationsAttention: true,
-			Palette:              theme.Dark,
+	tester := ui.NewTester(func() {
+		Render(Props{
+			ActiveSection:        active.Get,
+			SidebarCollapsed:     collapsed.Get,
+			AutomationsAttention: rx.Const(true),
+			Palette:              theme.Colors,
 			OnSelectWorkspaces: func() {
-				active, collapsed = HandleWorkspacesClick(active, collapsed)
+				section, fold := HandleWorkspacesClick(active.Peek(), collapsed.Peek())
+				active.Set(section)
+				collapsed.Set(fold)
 			},
 			OnSelectAutomations: func() {
-				active, collapsed = HandleAutomationsClick(collapsed)
+				section, fold := HandleAutomationsClick(collapsed.Peek())
+				active.Set(section)
+				collapsed.Set(fold)
 			},
 			OnOpenPairing:  func() { pairedOpened = true },
 			OnOpenSettings: func() { settingsOpened = true },
@@ -88,8 +93,8 @@ func TestAppRailRenderAndDarwinTrafficLightClearance(t *testing.T) {
 		t.Fatalf("Click(Automations): %v", err)
 	}
 	tester.Frame()
-	if active != SectionAutomations || collapsed {
-		t.Fatalf("unexpected state after clicking Automations: active=%s collapsed=%v", active, collapsed)
+	if active.Peek() != SectionAutomations || collapsed.Peek() {
+		t.Fatalf("unexpected state after clicking Automations: active=%s collapsed=%v", active.Peek(), collapsed.Peek())
 	}
 
 	if err := tester.Click("Pair Orca Mobile"); err != nil {
@@ -100,5 +105,8 @@ func TestAppRailRenderAndDarwinTrafficLightClearance(t *testing.T) {
 	}
 	if !pairedOpened || !settingsOpened {
 		t.Fatalf("expected bottom rail icons to fire callbacks: pair=%v settings=%v", pairedOpened, settingsOpened)
+	}
+	if u := append(tester.Untracked(), tester.OwnedWrites()...); len(u) > 0 {
+		t.Fatalf("untracked reads or owned writes: %v", u)
 	}
 }

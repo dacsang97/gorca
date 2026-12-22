@@ -6,8 +6,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/egoist/mygo/ui"
 )
 
 type AutomationTemplate struct {
@@ -88,26 +86,26 @@ func ApplyTemplate(d *EditorDraft, tpl AutomationTemplate) {
 	if d == nil {
 		return
 	}
-	d.Name = tpl.Name
-	d.PromptBuf = ui.NewTextBuffer(tpl.Prompt)
-	d.Preset = tpl.Preset
+	d.Name.Set(tpl.Name)
+	d.PromptBuf.Get().Set(tpl.Prompt)
+	d.Preset.Set(tpl.Preset)
 	if tpl.TimeHHMM != "" {
-		d.TimeHHMM = tpl.TimeHHMM
+		d.TimeHHMM.Set(tpl.TimeHHMM)
 	}
 	if tpl.IntervalHours != "" {
-		d.IntervalHours = tpl.IntervalHours
+		d.IntervalHours.Set(tpl.IntervalHours)
 	}
 	if tpl.Weekday != "" {
-		d.Weekday = tpl.Weekday
+		d.Weekday.Set(tpl.Weekday)
 	}
-	if tpl.WorkspaceIndex == 1 && d.RepoID != "" {
-		d.WorkspaceIndex = 1
-	} else if tpl.WorkspaceIndex == 0 && d.WorkspaceID != "" {
-		d.WorkspaceIndex = 0
-		d.ReuseSession = tpl.ReuseSession
+	if tpl.WorkspaceIndex == 1 && d.RepoID.Get() != "" {
+		d.WorkspaceIndex.Set(1)
+	} else if tpl.WorkspaceIndex == 0 && d.WorkspaceID.Get() != "" {
+		d.WorkspaceIndex.Set(0)
+		d.ReuseSession.Set(tpl.ReuseSession)
 	}
-	d.TemplateMenuOpen = false
-	d.ValidationErr = ""
+	d.TemplateMenuOpen.Set(false)
+	d.ValidationErr.Set("")
 }
 
 func AgentDisplayName(agentID string) string {

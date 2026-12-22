@@ -22,16 +22,16 @@ func TestMembershipChangeUsesSelectedPathsAndOrderedDirectMembers(t *testing.T) 
 		t.Fatalf("wrong members: %+v", members)
 	}
 	members[2], members[0] = members[0], members[2]
-	d := projectMembersDialog{
-		mode: "manage", parent: projects[0], members: members, detached: map[string]bool{"second": true},
-		repos:    []orcarpc.RepoInfo{{Path: "/p/gorca", ProjectGroupID: "p"}, {Path: "/p/natouch"}, {Path: "/p/nakube"}, {Path: "/p/another", ProjectGroupID: "other"}},
-		selected: map[string]bool{"/p/gorca": true, "/p/natouch": true, "/p/another": true, "/p/no-longer-here": true}, path: "/p/natouch",
-	}
+	d := newProjectMembersDialog("manage", projects[0])
+	d.members, d.detached = members, map[string]bool{"second": true}
+	d.repos = []orcarpc.RepoInfo{{Path: "/p/gorca", ProjectGroupID: "p"}, {Path: "/p/natouch"}, {Path: "/p/nakube"}, {Path: "/p/another", ProjectGroupID: "other"}}
+	d.selected = map[string]bool{"/p/gorca": true, "/p/natouch": true, "/p/another": true, "/p/no-longer-here": true}
+	d.path.Set("/p/natouch")
 	params, err := d.changes()
 	if err != nil || params.ParentID != "p" || !slices.Equal(params.Paths, []string{"/p/natouch"}) || !slices.Equal(params.Order, []string{"third", "first"}) || !slices.Equal(params.DetachIDs, []string{"second"}) {
 		t.Fatalf("wrong edit %+v %v", params, err)
 	}
-	d = projectMembersDialog{mode: "detach", parent: projects[1]}
+	d = newProjectMembersDialog("detach", projects[1])
 	params, err = d.changes()
 	if err != nil || params.ParentID != "p" || !slices.Equal(params.DetachIDs, []string{"second"}) {
 		t.Fatalf("wrong parent for detached child %+v %v", params, err)
@@ -39,14 +39,15 @@ func TestMembershipChangeUsesSelectedPathsAndOrderedDirectMembers(t *testing.T) 
 }
 
 func TestMembershipChangeCreateAndClone(t *testing.T) {
-	d := projectMembersDialog{mode: "create", parent: state.Project{ID: "parent"}, initGit: true}
+	d := newProjectMembersDialog("create", state.Project{ID: "parent"})
+	d.initGit.Set(true)
 	for _, name := range []string{"", "..", "/outside", "../outside", `..\elsewhere`} {
-		d.name = name
+		d.name.Set(name)
 		if _, err := d.changes(); err == nil {
 			t.Fatalf("accepted invalid child %q", name)
 		}
 	}
-	d.name = " New folder "
+	d.name.Set(" New folder ")
 	create, err := d.changes()
 	if err != nil || create.CreateName != "New folder" || !create.InitGit || create.ParentID != "parent" {
 		t.Fatalf("bad folder change %+v %v", create, err)
@@ -55,9 +56,9 @@ func TestMembershipChangeCreateAndClone(t *testing.T) {
 	if _, err := d.changes(); err == nil {
 		t.Fatal("missing clone URL created a folder")
 	}
-	d.url = "https://example.invalid/org/repo.git"
+	d.url.Set("https://example.invalid/org/repo.git")
 	clone, err := d.changes()
-	if err != nil || clone.InitGit || clone.CloneURL != d.url || clone.CreateName != create.CreateName {
+	if err != nil || clone.InitGit || clone.CloneURL != d.url.Peek() || clone.CreateName != create.CreateName {
 		t.Fatalf("bad clone change %+v %v", clone, err)
 	}
 }

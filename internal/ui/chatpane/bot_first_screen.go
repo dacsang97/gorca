@@ -7,6 +7,7 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -63,50 +64,60 @@ func hasWords(body *orcarpc.ChatBody) bool {
 	return strings.TrimSpace(body.Text) != ""
 }
 
+// setup is how far each step of a new bot is.
+func (fs firstScreen) setup() (start, reply string) {
+	switch {
+	case fs.started && fs.failed:
+		return "done", "failed"
+	case fs.started:
+		return "done", "running"
+	case fs.failed:
+		return "failed", "pending"
+	}
+	return "running", "pending"
+}
+
 // renderFirstScreen shows who the new bot is and its setup, step by step: created, its agent
 // starting, its first message; once the turn fails, why and Try again.
-func renderFirstScreen(c *ui.Context, s *SessionState, fs firstScreen, cb Callbacks) {
-	p := cb.Palette
-	agent := s.agentLabel(s.f.agentID)
-	ui.Column(c.Key("bot-first-screen")).Fill().Padding(20, 16).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-		ui.Column(c).Width(384).MaxWidth(384).Gap(16).Children(func() {
-			ui.Column(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-				if cb.BotPicture != nil {
-					face := ui.Image(c, cb.BotPicture).Size(56, 56)
-					if !fs.failed {
-						face.Opacity(0.85)
+func (v *view) renderFirstScreen(screen *ui.Memo[firstScreen]) {
+	s, p := v.s, v.p
+	agent := follow(s, func() string { return s.agentLabel(s.f.agentID) })
+	failed := ui.NewMemo(func() bool { return screen.Get().failed })
+	picture := v.picture()
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 16), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+		ui.Column().Style(style.Width(384), style.MaxWidth(384), style.Gap(16)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.DynamicOn(picture.Get, func(pic *ui.Bitmap) {
+					if pic != nil {
+						ui.Image(pic).Style(style.Width(56), style.Height(56), style.Opacity(0.85), style.When(failed, style.Opacity(1)))
 					}
-				}
-				ui.Text(c, cb.BotName).FontSize(theme.FontXL).FontWeight(theme.WeightSemibold).
-					TextColor(p.TextPrimary).TextAlign(ui.Center)
-				sub := "Your new bot · runs your " + agent
-				if fs.failed {
-					sub = "Couldn’t finish setting up"
-				}
-				ui.Text(c, sub).FontSize(theme.FontSM).TextColor(p.TextMuted).TextAlign(ui.Center).Role(ui.RoleStatus)
+				})
+				ui.Text(v.bot).Style(style.FontSize(theme.FontXL), style.FontWeight(style.Weight(theme.WeightSemibold)), style.TextColor(p.TextPrimary), style.TextAlign(style.Center))
+				ui.Text(func() string {
+					if failed.Get() {
+						return "Couldn’t finish setting up"
+					}
+					return "Your new bot · runs your " + agent.Get()
+				}).Style(style.FontSize(theme.FontSM), style.TextColor(p.TextMuted), style.TextAlign(style.Center)).Role(ui.RoleStatus)
 			})
-			start, reply := "running", "pending"
-			switch {
-			case fs.started && fs.failed:
-				start, reply = "done", "failed"
-			case fs.started:
-				start, reply = "done", "running"
-			case fs.failed:
-				start = "failed"
-			}
-			ui.Column(c).FillWidth().Radius(theme.RadiusLG).Border(1, p.BorderSubtle).Background(p.BgSurface).
-				Padding(8, 12).Children(func() {
-				setupStep(c, "Create bot", "done", "", p)
-				setupStep(c, "Start "+agent, start, problemFor(start, fs.problem), p)
-				setupStep(c, "First message", reply, problemFor(reply, fs.problem), p)
-				if fs.failed && cb.OnRetryKickoff != nil {
-					theme.HDivider(c, p.BorderSubtle)
-					ui.Row(c).FillWidth().Justify(ui.End).PaddingTop(8).Children(func() {
-						if uikit.Button(c.Key("retry-kickoff"), "Try again", p, uikit.ButtonProps{Icon: icons.RotateCcw}).Clicked() {
-							cb.OnRetryKickoff(s.SessionID)
-						}
-					})
+			ui.Column().Style(style.Width(style.Fill), style.Radius(theme.RadiusLG), style.BorderWidth(1), style.BorderColor(p.BorderSubtle), style.Background(p.BgSurface), style.Padding(8, 12)).Children(func() {
+				start := ui.NewMemo(func() string { at, _ := screen.Get().setup(); return at })
+				reply := ui.NewMemo(func() string { _, at := screen.Get().setup(); return at })
+				problem := func(state *ui.Memo[string]) func() string {
+					return func() string { return problemFor(state.Get(), screen.Get().problem) }
 				}
+				setupStep(func() string { return "Create bot" }, func() string { return "done" }, func() string { return "" }, p)
+				setupStep(func() string { return "Start " + agent.Get() }, start.Get, problem(start), p)
+				setupStep(func() string { return "First message" }, reply.Get, problem(reply), p)
+				if v.cb.OnRetryKickoff == nil {
+					return
+				}
+				ui.Show(failed, func() {
+					theme.HDivider(p.BorderSubtle)
+					ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
+						uikit.Button("Try again", p, uikit.ButtonProps{Icon: icons.RotateCcw}).OnClick(func() { v.cb.OnRetryKickoff(s.SessionID) })
+					})
+				})
 			})
 		})
 	})
@@ -120,26 +131,28 @@ func problemFor(state, problem string) string {
 	return ""
 }
 
-func setupStep(c *ui.Context, label, state, detail string, p theme.Palette) {
-	ui.Column(c).FillWidth().Gap(2).PaddingY(4).Children(func() {
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			ink := p.TextPrimary
-			switch state {
-			case "running":
-				uikit.Spinner(c, 14, p.TextMuted)
-			case "done":
-				ui.Icon(c, icons.Check).Size(14, 14).TextColor(p.Success)
-			case "failed":
-				ink = p.Danger
-				ui.Icon(c, icons.CircleX).Size(14, 14).TextColor(p.Danger)
-			default:
-				ink = p.TextMuted
-				ui.Box(c).Size(12, 12).Margin(1).Radius(6).Border(1.5, p.TextMuted)
-			}
-			ui.Text(c, label).FontSize(theme.FontBase).TextColor(ink).Grow(1).MinWidth(0)
+func setupStep(label, state, detail func() string, p theme.Palette) {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(2), style.Padding(4, 0, 4, 0)).Children(func() {
+		ui.DynamicOn(state, func(state string) {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+				ink := p.TextPrimary
+				switch state {
+				case "running":
+					uikit.Spinner(14, p.TextMuted)
+				case "done":
+					ui.Icon(icons.Check).Style(style.Width(14), style.Height(14), style.TextColor(p.Success))
+				case "failed":
+					ink = p.Danger
+					ui.Icon(icons.CircleX).Style(style.Width(14), style.Height(14), style.TextColor(p.Danger))
+				default:
+					ink = p.TextMuted
+					ui.Box().Style(style.Width(12), style.Height(12), style.Margin(1), style.Radius(6), style.BorderWidth(1.5), style.BorderColor(p.TextMuted))
+				}
+				ui.Text(label).Style(style.FontSize(theme.FontBase), style.TextColor(ink), style.Grow(1), style.MinWidth(0))
+			})
 		})
-		if detail != "" {
-			ui.Text(c, detail).FontSize(theme.FontXS).TextColor(p.TextMuted).PaddingLeft(22)
-		}
+		ui.Show(func() bool { return detail() != "" }, func() {
+			ui.Text(detail).Style(style.FontSize(theme.FontXS), style.TextColor(p.TextMuted), style.Padding(0, 0, 0, 22))
+		})
 	})
 }

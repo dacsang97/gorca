@@ -18,48 +18,69 @@ func groupPosts(from, to int) []GroupPost {
 	return out
 }
 
-func groupTester(s *SessionState, room *GroupRoom, cb Callbacks) (*ui.Tester, func()) {
+// groupView is a headless group chat whose room and answering member can change, as the shell's do.
+type groupView struct {
+	*ui.Tester
+	room   *ui.Signal[GroupRoom]
+	member *ui.Signal[*SessionState]
+}
+
+func (g groupView) frames() {
+	g.Frame()
+	g.Frame()
+	g.Frame()
+}
+
+func (g groupView) change(edit func(*GroupRoom)) {
+	room := g.room.Peek()
+	edit(&room)
+	g.room.Set(room)
+	g.frames()
+}
+
+func newGroupView(t *testing.T, s *SessionState, room GroupRoom, cb Callbacks) groupView {
+	t.Helper()
 	cb.Palette = theme.Dark
-	tt := ui.NewTester(func(c *ui.Context) {
-		c.SetTheme(theme.Dark.UITheme())
-		RenderGroup(c, s, *room, cb)
+	g := groupView{room: ui.NewSignalFunc(room, nil), member: ui.NewSignal[*SessionState](nil)}
+	if cb.OnSetMemberOption != nil {
+		cb.Member = g.member.Get
+	}
+	g.Tester = ui.NewTester(func() {
+		ui.Current().SetTheme(theme.Dark.UITheme())
+		RenderGroup(s, g.room.Get, cb)
 	}, 800, 700)
-	frames := func() { tt.Frame(); tt.Frame(); tt.Frame() }
-	frames()
-	return tt, frames
+	t.Cleanup(func() { checkReactive(t, g.Tester) })
+	g.frames()
+	return g
 }
 
 func TestGroupOpensAtTheNewestPostAndLeavesAReaderWhereTheyAre(t *testing.T) {
 	s := NewSessionState("group:g/", "", "")
 	s.ScrollToLatest()
-	room := &GroupRoom{Name: "Crew", Posts: groupPosts(31, 90), HasOlder: true, OnOlder: func() {}}
-	tt, frames := groupTester(s, room, Callbacks{})
+	tt := newGroupView(t, s, GroupRoom{Name: "Crew", Posts: groupPosts(31, 90), HasOlder: true, OnOlder: func() {}}, Callbacks{})
 	if !tt.HasText("post 90") || tt.HasText("post 31") {
 		t.Fatalf("did not open at the newest post: %q", tt.Texts())
 	}
-	room.Posts = append(room.Posts, groupPosts(91, 91)...)
-	frames()
+	tt.change(func(r *GroupRoom) { r.Posts = append(r.Posts, groupPosts(91, 91)...) })
 	if !tt.HasText("post 91") {
 		t.Fatalf("did not follow a new post: %q", tt.Texts())
 	}
-	tt.Scroll(400, 300, 0, -100000)
-	frames()
+	tt.Scroll(ui.Point{X: 400, Y: 300}, 0, -100000)
+	tt.frames()
 	before, ok := tt.Find("post 31")
 	if !ok || !tt.HasText("Load earlier messages") {
 		t.Fatalf("scrolling up did not reach the first post: %q", tt.Texts())
 	}
-	room.Posts = append(room.Posts, groupPosts(92, 92)...)
-	frames()
+	tt.change(func(r *GroupRoom) { r.Posts = append(r.Posts, groupPosts(92, 92)...) })
 	if at, ok := tt.Find("post 31"); !ok || at != before {
 		t.Fatalf("a new post moved the reader from %v to %v", before, at)
 	}
-	room.Posts = append(groupPosts(1, 30), room.Posts...)
-	frames()
+	tt.change(func(r *GroupRoom) { r.Posts = append(groupPosts(1, 30), r.Posts...) })
 	if at, ok := tt.Find("post 31"); !ok || at.Y != before.Y {
 		t.Fatalf("older posts moved the reading position from %v to %v", before, at)
 	}
 	s.ScrollToLatest()
-	frames()
+	tt.frames()
 	if !tt.HasText("post 92") {
 		t.Fatalf("reopening did not show the newest post: %q", tt.Texts())
 	}
@@ -67,13 +88,16 @@ func TestGroupOpensAtTheNewestPostAndLeavesAReaderWhereTheyAre(t *testing.T) {
 
 func TestGroupTurnShowsItsPartsAndItsBotCanBeMentioned(t *testing.T) {
 	s := NewSessionState("group:g/", "", "")
-	room := &GroupRoom{Name: "Crew", Posts: []GroupPost{
+	var sent string
+	stopped := false
+	tt := newGroupView(t, s, GroupRoom{Name: "Crew", Posts: []GroupPost{
 		{ID: "c", Text: "Ada asked Bo", Caption: true},
 		{ID: "a", BotID: "a", Bot: "Ada", Parts: []string{"Sent it.", "The build is green."}, Worked: 10_000_000_000},
 		{ID: "b", BotID: "b", Bot: "Bo", Note: "Ended without a reply"},
-	}}
-	var sent string
-	tt, frames := groupTester(s, room, Callbacks{OnSend: func(_, _, text string, _ []PendingAttachment) { sent = text }})
+	}}, Callbacks{
+		OnSend: func(_, _, text string, _ []PendingAttachment) { sent = text },
+		OnStop: func(string) { stopped = true },
+	})
 	for _, want := range []string{"Ada asked Bo", "Sent it.", "The build is green.", "Worked for 10s", "Ended without a reply"} {
 		if !tt.HasText(want) {
 			t.Errorf("%q missing: %q", want, tt.Texts())
@@ -85,7 +109,7 @@ func TestGroupTurnShowsItsPartsAndItsBotCanBeMentioned(t *testing.T) {
 	if err := tt.Click("Reply to Bo"); err != nil {
 		t.Fatal(err, tt.Texts())
 	}
-	frames()
+	tt.frames()
 	if s.composer.String() != "@Bo " {
 		t.Fatalf("composer %q", s.composer.String())
 	}
@@ -95,52 +119,96 @@ func TestGroupTurnShowsItsPartsAndItsBotCanBeMentioned(t *testing.T) {
 	if sent != "@Bo" {
 		t.Fatalf("sent %q", sent)
 	}
-	room.Working = true
 	s.SendReplied(nil)
-	stopped := false
-	busy, _ := groupTester(s, room, Callbacks{OnStop: func(string) { stopped = true }})
-	if err := busy.Click("Stop"); err != nil || !stopped {
-		t.Fatal(err, slices.Clone(busy.Texts()))
+	s.Rev.Touch()
+	tt.change(func(r *GroupRoom) { r.Working = true })
+	if err := tt.Click("Stop"); err != nil || !stopped {
+		t.Fatal(err, slices.Clone(tt.Texts()))
+	}
+}
+
+// A turn drawn as working shows its reply when it lands, and the room's name follows a rename.
+func TestGroupFollowsAWorkingTurnAndARename(t *testing.T) {
+	s := NewSessionState("group:g/", "", "")
+	tt := newGroupView(t, s, GroupRoom{Name: "Crew", Working: true, Posts: []GroupPost{{ID: "a", BotID: "a", Bot: "Ada", Note: "Waiting for a reply…", Working: true}}}, Callbacks{OnStop: func(string) {}})
+	if !tt.HasText("Working…") || !tt.HasText("Waiting for a reply…") {
+		t.Fatalf("a working turn: %q", tt.Texts())
+	}
+	tt.change(func(r *GroupRoom) {
+		r.Name, r.Working = "Night crew", false
+		r.Posts = []GroupPost{{ID: "a", BotID: "a", Bot: "Ada", Parts: []string{"All green."}, Worked: 3_000_000_000}}
+	})
+	for _, want := range []string{"Night crew", "All green.", "Worked for 3s"} {
+		if !tt.HasText(want) {
+			t.Errorf("%q missing: %q", want, tt.Texts())
+		}
+	}
+	for _, gone := range []string{"Working…", "Waiting for a reply…", "Stop"} {
+		if tt.HasText(gone) {
+			t.Errorf("%q still shows: %q", gone, tt.Texts())
+		}
 	}
 }
 
 func TestGroupNamesOpenDetails(t *testing.T) {
-	s := NewSessionState("group:g/", "", "")
 	var opened []string
-	room := &GroupRoom{
+	tt := newGroupView(t, NewSessionState("group:g/", "", ""), GroupRoom{
 		Name: "Crew", Posts: []GroupPost{{ID: "a", BotID: "a1", Bot: "Ada", Parts: []string{"done"}}},
 		OnBot: func(id string) { opened = append(opened, id) }, OnTitle: func() { opened = append(opened, "title") },
-	}
-	tt, frames := groupTester(s, room, Callbacks{})
+	}, Callbacks{})
 	for _, label := range []string{"Show Ada", "Show Crew details"} {
 		if err := tt.Click(label); err != nil {
 			t.Fatal(err, tt.Texts())
 		}
-		frames()
+		tt.frames()
 	}
 	if !slices.Equal(opened, []string{"a1", "title"}) {
 		t.Fatalf("opened %q", opened)
 	}
 }
 
-// A group's composer shows the answering member's model and changes it in that member's chat.
+// A group's composer shows the answering member's model, changes it in that member's chat, and
+// follows who would answer.
 func TestGroupPicksTheRespondersModel(t *testing.T) {
-	member := NewSessionState("sess_ada", "", "claude")
-	member.SetOptions(&orcarpc.ChatSessionOptions{Agent: "claude", Models: []orcarpc.ChatModel{{ID: "opus", Label: "Opus", IsDefault: true}, {ID: "haiku", Label: "Haiku"}}})
-	member.link = linkLive
+	member := func(id, model string) *SessionState {
+		m := NewSessionState(id, "", "claude")
+		m.SetOptions(&orcarpc.ChatSessionOptions{Agent: "claude", Models: []orcarpc.ChatModel{{ID: model, Label: model, IsDefault: true}, {ID: "haiku", Label: "Haiku"}}})
+		m.link = linkLive
+		return m
+	}
+	ada, bo := member("sess_ada", "Opus"), member("sess_bo", "Sonnet")
 	var picked []string
-	cb := Callbacks{Member: &MemberPicker{Chat: member, OnSetOption: func(id, key, value string) { picked = []string{id, key, value} }}}
-	tt, frames := groupTester(NewSessionState("group:g/", "", ""), &GroupRoom{Name: "Crew"}, cb)
-	if err := tt.Click("Model: Opus"); err != nil {
+	tt := newGroupView(t, NewSessionState("group:g/", "", ""), GroupRoom{Name: "Crew"}, Callbacks{
+		OnSetMemberOption: func(id, key, value string) { picked = []string{id, key, value} },
+	})
+	if tt.HasText("Opus") {
+		t.Fatalf("a model shows with no one to answer: %q", tt.Texts())
+	}
+	for _, step := range []struct {
+		member *SessionState
+		shown  string
+	}{{ada, "Model: Opus"}, {bo, "Model: Sonnet"}} {
+		tt.member.Set(step.member)
+		tt.frames()
+		if _, ok := tt.Find(step.shown); !ok {
+			t.Fatalf("%q missing: %q", step.shown, tt.Texts())
+		}
+	}
+	if err := tt.Click("Model: Sonnet"); err != nil {
 		t.Fatal(err, tt.Texts())
 	}
-	frames()
+	tt.frames()
 	if err := tt.Click("Haiku"); err != nil {
 		t.Fatal(err, tt.Texts())
 	}
-	frames()
-	if !slices.Equal(picked, []string{"sess_ada", "model", "haiku"}) {
+	tt.frames()
+	if !slices.Equal(picked, []string{"sess_bo", "model", "haiku"}) {
 		t.Fatalf("picked %q", picked)
+	}
+	tt.member.Set(nil)
+	tt.frames()
+	if tt.HasText("Haiku") || tt.HasText("Sonnet") {
+		t.Fatalf("the picker stayed with several to answer: %q", tt.Texts())
 	}
 }
 

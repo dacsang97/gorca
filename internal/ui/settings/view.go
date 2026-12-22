@@ -1,17 +1,12 @@
 package settings
 
 import (
-	"fmt"
-	"net/url"
-	"strings"
-
 	"github.com/dacsang97/gorca/internal/agenthooks"
 	"github.com/dacsang97/gorca/internal/macosperm"
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/orcaskills"
-	"github.com/dacsang97/gorca/internal/state"
-	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
@@ -46,9 +41,13 @@ type HelperStatus struct {
 	ForceTargetPID                 int
 }
 
+// State is what Settings shows. The app changes its plain fields on the UI
+// thread and then touches Rev; the fields that are signals tell by themselves.
+// Make it with NewState.
 type State struct {
+	Rev rx.Rev
+
 	ActiveTab           Tab
-	search              string
 	ThemeMode           theme.Mode
 	FontSize            int
 	ShowAppRail         bool
@@ -62,39 +61,40 @@ type State struct {
 	ActiveRemoteID string
 	// ActiveConnected reports the active machine's connection. The runtime
 	// status Settings is given is always this computer's.
-	ActiveConnected   bool
-	RemoteLinkDraft   string
-	focusMachineInput bool
-	focusHelperAction bool
-	helperDetails     bool
-	ConfirmForcePID   int
-	DesktopRelease    string
-	DesktopReady      bool
-	RemoteAddress     string
-	RemoteReach       string
-	RemoteBusy        bool
-	RemoteLinkCopied  bool
-	RemoteShareError  string
-	HostTailscaleIP   string
-	HostLANIP         string
-	SwitchingMachine  bool
-	SwitchTargetID    string
+	ActiveConnected  bool
+	RemoteLinkDraft  *ui.Signal[string]
+	ConfirmForcePID  *ui.Signal[int]
+	DesktopRelease   string
+	DesktopReady     bool
+	RemoteAddress    *ui.Signal[string]
+	RemoteReach      *ui.Signal[string]
+	RemoteBusy       bool
+	RemoteLinkCopied bool
+	RemoteShareError string
+	HostTailscaleIP  string
+	HostLANIP        string
+	SwitchingMachine bool
+	SwitchTargetID   string
+	InboundDevices   []orcarpc.SanitizedPairedDevice
+	InboundBusy      bool
+	InboundError     string
 
-	addMachineOpen         bool
-	addMachineSSH          bool
-	removeSSHID            string
-	removeSSHName          string
-	removeRemoteID         string
-	machineRename          uikit.MachineRename
-	removeRemoteName       string
-	shareMachineOpen       bool
-	advancedRuntimeNetwork bool
-	runtimeDetailsOpen     bool
-	InboundDevices         []orcarpc.SanitizedPairedDevice
-	InboundBusy            bool
-	InboundError           string
-	revokeInboundID        string
-	revokeInboundName      string
+	search *ui.Signal[string]
+	// focusMachineInput asks the add machine form to take the keyboard, and
+	// focusHelperAction the first control of Updates that can.
+	focusMachineInput *ui.Signal[bool]
+	focusHelperAction bool
+
+	helperDetails          *ui.Signal[bool]
+	addMachineOpen         *ui.Signal[bool]
+	addMachineSSH          *ui.Signal[bool]
+	shareMachineOpen       *ui.Signal[bool]
+	advancedRuntimeNetwork *ui.Signal[bool]
+	runtimeDetailsOpen     *ui.Signal[bool]
+	removeSSH              *confirmation
+	removeRemote           *confirmation
+	revokeInbound          *confirmation
+	machineRename          *uikit.MachineRename
 
 	// Agents is nil until this computer's agents were first read.
 	Agents       *AgentsStatus
@@ -108,9 +108,9 @@ type State struct {
 	OrchestrationSkillBusy bool
 	Tailnet                *orcarpc.TailnetStatus
 	TailnetBusy            bool
-	ConfirmTailnetSignOut  bool
-	EditingTailnetHostname bool
-	TailnetHostnameDraft   string
+	ConfirmTailnetSignOut  *ui.Signal[bool]
+	EditingTailnetHostname *ui.Signal[bool]
+	TailnetHostnameDraft   *ui.Signal[string]
 
 	Developer     *orcarpc.DeveloperStatus
 	DeveloperBusy bool
@@ -122,9 +122,26 @@ type State struct {
 	MacPermissions     macosperm.Status
 	MacPermissionsBusy bool
 
-	NewSSHLabel string
-	NewSSHHost  string
-	NewSSHUser  string
+	NewSSHLabel *ui.Signal[string]
+	NewSSHHost  *ui.Signal[string]
+	NewSSHUser  *ui.Signal[string]
+}
+
+// confirmation is a dialog asking before it acts on one thing of a list. The
+// target stays while the dialog closes, which still shows it.
+type confirmation struct {
+	open     *ui.Signal[bool]
+	id, name *ui.Signal[string]
+}
+
+func newConfirmation() *confirmation {
+	return &confirmation{open: ui.NewSignal(false), id: ui.NewSignal(""), name: ui.NewSignal("")}
+}
+
+func (c *confirmation) ask(id, name string) {
+	c.id.Set(id)
+	c.name.Set(name)
+	c.open.Set(true)
 }
 
 func NewState() *State {
@@ -132,11 +149,38 @@ func NewState() *State {
 		ThemeMode:   theme.ModeDark,
 		FontSize:    theme.DefaultCodeFontSize,
 		ShowAppRail: true,
+
+		RemoteLinkDraft:        ui.NewSignal(""),
+		ConfirmForcePID:        ui.NewSignal(0),
+		RemoteAddress:          ui.NewSignal(""),
+		RemoteReach:            ui.NewSignal(""),
+		search:                 ui.NewSignal(""),
+		focusMachineInput:      ui.NewSignal(false),
+		helperDetails:          ui.NewSignal(false),
+		addMachineOpen:         ui.NewSignal(false),
+		addMachineSSH:          ui.NewSignal(false),
+		shareMachineOpen:       ui.NewSignal(false),
+		advancedRuntimeNetwork: ui.NewSignal(false),
+		runtimeDetailsOpen:     ui.NewSignal(false),
+		removeSSH:              newConfirmation(),
+		removeRemote:           newConfirmation(),
+		revokeInbound:          newConfirmation(),
+		machineRename:          uikit.NewMachineRename(),
+		ConfirmTailnetSignOut:  ui.NewSignal(false),
+		EditingTailnetHostname: ui.NewSignal(false),
+		TailnetHostnameDraft:   ui.NewSignal(""),
+		NewSSHLabel:            ui.NewSignal(""),
+		NewSSHHost:             ui.NewSignal(""),
+		NewSSHUser:             ui.NewSignal(""),
 	}
 }
 
+// Callbacks are what the page shows besides its State, and what it asks of the
+// app. SharedRemoteCatalog, Profiles, ActiveProfileID and MachineProbeStatus are
+// followed, and read again whenever State.Rev is touched; nil is false, or none.
 type Callbacks struct {
-	RenderCloudAccount  func(*ui.Context)
+	// RenderCloudAccount makes the account section each time Profiles opens.
+	RenderCloudAccount  func()
 	OnBack              func()
 	OnChangeTheme       func(mode theme.Mode)
 	OnChangeFontSize    func(size int)
@@ -149,13 +193,13 @@ type Callbacks struct {
 	OnAddRemoteLink     func(link string)
 	OnRemoveRemote      func(id string)
 	OnRenameMachine     func(id, label string)
-	SharedRemoteCatalog bool
+	SharedRemoteCatalog func() bool
 	OnCopyRemoteLink    func(address, reach string, rotate bool)
 	OnOpenMobilePairing func()
 	OnChangeBindMode    func(mode orcad.BindMode)
 	OnDismissSafeStg    func()
-	Profiles            []orcarpc.ProfileSummaryItem
-	ActiveProfileID     string
+	Profiles            func() []orcarpc.ProfileSummaryItem
+	ActiveProfileID     func() string
 	OnSwitchProfile     func(id string)
 	OnImportProfile     func()
 	OnToggleHooks       func(enabled bool)
@@ -175,816 +219,15 @@ type Callbacks struct {
 	OnTailnetLogin              func(url string)
 	OnTailnetSignOut            func()
 	OnConfigureTailnet          func(orcarpc.TailnetSettingsPatch)
-	OnHelperAction              func(action string)
-	OnCheckAppUpdates           func()
-	OnRestartApp                func()
-	OnOpenMacPermissionsGuide   func()
-	OnRefreshMacPermissions     func()
-	OnCopyMacPermPath           func(path string)
-	OnRevealMacPermPath         func(path string)
-	OnConfigureDeveloper        func(orcarpc.DeveloperPatch)
+	// OnHelperAction runs an update action; nil uses State.RunHelperAction, which may come later.
+	OnHelperAction            func(action string)
+	OnCheckAppUpdates         func()
+	OnRestartApp              func()
+	OnOpenMacPermissionsGuide func()
+	OnRefreshMacPermissions   func()
+	OnCopyMacPermPath         func(path string)
+	OnRevealMacPermPath       func(path string)
+	OnConfigureDeveloper      func(orcarpc.DeveloperPatch)
 	// OnCopyText copies text and confirms with a toast naming what was copied.
 	OnCopyText func(what, text string)
-}
-
-func profilesPage(c *ui.Context, p theme.Palette, cb Callbacks) {
-	if cb.RenderCloudAccount != nil {
-		cb.RenderCloudAccount(c)
-	}
-	uikit.SectionGroup(c, "Available profiles", "Each profile keeps its own workspaces, session tabs, and credentials.", p, func() {
-		if len(cb.Profiles) == 0 {
-			uikit.SettingRow(c, "No profiles available", "Connect to the runtime to load profiles.", nil, p, nil)
-		}
-		for i, profile := range cb.Profiles {
-			if i > 0 {
-				theme.HDivider(c, p.Border)
-			}
-			prof := profile
-			name, detail := prof.Name, prof.ID
-			if name == "" {
-				name, detail = detail, ""
-			}
-			uikit.SettingRow(c, name, detail, nil, p, func() {
-				if prof.ID == cb.ActiveProfileID {
-					uikit.StatusBadge(c, "Active", uikit.ToneAccent, p)
-				} else if uikit.Button(c.Key("switch-"+prof.ID), "Switch", p, uikit.ButtonProps{
-					Variant: uikit.BtnDefault,
-					Size:    theme.SizeSM,
-					Label:   "Switch to " + name,
-				}).Clicked() && cb.OnSwitchProfile != nil {
-					cb.OnSwitchProfile(prof.ID)
-				}
-			})
-		}
-	})
-	if cb.OnImportProfile != nil {
-		uikit.SectionGroup(c.Key("profile-import"), "Migration", "", p, func() {
-			uikit.SettingRow(c, "Import from Orca", "Copy Orca's projects again, or move its Mobile and Remote Server pairings to GOrca.", nil, p, func() {
-				if uikit.Button(c, "Import…", p, uikit.ButtonProps{Size: theme.SizeSM}).Clicked() {
-					cb.OnImportProfile()
-				}
-			})
-		})
-	}
-}
-
-func appearancePage(c *ui.Context, s *State, p theme.Palette, changeTheme func(theme.Mode), changeFontSize func(int), changeShowAppRail func(bool)) {
-	uikit.SectionGroup(c, "Theme", "", p, func() {
-		uikit.SettingRow(c, "Color mode", "Apply a theme now or follow your system.", nil, p, func() {
-			appearancePicker(c, s.ThemeMode, p, changeTheme)
-		})
-	})
-
-	uikit.SectionGroup(c, "Navigation", "", p, func() {
-		uikit.SettingRow(c, "Show left app rail", "Display the 40px navigation rail for switching between Workspaces and Automations.", nil, p, func() {
-			show := s.ShowAppRail
-			if uikit.Switch(c.Key("ap-show-rail"), &show, p, uikit.SwitchProps{
-				Label:     "Show left app rail",
-				ShowState: true,
-			}) {
-				s.ShowAppRail = show
-				if changeShowAppRail != nil {
-					changeShowAppRail(show)
-				}
-			}
-		})
-	})
-
-	uikit.SectionGroup(c, "Typography", "", p, func() {
-		uikit.SettingRow(c, "Terminal & editor font size", "Also applies to diff views.", nil, p, func() {
-			dec, inc := uikit.Stepper(
-				c,
-				fmt.Sprintf("%d pt", s.FontSize),
-				"Decrease font size",
-				"Increase font size",
-				s.FontSize > 10,
-				s.FontSize < 24,
-				p,
-			)
-			if dec {
-				next := max(10, s.FontSize-1)
-				if changeFontSize != nil {
-					changeFontSize(next)
-				}
-				s.FontSize = next
-			} else if inc {
-				next := min(24, s.FontSize+1)
-				if changeFontSize != nil {
-					changeFontSize(next)
-				}
-				s.FontSize = next
-			}
-			if s.FontSize != theme.DefaultCodeFontSize {
-				if uikit.Button(c, "Reset", p, uikit.ButtonProps{
-					Variant: uikit.BtnDefault,
-					Size:    theme.SizeSM,
-				}).Clicked() {
-					if changeFontSize != nil {
-						changeFontSize(theme.DefaultCodeFontSize)
-					}
-					s.FontSize = theme.DefaultCodeFontSize
-				}
-			}
-		})
-	})
-}
-
-func appearancePicker(c *ui.Context, current theme.Mode, p theme.Palette, onChange func(theme.Mode)) {
-	modes := [...]theme.Mode{theme.ModeSystem, theme.ModeLight, theme.ModeDark}
-	index := 0
-	for i, mode := range modes {
-		if current == mode {
-			index = i
-		}
-	}
-	before := index
-	uikit.Segmented(c, &index, []string{"System", "Light", "Dark"}, p, uikit.SegmentedProps{})
-	if index != before && onChange != nil {
-		onChange(modes[index])
-	}
-}
-
-func shareRoutePreview(s *State) (detail, badge string, tone uikit.Tone) {
-	embHost := ""
-	if s.Tailnet != nil && s.Tailnet.Enabled && s.Tailnet.Endpoint != "" {
-		if u, err := url.Parse(s.Tailnet.Endpoint); err == nil && u.Host != "" {
-			embHost = u.Host
-		} else {
-			embHost = s.Tailnet.Endpoint
-		}
-		if s.Tailnet.DNSName != "" {
-			embHost = s.Tailnet.DNSName
-		}
-	}
-	hostTS := strings.TrimSpace(s.HostTailscaleIP)
-	hostLAN := strings.TrimSpace(s.HostLANIP)
-
-	switch s.RemoteReach {
-	case "tailnet":
-		if embHost != "" {
-			return "Embedded Tailscale · " + embHost, "Ready", uikit.ToneSuccess
-		}
-		if hostTS != "" {
-			return "Host Tailscale · " + hostTS, "Ready", uikit.ToneSuccess
-		}
-		return "Uses host Tailscale or Embedded Tailscale on this computer.", "", uikit.ToneNeutral
-	case "lan":
-		if hostLAN != "" {
-			return "Local Wi-Fi / Ethernet · " + hostLAN, "Ready", uikit.ToneInfo
-		}
-		return "Uses this computer's private Wi-Fi or Ethernet IPv4 address.", "", uikit.ToneNeutral
-	case "custom":
-		if addr := strings.TrimSpace(s.RemoteAddress); addr != "" {
-			return "Custom endpoint · " + addr, "", uikit.ToneNeutral
-		}
-		return "Enter a reachable hostname, MagicDNS name, or IPv4 address below.", "", uikit.ToneNeutral
-	default:
-		if embHost != "" {
-			return "Embedded Tailscale · " + embHost, "Tailscale", uikit.ToneSuccess
-		}
-		if hostTS != "" {
-			return "Tailscale Direct · " + hostTS, "Tailscale", uikit.ToneSuccess
-		}
-		if hostLAN != "" {
-			return "Local network · " + hostLAN, "LAN", uikit.ToneInfo
-		}
-		return "Prefers Tailscale when connected, otherwise local network.", "", uikit.ToneNeutral
-	}
-}
-
-func shareLocalRuntime(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb Callbacks) {
-	uikit.SectionGroup(c, "Share this computer", "", p, func() {
-		routeDetail, routeBadge, routeTone := shareRoutePreview(s)
-		uikit.SettingRow(c, "Network address", routeDetail, icons.Globe, p, func() {
-			if routeBadge != "" {
-				uikit.Tag(c, routeBadge, p, uikit.TagProps{Tone: routeTone, Tabular: true})
-			}
-			options := []uikit.Option[string]{{Label: "Automatic"}, {Value: "tailnet", Label: "Tailscale"}, {Value: "lan", Label: "LAN"}, {Value: "custom", Label: "Custom"}}
-			label := options[0].Label
-			for _, opt := range options {
-				if opt.Value == s.RemoteReach {
-					label = opt.Label
-					break
-				}
-			}
-			if uikit.Select(c, &s.RemoteReach, label, options, p, uikit.SelectProps{Size: theme.SizeForm, Label: "Network address: " + label, Disabled: s.RemoteBusy}).Changed() {
-				s.RemoteLinkCopied = false
-				s.RemoteShareError = ""
-			}
-		})
-		if s.RemoteReach == "custom" {
-			ui.Column(c).FillWidth().Padding(4, 16, 14, 16).Children(func() {
-				trimmed := strings.TrimSpace(s.RemoteAddress)
-				errMsg := ""
-				if strings.ContainsAny(trimmed, " \t/") {
-					errMsg = "Enter a bare hostname or IP address without protocol or spaces."
-				}
-				uikit.Field(c, "Hostname or IP address", "Example: mac-studio.tailnet.ts.net or 100.99.209.25", errMsg, p, func() {
-					in := uikit.Input(c, &s.RemoteAddress, p, uikit.InputProps{
-						Size:        theme.SizeMD,
-						Label:       "Custom address",
-						Placeholder: "mac-studio.tailnet.ts.net",
-						Clearable:   true,
-						Invalid:     errMsg != "",
-					})
-					if in.Changed() {
-						s.RemoteLinkCopied = false
-						s.RemoteShareError = ""
-					}
-				})
-			})
-		}
-
-		embeddedServing := s.Tailnet != nil && s.Tailnet.Enabled && s.Tailnet.Endpoint != ""
-		showLoopbackWarn := rt.BindMode == string(orcad.BindModeLoopback) && !embeddedServing && s.RemoteReach != "custom"
-		if showLoopbackWarn || s.RemoteShareError != "" {
-			ui.Column(c).FillWidth().Padding(4, 16, 14, 16).Gap(theme.Space2).Children(func() {
-				if showLoopbackWarn {
-					uikit.Alert(c, "Host Network Bind Policy is set to Loopback (127.0.0.1)", p, uikit.AlertProps{
-						Tone:        uikit.ToneWarning,
-						Description: "Other machines cannot reach loopback. Switch to Automatic to listen on Tailscale and local interfaces.",
-						Actions: func() {
-							if cb.OnChangeBindMode != nil {
-								if uikit.Button(c, "Switch to Automatic", p, uikit.ButtonProps{
-									Variant: uikit.BtnDefault,
-									Size:    theme.SizeSM,
-								}).Clicked() {
-									cb.OnChangeBindMode(orcad.BindModeAuto)
-								}
-							}
-						},
-					})
-				}
-				if s.RemoteShareError != "" {
-					uikit.Alert(c, "Could not create access link", p, uikit.AlertProps{
-						Tone:        uikit.ToneDanger,
-						Description: s.RemoteShareError,
-						OnDismiss: func() {
-							s.RemoteShareError = ""
-						},
-					})
-				}
-			})
-		}
-
-		theme.HDivider(c, p.BorderSubtle)
-		trimmedCustom := strings.TrimSpace(s.RemoteAddress)
-		customInvalid := s.RemoteReach == "custom" && (trimmedCustom == "" || strings.ContainsAny(trimmedCustom, " \t/"))
-		disabled := s.RemoteBusy || customInvalid
-		uikit.SettingRow(c, "Access link", "Paste into Add machine on the other computer.", nil, p, func() {
-			copyLink := func(rotate bool) {
-				if disabled || cb.OnCopyRemoteLink == nil {
-					return
-				}
-				address := ""
-				if s.RemoteReach == "custom" {
-					address = trimmedCustom
-				}
-				s.RemoteShareError = ""
-				cb.OnCopyRemoteLink(address, s.RemoteReach, rotate)
-			}
-			if s.RemoteLinkCopied && !s.RemoteBusy {
-				uikit.Tag(c, "Copied", p, uikit.TagProps{Tone: uikit.ToneSuccess, Icon: icons.Check})
-			}
-			if uikit.Button(c.Key("remote-copy-rotate"), "Rotate and copy", p, uikit.ButtonProps{
-				Variant:  uikit.BtnDefault,
-				Size:     theme.SizeSM,
-				Icon:     icons.Refresh,
-				Disabled: disabled,
-				Tooltip:  "Invalidate previous unused link and copy a fresh one",
-			}).Clicked() {
-				copyLink(true)
-			}
-			copyIcon := icons.Copy
-			if s.RemoteLinkCopied && !s.RemoteBusy {
-				copyIcon = icons.Check
-			}
-			if uikit.Button(c.Key("remote-copy-primary"), "Copy link", p, uikit.ButtonProps{
-				Variant:  uikit.BtnPrimary,
-				Size:     theme.SizeSM,
-				Icon:     copyIcon,
-				Loading:  s.RemoteBusy,
-				Disabled: disabled,
-			}).Clicked() {
-				copyLink(false)
-			}
-		})
-	})
-}
-
-func keyboardPage(c *ui.Context, p theme.Palette) {
-	type shortcut struct {
-		title string
-		keys  []string
-	}
-	for _, group := range []struct {
-		title string
-		items []shortcut
-	}{
-		{"App", []shortcut{
-			{"Command palette", []string{"mod+k", "mod+shift+p"}},
-			{"Open Settings", []string{"mod+comma"}},
-		}},
-		{"Workspace & files", []shortcut{
-			{"Open project folder", []string{"mod+o"}},
-			{"Quick open file", []string{"mod+p"}},
-			{"Search in workspace", []string{"mod+shift+f"}},
-			{"Save active file", []string{"mod+s"}},
-			{"Toggle sidebar", []string{"mod+b", "mod+backslash"}},
-		}},
-		{"Terminal & panes", []shortcut{
-			{"New terminal tab", []string{"mod+t"}},
-			{"Close active tab", []string{"mod+w"}},
-			{"Split pane right / down", []string{"mod+d", "mod+shift+d"}},
-			{"Toggle pane zoom", []string{"mod+shift+enter"}},
-			{"Find in terminal", []string{"mod+f"}},
-		}},
-	} {
-		uikit.SectionGroup(c.Key(group.title), group.title, "", p, func() {
-			for i, item := range group.items {
-				if i > 0 {
-					theme.HDivider(c, p.BorderSubtle)
-				}
-				uikit.SettingRow(c.Key(item.title), item.title, "", nil, p, func() {
-					for j, key := range item.keys {
-						if j > 0 {
-							ui.Text(c, "or").FontSize(theme.FontXS).TextColor(p.TextSecondary)
-						}
-						uikit.Hotkey(c.Key(fmt.Sprint(j)), key, false, p)
-					}
-				})
-			}
-		})
-	}
-}
-
-func runtimePage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb Callbacks) {
-	uikit.SectionGroup(c, "Connection status", "", p, func() {
-		mode := "Existing Orca runtime on this computer"
-		if rt.Owned {
-			mode = "Local runtime managed by GOrca"
-		}
-		uikit.SettingRow(c, "Connection", mode, nil, p, func() {
-			if rt.Connected {
-				uikit.StatusBadge(c, "Connected", uikit.ToneSuccess, p)
-			} else {
-				uikit.StatusBadge(c, "Disconnected", uikit.ToneNeutral, p)
-			}
-			if rt.PID > 0 || rt.BindHost != "" || rt.UserDataDir != "" {
-				if uikit.Button(c, "Details", p, uikit.ButtonProps{
-					Size: theme.SizeSM, Active: s.runtimeDetailsOpen,
-				}).Clicked() {
-					s.runtimeDetailsOpen = !s.runtimeDetailsOpen
-					c.Invalidate()
-				}
-			}
-		})
-		if s.runtimeDetailsOpen {
-			if rt.PID > 0 {
-				theme.HDivider(c, p.BorderSubtle)
-				uikit.SettingRow(c, "Process", fmt.Sprintf("PID %d", rt.PID), nil, p, nil)
-			}
-			if rt.BindHost != "" {
-				theme.HDivider(c, p.BorderSubtle)
-				uikit.SettingRow(c, "Listen address", rt.BindHost, nil, p, nil)
-			}
-			if rt.UserDataDir != "" {
-				theme.HDivider(c, p.BorderSubtle)
-				uikit.SettingRow(c, "Profile folder", rt.UserDataDir, nil, p, nil)
-			}
-		}
-		if !rt.Connected && rt.LastError != "" {
-			theme.HDivider(c, p.Border)
-			uikit.SettingRow(c, "Connection error", rt.LastError, nil, p, nil)
-		}
-	})
-
-	uikit.SectionGroup(c, "Updates", "", p, func() {
-		uikit.SettingRow(c, "Runtime updates", "Check, download, or apply updates for this computer.", nil, p, func() {
-			if uikit.Button(c, "Manage runtime updates", p, uikit.ButtonProps{}).Clicked() {
-				s.ActiveTab, s.search, s.focusHelperAction = TabUpdates, "", true
-				c.Invalidate()
-			}
-		})
-	})
-	if s.MacPermissions.Supported {
-		macPermissionsSection(c, s, p, cb)
-	}
-	tailnetSettings(c, s, rt, p, cb)
-
-	uikit.SectionGroup(c.Key("runtime-network"), "Advanced network", "", p, func() {
-		uikit.SettingRow(c, "Listening interfaces", "Choose where the local runtime accepts connections.", nil, p, func() {
-			label := "Configure…"
-			if s.advancedRuntimeNetwork {
-				label = "Done"
-			}
-			if uikit.Button(c, label, p, uikit.ButtonProps{Size: theme.SizeSM}).Clicked() {
-				s.advancedRuntimeNetwork = !s.advancedRuntimeNetwork
-				c.Invalidate()
-			}
-		})
-		if !s.advancedRuntimeNetwork {
-			return
-		}
-		ui.Text(c, "Changing the policy restarts the local runtime.").Padding(theme.Space1, theme.Space4).FontSize(theme.FontSM).TextColor(p.TextSecondary).Wrap()
-		for i, opt := range []struct {
-			mode          orcad.BindMode
-			title, detail string
-		}{
-			{orcad.BindModeAuto, "Automatic", "Use the host's Tailscale if available; otherwise listen on loopback."},
-			{orcad.BindModeLoopback, "Loopback", "Listen on this device only (127.0.0.1)."},
-			{orcad.BindModeLAN, "LAN", "Listen on all network interfaces (0.0.0.0)."},
-		} {
-			if i > 0 {
-				theme.HDivider(c, p.Border)
-			}
-			item := opt
-			uikit.SettingRow(c, item.title, item.detail, nil, p, func() {
-				label := "Use " + item.title
-				if string(item.mode) == rt.BindMode {
-					uikit.StatusBadge(c, "Current", uikit.ToneAccent, p)
-					label = "Restart"
-				}
-				if uikit.Button(c.Key("bind-"+string(item.mode)), label, p, uikit.ButtonProps{
-					Variant: uikit.BtnDefault,
-					Size:    theme.SizeSM,
-				}).Clicked() && cb.OnChangeBindMode != nil {
-					cb.OnChangeBindMode(item.mode)
-				}
-			})
-		}
-	})
-}
-
-func macPermissionsSection(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
-	st := s.MacPermissions
-	uikit.SectionGroup(c.Key("macos-permissions"), "macOS Permissions", "Grant Accessibility and Screen Recording once to GOrca's stable runtime binary. Permissions persist across updates.", p, func() {
-		uikit.SettingRow(c, "Accessibility", "Allows terminal tools and agents to inspect and control desktop apps.", nil, p, func() {
-			if st.Accessibility {
-				uikit.StatusBadge(c, "Granted", uikit.ToneSuccess, p)
-			} else {
-				uikit.StatusBadge(c, "Not granted", uikit.ToneWarning, p)
-			}
-		})
-		theme.HDivider(c, p.BorderSubtle)
-		uikit.SettingRow(c, "Screen Recording", "Allows terminal tools and agents to capture screenshots of windows.", nil, p, func() {
-			if st.ScreenRecording {
-				uikit.StatusBadge(c, "Granted", uikit.ToneSuccess, p)
-			} else {
-				uikit.StatusBadge(c, "Not granted", uikit.ToneWarning, p)
-			}
-		})
-		if st.TargetPath != "" {
-			theme.HDivider(c, p.BorderSubtle)
-			uikit.SettingRow(c, "Runtime binary", st.TargetPath, nil, p, func() {
-				if uikit.Button(c.Key("perm-copy"), "Copy path", p, uikit.ButtonProps{
-					Size:     theme.SizeSM,
-					Icon:     icons.Copy,
-					Disabled: cb.OnCopyMacPermPath == nil,
-				}).Clicked() && cb.OnCopyMacPermPath != nil {
-					cb.OnCopyMacPermPath(st.TargetPath)
-				}
-				if uikit.Button(c.Key("perm-reveal"), "Reveal", p, uikit.ButtonProps{
-					Size:     theme.SizeSM,
-					Icon:     icons.Folder,
-					Disabled: cb.OnRevealMacPermPath == nil,
-				}).Clicked() && cb.OnRevealMacPermPath != nil {
-					cb.OnRevealMacPermPath(st.TargetPath)
-				}
-			})
-		}
-		theme.HDivider(c, p.Border)
-		uikit.SettingRow(c, "Interactive guide", "Opens System Settings beside a floating drag-and-drop card.", nil, p, func() {
-			if uikit.Button(c.Key("perm-refresh"), "Refresh", p, uikit.ButtonProps{
-				Size:     theme.SizeSM,
-				Icon:     icons.Refresh,
-				Loading:  s.MacPermissionsBusy,
-				Disabled: s.MacPermissionsBusy || cb.OnRefreshMacPermissions == nil,
-			}).Clicked() && cb.OnRefreshMacPermissions != nil {
-				cb.OnRefreshMacPermissions()
-			}
-			label := "Open Permission Guide…"
-			variant := uikit.BtnPrimary
-			if st.AllGranted() {
-				label = "All Granted"
-				variant = uikit.BtnDefault
-			}
-			if uikit.Button(c.Key("perm-guide"), label, p, uikit.ButtonProps{
-				Variant:  variant,
-				Size:     theme.SizeSM,
-				Icon:     icons.Shield,
-				Disabled: cb.OnOpenMacPermissionsGuide == nil,
-			}).Clicked() && cb.OnOpenMacPermissionsGuide != nil {
-				cb.OnOpenMacPermissionsGuide()
-			}
-		})
-	})
-}
-
-func tailnetSettings(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb Callbacks) {
-	uikit.SectionGroup(c, "Embedded Tailscale", "", p, func() {
-		st := s.Tailnet
-		if st == nil {
-			detail := "Connect to the local runtime to manage Tailscale."
-			if rt.Connected {
-				detail = "Tailscale status is not available from this runtime."
-			}
-			uikit.SettingRow(c, "Private network", detail, nil, p, nil)
-			return
-		}
-		stateLabel, detail := "Tailscale is off", "The Orcad node is disconnected. Disabling it keeps the saved login."
-		tone := uikit.ToneNeutral
-		switch st.State {
-		case "running":
-			stateLabel, detail = "Connected to Tailscale", "This Orcad profile has its own tailnet node."
-			tone = uikit.ToneSuccess
-		case "starting":
-			stateLabel, detail = "Connecting to Tailscale", "Starting the Orcad node."
-			tone = uikit.ToneInfo
-		case "needs-login":
-			stateLabel, detail = "Sign-in required", "Authorize the Orcad node in your browser."
-			tone = uikit.ToneWarning
-		case "needs-approval":
-			stateLabel, detail = "Approval required", "Approve this device in the Tailscale admin console."
-			tone = uikit.ToneWarning
-		case "error", "stopped":
-			stateLabel, detail = "Not connected", "Disable and re-enable the Orcad node to retry."
-			tone = uikit.ToneWarning
-		}
-		if st.Account != "" {
-			if st.State == "running" {
-				stateLabel = "Signed in to Tailscale"
-				detail = st.Account
-			} else {
-				detail = st.Account + " · " + detail
-			}
-		}
-		disabled := s.TailnetBusy || !rt.Connected
-		canSignOut := st.State == "running" || (st.Enabled && st.Account != "" && st.LoginURL == "")
-		uikit.SettingRow(c, stateLabel, detail, nil, p, func() {
-			switch {
-			case st.LoginURL != "":
-				if uikit.Button(c, "Open sign-in", p, uikit.ButtonProps{
-					Variant:  uikit.BtnPrimary,
-					Size:     theme.SizeSM,
-					Icon:     icons.ExternalLink,
-					Disabled: disabled,
-				}).Clicked() && !disabled && cb.OnTailnetLogin != nil {
-					cb.OnTailnetLogin(st.LoginURL)
-				}
-			case canSignOut:
-				if uikit.Button(c, "Sign out…", p, uikit.ButtonProps{
-					Variant:  uikit.BtnDefault,
-					Size:     theme.SizeSM,
-					Disabled: disabled,
-				}).Clicked() && !disabled {
-					s.ConfirmTailnetSignOut = true
-				}
-			}
-		})
-		if s.ConfirmTailnetSignOut && canSignOut {
-			theme.HDivider(c, p.Border)
-			uikit.SettingRow(c, "Sign out the Orcad node?", "This disconnects its tailnet sessions. You will need to sign in again.", nil, p, func() {
-				if uikit.Button(c, "Cancel", p, uikit.ButtonProps{
-					Variant: uikit.BtnDefault,
-					Size:    theme.SizeSM,
-				}).Clicked() {
-					s.ConfirmTailnetSignOut = false
-				}
-				if uikit.Button(c, "Confirm sign-out", p, uikit.ButtonProps{
-					Variant:  uikit.BtnDanger,
-					Size:     theme.SizeSM,
-					Disabled: disabled,
-				}).Clicked() && !disabled && cb.OnTailnetSignOut != nil {
-					s.ConfirmTailnetSignOut = false
-					cb.OnTailnetSignOut()
-				}
-			})
-		}
-		theme.HDivider(c, p.Border)
-		serveState := "Not enabled"
-		if st.Endpoint != "" {
-			serveState = "Serving"
-		} else if st.Enabled {
-			serveState = "Not serving"
-		}
-		uikit.SettingRow(c, "Serve over Tailscale", "Enable the embedded node for incoming pairing and outgoing tailnet connections.", nil, p, func() {
-			uikit.StatusBadge(c, serveState, tone, p)
-			if st.Enabled {
-				if uikit.Button(c, "Disable", p, uikit.ButtonProps{
-					Variant:  uikit.BtnDefault,
-					Size:     theme.SizeSM,
-					Disabled: disabled,
-				}).Clicked() && !disabled && cb.OnSetTailnet != nil {
-					cb.OnSetTailnet(false)
-				}
-			} else if uikit.Button(c, "Enable", p, uikit.ButtonProps{
-				Variant:  uikit.BtnPrimary,
-				Size:     theme.SizeSM,
-				Disabled: disabled,
-			}).Clicked() && !disabled && cb.OnSetTailnet != nil {
-				cb.OnSetTailnet(true)
-			}
-		})
-		theme.HDivider(c, p.Border)
-		uikit.SettingRow(c, "Limit access to your Tailscale account", "Requires the same Tailscale account and Orca pairing. Changing this restarts the node.", nil, p, func() {
-			on := st.AccountOnly
-			if uikit.Switch(c, &on, p, uikit.SwitchProps{
-				Label:     "Limit access to your Tailscale account",
-				ShowState: true,
-				Disabled:  disabled,
-			}) && cb.OnConfigureTailnet != nil {
-				cb.OnConfigureTailnet(orcarpc.TailnetSettingsPatch{AccountOnly: &on})
-			}
-		})
-		if st.Endpoint != "" {
-			theme.HDivider(c, p.Border)
-			epDetail := st.Endpoint
-			if st.DNSName != "" {
-				epDetail += " · " + st.DNSName
-			}
-			uikit.SettingRow(c, "Tailnet endpoint", epDetail, nil, p, nil)
-		}
-		for _, row := range [][2]string{
-			{"Tailnet", st.Tailnet},
-			{"Access policy", "Tailnet access rules and Orca pairing are both required."},
-			{"Tags", tailnetTagDetail(st)},
-			{"Control Server", st.ControlServer},
-		} {
-			if row[1] != "" {
-				theme.HDivider(c, p.Border)
-				uikit.SettingRow(c, row[0], row[1], nil, p, nil)
-			}
-		}
-		if st.PreferredHostname != "" {
-			theme.HDivider(c, p.Border)
-			uikit.SettingRow(c, "Preferred Hostname", st.PreferredHostname, nil, p, func() {
-				if !s.EditingTailnetHostname && uikit.Button(c, "Edit", p, uikit.ButtonProps{
-					Variant:  uikit.BtnDefault,
-					Size:     theme.SizeSM,
-					Disabled: disabled,
-				}).Clicked() && !disabled {
-					s.TailnetHostnameDraft = st.PreferredHostname
-					s.EditingTailnetHostname = true
-				}
-			})
-			if s.EditingTailnetHostname {
-				theme.HDivider(c, p.Border)
-				uikit.SettingRow(c, "Change hostname", "Saving restarts an enabled node and disconnects its sessions.", nil, p, func() {
-					uikit.Input(c, &s.TailnetHostnameDraft, p, uikit.InputProps{
-						Size:     theme.SizeSM,
-						Label:    "Tailscale hostname",
-						Width:    160,
-						Disabled: disabled,
-					})
-					if uikit.Button(c, "Cancel edit", p, uikit.ButtonProps{
-						Variant: uikit.BtnDefault,
-						Size:    theme.SizeSM,
-					}).Clicked() {
-						s.EditingTailnetHostname = false
-					}
-					draft := strings.TrimSpace(s.TailnetHostnameDraft)
-					canSave := !disabled && draft != "" && draft != st.PreferredHostname
-					if uikit.Button(c, "Save hostname", p, uikit.ButtonProps{
-						Variant:  uikit.BtnPrimary,
-						Size:     theme.SizeSM,
-						Disabled: !canSave,
-					}).Clicked() && canSave && cb.OnConfigureTailnet != nil {
-						cb.OnConfigureTailnet(orcarpc.TailnetSettingsPatch{Hostname: &draft})
-					}
-				})
-			}
-		}
-	})
-}
-
-func tailnetTagDetail(st *orcarpc.TailnetStatus) string {
-	if st.Tags != "" {
-		return st.Tags
-	}
-	if st.Endpoint != "" {
-		return "None"
-	}
-	return "Available after connecting"
-}
-
-func agentHooksPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb Callbacks) {
-	st := s.AgentHooks
-	enabled := st != nil && st.Enabled
-	busy := s.AgentHooksBusy || !rt.Connected
-
-	uikit.SectionGroup(c, "Agent hooks", "", p, func() {
-		summary := "Installs GOrca hooks without replacing your existing hooks."
-		if enabled && st != nil && !st.ReceiverActive {
-			summary = "Local hook receiver is offline; terminal sessions continue normally with native fallback."
-		}
-		uikit.SettingRow(c, "Report agent status and titles", summary, nil, p, func() {
-			if enabled {
-				uikit.StatusBadge(c, "Enabled", uikit.ToneSuccess, p)
-				if uikit.Button(c, "Repair", p, uikit.ButtonProps{
-					Variant:  uikit.BtnDefault,
-					Size:     theme.SizeSM,
-					Disabled: busy,
-				}).Clicked() && !busy && cb.OnToggleHooks != nil {
-					cb.OnToggleHooks(true)
-				}
-				if uikit.Button(c, "Disable", p, uikit.ButtonProps{
-					Variant:  uikit.BtnDefault,
-					Size:     theme.SizeSM,
-					Disabled: busy,
-				}).Clicked() && !busy && cb.OnToggleHooks != nil {
-					cb.OnToggleHooks(false)
-				}
-			} else {
-				uikit.StatusBadge(c, "Off", uikit.ToneNeutral, p)
-				if uikit.Button(c, "Enable", p, uikit.ButtonProps{
-					Variant:  uikit.BtnPrimary,
-					Size:     theme.SizeSM,
-					Disabled: busy,
-				}).Clicked() && !busy && cb.OnToggleHooks != nil {
-					cb.OnToggleHooks(true)
-				}
-			}
-		})
-		if st != nil && strings.TrimSpace(st.Notice) != "" {
-			theme.HDivider(c, p.Border)
-			uikit.SettingRow(c, "Session notice", st.Notice, nil, p, func() {
-				if st.ReopenRequired {
-					uikit.StatusBadge(c, "Reopen existing tabs", uikit.ToneWarning, p)
-				}
-			})
-		}
-	})
-
-	uikit.SectionGroup(c, "Installed agents", "", p, func() {
-		refreshButton := func() {
-			if uikit.Button(c, "Refresh", p, uikit.ButtonProps{
-				Variant:  uikit.BtnDefault,
-				Size:     theme.SizeSM,
-				Icon:     icons.Refresh,
-				Disabled: busy,
-			}).Clicked() && !busy && cb.OnRefreshHooks != nil {
-				cb.OnRefreshHooks()
-			}
-		}
-		if st == nil || len(st.Providers) == 0 {
-			msg := "Connect to the local runtime to inspect installed agent CLIs."
-			if rt.Connected {
-				msg = "Inspecting local agent CLIs…"
-			}
-			uikit.SettingRow(c, "Agent status unavailable", msg, nil, p, refreshButton)
-			return
-		}
-		for i, prov := range st.Providers {
-			if i > 0 {
-				theme.HDivider(c, p.Border)
-			}
-			pr := prov
-			var detailParts []string
-			if pr.Version != "" {
-				detailParts = append(detailParts, "v"+pr.Version)
-			}
-			if pr.Detail != "" {
-				detailParts = append(detailParts, pr.Detail)
-			} else if pr.ConfigPath != "" && enabled && pr.State == "ready" {
-				detailParts = append(detailParts, pr.ConfigPath)
-			}
-			detail := strings.Join(detailParts, " · ")
-
-			ui.Row(c).FillWidth().MinHeight(52).Padding(12, 16).Gap(12).AlignItems(ui.Center).Children(func() {
-				ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						icons.RenderAgent(c, pr.Provider, 15, p.TextSecondary)
-						ui.Text(c, pr.DisplayName).FontSize(13.5).TextColor(p.TextPrimary)
-					})
-					if detail != "" {
-						ui.Text(c, detail).FontSize(12).TextColor(p.TextMuted).Wrap()
-					}
-				})
-				ui.Row(c).Shrink(0).Gap(8).AlignItems(ui.Center).Children(func() {
-					label, tone := providerBadgeTone(pr.State)
-					uikit.StatusBadge(c, label, tone, p)
-				})
-			})
-		}
-		theme.HDivider(c, p.Border)
-		uikit.SettingRow(c, "Re-check CLI & approval status", "Re-scan PATH and provider configuration files.", nil, p, refreshButton)
-	})
-}
-
-func providerBadgeTone(stateName string) (string, uikit.Tone) {
-	switch stateName {
-	case "ready":
-		return "Ready", uikit.ToneSuccess
-	case "approval_required":
-		return "Approval required", uikit.ToneWarning
-	case "not_installed":
-		return "Not installed", uikit.ToneNeutral
-	case "unsupported":
-		return "Unsupported", uikit.ToneDanger
-	case "error":
-		return "Needs attention", uikit.ToneDanger
-	default:
-		return "Off", uikit.ToneNeutral
-	}
 }

@@ -6,27 +6,37 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 type treeAction struct {
-	open          bool
-	kind          string
+	open          *ui.Signal[bool]
+	kind          string // This and the paths are set before open
 	parent, item  string
-	input         string
+	input         *ui.Signal[string]
 	workspacePath bool
+}
+
+// ask opens the dialog of an action.
+func (a *treeAction) ask(kind, parent, item, input string, workspacePath bool) {
+	a.kind, a.parent, a.item, a.workspacePath = kind, parent, item, workspacePath
+	a.input.Set(input)
+	a.open.Set(true)
 }
 
 func (t *TreeState) createMenu(m *ui.Menu, parent string, workspacePath, disabled bool) {
 	for _, title := range [...]string{"New File", "New Folder"} {
-		if m.Item(title).Disabled(disabled).Chosen() {
-			t.action = treeAction{open: true, kind: title, parent: parent, workspacePath: workspacePath}
-		}
+		m.Item(title).Disabled(disabled).OnClick(func() {
+			t.action.ask(title, parent, "", "", workspacePath)
+		})
 	}
 }
 
-func (t *TreeState) pathMenu(c *ui.Context, m *ui.Menu, view treeView, item treeItem, cb TreeCallbacks) {
+func (t *TreeState) pathMenu(m *ui.Menu, item treeItem, cb TreeCallbacks) {
+	c, view := ui.Current(), t.view()
 	parent := item.path
 	if item.kind == fileItem {
 		parent = path.Dir(item.path)
@@ -35,95 +45,112 @@ func (t *TreeState) pathMenu(c *ui.Context, m *ui.Menu, view treeView, item tree
 		t.createMenu(m, parent, false, !isUnambiguousRPCPath(parent))
 		m.Separator()
 	}
-	if m.Item("Copy Path").Disabled(view.path == "").Chosen() {
+	m.Item("Copy Path").Disabled(view.path == "").OnClick(func() {
 		c.WriteClipboard(workspacePath(view.path, item.path))
-	}
+	})
 	rel := item.path
 	if rel == "" {
 		rel = "."
 	}
-	if m.Item("Copy Relative Path").Chosen() {
+	m.Item("Copy Relative Path").OnClick(func() {
 		c.WriteClipboard(rel)
-	}
-	if m.Item(revealLabel()).Disabled(!cb.CanReveal || cb.OnRevealPath == nil || view.path == "").Chosen() {
+	})
+	m.Item(revealLabel()).Disabled(!rx.On(cb.CanReveal) || cb.OnRevealPath == nil || view.path == "").OnClick(func() {
 		cb.OnRevealPath(workspacePath(view.path, item.path))
-	}
+	})
 	if item.path == "" || cb.BrowseOnly {
 		return
 	}
 	m.Separator()
 	canMutate := isUnambiguousRPCPath(item.path)
 	renameLabel := "Rename"
-	if cb.OnRenamePath == nil {
+	canRename := cb.OnRenamePath != nil && (cb.CanRename == nil || cb.CanRename())
+	if !canRename {
 		renameLabel += " (requires a compatible server)"
 	}
-	if m.Item(renameLabel).Disabled(!canMutate || cb.OnRenamePath == nil).Chosen() {
-		t.action = treeAction{open: true, kind: "Rename", parent: path.Dir(item.path), item: item.path, input: path.Base(item.path)}
-	}
-	if m.Item("Delete").Danger().Disabled(!canMutate || cb.OnDeletePath == nil).Chosen() {
-		t.action = treeAction{open: true, kind: "Delete", item: item.path}
-	}
+	m.Item(renameLabel).Disabled(!canMutate || !canRename).OnClick(func() {
+		t.action.ask("Rename", path.Dir(item.path), item.path, path.Base(item.path), false)
+	})
+	m.Item("Delete").Danger().Disabled(!canMutate || cb.OnDeletePath == nil).OnClick(func() {
+		t.action.ask("Delete", "", item.path, "", false)
+	})
 	if item.kind == folderItem && cb.CanAddAsWorkspace != nil && cb.OnAddAsWorkspace != nil && cb.CanAddAsWorkspace(view.worktreeID, item.path) {
 		m.Separator()
-		if m.Item("Add as Workspace").Chosen() {
+		m.Item("Add as Workspace").OnClick(func() {
 			cb.OnAddAsWorkspace(view.worktreeID, item.path)
-		}
+		})
 	}
 }
 
-func (t *TreeState) renderPathDialog(c *ui.Context, wtID string, cb TreeCallbacks) {
-	a := &t.action
-	if !a.open {
-		return
-	}
-	p := cb.Palette
-	if a.kind == "Delete" {
-		if uikit.Modal(c, &a.open, p, uikit.ModalProps{
-			Title: "Delete " + path.Base(a.item) + "?", Width: 420, OkText: "Delete", DangerOk: true,
-		}, func() {
-			ui.Text(c, "This permanently deletes the item and any contents: "+a.item).TextColor(p.TextSecondary).Wrap()
-		}) {
-			a.open = false
+// renderPathDialog mounts the dialog for the action asked for. Its texts are
+// set before it opens, which is what they follow.
+func (t *TreeState) renderPathDialog(cb TreeCallbacks) {
+	p, a := cb.Palette, &t.action
+	deleting := func() bool { a.open.Get(); return a.kind == "Delete" }
+	apply := func() {
+		wtID := t.CurrentWorktreeID()
+		if a.kind == "Delete" {
+			a.open.Set(false)
 			cb.OnDeletePath(wtID, a.item)
+			return
 		}
-		return
-	}
-
-	label, okText := "Name", "Create"
-	title := a.kind
-	if a.workspacePath {
-		label = "Relative path"
-	}
-	if a.kind == "Rename" {
-		okText = "Rename"
-		title += " " + path.Base(a.item)
-	}
-	var submitted bool
-	if uikit.Modal(c, &a.open, p, uikit.ModalProps{
-		Title: title, Width: 420, OkText: okText, OkDisabled: a.targetPath() == "",
-	}, func() {
-		uikit.Field(c, label, "", "", p, func() {
-			submitted = uikit.Input(c, &a.input, p, uikit.InputProps{Label: label}).AutoFocus().Submitted()
-		})
-	}) || submitted {
-		if rel := a.targetPath(); rel != "" {
-			a.open = false
-			switch a.kind {
-			case "Rename":
-				if cb.OnRenamePath != nil {
-					cb.OnRenamePath(wtID, a.item, rel)
-				}
-			case "New File":
-				if cb.OnCreateFile != nil {
-					cb.OnCreateFile(wtID, rel)
-				}
-			case "New Folder":
-				if cb.OnCreateDir != nil {
-					cb.OnCreateDir(wtID, rel)
-				}
+		rel := a.targetPath(a.input.Peek())
+		if rel == "" {
+			return
+		}
+		a.open.Set(false)
+		switch a.kind {
+		case "Rename":
+			if cb.OnRenamePath != nil {
+				cb.OnRenamePath(wtID, a.item, rel)
+			}
+		case "New File":
+			if cb.OnCreateFile != nil {
+				cb.OnCreateFile(wtID, rel)
+			}
+		case "New Folder":
+			if cb.OnCreateDir != nil {
+				cb.OnCreateDir(wtID, rel)
 			}
 		}
 	}
+	ui.DynamicOn(deleting, func(deleting bool) {
+		if deleting {
+			uikit.Modal(a.open, p, uikit.ModalProps{
+				TitleFunc: func() string { a.open.Get(); return "Delete " + path.Base(a.item) + "?" },
+				Width:     420, OkText: "Delete", DangerOk: true, OnOk: apply,
+			}, func() {
+				ui.Text("This permanently deletes the item and any contents: " + a.item).Style(s.TextColor(p.TextSecondary))
+			})
+			return
+		}
+		uikit.Modal(a.open, p, uikit.ModalProps{
+			TitleFunc: func() string {
+				a.open.Get()
+				if a.kind == "Rename" {
+					return a.kind + " " + path.Base(a.item)
+				}
+				return a.kind
+			},
+			OkTextFunc: func() string {
+				a.open.Get()
+				if a.kind == "Rename" {
+					return "Rename"
+				}
+				return "Create"
+			},
+			Width: 420, OnOk: apply,
+			OkDisabled: func() bool { return a.targetPath(a.input.Get()) == "" },
+		}, func() {
+			label := "Name"
+			if a.workspacePath {
+				label = "Relative path"
+			}
+			uikit.Field(label, "", nil, p, func() {
+				uikit.Input(a.input, p, uikit.InputProps{Label: label}).OnSubmit(apply).AutoFocus()
+			})
+		})
+	})
 }
 
 // Existing file RPCs normalize surrounding whitespace and backslashes. Never
@@ -136,8 +163,8 @@ func isUnambiguousRPCPath(rel string) bool {
 // through host-side normalization.
 func IsUnambiguousRPCPath(rel string) bool { return isUnambiguousRPCPath(rel) }
 
-func (a treeAction) targetPath() string {
-	name := strings.TrimSpace(a.input)
+func (a *treeAction) targetPath(input string) string {
+	name := strings.TrimSpace(input)
 	if a.workspacePath {
 		name = strings.ReplaceAll(name, `\`, "/")
 	} else if strings.ContainsAny(name, `/\`) {

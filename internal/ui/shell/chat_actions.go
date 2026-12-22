@@ -10,6 +10,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/chatpane"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/sidebar"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/theme"
@@ -177,16 +178,39 @@ func (a *App) ensureAvailabilityStream(cl *orcarpc.Client) {
 			a.mu.RUnlock()
 			for _, s := range chats {
 				s.ApplyAvailabilityEvent(ev)
+				a.redrawChat(s)
 			}
-			a.redrawChat()
 		}
 	}()
 }
 
-func (a *App) redrawChat() {
-	if a.Invalidate != nil {
-		a.Invalidate()
+// chatStatus is what the sidebar and the tabs show of a chat.
+type chatStatus struct {
+	agent, ask    string
+	working, live bool
+}
+
+// redrawChat shows what a chat received. A reply streams many small parts:
+// they reach the chat's own pane, and the rest of the window only once the
+// chat's status changes with them.
+func (a *App) redrawChat(sess *chatpane.SessionState) {
+	if a.PostUI == nil {
+		a.InvalidateViews()
+		return
 	}
+	if _, waiting := a.chatRedraws.LoadOrStore(sess, true); waiting {
+		return
+	}
+	a.PostUI(func() {
+		a.chatRedraws.Delete(sess)
+		sess.Rev.Touch()
+		now := chatStatus{agent: sess.Agent()}
+		now.ask, _, now.working, now.live = sess.SidebarActivity()
+		if a.chatStatuses[sess.SessionID] != now {
+			a.chatStatuses[sess.SessionID] = now
+			a.InvalidateViews()
+		}
+	})
 }
 
 // streamChatSession keeps a chat's pane current with its host until ctx
@@ -194,7 +218,7 @@ func (a *App) redrawChat() {
 func (a *App) streamChatSession(ctx context.Context, cl *orcarpc.Client, sess *chatpane.SessionState) {
 	if agents, err := cl.AgentSessionAgents(ctx); err == nil {
 		sess.SetAgents(agents)
-		a.redrawChat()
+		a.redrawChat(sess)
 	}
 	if ctx.Err() != nil {
 		return
@@ -209,12 +233,12 @@ func (a *App) streamChatSession(ctx context.Context, cl *orcarpc.Client, sess *c
 			}
 			return frames, func(ctx context.Context) { _ = cl.AgentSessionUnsubscribe(ctx, id, subscription) }, nil
 		},
-		Changed: a.redrawChat,
+		Changed: func() { a.redrawChat(sess) },
 		Settled: func() {
 			go func() {
 				if options, err := cl.AgentSessionOptions(ctx, id); err == nil {
 					sess.SetOptions(options)
-					a.redrawChat()
+					a.redrawChat(sess)
 				}
 			}()
 		},
@@ -252,7 +276,7 @@ func (a *App) chatRequest(sess *chatpane.SessionState, call chatCall, done func(
 		cancel()
 	}
 	done(sess, err)
-	a.redrawChat()
+	a.redrawChat(sess)
 }
 
 // chatChange runs a request that changes the chat. A chat's changes reach
@@ -319,8 +343,10 @@ func (a *App) chatContext(snap state.Snapshot, worktreeID string) chatpane.Conte
 }
 
 // renderChatTab draws a chat tab and wires its pane to the chat's host.
-func (a *App) renderChatTab(c *ui.Context, snap state.Snapshot, tab splittree.Tab, p theme.Palette) {
-	chatpane.Render(c, a.chatSession(tab.SessionID), a.chatCallbacks(snap, tab.WorktreeID, p))
+func (a *App) renderChatTab(tab splittree.Tab, p theme.Palette) {
+	ui.DynamicOn(func() *chatpane.SessionState { a.rev.Track(); return a.chatSession(tab.SessionID) }, func(sess *chatpane.SessionState) {
+		chatpane.Render(sess, a.chatCallbacks(tab.WorktreeID, p))
+	})
 }
 
 // setChatOption changes a chat's model, effort or mode; done hears how the host took it.
@@ -336,14 +362,11 @@ func (a *App) setChatOption(sessionID, key, value string, done func(*chatpane.Se
 }
 
 // chatCallbacks is what the pane of a chat in worktreeID asks of its host.
-func (a *App) chatCallbacks(snap state.Snapshot, worktreeID string, p theme.Palette) chatpane.Callbacks {
-	// Open tabs are the connected machine's: its agents and their models
-	// are the ones a chat can switch to.
-	host := a.Client()
+func (a *App) chatCallbacks(worktreeID string, p theme.Palette) chatpane.Callbacks {
 	return chatpane.Callbacks{
 		Palette: p,
-		Offline: host == nil,
-		Context: a.chatContext(snap, worktreeID),
+		Offline: a.offline,
+		Context: rx.Derive(func() chatpane.Context { return a.chatContext(a.snapshot(), worktreeID) }).Get,
 		OnSend: func(sessionID, messageID, text string, attachments []chatpane.PendingAttachment) {
 			// asked says the send request went out: from there on only the
 			// host knows whether it holds the message.
@@ -380,9 +403,11 @@ func (a *App) chatCallbacks(snap state.Snapshot, worktreeID string, p theme.Pale
 		OnSetOption: func(sessionID, key, value string) {
 			a.setChatOption(sessionID, key, value, chatFailure("Could not change the setting"))
 		},
-		Agents: func() []orcarpc.RegisteredAgent { return a.chatInventory(host).agents },
+		// Open tabs are the connected machine's: its agents and their models
+		// are the ones a chat can switch to.
+		Agents: func() []orcarpc.RegisteredAgent { return a.chatInventory(a.trackedClient()).agents },
 		AgentModels: func(agent string) chatpane.AgentModels {
-			return a.chatAgentModels(host, agent)
+			return a.chatAgentModels(a.trackedClient(), agent)
 		},
 		OnPickTarget: func(sessionID string, target *orcarpc.ChatTarget) {
 			var staged *orcarpc.ChatTarget

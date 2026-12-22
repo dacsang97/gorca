@@ -6,7 +6,9 @@ import (
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -57,18 +59,16 @@ func TestSidebarUrgencyOrderingAndRender(t *testing.T) {
 	}
 
 	// Render headlessly with ui.NewTester
-	splitY := float32(280)
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, s, snap, &splitY, false, Callbacks{Palette: theme.Dark})
+	tester := newTester(t, func() {
+		Render(s, nil, withSnap(snap, Callbacks{Palette: theme.Dark}))
 	}, 280, 720)
 	tester.Frame()
 }
 
 func TestSidebarBrandClearsWindowAndSidebarControls(t *testing.T) {
 	s := NewState()
-	splitY := float32(280)
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, s, state.Snapshot{}, &splitY, false, Callbacks{Palette: theme.Dark})
+	tester := newTester(t, func() {
+		Render(s, nil, withSnap(state.Snapshot{}, Callbacks{Palette: theme.Dark}))
 	}, 200, 600)
 	tester.SetTitleBar(ui.TitleBar{Height: 46, Left: 72})
 	tester.Frame()
@@ -97,8 +97,8 @@ func TestProjectTreeMachineCollapseAndSpaceSelection(t *testing.T) {
 		},
 	}
 	selected := ""
-	tester := ui.NewTester(func(c *ui.Context) {
-		renderProjectsSection(c, s, snap, Callbacks{Palette: theme.Dark, OnSelectWorktree: func(id string) { selected = id }}, false)
+	tester := newTester(t, func() {
+		renderProjectsSection(s, snap, Callbacks{Palette: theme.Dark, OnSelectWorktree: func(id string) { selected = id }})
 	}, 300, 500)
 	for _, step := range []struct{ click, hidden string }{
 		{"Example Project", "main"},
@@ -129,11 +129,11 @@ func TestMachineTreeRoutesIdenticalSpaceIDsIndependently(t *testing.T) {
 		{ID: "offline", Name: "Laptop", Status: "Offline"},
 	}
 	var selectedMachine, selectedSpace string
-	tester := ui.NewTester(func(c *ui.Context) {
-		renderProjectsSection(c, s, state.Snapshot{}, Callbacks{
-			Palette: theme.Dark, Machines: machines,
+	tester := newTester(t, func() {
+		renderProjectsSection(s, state.Snapshot{}, Callbacks{
+			Palette: theme.Dark, Machines: rx.Const(machines),
 			OnSelectMachineSpace: func(id string, space state.Worktree) { selectedMachine, selectedSpace = id, space.ID },
-		}, false)
+		})
 	}, 320, 600)
 	tester.Frame()
 	for _, label := range []string{"This computer", "Studio", "Laptop", "Local Project", "Studio Project"} {
@@ -271,20 +271,20 @@ func TestPriorityPutsRunningAgentsAboveDone(t *testing.T) {
 func TestMachineScopeRowSelectsOneAndCheckboxSelectsMany(t *testing.T) {
 	snap := state.Snapshot{Runtime: state.RuntimeStatus{Connected: true}}
 	s := NewState()
-	split := float32(55)
 	var saved [][]string
-	cb := Callbacks{Palette: theme.Dark, Machines: []MachineCatalog{
+	machines := []MachineCatalog{
 		{Name: "This computer", Active: true},
 		{ID: "studio", Name: "Studio"},
 		{ID: "offline", Name: "Laptop", Status: "Offline"},
-	}, OnMachineScopeChanged: func(scope []string) { saved = append(saved, scope) }}
-	tester := ui.NewTester(func(c *ui.Context) { Render(c, s, snap, &split, false, cb) }, 320, 600)
+	}
+	cb := Callbacks{Palette: theme.Dark, Machines: rx.Const(machines), OnMachineScopeChanged: func(scope []string) { saved = append(saved, scope) }}
+	tester := newTester(t, func() { Render(s, nil, withSnap(snap, cb)) }, 320, 600)
 
 	if err := tester.Click("Filter by machine: All machines"); err != nil {
 		t.Fatal(err)
 	}
-	if !s.scopeOpen || len(s.MachineScope) != 0 {
-		t.Fatalf("opening the popover changed the scope: open=%v scope=%v", s.scopeOpen, s.MachineScope)
+	if !s.scopeOpen.Peek() || len(s.MachineScope) != 0 {
+		t.Fatalf("opening the popover changed the scope: open=%v scope=%v", s.scopeOpen.Peek(), s.MachineScope)
 	}
 	if !tester.HasText("Laptop") {
 		t.Fatal("an offline machine must stay listed in the popover")
@@ -292,8 +292,8 @@ func TestMachineScopeRowSelectsOneAndCheckboxSelectsMany(t *testing.T) {
 	if err := tester.Click("Show only Studio"); err != nil {
 		t.Fatal(err)
 	}
-	if fmt.Sprint(s.MachineScope) != fmt.Sprint([]string{cb.Machines[1].key()}) || s.scopeOpen {
-		t.Fatalf("row press must select only Studio and close: scope=%v open=%v", s.MachineScope, s.scopeOpen)
+	if fmt.Sprint(s.MachineScope) != fmt.Sprint([]string{machines[1].key()}) || s.scopeOpen.Peek() {
+		t.Fatalf("row press must select only Studio and close: scope=%v open=%v", s.MachineScope, s.scopeOpen.Peek())
 	}
 
 	if err := tester.Click("Filter by machine: Studio"); err != nil {
@@ -302,14 +302,14 @@ func TestMachineScopeRowSelectsOneAndCheckboxSelectsMany(t *testing.T) {
 	if err := tester.Click("Include Laptop"); err != nil {
 		t.Fatal(err)
 	}
-	if len(s.MachineScope) != 2 || !s.scopeOpen {
-		t.Fatalf("checkbox must add Laptop and keep the popover open: scope=%v open=%v", s.MachineScope, s.scopeOpen)
+	if len(s.MachineScope) != 2 || !s.scopeOpen.Peek() {
+		t.Fatalf("checkbox must add Laptop and keep the popover open: scope=%v open=%v", s.MachineScope, s.scopeOpen.Peek())
 	}
 	tester.Frame()
 	if err := tester.Click("Include Studio"); err != nil {
 		t.Fatal(err)
 	}
-	if fmt.Sprint(s.MachineScope) != fmt.Sprint([]string{cb.Machines[2].key()}) {
+	if fmt.Sprint(s.MachineScope) != fmt.Sprint([]string{machines[2].key()}) {
 		t.Fatalf("checkbox must remove Studio: %v", s.MachineScope)
 	}
 	tester.Frame()
@@ -324,8 +324,8 @@ func TestMachineScopeRowSelectsOneAndCheckboxSelectsMany(t *testing.T) {
 func TestMachineMenuActionsWorkWithoutConnectedMachines(t *testing.T) {
 	s := NewState()
 	var actions []bool
-	tester := ui.NewTester(func(c *ui.Context) {
-		renderSidebarFooter(c, s, state.Snapshot{}, theme.Light, Callbacks{
+	tester := newTester(t, func() {
+		renderSidebarFooter(s, state.Snapshot{}, Callbacks{
 			OnOpenMachines: func(add bool) { actions = append(actions, add) },
 		})
 	}, 250, 400)
@@ -349,8 +349,8 @@ func TestAgentStatusHeadersFoldIndependently(t *testing.T) {
 		{ID: "review", Name: "Review agent", RolledUrgency: state.UrgencyBlocked},
 		{ID: "build", Name: "Build agent", RolledUrgency: state.UrgencyWorking},
 	}}
-	tester := ui.NewTester(func(c *ui.Context) {
-		renderAgentsSection(c, s, snap, Callbacks{Palette: theme.Dark})
+	tester := newTester(t, func() {
+		renderAgentsSection(s, snap, Callbacks{Palette: theme.Dark})
 	}, 320, 500)
 	for _, step := range []struct {
 		label         string
@@ -375,7 +375,6 @@ func TestAgentStatusHeadersFoldIndependently(t *testing.T) {
 
 func TestAllMachinesShowsRemoteAgentsWhileLocalIsActive(t *testing.T) {
 	s := NewState()
-	split := float32(48)
 	snap := state.Snapshot{Runtime: state.RuntimeStatus{Connected: true}}
 	local := MachineCatalog{Name: "This computer", Active: true}
 	remote := MachineCatalog{ID: "studio", Name: "Studio", Agents: []*state.AgentItem{
@@ -385,11 +384,11 @@ func TestAllMachinesShowsRemoteAgentsWhileLocalIsActive(t *testing.T) {
 		{ID: "agent", MachineID: "offline", Name: "Stale agent"},
 	}}
 	selected := ""
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, s, snap, &split, false, Callbacks{
-			Palette: theme.Dark, Machines: []MachineCatalog{local, remote, offline},
+	tester := newTester(t, func() {
+		Render(s, nil, withSnap(snap, Callbacks{
+			Palette: theme.Dark, Machines: rx.Const([]MachineCatalog{local, remote, offline}),
 			OnJumpToAgent: func(agent *state.AgentItem) { selected = agent.MachineID },
-		})
+		}))
 	}, 320, 640)
 	tester.Frame()
 	if err := tester.Click("View activity"); err != nil {
@@ -431,8 +430,8 @@ func TestCompactAgentPinStaysInTrailingColumn(t *testing.T) {
 		{ID: "long", Name: "Build agent", Summary: "A long task summary that should yield space for status and controls", RolledUrgency: state.UrgencyIdle},
 	}}
 	var opened string
-	tester := ui.NewTester(func(c *ui.Context) {
-		renderAgentsSection(c, s, snap, Callbacks{Palette: theme.Light, OnJumpToAgent: func(a *state.AgentItem) { opened = a.ID }})
+	tester := newTester(t, func() {
+		renderAgentsSection(s, snap, Callbacks{Palette: theme.Light, OnJumpToAgent: func(a *state.AgentItem) { opened = a.ID }})
 	}, 250, 320)
 	hover := func(title string) ui.Rect {
 		t.Helper()
@@ -440,7 +439,7 @@ func TestCompactAgentPinStaysInTrailingColumn(t *testing.T) {
 		if !ok {
 			t.Fatalf("missing agent row %q", title)
 		}
-		tester.Move(box.X+box.W/2, box.Y+box.H/2)
+		tester.MoveTo(center(box))
 		tester.Frame()
 		pin, ok := tester.Find("Pin " + title)
 		if !ok {
@@ -478,8 +477,8 @@ func TestAgentRowCloseButtonClosesOnlyOwnTab(t *testing.T) {
 	s.ShowIdleAgents = true
 	snap := state.Snapshot{Agents: []*state.AgentItem{parent, loose}}
 	var jumped, closed string
-	tester := ui.NewTester(func(c *ui.Context) {
-		renderAgentsSection(c, s, snap, Callbacks{
+	tester := newTester(t, func() {
+		renderAgentsSection(s, snap, Callbacks{
 			Palette:       theme.Light,
 			OnJumpToAgent: func(a *state.AgentItem) { jumped = a.ID },
 			OnCloseAgent:  func(a *state.AgentItem) { closed = a.ID },
@@ -491,7 +490,7 @@ func TestAgentRowCloseButtonClosesOnlyOwnTab(t *testing.T) {
 		if !ok {
 			t.Fatalf("missing agent row %q: %v", title, tester.Texts())
 		}
-		tester.Move(box.X+box.W/2, box.Y+box.H/2)
+		tester.MoveTo(center(box))
 		tester.Frame()
 	}
 	tester.Frame()
@@ -524,16 +523,17 @@ func TestAgentRowActiveAndUnreadBellToggle(t *testing.T) {
 	var jumped string
 	var toggledID string
 	var toggledUnread bool
-	tester := ui.NewTester(func(c *ui.Context) {
-		renderAgentsSection(c, s, snap, Callbacks{
+	tester := newTester(t, func() {
+		renderAgentsSection(s, snap, Callbacks{
 			Palette:              theme.Dark,
-			ActiveTerminalHandle: "term_2",
+			ActiveTerminalHandle: rx.Const("term_2"),
 			OnJumpToAgent:        func(a *state.AgentItem) { jumped = a.ID },
 			OnSetAgentUnread: func(a *state.AgentItem, unread bool) {
 				toggledID = a.ID
 				toggledUnread = unread
 				a.Unread = unread
 				a.RolledUnread = unread
+				s.Rev.Touch()
 			},
 		})
 	}, 280, 360)
@@ -553,7 +553,7 @@ func TestAgentRowActiveAndUnreadBellToggle(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing read agent row")
 	}
-	tester.Move(box.X+box.W/2, box.Y+box.H/2)
+	tester.MoveTo(center(box))
 	tester.Frame()
 	if err := tester.Click("Mark Finished read as unread"); err != nil {
 		t.Fatalf("missing hover mark-unread bell: %v", err)
@@ -565,10 +565,10 @@ func TestAgentRowActiveAndUnreadBellToggle(t *testing.T) {
 
 	// Active helper only matches the active machine.
 	remote := &state.AgentItem{ID: "a2", MachineID: "studio", TerminalHandle: "term_2"}
-	if isAgentActive(remote, "", Callbacks{ActiveTerminalHandle: "term_2"}) {
+	if isAgentActive(remote, "", Callbacks{ActiveTerminalHandle: rx.Const("term_2")}) {
 		t.Fatalf("remote agent should not be marked active on local machine")
 	}
-	if !isAgentActive(a2, "", Callbacks{ActiveTerminalHandle: "term_2"}) {
+	if !isAgentActive(a2, "", Callbacks{ActiveTerminalHandle: rx.Const("term_2")}) {
 		t.Fatalf("matching local agent should be marked active")
 	}
 }
@@ -576,8 +576,7 @@ func TestAgentRowActiveAndUnreadBellToggle(t *testing.T) {
 func TestSidebarWidthDoesNotExpandForLongAgentTitles(t *testing.T) {
 	s := NewState()
 	s.SetActivity(true)
-	sidebarWidth := float32(264)
-	splitY := float32(280)
+	sidebarWidth := ui.NewSignal(float32(264))
 	snap := state.Snapshot{
 		Agents: []*state.AgentItem{
 			{
@@ -591,17 +590,17 @@ func TestSidebarWidthDoesNotExpandForLongAgentTitles(t *testing.T) {
 			},
 		},
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Row(c).Fill().Children(func() {
-			theme.Dark.PaneSplitFlush(c, ui.Split, &sidebarWidth,
+	tester := newTester(t, func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			theme.Dark.PaneSplitFlush(ui.Split, sidebarWidth,
 				func() {
-					Render(c, s, snap, &splitY, false, Callbacks{
+					Render(s, nil, withSnap(snap, Callbacks{
 						Palette:              theme.Dark,
-						ActiveTerminalHandle: "term_1",
-					})
+						ActiveTerminalHandle: rx.Const("term_1"),
+					}))
 				},
-				func() { ui.Box(c).Fill() },
-			).SplitGap(0).SplitLimits(ui.SplitLimits{FirstMin: 200, SecondMin: 420}).Fill()
+				func() { ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)) },
+			).Gap(0).Limits(ui.SplitLimits{FirstMin: 200, SecondMin: 420}).Style(style.Width(style.Fill), style.Height(style.Fill))
 		})
 	}, 1200, 720)
 	tester.Frame()
@@ -610,8 +609,8 @@ func TestSidebarWidthDoesNotExpandForLongAgentTitles(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing search row")
 	}
-	if palette.X+palette.W > 270 || sidebarWidth > 270 {
-		t.Fatalf("sidebar expanded past 264px: sidebarWidth=%.1f palette=%+v", sidebarWidth, palette)
+	if palette.X+palette.W > 270 || sidebarWidth.Peek() > 270 {
+		t.Fatalf("sidebar expanded past 264px: sidebarWidth=%.1f palette=%+v", sidebarWidth.Peek(), palette)
 	}
 }
 
@@ -628,8 +627,8 @@ func TestAgentRowShowsAssistantReplyAndMonitoring(t *testing.T) {
 		Status: "done", Urgency: state.UrgencyDone, RolledUrgency: state.UrgencyDone, Summary: "remote prompt",
 	}
 	snap := state.Snapshot{Agents: []*state.AgentItem{agy, other}}
-	tester := ui.NewTester(func(c *ui.Context) {
-		renderAgentsSection(c, s, snap, Callbacks{
+	tester := newTester(t, func() {
+		renderAgentsSection(s, snap, Callbacks{
 			Palette: theme.Dark,
 			TerminalSummary: func(machineID, handle string) string {
 				if machineID == "" && handle == "term_agy" {

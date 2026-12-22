@@ -6,6 +6,7 @@ import (
 
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -39,20 +40,35 @@ type skillScan struct {
 }
 
 // ensureSkillScan reads the bot's project skill sources unless a read is already in hand.
-func ensureSkillScan(prefs *botPreferences, b Bot, cb Callbacks, force bool) {
-	if cb.LoadSkillScan == nil || prefs.scan != nil && !force {
+func (v *view) ensureSkillScan(force bool) {
+	prefs := v.prefs()
+	if v.cb.LoadSkillScan == nil || prefs.scan != nil && !force {
 		return
 	}
-	f := prefs.scan
-	if f == nil {
-		f = &skillScan{}
-		prefs.scan = f
-	}
-	f.loading = true
-	cb.LoadSkillScan(b, func(scan SkillScan, err error) {
-		f.loading, f.err = false, err
-		if err == nil {
-			f.data, f.loaded = scan, true
+	v.change(func() {
+		f := prefs.scan
+		if f == nil {
+			f = &skillScan{}
+			prefs.scan = f
+		}
+		f.loading = true
+		v.cb.LoadSkillScan(ui.Untrack(v.bot), func(scan SkillScan, err error) {
+			v.change(func() {
+				f.loading, f.err = false, err
+				if err == nil {
+					f.data, f.loaded = scan, true
+				}
+			})
+		})
+	})
+}
+
+// loadSkillScan reads the project skill sources while the page shows and has none.
+func (v *view) loadSkillScan() {
+	prefs := v.prefs()
+	ui.Watch(v.read(func() bool { return prefs.scan == nil }), func(missing, _ bool) {
+		if missing {
+			v.ensureSkillScan(false)
 		}
 	})
 }
@@ -106,28 +122,39 @@ func boundProjectLabel(b Bot, scan *skillScan) string {
 	return "Unavailable"
 }
 
-// renderBoundProject lists the projects registered on this computer. Picking one binds the bot
-// to it; the host then clears the secrets the owner granted for the old project, so a bot with
-// grants asks first. Nothing is written until a row is chosen (and confirmed).
-func renderBoundProject(c *ui.Context, s *State, b Bot, cb Callbacks, note func(string)) {
-	p, prefs := cb.Palette, &s.Panel.prefs
-	note("The project this bot works in. Changing it clears the project secrets you granted to the bot.")
-	ensureSkillScan(prefs, b, cb, false)
+// boundProjectPage lists the projects registered on this computer. Picking one binds the bot to
+// it; the host then clears the secrets the owner granted for the old project, so a bot with grants
+// asks first. Nothing is written until a row is chosen (and confirmed).
+func (v *view) boundProjectPage() {
+	prefs := v.prefs()
+	v.note("The project this bot works in. Changing it clears the project secrets you granted to the bot.")
+	v.loadSkillScan()
+	v.remade(func() string {
+		b := ui.Untrack(v.bot)
+		state := fmt.Sprint(prefs.bindTo, prefs.binding, b.ProjectID, b.ProjectGrantCount)
+		if scan := prefs.scan; scan != nil {
+			state += fmt.Sprint(scan.loading, scan.err, scan.data.Available)
+		}
+		return state
+	}, v.boundProject)
+}
+
+func (v *view) boundProject() {
+	p, prefs, b, cb := v.p, v.prefs(), ui.Untrack(v.bot), v.cb
 	scan := prefs.scan
 	switch {
-	case scan == nil:
-		note("Projects are not available here.")
+	case cb.LoadSkillScan == nil:
+		v.note("Projects are not available here.")
 		return
-	case scan.loading:
-		note("Loading projects…")
+	case scan == nil || scan.loading:
+		v.note("Loading projects…")
 		return
 	case scan.err != nil:
-		note(scan.err.Error())
-		if action(c, "retry-projects", "Retry", p, false) {
-			ensureSkillScan(prefs, b, cb, true)
-		}
+		v.note(scan.err.Error())
+		v.action("retry-projects", "Retry", nil, func() { v.ensureSkillScan(true) })
 		return
 	}
+	binding := prefs.binding
 	if prefs.bindTo != "" {
 		name := "no project"
 		for _, pr := range scan.data.Available {
@@ -135,33 +162,39 @@ func renderBoundProject(c *ui.Context, s *State, b Bot, cb Callbacks, note func(
 				name = pr.Name
 			}
 		}
-		uikit.Alert(c, fmt.Sprintf("Change %s's project to %s? This clears its %s.", b.Name, name, grantsText(b.ProjectGrantCount)), p, uikit.AlertProps{Tone: uikit.ToneWarning})
-		ui.Row(c).Gap(8).Children(func() {
-			if action(c, "confirm-bind", "Change project", p, prefs.binding) && cb.OnBindProject != nil {
+		uikit.Alert(fmt.Sprintf("Change %s's project to %s? This clears its %s.", b.Name, name, grantsText(b.ProjectGrantCount)), p, uikit.AlertProps{Tone: uikit.ToneWarning})
+		ui.Row().Style(style.Gap(8)).Children(func() {
+			v.action("confirm-bind", "Change project", func() bool { return binding }, func() {
+				if cb.OnBindProject == nil {
+					return
+				}
 				prefs.binding = true
 				cb.OnBindProject(b, prefs.bindTo)
 				prefs.bindTo, prefs.binding = "", false
-			}
-			if action(c, "cancel-bind", "Cancel", p, prefs.binding) {
-				prefs.bindTo = ""
-			}
+			})
+			v.action("cancel-bind", "Cancel", func() bool { return binding }, func() { prefs.bindTo = "" })
 		})
 		return
 	}
 	pick := func(id, name, detail string) {
 		on := b.ProjectID == id
-		uikit.SettingRow(c, name, detail, nil, p, func() {
-			label := "Use"
-			if on {
-				label = "Bound"
-			}
-			if uikit.Button(c.Key("bind-"+id), label, p, uikit.ButtonProps{Size: theme.SizeSM, Variant: uikit.BtnGhost, Disabled: on || cb.OnBindProject == nil, Label: label + " " + name}).Clicked() && !on && cb.OnBindProject != nil {
-				if b.ProjectGrantCount > 0 {
-					prefs.bindTo = id
-				} else {
-					cb.OnBindProject(b, id)
-				}
-			}
+		label := "Use"
+		if on {
+			label = "Bound"
+		}
+		uikit.SettingRow(name, detail, nil, p, func() {
+			uikit.Button(label, p, uikit.ButtonProps{Size: theme.SizeSM, Variant: uikit.BtnGhost, Disabled: func() bool { return on || cb.OnBindProject == nil }, Label: label + " " + name}).
+				Key("bind-" + id).OnClick(func() {
+				v.change(func() {
+					switch {
+					case on || cb.OnBindProject == nil:
+					case b.ProjectGrantCount > 0:
+						prefs.bindTo = id
+					default:
+						cb.OnBindProject(b, id)
+					}
+				})
+			})
 		})
 	}
 	pick("", "None", "The bot works only in its own folder.")
@@ -169,13 +202,13 @@ func renderBoundProject(c *ui.Context, s *State, b Bot, cb Callbacks, note func(
 		pick(pr.RepoID, pr.Name, "")
 	}
 	if len(scan.data.Available) == 0 {
-		note("No projects are registered on this computer yet. Add one from Projects in the sidebar.")
+		v.note("No projects are registered on this computer yet. Add one from Projects in the sidebar.")
 	}
 	if b.ProjectID != "" && boundProjectLabel(b, scan) == "Unavailable" {
-		note("The bound project is no longer registered on this computer.")
+		v.note("The bound project is no longer registered on this computer.")
 	}
 	if b.ProjectGrantCount > 0 {
-		note("Granted to this bot: " + grantsText(b.ProjectGrantCount) + ".")
+		v.note("Granted to this bot: " + grantsText(b.ProjectGrantCount) + ".")
 	}
 }
 

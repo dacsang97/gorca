@@ -1,7 +1,6 @@
 package orcadserver
 
 import (
-	"bytes"
 	"context"
 	"crypto/ecdh"
 	"crypto/rand"
@@ -50,10 +49,48 @@ func firstNonLoopbackLocalIPv4() string {
 	return ""
 }
 
-func TestMobilePairingSkipsShadowedPortsAndSelfVerifiesEndpointKey(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
+// Give a cold profile its own startup budget, separate from the pairing RPCs.
+func startPairingTestRuntime(t *testing.T, root string, opts RunOptions) (*orcad.RuntimeMetadata, func(context.Context) error) {
+	t.Helper()
+	runCtx, stop := context.WithCancel(t.Context())
+	ready := make(readyWriter, 1)
+	done := make(chan struct{})
+	var runErr error
+	go func() {
+		defer close(done)
+		runErr = RunWithOptions(runCtx, root, "", "", "", ready, opts)
+	}()
+	t.Cleanup(func() {
+		stop()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("pairing runtime did not stop after cancellation")
+		}
+	})
 
+	select {
+	case <-ready:
+	case <-done:
+		t.Fatalf("pairing runtime exited before readiness: %v", runErr)
+	case <-time.After(30 * time.Second):
+		t.Fatal("pairing runtime did not report readiness within 30s")
+	}
+	meta, err := orcad.ReadRuntimeMetadata(root)
+	if err != nil {
+		t.Fatalf("read runtime metadata after readiness: %v", err)
+	}
+	return meta, func(ctx context.Context) error {
+		select {
+		case <-done:
+			return runErr
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func TestMobilePairingSkipsShadowedPortsAndSelfVerifiesEndpointKey(t *testing.T) {
 	fakeHome := makeShortTestDir(t, "gp-qr-home-")
 	t.Setenv("HOME", fakeHome)
 	t.Setenv("APPDATA", fakeHome)
@@ -131,44 +168,15 @@ func TestMobilePairingSkipsShadowedPortsAndSelfVerifiesEndpointKey(t *testing.T)
 
 	// 3. Live `pairing.createOffer` self-verifies advertised endpoint E2EE identity and automatically rebinds if shadowed post-startup!
 	srvRoot := filepath.Join(fakeHome, "cand-srv")
-	var readyBuf bytes.Buffer
-	runCtx, stopSrv := context.WithCancel(ctx)
-	doneCh := make(chan error, 1)
-	go func() {
-		doneCh <- RunWithOptions(runCtx, srvRoot, "", "", "", &readyBuf, RunOptions{
-			AllowDeferredImport: true,
-		})
-	}()
-	defer func() {
-		stopSrv()
-		select {
-		case <-doneCh:
-		default:
-		}
-	}()
-
-	var meta *orcad.RuntimeMetadata
-	deadline := time.Now().Add(8 * time.Second)
-	for time.Now().Before(deadline) {
-		select {
-		case rErr := <-doneCh:
-			t.Fatalf("RunWithOptions exited early: %v", rErr)
-		default:
-		}
-		if m, mErr := orcad.ReadRuntimeMetadata(srvRoot); mErr == nil && m.RuntimeID != "" {
-			meta = m
-			break
-		}
-		time.Sleep(30 * time.Millisecond)
-	}
-	if meta == nil {
-		t.Fatal("timed out waiting for runtime metadata")
-	}
+	meta, _ := startPairingTestRuntime(t, srvRoot, RunOptions{AllowDeferredImport: true})
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
 
 	lc, err := orcarpc.NewLocalClientFromMetadata(meta)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer lc.Close()
 
 	// First network offer widens to 0.0.0.0:<portA>.
 	firstOffer, err := lc.CreatePairingOffer(ctx, orcarpc.CreatePairingOfferParams{
@@ -330,9 +338,6 @@ func orcarpcDecodeDevicesFileForTest(root string) ([]map[string]any, error) {
 }
 
 func TestPinnedBindMismatchReportsTruthfulReasonAndDeletedRootSelfStops(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-
 	localIP := firstNonLoopbackLocalIPv4()
 	if localIP != "" {
 		// Find a distinct local IPv4 (or synthetic private IPv4 if only one interface is up) to verify
@@ -366,31 +371,16 @@ func TestPinnedBindMismatchReportsTruthfulReasonAndDeletedRootSelfStops(t *testi
 		t.Setenv("ORCA_USER_DATA", filepath.Join(fakeHome, "no-orca"))
 		t.Setenv("ORCA_USER_DATA_PATH", filepath.Join(fakeHome, "no-orca"))
 		srvRoot := filepath.Join(fakeHome, "pinned-srv")
-		runCtx, stopSrv := context.WithCancel(ctx)
-		doneCh := make(chan error, 1)
-		go func() {
-			doneCh <- RunWithOptions(runCtx, srvRoot, "", "", "", nil, RunOptions{
-				AllowDeferredImport: true,
-				InitEmptyDevProfile: true,
-				PinnedBind:          localIP,
-				RefusePublic:        true,
-			})
-		}()
-
-		var meta *orcad.RuntimeMetadata
-		for deadline := time.Now().Add(8 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
-			if m, err := orcad.ReadRuntimeMetadata(srvRoot); err == nil && m.RuntimeID != "" {
-				meta = m
-				break
-			}
-		}
-		if meta == nil {
-			stopSrv()
-			t.Fatal("timed out waiting for pinned runtime metadata")
-		}
+		meta, waitForExit := startPairingTestRuntime(t, srvRoot, RunOptions{
+			AllowDeferredImport: true,
+			InitEmptyDevProfile: true,
+			PinnedBind:          localIP,
+			RefusePublic:        true,
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
 		lc, err := orcarpc.NewLocalClientFromMetadata(meta)
 		if err != nil {
-			stopSrv()
 			t.Fatal(err)
 		}
 
@@ -400,7 +390,6 @@ func TestPinnedBindMismatchReportsTruthfulReasonAndDeletedRootSelfStops(t *testi
 			Address: localIP,
 		})
 		if err != nil || !okOffer.Available {
-			stopSrv()
 			t.Fatalf("expected offer on pinned interface %s to succeed, got %+v err=%v", localIP, okOffer, err)
 		}
 
@@ -410,11 +399,9 @@ func TestPinnedBindMismatchReportsTruthfulReasonAndDeletedRootSelfStops(t *testi
 				Address: otherLocalIP,
 			})
 			if mErr != nil {
-				stopSrv()
 				t.Fatalf("CreatePairingOffer on %s failed: %v", otherLocalIP, mErr)
 			}
 			if mismatchOffer.Available || mismatchOffer.Reason != "pinned_bind_mismatch" {
-				stopSrv()
 				t.Fatalf("expected pinned_bind_mismatch when pinned to %s and requesting %s, got %+v", localIP, otherLocalIP, mismatchOffer)
 			}
 		}
@@ -425,23 +412,16 @@ func TestPinnedBindMismatchReportsTruthfulReasonAndDeletedRootSelfStops(t *testi
 		// orcad to self-stop cleanly without recreating metadata or holding its port!
 		if runtime.GOOS == "windows" {
 			if err := os.Remove(filepath.Join(srvRoot, orcad.OrcadLockFileName)); err != nil {
-				stopSrv()
 				t.Fatal(err)
 			}
 			_ = os.Remove(filepath.Join(srvRoot, "orca-runtime.json"))
 		} else if err := os.RemoveAll(srvRoot); err != nil {
-			stopSrv()
 			t.Fatal(err)
 		}
-		select {
-		case runErr := <-doneCh:
-			stopSrv()
-			if runErr != nil {
-				t.Fatalf("expected clean self-stop when profile root/lock removed, got %v", runErr)
-			}
-		case <-time.After(5 * time.Second):
-			stopSrv()
-			t.Fatal("orcad stayed alive after its profile root and orcad.lock were deleted")
+		exitCtx, cancelExit := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancelExit()
+		if err := waitForExit(exitCtx); err != nil {
+			t.Fatalf("expected clean self-stop when profile root/lock removed: %v", err)
 		}
 		if runtime.GOOS == "windows" {
 			if _, statErr := os.Stat(filepath.Join(srvRoot, "orca-runtime.json")); !os.IsNotExist(statErr) {

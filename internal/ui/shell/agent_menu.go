@@ -81,9 +81,7 @@ func (a *App) installedAgentInventory(worktreeID string) (*orcarpc.Client, agent
 		}
 		a.launcher.inventory[worktreeID] = agentInventory{agents: agents, checked: time.Now(), failed: err != nil}
 		a.mu.Unlock()
-		if a.Invalidate != nil {
-			a.Invalidate()
-		}
+		a.InvalidateViews()
 	}()
 	return cl, inventory
 }
@@ -119,9 +117,7 @@ func (a *App) chatInventory(cl *orcarpc.Client) chatAgentInventory {
 		}
 		a.launcher.chat = chatAgentInventory{agents: agents, runnable: runnable, checked: time.Now()}
 		a.mu.Unlock()
-		if a.Invalidate != nil {
-			a.Invalidate()
-		}
+		a.InvalidateViews()
 	}()
 	return inventory
 }
@@ -181,9 +177,7 @@ func (a *App) loadAgentModels(cl *orcarpc.Client, agentID string) {
 		}
 		a.launcher.catalogs[agentID] = entry
 		a.mu.Unlock()
-		if a.Invalidate != nil {
-			a.Invalidate()
-		}
+		a.InvalidateViews()
 		if !listing {
 			return
 		}

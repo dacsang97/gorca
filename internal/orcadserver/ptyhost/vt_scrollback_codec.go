@@ -3,20 +3,29 @@ package ptyhost
 import (
 	"encoding/binary"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/pierrec/lz4/v4"
 )
 
-// vtCellWireBytes is the encoded size of one vtCell: rune, SGR ID, and a
-// link ID word whose top bit stores the wide-continuation flag. Link IDs are
-// capped far below that bit by maxInternedLinks. Keeping the at-rest format
-// explicit avoids depending on Go struct layout and saves the 4 bytes of
-// alignment/flag overhead in vtCell before LZ4 sees the row.
+// A row at rest is its content up to the last cell that is not a default
+// blank, written as:
+//
+//	uvarint cells, uvarint style runs,
+//	per run: uvarint length, uvarint SGR ID, uvarint link ID,
+//	per cell: uvarint glyph
+//
+// A glyph is the cell's code point (so ASCII is one byte), glyphWideCont for
+// the second half of a wide character, or glyphClusterBase plus the ID of an
+// interned cluster. Trimming and packing before compression matters more than
+// the compressor: an 80-character line is about 90 bytes here and 1.7 KB as
+// cells, all of which LZ4 would have to read for every line of output.
 const (
-	vtCellWireBytes       = 12
-	vtCellWideContWireBit = uint32(1 << 31)
+	glyphWideCont    = 0
+	glyphClusterBase = utf8.MaxRune + 1
 )
 
 // scrollbackPageRows is the compression quantum. It is large enough for LZ4
@@ -26,50 +35,114 @@ const scrollbackPageRows = 64
 
 var vtCompressorPool = sync.Pool{New: func() any { return new(lz4.Compressor) }}
 
-func encodeVTCells(cells []vtCell, dst []byte) []byte {
-	need := len(cells) * vtCellWireBytes
-	if cap(dst) < need {
-		dst = make([]byte, need)
-	} else {
-		dst = dst[:need]
+func isDefaultBlank(c vtCell) bool {
+	return (c.ch == ' ' || c.ch == 0) && c.sgrID == 0 && c.linkID == 0 && !c.wideCont
+}
+
+// usedCells is the length of row without its trailing default blanks.
+func usedCells(row []vtCell) int {
+	n := len(row)
+	for n > 0 && isDefaultBlank(row[n-1]) {
+		n--
 	}
-	for i, c := range cells {
-		o := i * vtCellWireBytes
-		linkID := c.linkID
-		if c.wideCont {
-			linkID |= vtCellWideContWireBit
+	return n
+}
+
+// appendVTRow appends the packed form of cells, which must already be trimmed.
+func appendVTRow(dst []byte, cells []vtCell) []byte {
+	dst = binary.AppendUvarint(dst, uint64(len(cells)))
+	runs := 0
+	for i := range cells {
+		if i == 0 || cells[i].sgrID != cells[i-1].sgrID || cells[i].linkID != cells[i-1].linkID {
+			runs++
 		}
-		binary.LittleEndian.PutUint32(dst[o:o+4], uint32(c.ch))
-		binary.LittleEndian.PutUint32(dst[o+4:o+8], c.sgrID)
-		binary.LittleEndian.PutUint32(dst[o+8:o+12], linkID)
+	}
+	dst = binary.AppendUvarint(dst, uint64(runs))
+	for start := 0; start < len(cells); {
+		end := start + 1
+		for end < len(cells) && cells[end].sgrID == cells[start].sgrID && cells[end].linkID == cells[start].linkID {
+			end++
+		}
+		dst = binary.AppendUvarint(dst, uint64(end-start))
+		dst = binary.AppendUvarint(dst, uint64(cells[start].sgrID))
+		dst = binary.AppendUvarint(dst, uint64(cells[start].linkID))
+		start = end
+	}
+	// Text is mostly ASCII: write that part in place.
+	start := len(dst)
+	dst = slices.Grow(dst, len(cells))[:start+len(cells)]
+	ascii := 0
+	for text := dst[start:]; ascii < len(cells) && ascii < len(text); ascii++ {
+		ch := cells[ascii].ch
+		if ch <= 0 || ch >= 0x80 {
+			break
+		}
+		text[ascii] = byte(ch)
+	}
+	dst = dst[:start+ascii]
+	for _, c := range cells[ascii:] {
+		switch {
+		case c.wideCont:
+			dst = append(dst, glyphWideCont)
+		case c.ch > 0 && c.ch < 0x80:
+			dst = append(dst, byte(c.ch))
+		case c.ch == 0:
+			dst = append(dst, ' ')
+		case c.ch < 0:
+			dst = binary.AppendUvarint(dst, glyphClusterBase+uint64(-int64(c.ch)))
+		default:
+			dst = binary.AppendUvarint(dst, uint64(c.ch))
+		}
 	}
 	return dst
 }
 
-func decodeVTCellsInto(encoded []byte, width int, cells []vtCell) []vtCell {
+// decodeVTRowInto unpacks one row, padded with default blanks to width cells.
+func decodeVTRowInto(encoded []byte, width int, cells []vtCell) []vtCell {
 	if cap(cells) < width {
 		cells = make([]vtCell, width)
 	} else {
 		cells = cells[:width]
 	}
-	if len(encoded) < width*vtCellWireBytes {
-		return cells
+	next := func() int {
+		x, n := binary.Uvarint(encoded)
+		if n <= 0 {
+			panic("ptyhost: corrupt scrollback row")
+		}
+		encoded = encoded[n:]
+		return int(x)
 	}
-	for i := range cells {
-		o := i * vtCellWireBytes
-		linkID := binary.LittleEndian.Uint32(encoded[o+8 : o+12])
-		cells[i] = vtCell{
-			ch:       int32(binary.LittleEndian.Uint32(encoded[o : o+4])),
-			sgrID:    binary.LittleEndian.Uint32(encoded[o+4 : o+8]),
-			linkID:   linkID &^ vtCellWideContWireBit,
-			wideCont: linkID&vtCellWideContWireBit != 0,
+	used, runs := next(), next()
+	if used > width {
+		panic(fmt.Sprintf("ptyhost: scrollback row holds %d cells, width %d", used, width))
+	}
+	at := 0
+	for range runs {
+		n := next()
+		style := vtCell{sgrID: uint32(next()), linkID: uint32(next())}
+		for i := range cells[at : at+n] {
+			cells[at+i] = style
+		}
+		at += n
+	}
+	for i := range used {
+		glyph := int(encoded[0])
+		if glyph < 0x80 {
+			encoded = encoded[1:]
+		} else {
+			glyph = next()
+		}
+		switch {
+		case glyph == glyphWideCont:
+			cells[i].wideCont = true
+		case glyph >= glyphClusterBase:
+			cells[i].ch = -rune(glyph - glyphClusterBase)
+		default:
+			cells[i].ch = rune(glyph)
 		}
 	}
+	fillBlankRow(cells[used:], 0)
 	return cells
-}
-
-func decodeVTCells(encoded []byte, width int) []vtCell {
-	return decodeVTCellsInto(encoded, width, nil)
 }
 
 // scrollbackRow is a decoded logical row returned by scrollbackRing.At.
@@ -80,17 +153,34 @@ type scrollbackRow struct {
 	wrapped bool
 }
 
+// scrollbackPage is up to scrollbackPageRows rows of one width.
 type scrollbackPage struct {
 	packed     []byte
-	rows       int
 	encodedLen int
 	compressed bool
-	widths     [scrollbackPageRows]uint32
-	wrapped    [scrollbackPageRows]bool
+	rows       int
+	cols       int
+	offsets    [scrollbackPageRows]uint32 // where each row starts in the encoded page
+	wrapped    uint64                     // bit n: row n continues on the next one
+	maxUsed    int                        // cells of the longest row
+	// irregular marks rows a rewrap changes even at the width they have: a
+	// wide cluster squeezed into the last column, or a wrap onto an empty row.
+	irregular bool
+}
+
+func (p *scrollbackPage) rowWrapped(row int) bool { return p.wrapped&(1<<row) != 0 }
+
+// survivesResize reports whether rewrapping the page to cols leaves every row
+// as it is, given that the page starts a logical line.
+func (p *scrollbackPage) survivesResize(cols int) bool {
+	if p.irregular || p.rowWrapped(p.rows-1) {
+		return false
+	}
+	return p.cols == cols || p.wrapped == 0 && cols >= 2 && p.maxUsed <= cols
 }
 
 // scrollbackRing stores old rows newest-last as full compressed pages plus a
-// small uncompressed pending tail. Rows enter through Push, are copied into
+// small uncompressed pending tail. Rows enter through Push, are packed into
 // the pending tail so the grid backing can be recycled immediately, and are
 // compressed once per page rather than once per row.
 //
@@ -105,12 +195,10 @@ type scrollbackRing struct {
 	pageStarts     []int
 	pageIndexDirty bool
 
-	pending        []vtCell
-	pendingWidths  [scrollbackPageRows]uint32
-	pendingWrapped [scrollbackPageRows]bool
-	pendingRows    int
+	// pending is the page being filled; its packed bytes are not compressed
+	// and its backing array is reused from page to page.
+	pending scrollbackPage
 
-	encodeScratch   []byte
 	compressScratch []byte
 	decodeScratch   []byte
 	cachedPage      int
@@ -122,9 +210,7 @@ func (r *scrollbackRing) Len() int {
 }
 
 func (r *scrollbackRing) Clear() {
-	for i := range r.pages {
-		r.pages[i] = scrollbackPage{}
-	}
+	clear(r.pages)
 	r.pages = r.pages[:0]
 	r.pageHead = 0
 	r.firstSkip = 0
@@ -132,166 +218,177 @@ func (r *scrollbackRing) Clear() {
 	r.count = 0
 	r.pageStarts = r.pageStarts[:0]
 	r.pageIndexDirty = false
-	r.pending = r.pending[:0]
-	r.pendingRows = 0
+	r.resetPending()
 	r.cachedPageValid = false
 }
 
-func (r *scrollbackRing) invalidatePageCache() {
-	r.cachedPageValid = false
+func (r *scrollbackRing) resetPending() {
+	r.pending = scrollbackPage{packed: r.pending.packed[:0]}
 }
 
-func (r *scrollbackRing) packEncoded(encoded []byte) ([]byte, bool) {
-	if len(encoded) == 0 {
-		return nil, false
-	}
+// compressPage returns page with its packed bytes moved into their own
+// allocation, compressed when that is smaller.
+func (r *scrollbackRing) compressPage(page scrollbackPage) scrollbackPage {
+	encoded := page.packed
+	page.encodedLen = len(encoded)
+	page.compressed = false
 	bound := lz4.CompressBlockBound(len(encoded))
 	if cap(r.compressScratch) < bound {
 		r.compressScratch = make([]byte, bound)
 	}
 	compressor := vtCompressorPool.Get().(*lz4.Compressor)
-	compressed, err := compressor.CompressBlock(encoded, r.compressScratch[:bound])
+	n, err := compressor.CompressBlock(encoded, r.compressScratch[:bound])
 	vtCompressorPool.Put(compressor)
-	if err == nil && compressed > 0 && compressed < len(encoded) {
-		return append([]byte(nil), r.compressScratch[:compressed]...), true
+	if err == nil && n > 0 && n < len(encoded) {
+		encoded = r.compressScratch[:n]
+		page.compressed = true
 	}
-	// Incompressible pages stay in the compact wire encoding rather than paying
-	// for both compression output and the original cell backing arrays.
-	return append([]byte(nil), encoded...), false
-}
-
-func (r *scrollbackRing) packPageFromRows(rows [][]vtCell, wrapped []bool) scrollbackPage {
-	var page scrollbackPage
-	if len(rows) == 0 {
-		return page
-	}
-	total := 0
-	for i, row := range rows {
-		width := len(row)
-		page.widths[i] = uint32(width)
-		page.wrapped[i] = i < len(wrapped) && wrapped[i]
-		total += width * vtCellWireBytes
-	}
-	if cap(r.encodeScratch) < total {
-		r.encodeScratch = make([]byte, total)
-	}
-	encoded := r.encodeScratch[:total]
-	off := 0
-	for _, row := range rows {
-		need := len(row) * vtCellWireBytes
-		encodeVTCells(row, encoded[off:off+need])
-		off += need
-	}
-	page.rows = len(rows)
-	page.encodedLen = total
-	page.packed, page.compressed = r.packEncoded(encoded)
+	page.packed = append(make([]byte, 0, len(encoded)), encoded...)
 	return page
 }
 
 func (r *scrollbackRing) appendPage(page scrollbackPage) {
 	if r.pageHead > 0 && r.pageHead*2 >= len(r.pages) {
-		copy(r.pages, r.pages[r.pageHead:])
-		r.pages = r.pages[:len(r.pages)-r.pageHead]
+		n := copy(r.pages, r.pages[r.pageHead:])
+		clear(r.pages[n:])
+		r.pages = r.pages[:n]
 		r.pageHead = 0
 	}
 	r.pages = append(r.pages, page)
 	r.compressedRows += page.rows
 	r.pageIndexDirty = true
-	r.invalidatePageCache()
+	r.cachedPageValid = false
 }
 
 func (r *scrollbackRing) flushPending() {
-	if r.pendingRows == 0 {
+	if r.pending.rows == 0 {
 		return
 	}
-	var rowRefs [scrollbackPageRows][]vtCell
-	off := 0
-	for i := range r.pendingRows {
-		width := int(r.pendingWidths[i])
-		rowRefs[i] = r.pending[off : off+width]
-		off += width
-	}
-	page := r.packPageFromRows(rowRefs[:r.pendingRows], r.pendingWrapped[:r.pendingRows])
-	r.appendPage(page)
-	r.pending = r.pending[:0]
-	r.pendingRows = 0
-}
-
-func (r *scrollbackRing) dropPendingOldest() {
-	if r.pendingRows == 0 {
-		return
-	}
-	width := int(r.pendingWidths[0])
-	copy(r.pending, r.pending[width:])
-	r.pending = r.pending[:len(r.pending)-width]
-	copy(r.pendingWidths[:], r.pendingWidths[1:])
-	copy(r.pendingWrapped[:], r.pendingWrapped[1:])
-	r.pendingRows--
+	r.appendPage(r.compressPage(r.pending))
+	r.resetPending()
 }
 
 func (r *scrollbackRing) dropOldest() {
 	if r.count == 0 {
 		return
 	}
+	if r.compressedRows == 0 {
+		r.flushPending()
+	}
 	r.count--
-	if r.compressedRows > 0 {
-		r.compressedRows--
-		page := &r.pages[r.pageHead]
-		available := page.rows - r.firstSkip
-		if available <= 1 {
-			r.pages[r.pageHead] = scrollbackPage{}
-			r.pageHead++
-			r.firstSkip = 0
-			if r.pageHead == len(r.pages) {
-				r.pages = r.pages[:0]
-				r.pageHead = 0
-			}
-			r.invalidatePageCache()
-		} else {
-			r.firstSkip++
-		}
-		r.pageIndexDirty = true
+	r.compressedRows--
+	r.pageIndexDirty = true
+	r.firstSkip++
+	if r.firstSkip < r.pages[r.pageHead].rows {
 		return
 	}
-	r.dropPendingOldest()
+	r.pages[r.pageHead] = scrollbackPage{}
+	r.pageHead++
+	r.firstSkip = 0
+	if r.pageHead == len(r.pages) {
+		r.pages = r.pages[:0]
+		r.pageHead = 0
+	}
+	r.cachedPageValid = false
+}
+
+// appendRow adds one row to page's uncompressed bytes.
+func (p *scrollbackPage) appendRow(cells []vtCell, wrapped bool) {
+	used := usedCells(cells)
+	n := p.rows
+	p.cols = len(cells)
+	p.offsets[n] = uint32(len(p.packed))
+	p.packed = appendVTRow(p.packed, cells[:used])
+	p.maxUsed = max(p.maxUsed, used)
+	if wrapped {
+		p.wrapped |= 1 << n
+	}
+	if used == 0 && n > 0 && p.rowWrapped(n-1) {
+		p.irregular = true
+	}
+	if used == len(cells) && used > 0 {
+		// Only the last column can hold a wide glyph without its second half.
+		if last := cells[used-1]; !last.wideCont && (last.ch < 0 || last.ch >= 0x300) {
+			p.irregular = true
+		}
+	}
+	p.rows++
+}
+
+// add stores one row without evicting any.
+func (r *scrollbackRing) add(cells []vtCell, wrapped bool) {
+	if r.pending.rows > 0 && r.pending.cols != len(cells) {
+		r.flushPending()
+	}
+	r.pending.appendRow(cells, wrapped)
+	r.count++
+	if r.pending.rows == scrollbackPageRows {
+		r.flushPending()
+	}
+}
+
+// addPage stores a whole page of another ring, whose bytes are immutable.
+func (r *scrollbackRing) addPage(page scrollbackPage) {
+	r.flushPending()
+	r.appendPage(page)
+	r.count += page.rows
+}
+
+func (r *scrollbackRing) evictExcess() {
+	for r.count > maxRetainedScrollback {
+		r.dropOldest()
+	}
 }
 
 // Push stores one immutable row and returns its live backing for immediate
-// reuse by the grid. The row content is copied into the pending page tail, so
+// reuse by the grid. The row content is packed into the pending page, so
 // mutating the returned backing cannot corrupt history.
 func (r *scrollbackRing) Push(cells []vtCell, wrapped bool) []vtCell {
-	if r.count >= maxRetainedScrollback {
-		r.dropOldest()
-	}
-	idx := r.pendingRows
-	r.pending = append(r.pending, cells...)
-	r.pendingWidths[idx] = uint32(len(cells))
-	r.pendingWrapped[idx] = wrapped
-	r.pendingRows++
-	r.count++
-	if r.pendingRows == scrollbackPageRows {
-		r.flushPending()
-	}
+	r.add(cells, wrapped)
+	r.evictExcess()
 	return cells
 }
 
-func (r *scrollbackRing) Replace(cells [][]vtCell, wrapped []bool) {
-	r.Clear()
-	r.count = len(cells)
-	full := len(cells) / scrollbackPageRows * scrollbackPageRows
-	for start := 0; start < full; start += scrollbackPageRows {
-		end := start + scrollbackPageRows
-		page := r.packPageFromRows(cells[start:end], wrapped[start:end])
-		r.appendPage(page)
+// dropNewest forgets the last n rows.
+func (r *scrollbackRing) dropNewest(n int) {
+	n = min(n, r.count)
+	if n <= 0 {
+		return
 	}
-	for i := full; i < len(cells); i++ {
-		idx := r.pendingRows
-		row := cells[i]
-		r.pending = append(r.pending, row...)
-		r.pendingWidths[idx] = uint32(len(row))
-		r.pendingWrapped[idx] = i < len(wrapped) && wrapped[i]
-		r.pendingRows++
+	r.count -= n
+	r.pageIndexDirty = true
+	r.cachedPageValid = false
+	if n < r.pending.rows {
+		r.pending.truncate(r.pending.rows - n)
+		r.pending.packed = r.pending.packed[:r.pending.offsets[r.pending.rows]]
+		return
 	}
+	n -= r.pending.rows
+	r.resetPending()
+	r.compressedRows -= n
+	for n > 0 {
+		last := len(r.pages) - 1
+		page := &r.pages[last]
+		live := page.rows
+		if last == r.pageHead {
+			live -= r.firstSkip
+		}
+		if n < live {
+			page.truncate(page.rows - n)
+			return
+		}
+		n -= live
+		*page = scrollbackPage{}
+		r.pages = r.pages[:last]
+		if last == r.pageHead {
+			r.pages, r.pageHead, r.firstSkip = r.pages[:0], 0, 0
+		}
+	}
+}
+
+func (p *scrollbackPage) truncate(rows int) {
+	p.rows = rows
+	p.wrapped &= 1<<rows - 1
 }
 
 func (r *scrollbackRing) ensurePageIndex() {
@@ -333,10 +430,23 @@ func (r *scrollbackRing) locateCompressed(i int) (pageIdx, rowInPage int) {
 	return pageIdx, rowInPage
 }
 
+// pageStartingAt returns the page whose first row is row i, if that is a
+// page boundary and none of the page has been evicted.
+func (r *scrollbackRing) pageStartingAt(i int) *scrollbackPage {
+	if i >= r.compressedRows {
+		return nil
+	}
+	pageIdx, rowInPage := r.locateCompressed(i)
+	if rowInPage != 0 {
+		return nil
+	}
+	return &r.pages[pageIdx]
+}
+
 func (r *scrollbackRing) encodedPage(pageIdx int) []byte {
 	page := &r.pages[pageIdx]
 	if !page.compressed {
-		return page.packed[:page.encodedLen]
+		return page.packed
 	}
 	if r.cachedPageValid && r.cachedPage == pageIdx {
 		return r.decodeScratch[:page.encodedLen]
@@ -353,44 +463,21 @@ func (r *scrollbackRing) encodedPage(pageIdx int) []byte {
 	return r.decodeScratch[:page.encodedLen]
 }
 
-func pageRowByteOffset(page *scrollbackPage, row int) (offset, width int) {
-	for i := range row {
-		offset += int(page.widths[i]) * vtCellWireBytes
-	}
-	return offset, int(page.widths[row])
-}
-
-func (r *scrollbackRing) pendingRowInto(logical int, cells []vtCell) scrollbackRow {
-	off := 0
-	for i := range logical {
-		off += int(r.pendingWidths[i])
-	}
-	width := int(r.pendingWidths[logical])
-	if cap(cells) < width {
-		cells = make([]vtCell, width)
-	} else {
-		cells = cells[:width]
-	}
-	copy(cells, r.pending[off:off+width])
-	return scrollbackRow{cells: cells, wrapped: r.pendingWrapped[logical]}
-}
-
 // atInto decodes one row into caller-owned scratch. The returned row must be
 // consumed before the scratch is reused; At remains the allocating safe API.
 func (r *scrollbackRing) atInto(i int, cells []vtCell) scrollbackRow {
 	if i < 0 || i >= r.count {
 		panic(fmt.Sprintf("ptyhost: scrollback row %d outside count=%d", i, r.count))
 	}
-	if i >= r.compressedRows {
-		return r.pendingRowInto(i-r.compressedRows, cells)
+	page, row, encoded := &r.pending, i-r.compressedRows, r.pending.packed
+	if row < 0 {
+		var pageIdx int
+		pageIdx, row = r.locateCompressed(i)
+		page, encoded = &r.pages[pageIdx], r.encodedPage(pageIdx)
 	}
-	pageIdx, rowInPage := r.locateCompressed(i)
-	page := &r.pages[pageIdx]
-	encoded := r.encodedPage(pageIdx)
-	offset, width := pageRowByteOffset(page, rowInPage)
 	return scrollbackRow{
-		cells:   decodeVTCellsInto(encoded[offset:offset+width*vtCellWireBytes], width, cells),
-		wrapped: page.wrapped[rowInPage],
+		cells:   decodeVTRowInto(encoded[page.offsets[row]:], page.cols, cells),
+		wrapped: page.rowWrapped(row),
 	}
 }
 
@@ -404,33 +491,23 @@ func (r *scrollbackRing) Wrapped(i int) bool {
 		panic(fmt.Sprintf("ptyhost: scrollback row %d outside count=%d", i, r.count))
 	}
 	if i >= r.compressedRows {
-		return r.pendingWrapped[i-r.compressedRows]
+		return r.pending.rowWrapped(i - r.compressedRows)
 	}
 	pageIdx, rowInPage := r.locateCompressed(i)
-	return r.pages[pageIdx].wrapped[rowInPage]
+	return r.pages[pageIdx].rowWrapped(rowInPage)
 }
 
-// replaceRowCells writes back a same-width decoded row after a rare
-// whole-history mutation such as style, link, or grapheme table compaction.
-func (r *scrollbackRing) replaceRowCells(i int, cells []vtCell) {
-	if i >= r.compressedRows {
-		logical := i - r.compressedRows
-		off := 0
-		for j := range logical {
-			off += int(r.pendingWidths[j])
-		}
-		copy(r.pending[off:off+len(cells)], cells)
-		return
+// rewriteCells applies mutate to every retained row, for a rare whole-history
+// change such as style, link, or grapheme table compaction.
+func (r *scrollbackRing) rewriteCells(mutate func(row []vtCell)) {
+	var next scrollbackRing
+	next.compressScratch, next.decodeScratch = r.compressScratch, nil
+	var scratch []vtCell
+	for i := range r.count {
+		row := r.atInto(i, scratch)
+		scratch = row.cells
+		mutate(row.cells)
+		next.add(row.cells, row.wrapped)
 	}
-	pageIdx, rowInPage := r.locateCompressed(i)
-	page := &r.pages[pageIdx]
-	offset, width := pageRowByteOffset(page, rowInPage)
-	if len(cells) != width {
-		panic(fmt.Sprintf("ptyhost: replacement scrollback row width=%d want=%d", len(cells), width))
-	}
-	encoded := append([]byte(nil), r.encodedPage(pageIdx)...)
-	replacement := encodeVTCells(cells, r.encodeScratch)
-	copy(encoded[offset:offset+width*vtCellWireBytes], replacement)
-	page.packed, page.compressed = r.packEncoded(encoded)
-	r.invalidatePageCache()
+	*r = next
 }

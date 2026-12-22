@@ -27,21 +27,12 @@ func TestGeneratePictureForNewAndExistingBots(t *testing.T) {
 		GenerateAvatar: func(_ context.Context, id, desc string, finish func([]byte, error)) { agent = id; pending = finish },
 		UploadAvatar:   func(bot Bot, data []byte) { uploaded = bot.AvatarRevision == 3 && bytes.Equal(data, picture.Bytes()) },
 	}}
-	tt := ui.NewTester(func(c *ui.Context) {
-		if s.NewBot != nil {
-			RenderNewBot(c, s, cb, cb.SettingsAgents())
-		} else {
-			renderSettings(c, s, b, theme.Dark, cb)
-		}
+	tt := ui.NewTester(func() {
+		ui.Show(func() bool { s.Rev.Track(); return s.NewBot != nil }, func() { RenderNewBot(s, cb, cb.SettingsAgents) },
+			func() { newView(s, cb).about(func() Bot { return b }).settings() })
 	}, 700, 950)
 	tt.Frame()
-	click := func(label string) {
-		t.Helper()
-		if err := tt.Click(label); err != nil {
-			t.Fatal(err, tt.Texts())
-		}
-		tt.Frame()
-	}
+	click := clicker(t, tt)
 	click("Change picture")
 	click("Describe the picture")
 	tt.Type("fox")
@@ -61,7 +52,7 @@ func TestGeneratePictureForNewAndExistingBots(t *testing.T) {
 		t.Fatal(agent, tt.Texts())
 	}
 	pending(picture.Bytes(), nil)
-	tt.Frame()
+	settle(tt)
 	click("Use picture")
 	req, err := s.NewBot.request(nil)
 	if err != "" || !bytes.Equal(req.PicturePNG, picture.Bytes()) {
@@ -70,10 +61,11 @@ func TestGeneratePictureForNewAndExistingBots(t *testing.T) {
 	s.NewBot = nil
 	s.Panel.openPreferences(b, "Picture")
 	s.Panel.prefs.generator.description = "owl"
-	tt.Frame()
+	s.Rev.Touch()
+	settle(tt)
 	click("Generate")
 	pending(picture.Bytes(), nil)
-	tt.Frame()
+	settle(tt)
 	if uploaded {
 		t.Fatal("saved before confirmation")
 	}
@@ -81,4 +73,5 @@ func TestGeneratePictureForNewAndExistingBots(t *testing.T) {
 	if !uploaded {
 		t.Fatal("did not save selected picture")
 	}
+	checkReactive(t, tt)
 }

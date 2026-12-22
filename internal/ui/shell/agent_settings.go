@@ -46,9 +46,7 @@ func (a *App) agentSurfaces() orcarpc.AgentSurfaces {
 		}
 		a.launcher.surfaces.checked, a.launcher.surfaces.loading = time.Now(), false
 		a.mu.Unlock()
-		if a.Invalidate != nil {
-			a.Invalidate()
-		}
+		a.InvalidateViews()
 	}()
 	return cache.surfaces
 }
@@ -58,9 +56,7 @@ func (a *App) noteAgentSurfaces(surfaces orcarpc.AgentSurfaces) {
 	a.mu.Lock()
 	a.launcher.surfaces.surfaces, a.launcher.surfaces.checked = surfaces, time.Now()
 	a.mu.Unlock()
-	if a.Invalidate != nil {
-		a.Invalidate()
-	}
+	a.InvalidateViews()
 }
 
 // refreshAgentsStatus reads this computer's agent CLIs for Settings. With

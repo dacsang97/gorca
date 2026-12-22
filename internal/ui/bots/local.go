@@ -3,11 +3,6 @@ package bots
 import (
 	"context"
 	"slices"
-	"strings"
-
-	"github.com/dacsang97/gorca/internal/ui/theme"
-	"github.com/dacsang97/gorca/internal/ui/uikit"
-	"github.com/egoist/mygo/ui"
 )
 
 type Chat struct {
@@ -98,12 +93,11 @@ type LocalState struct {
 	order                           []string // the owner's own order of bots
 	layoutRead                      bool
 	Collapsed, ShowOlder            map[string]bool
-	Folded, SearchOpen, NewMenu     bool
+	Folded, SearchOpen              bool
 	NewBot                          *NewBotDraft
 	EditGroup                       Group
 	Schedule                        Schedule
 	PendingAsk, AskFor, OpenFailure string
-	ReplyMenu                       bool // the group composer's Replies menu is open
 
 	Search, Page, DraftName string
 
@@ -145,46 +139,6 @@ func (s *State) openPage(name string) {
 	s.EditGroup = Group{}
 	s.Page, s.ActionError, s.DraftName = name, "", ""
 	s.Members = map[string]bool{}
-}
-
-func action(c *ui.Context, key, label string, p theme.Palette, disabled bool) bool {
-	return uikit.Button(c.Key(key), label, p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, Disabled: disabled}).Clicked() && !disabled
-}
-
-func renderGroupForm(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
-	page(c, func() {
-		busy := s.Busy["create"]
-		if action(c, "cancel-create", "Cancel", p, busy) {
-			s.openPage("")
-			return
-		}
-		title, desc, submit := "New group", "Choose two or more bots to work together.", "Create group"
-		if s.EditGroup.ID != "" {
-			title, submit = "Edit group", "Save group"
-		}
-		uikit.SectionGroup(c, title, desc, p, func() {
-			uikit.Input(c.Key("new-bot-name"), &s.DraftName, p, uikit.InputProps{Placeholder: "Name", Label: "Name", AutoFocus: true, Disabled: busy})
-			var ids []string
-			for _, b := range s.Bots {
-				on := s.Members[b.ID]
-				uikit.SettingRow(c, b.Name, b.Agent, nil, p, func() {
-					if uikit.Switch(c.Key("member-"+b.ID), &on, p, uikit.SwitchProps{Label: b.Name}) {
-						s.Members[b.ID] = on
-					}
-				})
-				if on {
-					ids = append(ids, b.ID)
-				}
-			}
-			name := strings.TrimSpace(s.DraftName)
-			disabled := busy || name == "" || len(ids) < 2
-			if uikit.Button(c.Key("submit-create"), submit, p, uikit.ButtonProps{Variant: uikit.BtnPrimary, Loading: busy, Disabled: disabled}).Clicked() && !disabled {
-				if cb.OnGroupCreate != nil {
-					cb.OnGroupCreate(name, ids)
-				}
-			}
-		})
-	})
 }
 
 // EnterRoom points the pane at a group's chat. Another group or thread starts empty.

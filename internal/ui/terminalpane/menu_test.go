@@ -15,8 +15,10 @@ import (
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/linkguard"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/plugins/terminal"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -34,12 +36,12 @@ func TestTerminalRightClickAndSelection(t *testing.T) {
 	term.Feed([]byte("hello world"))
 	sess := &PaneSession{Term: term}
 	var chosen string
-	tt := ui.NewTester(func(c *ui.Context) {
-		RenderWithStatus(c, sess, "", theme.Dark, nil, nil, func(action string) { chosen = action }, false, nil)
+	tt := ui.NewTester(func() {
+		Render(ViewProps{Session: rx.Const(sess), Palette: theme.Colors, OnAction: func(action string) { chosen = action }})
 	}, 400, 260)
 	tt.Frame()
 	for _, want := range []string{"Rename", "Split Right", "Split Down", "Copy ID", "Close"} {
-		tt.RightClickAt(95, 45)
+		tt.RightClickAt(ui.Point{X: 95, Y: 45})
 		if !tt.HasText(want) || tt.HasText("Select All") {
 			t.Fatalf("right-click did not show the pane menu with %q: %v", want, tt.Texts())
 		}
@@ -50,7 +52,7 @@ func TestTerminalRightClickAndSelection(t *testing.T) {
 			t.Fatalf("menu did not dispatch %q and dismiss: %q", want, chosen)
 		}
 	}
-	tt.RightClickAt(398, 257)
+	tt.RightClickAt(ui.Point{X: 398, Y: 257})
 	if !tt.HasText("Close") {
 		t.Fatal("menu did not reopen near the window edge")
 	}
@@ -60,9 +62,9 @@ func TestTerminalRightClickAndSelection(t *testing.T) {
 	}
 	cols, _ := term.Size()
 	x := float32(400) / float32(cols)
-	tt.Press(x/2, 7)
-	tt.Move(4.5*x, 7)
-	tt.Release(4.5*x, 7)
+	tt.Press(ui.Point{X: x / 2, Y: 7}, 0)
+	tt.MoveTo(ui.Point{X: 4.5 * x, Y: 7})
+	tt.Release(ui.Point{X: 4.5 * x, Y: 7})
 	if got := tt.Clipboard(); got != "hell" {
 		t.Fatalf("selection clipboard = %q, want hell", got)
 	}
@@ -75,7 +77,8 @@ func TestTerminalHoverAndClickLinks(t *testing.T) {
 	conn, peer := net.Pipe()
 	defer peer.Close()
 	var urls, paths []string
-	term, err := terminal.New(terminal.Options{Conn: conn, OpenLink: func(link string) bool {
+	sess := &PaneSession{}
+	term, err := terminal.New(terminal.Options{Conn: conn, OnHoverLink: sess.hoverLink, OpenLink: func(link string) bool {
 		return linkguard.Open(link, linkguard.Callbacks{
 			OpenSafeURL:  func(url string) { urls = append(urls, url) },
 			OpenFilePath: func(path string) { paths = append(paths, path) },
@@ -88,9 +91,10 @@ func TestTerminalHoverAndClickLinks(t *testing.T) {
 
 	const url, folder = "https://example.org/docs", "./ref/orca"
 	term.Feed([]byte(url + " " + folder))
-	sess := &PaneSession{Term: term}
-	tt := ui.NewTester(func(c *ui.Context) { Render(c, sess, theme.Dark) }, 400, 200)
-	tt.Frame()
+	sess.Term = term
+	tt := ui.NewTester(func() { showSession(sess) }, 400, 200)
+	settle(tt)
+	tt.Advance(terminalLinkSettle)
 	cols, _ := term.Size()
 	cell := float32(400) / float32(cols)
 	for _, tc := range []struct {
@@ -103,15 +107,15 @@ func TestTerminalHoverAndClickLinks(t *testing.T) {
 	} {
 		x := (float32(tc.col) + 0.5) * cell
 		tt.HoldModifiers(ui.Cmd)
-		tt.Move(x, 7)
-		if got, isPath, _ := term.HoveredLink(); got != tc.link || isPath != tc.path || tt.Cursor() != ui.CursorPointer {
+		tt.MoveTo(ui.Point{X: x, Y: 7})
+		if got, isPath, _ := term.HoveredLink(); got != tc.link || isPath != tc.path || tt.Cursor() != s.CursorPointer {
 			t.Fatalf("hover at %q: link=%q path=%t cursor=%v", tc.link, got, isPath, tt.Cursor())
 		}
 		tt.Advance(terminalLinkHoverDelay)
 		if tt.HasText("https://example.org") == tc.path {
 			t.Fatalf("expected a web preview only for the HTTP link, hovering %q: %v", tc.link, tt.Texts())
 		}
-		tt.ClickAtWith(ui.Cmd, x, 7)
+		clickWith(tt, ui.Cmd, ui.Point{X: x, Y: 7})
 		tt.HoldModifiers(0)
 	}
 	// The destination card is passive until explicitly keyboard-focused.
@@ -123,7 +127,7 @@ func TestTerminalHoverAndClickLinks(t *testing.T) {
 	if !tt.HasText("https://example.org") {
 		t.Fatal("preview did not stay visible after releasing the modifier")
 	}
-	tt.ClickAt(25, 40)
+	tt.ClickAt(ui.Point{X: 25, Y: 40})
 	if err := peer.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
@@ -152,17 +156,17 @@ func TestTerminalClickGNULocation(t *testing.T) {
 	defer term.Close()
 
 	sess := &PaneSession{Term: term}
-	tester := ui.NewTester(func(c *ui.Context) { Render(c, sess, theme.Dark) }, 400, 200)
+	tester := ui.NewTester(func() { showSession(sess) }, 400, 200)
 	tester.Frame()
 	cols, _ := term.Size()
 	cell := float32(400) / float32(cols)
 	term.Feed([]byte("psql:seed.sql:3: ERROR: syntax error"))
 	tester.Frame()
-	tester.ClickAtWith(ui.Cmd, 1.5*cell, 7)
+	clickWith(tester, ui.Cmd, ui.Point{X: 1.5 * cell, Y: 7})
 	if opened != "" {
 		t.Fatalf("the program prefix opened a link: %q", opened)
 	}
-	tester.ClickAtWith(ui.Cmd, 6.5*cell, 7)
+	clickWith(tester, ui.Cmd, ui.Point{X: 6.5 * cell, Y: 7})
 	if opened != "seed.sql:3" {
 		t.Fatalf("file link = %q, want seed.sql:3", opened)
 	}
@@ -188,10 +192,10 @@ func TestTerminalCommandBackspaceClearsInputAndReturnsToLivePrompt(t *testing.T)
 	}
 	defer term.Close()
 	sess.Term = term
-	tt := ui.NewTester(func(c *ui.Context) {
-		Render(c, &sess, theme.Dark)
+	tt := ui.NewTester(func() {
+		showSession(&sess)
 	}, 400, 260)
-	tt.ClickAt(25, 25)
+	tt.ClickAt(ui.Point{X: 25, Y: 25})
 	// The live prompt uses a unique color, distinct from the older scrollback.
 	// Check pixels: terminal.Text also includes text hidden above the viewport.
 	term.Feed([]byte(strings.Repeat("older output\r\n", 48) + "\x1b[38;2;255;0;204mPROMPT>\x1b[0m cd gorc"))
@@ -239,11 +243,12 @@ func TestTerminalFontDrawsDistinctNerdGlyphs(t *testing.T) {
 		t.Fatal("Nerd Font fallback changed the primary monospace metrics")
 	}
 	symbol, drawFace := "\uf120", face
+	var canvas ui.Element
 	// The VT painter shapes styled runs, not isolated symbols. Keep an ASCII
 	// neighbor and disable kerning as MyGo's macOS terminal does.
 	drawFace.Features = "kern=0"
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Box(c).Fill().Draw(func(p *ui.Painter, _ ui.Rect) {
+	tt := ui.NewTester(func() {
+		canvas = ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(p *ui.Painter, _ ui.Rect) {
 			for _, glyph := range ui.Shape("M"+symbol, drawFace) {
 				if glyph.Cluster == 1 {
 					glyph.X = 0
@@ -254,9 +259,11 @@ func TestTerminalFontDrawsDistinctNerdGlyphs(t *testing.T) {
 	}, 64, 40)
 	first := bytes.Clone(tt.Image().Pix)
 	symbol = "\U000f02dc"
+	canvas.Repaint()
 	tt.Frame()
 	second := bytes.Clone(tt.Image().Pix)
 	symbol = ""
+	canvas.Repaint()
 	tt.Frame()
 	empty := tt.Image().Pix
 	if bytes.Equal(first, second) || bytes.Equal(first, empty) || bytes.Equal(second, empty) {
@@ -271,6 +278,7 @@ func TestTerminalFontDrawsDistinctNerdGlyphs(t *testing.T) {
 			pixels []byte
 		}{{"\uf120", first}, {"\U000f02dc", second}} {
 			symbol = sample.symbol
+			canvas.Repaint()
 			tt.Frame()
 			if !bytes.Equal(sample.pixels, tt.Image().Pix) {
 				t.Fatalf("terminal cascade did not use the bundled glyph for %U", []rune(symbol)[0])
@@ -293,7 +301,7 @@ func TestMacTerminalDefaultFitsOrcaGrid(t *testing.T) {
 	defer term.Close()
 	term.Feed([]byte("\x1b[1;36mOMP\x1b[0m  ──  \uf120 Ready  \U000f02dc  /work/tree  0123456789"))
 	sess := &PaneSession{Term: term}
-	tt := ui.NewTester(func(c *ui.Context) { Render(c, sess, theme.Dark) }, 652, 648)
+	tt := ui.NewTester(func() { showSession(sess) }, 652, 648)
 	for _, scale := range []float32{1, 2} {
 		tt.SetScale(scale)
 		// 80×40 cells at 8×16 DIPs, plus MyGo's 6×4 DIP padding per side.
@@ -308,8 +316,6 @@ func TestIdleTerminalFollowsWindowResize(t *testing.T) {
 		t.Skip("requires libghostty-vt")
 	}
 	var term *terminal.Terminal
-	var services ui.Services
-	m := NewManager(nil, ManagerCallbacks{OnInvalidate: func() { services.Invalidate() }})
 	applied := make(chan [2]int, 1)
 	wire := make(chan [2]int, 1)
 	allowResize := make(chan struct{}, 1)
@@ -325,7 +331,7 @@ func TestIdleTerminalFollowsWindowResize(t *testing.T) {
 		}
 	}}, 1, func(cols, rows int) {
 		<-allowResize
-		m.applyTerminalSize(term, cols, rows)
+		applyTerminalSize(term, cols, rows)
 		applied <- [2]int{cols, rows}
 	}, nil)
 	defer conn.Close()
@@ -338,11 +344,8 @@ func TestIdleTerminalFollowsWindowResize(t *testing.T) {
 	defer close(allowResize)
 
 	sess := &PaneSession{Term: term, Conn: conn}
-	tt := ui.NewTester(func(c *ui.Context) {
-		if services == (ui.Services{}) {
-			services = c.Services()
-		}
-		Render(c, sess, theme.Dark)
+	tt := ui.NewTester(func() {
+		showSession(sess)
 	}, 400, 260)
 	wait := func(ch <-chan [2]int) [2]int {
 		t.Helper()
@@ -354,6 +357,7 @@ func TestIdleTerminalFollowsWindowResize(t *testing.T) {
 			return [2]int{}
 		}
 	}
+	settle(tt)
 	initial := wait(wire)
 	snap, err := json.Marshal(orcarpc.SnapshotStartPayload{Cols: initial[0], Rows: initial[1]})
 	if err != nil {
@@ -364,17 +368,19 @@ func TestIdleTerminalFollowsWindowResize(t *testing.T) {
 	wait(applied)
 	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotEnd, StreamID: 1})
 	tt.Frame()
-	tt.SetSize(620, 400)
+	tt.Resize(620, 400)
+	settle(tt)
 	resized := wait(wire)
 	allowResize <- struct{}{}
 	if resized[0] <= initial[0] || resized[1] <= initial[1] || wait(applied) != resized {
 		t.Fatalf("terminal did not fit the grown window: %v → %v", initial, resized)
 	}
 	// Do not force another frame: an idle PTY has supplied no output to wake the UI.
-	if !tt.FramePending() {
+	if !tt.FrameRequested() {
 		t.Fatal("applying an idle PTY resize did not schedule a redraw")
 	}
-	tt.SetSize(400, 260)
+	tt.Resize(400, 260)
+	settle(tt)
 	shrunk := wait(wire)
 	allowResize <- struct{}{}
 	if shrunk != initial || wait(applied) != initial {
@@ -437,8 +443,8 @@ func TestTerminalFontSizeCycleWithZshPromptDoesNotDuplicatePrompt(t *testing.T) 
 	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotEnd, StreamID: 1})
 
 	sess := &PaneSession{Term: term, Conn: conn}
-	tt := ui.NewTester(func(c *ui.Context) {
-		RenderWithStatus(c, sess, "", theme.Light, nil, nil, nil, false, nil)
+	tt := ui.NewTester(func() {
+		showSession(sess)
 	}, 520, 360)
 	tt.Frame()
 	tt.Frame()
@@ -490,18 +496,18 @@ func TestTerminalMenuOffersContinueInChatOnlyWhenAsked(t *testing.T) {
 	defer term.Close()
 	sess := &PaneSession{Term: term}
 	var chosen string
-	offered := false
-	tt := ui.NewTester(func(c *ui.Context) {
-		RenderWithStatus(c, sess, "", theme.Dark, nil, nil, func(action string) { chosen = action }, offered, nil)
+	offered := ui.NewSignal(false)
+	tt := ui.NewTester(func() {
+		Render(ViewProps{Session: rx.Const(sess), Palette: theme.Colors, OnAction: func(action string) { chosen = action }, ContinueInChat: offered.Get})
 	}, 400, 260)
 	tt.Frame()
-	tt.RightClickAt(95, 45)
+	tt.RightClickAt(ui.Point{X: 95, Y: 45})
 	if !tt.HasText("Copy ID") || tt.HasText("Continue in chat") {
 		t.Fatalf("a terminal without a chat hand-off shows %v", tt.Texts())
 	}
 	tt.Key(0, ui.KeyEscape)
-	offered = true
-	tt.RightClickAt(95, 45)
+	offered.Set(true)
+	tt.RightClickAt(ui.Point{X: 95, Y: 45})
 	if err := tt.Click("Continue in chat"); err != nil {
 		t.Fatal(err)
 	}

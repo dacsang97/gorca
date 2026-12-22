@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
@@ -250,18 +251,18 @@ func terminalSwitchView(t testing.TB) (*ui.Tester, func() *PaneSession) {
 		return &PaneSession{Term: term, Conn: conn}
 	}
 	a, b := makePane("agent A: running"), makePane("agent B: idle")
-	current := a
-	tt := ui.NewTester(func(c *ui.Context) {
-		RenderWithStatus(c, current, "", theme.Dark, nil, nil, nil, false, func() bool { return true })
+	current := ui.NewSignal(a)
+	tt := ui.NewTester(func() {
+		Render(ViewProps{Session: current.Get, Palette: theme.Colors, WantsFocus: rx.Const(true)})
 	}, 400, 220)
 	tt.SetWindowActive(true)
-	tt.Frame()
+	settle(tt)
 	return tt, func() *PaneSession {
-		old := current
+		old := current.Peek()
 		if old == a {
-			current = b
+			current.Set(b)
 		} else {
-			current = a
+			current.Set(a)
 		}
 		tt.Frame()
 		return old
@@ -273,6 +274,7 @@ func TestTerminalSwitchRestoresPixelsAndViewportFocus(t *testing.T) {
 	first := bytes.Clone(tt.Image().Pix)
 	for i := range 2 {
 		old := switchPane()
+		tt.Frame()
 		if bytes.Equal(first, tt.Image().Pix) != (i == 1) {
 			t.Fatal("switch did not paint the selected terminal's retained screen")
 		}

@@ -9,9 +9,11 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -58,7 +60,8 @@ var allPicks = LaunchSupport{Model: true, Effort: true, Fast: true, Prompt: true
 // launcherFixture is a strip whose + popover offers agents, and a record of
 // what was run and launched from it.
 type launcherFixture struct {
-	state    State
+	state    *State
+	rev      rx.Rev
 	agents   []LauncherAgent
 	note     string
 	models   map[string]LauncherModels
@@ -74,6 +77,7 @@ type launcherFixture struct {
 }
 
 func (f *launcherFixture) launcher() Launcher {
+	f.rev.Track()
 	run := func(name string) LauncherAction {
 		return LauncherAction{ID: name, Run: func() { f.ran = append(f.ran, name) }}
 	}
@@ -114,18 +118,20 @@ func (f *launcherFixture) launcher() Launcher {
 	}
 }
 
-func (f *launcherFixture) tester(p theme.Palette, width int) *ui.Tester {
+func (f *launcherFixture) tester(t *testing.T, dark bool, width float32) *ui.Tester {
 	leaf := &splittree.Node{PaneID: "pane-1", Tabs: []splittree.Tab{
 		{ID: "t1", Kind: splittree.TabTerminal, Title: "zsh", TerminalHandle: "term_1"},
 	}}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(p.BgPanel).Children(func() {
-			Render(c, leaf, &f.state, Callbacks{Palette: p, NewTab: f.launcher})
+	p := theme.Colors
+	tester := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.BgPanel)).Children(func() {
+			Render(shown(leaf), f.state, Callbacks{Palette: p, NewTab: f.launcher})
 		})
 	}, width, 560)
-	tester.SetDark(p.IsDark)
+	tester.SetDark(dark)
 	tester.SetScale(2)
 	tester.Frame()
+	t.Cleanup(func() { clean(t, tester) })
 	return tester
 }
 
@@ -144,7 +150,7 @@ func moveTo(t *testing.T, tester *ui.Tester, label string) {
 	if !ok {
 		t.Fatalf("nothing shows %q: %v", label, tester.Texts())
 	}
-	tester.Move(r.X+r.W/2, r.Y+r.H/2)
+	tester.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tester.Frame()
 }
 
@@ -192,16 +198,16 @@ func standardAgents() []LauncherAgent {
 }
 
 func claudeFixture() *launcherFixture {
-	return &launcherFixture{agents: standardAgents(), models: map[string]LauncherModels{"claude": {Models: claudeModels}}}
+	return &launcherFixture{state: NewState(), agents: standardAgents(), models: map[string]LauncherModels{"claude": {Models: claudeModels}}}
 }
 
 func TestLauncherRenders(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		p    theme.Palette
-	}{{"dark", theme.Dark}, {"light", theme.Light}} {
+		dark bool
+	}{{"dark", true}, {"light", false}} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := &launcherFixture{agents: standardAgents(), models: map[string]LauncherModels{
+			f := &launcherFixture{state: NewState(), agents: standardAgents(), models: map[string]LauncherModels{
 				"claude":      {Models: claudeModels},
 				"codex":       {Status: uikit.ModelsLoading},
 				"antigravity": {Status: uikit.ModelsSignedOut},
@@ -215,7 +221,7 @@ func TestLauncherRenders(t *testing.T) {
 				{ID: "anthropic/claude-fable-5", Label: "Claude Fable 5", Description: "anthropic", Efforts: claudeEfforts},
 				{ID: "devin/gpt-5.6-sol", Label: "GPT-5.6 Sol", Description: "devin"},
 			}}
-			tester := f.tester(tc.p, 820)
+			tester := f.tester(t, tc.dark, 820)
 			f.open(t, tester)
 			for _, want := range []string{"Terminal", "Browser", "Agents", "Claude", "OpenCode", "Split Pane Right", "Split Pane Down", "Zoom Pane", "Open Project Folder…"} {
 				if !tester.HasText(want) {
@@ -229,6 +235,7 @@ func TestLauncherRenders(t *testing.T) {
 			moveTo(t, tester, "Launch terminal")
 			click(t, tester, "Opus")
 			f.state.launcher.draft("claude").effort = "xhigh"
+			f.state.launcher.draft("claude").rev.Touch()
 			click(t, tester, "Fast")
 			click(t, tester, "Prompt")
 			tester.Type("Find why the nightly build is slow")
@@ -264,6 +271,7 @@ func TestLauncherRenders(t *testing.T) {
 
 			// The host stopped listing the model picked for Claude.
 			f.models["claude"] = LauncherModels{Models: slices.Concat(claudeModels[:1], claudeModels[2:])}
+			f.rev.Touch()
 			moveTo(t, tester, "Claude")
 			saveLauncherSnapshot(t, "launcher-setup-unlisted-model-"+tc.name, tester)
 		})
@@ -275,7 +283,7 @@ func TestLauncherRenders(t *testing.T) {
 func TestLauncherSetupPanelFitsNarrowWindow(t *testing.T) {
 	f := claudeFixture()
 	const width = 620
-	tester := f.tester(theme.Dark, width)
+	tester := f.tester(t, true, width)
 	f.open(t, tester)
 	moveTo(t, tester, "Claude")
 	tester.Advance(400 * time.Millisecond)
@@ -291,7 +299,7 @@ func TestLauncherSetupPanelFitsNarrowWindow(t *testing.T) {
 
 func TestLauncherRowsRunAndClose(t *testing.T) {
 	f := claudeFixture()
-	tester := f.tester(theme.Dark, 820)
+	tester := f.tester(t, true, 820)
 	for _, tc := range []struct{ label, ran string }{
 		{"Browser", "browser"},
 		{"Split Pane Down", "split-down"},
@@ -299,8 +307,8 @@ func TestLauncherRowsRunAndClose(t *testing.T) {
 	} {
 		f.open(t, tester)
 		click(t, tester, tc.label)
-		if !slices.Contains(f.ran, tc.ran) || f.state.launcher.open {
-			t.Fatalf("%s: ran %v, popover open %v", tc.label, f.ran, f.state.launcher.open)
+		if !slices.Contains(f.ran, tc.ran) || f.state.launcher.open.Peek() {
+			t.Fatalf("%s: ran %v, popover open %v", tc.label, f.ran, f.state.launcher.open.Peek())
 		}
 	}
 }
@@ -309,11 +317,11 @@ func TestLauncherAgentRowLaunchesTerminalAsItIs(t *testing.T) {
 	f := claudeFixture()
 	// A draft with picks must not leak into a plain row click.
 	f.state.launcher.draft("claude").model = "opus"
-	tester := f.tester(theme.Dark, 820)
+	tester := f.tester(t, true, 820)
 	for _, agent := range []string{"OpenCode", "Claude"} {
 		f.open(t, tester)
 		click(t, tester, agent)
-		if f.state.launcher.open {
+		if f.state.launcher.open.Peek() {
 			t.Fatalf("clicking %s left the popover open", agent)
 		}
 	}
@@ -337,7 +345,7 @@ func TestLauncherOpensAnAgentOnItsDefaultSurface(t *testing.T) {
 	}
 	f := chatFirst()
 	f.state.launcher.draft("claude").model = "opus"
-	tester := f.tester(theme.Dark, 820)
+	tester := f.tester(t, true, 820)
 	for _, agent := range []string{"Claude", "Codex"} {
 		f.open(t, tester)
 		click(t, tester, agent)
@@ -359,7 +367,7 @@ func TestLauncherOpensAnAgentOnItsDefaultSurface(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := chatFirst()
-			tester := f.tester(theme.Dark, 820)
+			tester := f.tester(t, true, 820)
 			f.setup(t, tester, "Claude")
 			saveLauncherSnapshot(t, "launcher-setup-chat-default-dark", tester)
 			// The default surface is the last button, as in Orca.
@@ -382,13 +390,14 @@ func TestLauncherSetupPanelStaysWithItsAgentAsRowsChange(t *testing.T) {
 	f := claudeFixture()
 	f.agents = f.agents[:3] // Claude, Codex, Antigravity
 	f.models["codex"] = LauncherModels{Models: []LauncherModel{{ID: "gpt-5.5", Label: "GPT-5.5"}}}
-	tester := f.tester(theme.Dark, 820)
+	tester := f.tester(t, true, 820)
 	f.setup(t, tester, "Codex")
 	tester.Type("gpt")
 	tester.Frame()
 
 	f.shells = []string{"PowerShell", "Git Bash"}
 	f.agents = append([]LauncherAgent{{ID: "amp", Name: "Amp", Terminal: allPicks}}, f.agents...)
+	f.rev.Touch()
 	tester.Frame()
 	tester.Frame()
 	if f.state.launcher.panel != "codex" || !tester.Focused("Search Codex models…") {
@@ -409,13 +418,13 @@ func TestLauncherSetupPanelStaysWithItsAgentAsRowsChange(t *testing.T) {
 func TestLauncherKeepsThePromptUntilTheLaunchStarted(t *testing.T) {
 	f := claudeFixture()
 	f.hold = true
-	tester := f.tester(theme.Dark, 820)
+	tester := f.tester(t, true, 820)
 	d := f.setup(t, tester, "Claude")
 	click(t, tester, "Prompt")
 	tester.Type("first try")
 	key(tester, ui.Cmd, ui.KeyEnter)
-	if f.state.launcher.open || len(f.pending) != 1 {
-		t.Fatalf("after the launch: popover open %v, %d launches pending", f.state.launcher.open, len(f.pending))
+	if f.state.launcher.open.Peek() || len(f.pending) != 1 {
+		t.Fatalf("after the launch: popover open %v, %d launches pending", f.state.launcher.open.Peek(), len(f.pending))
 	}
 
 	// The host refused (it never reports a start): the prompt is still there.
@@ -428,6 +437,7 @@ func TestLauncherKeepsThePromptUntilTheLaunchStarted(t *testing.T) {
 		t.Fatalf("second launch: %d pending, picks %+v", len(f.pending), f.picks)
 	}
 	f.pending[1]()
+	tester.Frame()
 	if d.prompt.String() != "" {
 		t.Fatalf("the prompt %q stayed after its launch started", d.prompt.String())
 	}
@@ -438,6 +448,7 @@ func TestLauncherKeepsThePromptUntilTheLaunchStarted(t *testing.T) {
 	tester.Type("next task")
 	tester.Frame()
 	f.pending[0]()
+	tester.Frame()
 	if d.prompt.String() != "next task" {
 		t.Fatalf("a late start of an earlier launch changed the new prompt to %q", d.prompt.String())
 	}
@@ -448,7 +459,7 @@ func TestLauncherKeepsThePromptUntilTheLaunchStarted(t *testing.T) {
 func TestLauncherDoesNotLaunchOnAModelTheHostStoppedListing(t *testing.T) {
 	f := claudeFixture()
 	f.state.launcher.draft("claude").model = "opus-retired"
-	tester := f.tester(theme.Dark, 820)
+	tester := f.tester(t, true, 820)
 	d := f.setup(t, tester, "Claude")
 	reason := "opus-retired is not in the list any more. Pick another model or Default."
 	if !tester.HasText(reason) || !tester.HasText("Not in the list") {
@@ -461,8 +472,8 @@ func TestLauncherDoesNotLaunchOnAModelTheHostStoppedListing(t *testing.T) {
 	}
 	key(tester, 0, ui.KeyEnter)
 	key(tester, ui.Cmd, ui.KeyEnter)
-	if len(f.launched) != 0 || !f.state.launcher.open {
-		t.Fatalf("launched %v on an unlisted model; popover open %v", f.launched, f.state.launcher.open)
+	if len(f.launched) != 0 || !f.state.launcher.open.Peek() {
+		t.Fatalf("launched %v on an unlisted model; popover open %v", f.launched, f.state.launcher.open.Peek())
 	}
 	click(t, tester, "Default")
 	if d.model != "" || tester.HasText(reason) || tester.HasText("Not in the list") {
@@ -475,8 +486,8 @@ func TestLauncherDoesNotLaunchOnAModelTheHostStoppedListing(t *testing.T) {
 }
 
 func TestLauncherWithoutAgentsSaysWhy(t *testing.T) {
-	f := &launcherFixture{note: "Checking installed agents…"}
-	tester := f.tester(theme.Dark, 820)
+	f := &launcherFixture{state: NewState(), note: "Checking installed agents…"}
+	tester := f.tester(t, true, 820)
 	f.open(t, tester)
 	if !tester.HasText("Checking installed agents…") || !tester.HasText("Browser") {
 		t.Fatalf("popover: %v", tester.Texts())
@@ -485,7 +496,7 @@ func TestLauncherWithoutAgentsSaysWhy(t *testing.T) {
 
 func TestLauncherSetupLaunchesOnPicksAndRemembersThem(t *testing.T) {
 	f := claudeFixture()
-	tester := f.tester(theme.Dark, 820)
+	tester := f.tester(t, true, 820)
 	d := f.setup(t, tester, "Claude")
 	if !tester.Focused("Search Claude models…") {
 		t.Fatal("the model search is not focused in the open panel")
@@ -499,7 +510,7 @@ func TestLauncherSetupLaunchesOnPicksAndRemembersThem(t *testing.T) {
 		t.Fatal("no effort slider for Opus")
 	}
 	// Stops are Default, Low, Med, High, XHigh, Max: the fourth is High.
-	tester.ClickAt(slider.Bounds.X+uikit.StopSliderThumb/2+(slider.Bounds.W-uikit.StopSliderThumb)*3/5, slider.Bounds.Y+slider.Bounds.H/2)
+	tester.ClickAt(ui.Point{X: slider.Bounds.X + uikit.StopSliderThumb/2 + (slider.Bounds.W-uikit.StopSliderThumb)*3/5, Y: slider.Bounds.Y + slider.Bounds.H/2})
 	tester.Frame()
 	click(t, tester, "Fast")
 	click(t, tester, "Prompt")
@@ -511,7 +522,7 @@ func TestLauncherSetupLaunchesOnPicksAndRemembersThem(t *testing.T) {
 	if !slices.Equal(f.launched, []string{"terminal:claude"}) || f.picks[0] != want {
 		t.Fatalf("launched %v on %+v, want the terminal on %+v", f.launched, f.picks, want)
 	}
-	if f.state.launcher.open {
+	if f.state.launcher.open.Peek() {
 		t.Fatal("the popover stayed open after the launch")
 	}
 
@@ -535,7 +546,7 @@ func TestLauncherSetupLaunchesOnPicksAndRemembersThem(t *testing.T) {
 func TestLauncherSetupKeys(t *testing.T) {
 	t.Run("Enter in the search launches the terminal", func(t *testing.T) {
 		f := claudeFixture()
-		tester := f.tester(theme.Dark, 820)
+		tester := f.tester(t, true, 820)
 		f.setup(t, tester, "Claude")
 		key(tester, 0, ui.KeyEnter)
 		if !slices.Equal(f.launched, []string{"terminal:claude"}) || f.picks[0] != (LaunchPicks{}) {
@@ -544,7 +555,7 @@ func TestLauncherSetupKeys(t *testing.T) {
 	})
 	t.Run("the modifier with Enter launches a chat", func(t *testing.T) {
 		f := claudeFixture()
-		tester := f.tester(theme.Dark, 820)
+		tester := f.tester(t, true, 820)
 		f.setup(t, tester, "Claude")
 		key(tester, ui.Cmd, ui.KeyEnter)
 		if !slices.Equal(f.launched, []string{"chat:claude"}) {
@@ -553,7 +564,7 @@ func TestLauncherSetupKeys(t *testing.T) {
 	})
 	t.Run("arrows move in the model list and Enter picks before it launches", func(t *testing.T) {
 		f := claudeFixture()
-		tester := f.tester(theme.Dark, 820)
+		tester := f.tester(t, true, 820)
 		d := f.setup(t, tester, "Claude")
 		key(tester, 0, ui.KeyDown)
 		key(tester, 0, ui.KeyDown)
@@ -568,7 +579,7 @@ func TestLauncherSetupKeys(t *testing.T) {
 	})
 	t.Run("typing filters the list and Enter picks the match", func(t *testing.T) {
 		f := claudeFixture()
-		tester := f.tester(theme.Dark, 820)
+		tester := f.tester(t, true, 820)
 		d := f.setup(t, tester, "Claude")
 		tester.Type("HAI")
 		tester.Frame()
@@ -582,7 +593,7 @@ func TestLauncherSetupKeys(t *testing.T) {
 	})
 	t.Run("Enter in the prompt adds a line; with the modifier it launches a chat", func(t *testing.T) {
 		f := claudeFixture()
-		tester := f.tester(theme.Dark, 820)
+		tester := f.tester(t, true, 820)
 		d := f.setup(t, tester, "Claude")
 		click(t, tester, "Prompt")
 		tester.Type("first")
@@ -599,7 +610,7 @@ func TestLauncherSetupKeys(t *testing.T) {
 	})
 	t.Run("a panel reopened after a launch from the prompt starts on its search again", func(t *testing.T) {
 		f := claudeFixture()
-		tester := f.tester(theme.Dark, 820)
+		tester := f.tester(t, true, 820)
 		f.setup(t, tester, "Claude")
 		click(t, tester, "Prompt")
 		tester.Type("first task")
@@ -612,7 +623,7 @@ func TestLauncherSetupKeys(t *testing.T) {
 	})
 	t.Run("Tab walks the panel's controls to the prompt instead of closing the popover", func(t *testing.T) {
 		f := claudeFixture()
-		tester := f.tester(theme.Dark, 820)
+		tester := f.tester(t, true, 820)
 		d := f.setup(t, tester, "Claude")
 		click(t, tester, "Opus")
 		key(tester, 0, ui.KeyTab) // effort
@@ -623,8 +634,8 @@ func TestLauncherSetupKeys(t *testing.T) {
 		key(tester, 0, ui.KeyTab) // prompt
 		tester.Type("from the keys")
 		tester.Frame()
-		if !f.state.launcher.open || d.effort != "medium" || !d.fast || d.prompt.String() != "from the keys" {
-			t.Fatalf("open %v, effort %q, fast %v, prompt %q", f.state.launcher.open, d.effort, d.fast, d.prompt.String())
+		if !f.state.launcher.open.Peek() || d.effort != "medium" || !d.fast || d.prompt.String() != "from the keys" {
+			t.Fatalf("open %v, effort %q, fast %v, prompt %q", f.state.launcher.open.Peek(), d.effort, d.fast, d.prompt.String())
 		}
 		key(tester, ui.Shift, ui.KeyTab)
 		key(tester, ui.Shift, ui.KeyTab)
@@ -635,7 +646,7 @@ func TestLauncherSetupKeys(t *testing.T) {
 	})
 	t.Run("the keys open the panel on its search, and Escape closes it before the popover", func(t *testing.T) {
 		f := claudeFixture()
-		tester := f.tester(theme.Dark, 820)
+		tester := f.tester(t, true, 820)
 		f.open(t, tester)
 		for range 3 { // Terminal, Browser, Claude
 			key(tester, 0, ui.KeyDown)
@@ -646,11 +657,11 @@ func TestLauncherSetupKeys(t *testing.T) {
 			t.Fatalf("panel %q, search focused %v", f.state.launcher.panel, tester.Focused("Search Claude models…"))
 		}
 		key(tester, 0, ui.KeyEscape)
-		if f.state.launcher.panel != "" || !f.state.launcher.open {
-			t.Fatalf("first Escape: panel %q, popover open %v", f.state.launcher.panel, f.state.launcher.open)
+		if f.state.launcher.panel != "" || !f.state.launcher.open.Peek() {
+			t.Fatalf("first Escape: panel %q, popover open %v", f.state.launcher.panel, f.state.launcher.open.Peek())
 		}
 		key(tester, 0, ui.KeyEscape)
-		if f.state.launcher.open {
+		if f.state.launcher.open.Peek() {
 			t.Fatal("second Escape left the popover open")
 		}
 	})
@@ -661,7 +672,7 @@ func TestLauncherSetupKeys(t *testing.T) {
 func TestLauncherTerminalThatTakesNoPicks(t *testing.T) {
 	f := claudeFixture()
 	f.agents[0].Terminal = LaunchSupport{}
-	tester := f.tester(theme.Dark, 820)
+	tester := f.tester(t, true, 820)
 	d := f.setup(t, tester, "Claude")
 	click(t, tester, "Opus")
 	if !tester.HasText("A terminal starts without the model picked here.") {
@@ -947,11 +958,56 @@ func TestLauncherAgentSetupAvailability(t *testing.T) {
 		}
 	}
 	// A plain agent row is a menu item that launches; it opens no panel.
-	f := &launcherFixture{agents: []LauncherAgent{{ID: "opencode", Name: "OpenCode"}}}
-	tester := f.tester(theme.Dark, 820)
+	f := &launcherFixture{state: NewState(), agents: []LauncherAgent{{ID: "opencode", Name: "OpenCode"}}}
+	tester := f.tester(t, true, 820)
 	f.open(t, tester)
 	moveTo(t, tester, "OpenCode")
 	if f.state.launcher.panel != "" || tester.HasText("Launch terminal") {
 		t.Fatalf("an agent with nothing to set up opened a panel: %v", tester.Texts())
+	}
+}
+
+// The way from a row to its panel can cross the rows below it.
+func TestLauncherSetupPanelStaysOpenAsThePointerHeadsForIt(t *testing.T) {
+	f := claudeFixture()
+	tester := f.tester(t, true, 820)
+	f.open(t, tester)
+	tester.Advance(time.Second)
+	moveTo(t, tester, "Claude")
+	claude, _ := tester.AccessByRole(ui.RoleMenuItem, "Claude")
+	codex, _ := tester.AccessByRole(ui.RoleMenuItem, "Codex")
+	from := claude.Bounds.Center()
+	to := ui.Point{X: from.X + 90, Y: codex.Bounds.Y + 3}
+	tester.MoveTo(from)
+	tester.MoveTo(to)
+	if f.state.launcher.panel != "claude" {
+		t.Fatalf("crossing Codex toward the panel opened %q", f.state.launcher.panel)
+	}
+	tester.Advance(time.Second)
+	if f.state.launcher.panel != "codex" {
+		t.Fatalf("resting on Codex left %q open", f.state.launcher.panel)
+	}
+	moveTo(t, tester, "OpenCode")
+	tester.Advance(time.Second)
+	if f.state.launcher.panel != "" {
+		t.Fatalf("a row without a panel left %q open", f.state.launcher.panel)
+	}
+}
+
+func TestLauncherUnrelatedAnswerMakesNothing(t *testing.T) {
+	f := claudeFixture()
+	tester := f.tester(t, true, 820)
+	f.setup(t, tester, "Claude")
+	tester.Advance(time.Second)
+	before := tester.Stats().Made
+	f.rev.Touch()
+	tester.Frame()
+	if made := tester.Stats().Made - before; made != 0 {
+		t.Fatalf("an answer that changed nothing made %d nodes", made)
+	}
+	f.state.launcher.draft("claude").rev.Touch()
+	key(tester, 0, ui.KeyDown)
+	if made := tester.Stats().Made - before; made != 0 {
+		t.Fatalf("moving in the list made %d nodes", made)
 	}
 }

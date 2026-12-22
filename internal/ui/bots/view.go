@@ -1,37 +1,39 @@
 package bots
 
 import (
-	"fmt"
 	"runtime"
-	"strings"
 
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-// Callbacks are what the Bots area asks the shell (and so orcad) to do.
+// Callbacks are what the Bots area shows besides its State, and what it asks the
+// shell (and so orcad) to do. The functions returning a value are followed; the
+// Render ones run once for each thing they show.
 type Callbacks struct {
 	LoadItemEvents     func(Bot, Item, func([]ItemEvent, bool, error))
 	SearchChats        func(Bot, string, func([]string, int, error))
-	RenderCloudWebhook func(*ui.Context, string)
+	RenderCloudWebhook func(string)
 	LocalActions
 	Palette                  theme.Palette
-	RailVisible              bool
-	Embedded                 bool
+	RailVisible              func() bool
+	Embedded                 func() bool
 	OnOpen, OnEnable, OnBack func()
 
-	OtherAgents                []string
-	ScanningAgents, ScanFailed bool
+	OtherAgents                func() []string
+	ScanningAgents, ScanFailed func() bool
 	OnRescan                   func()
 	OnRefresh                  func()
 	OnSelect                   func(botID string)
 	LiveChat                   func(Chat) Chat
 	OnTab                      func(tab int)
-	RenderFiles                func(*ui.Context, Bot)
-	RenderChat                 func(c *ui.Context, bot Bot)
-	RenderEditor               func(c *ui.Context, bot Bot, file string)
+	RenderFiles                func(Bot)
+	RenderChat                 func(bot Bot)
+	RenderEditor               func(bot Bot, file string)
 
 	OnAnswer       func(bot Bot, item Item, ask int, option, busyKey string)
 	OnApproveTool  func(bot Bot, tool Tool)
@@ -72,288 +74,203 @@ type Callbacks struct {
 	OnHostMcp            func(bot Bot, on bool)
 	OnPause              func(bot Bot, paused bool)
 	OnItemsStale         func(bot Bot, days string)
-	// RenderRoom draws the open group's chat.
-	RenderRoom  func(c *ui.Context, group Group)
+	// RenderRoom makes the open group's chat; it is made anew for another group.
+	RenderRoom  func(group Group)
 	OnOpenFile  func(bot Bot, file string)
 	OnCloseFile func()
 }
 
 const listWidth = float32(248)
 
+// What the area shows while no bot's page does.
+const (
+	showNothing = iota
+	showUnavailable
+	showGroupForm
+	showLoading
+	showNone
+	showBotMissing
+	showBotImported
+)
+
+// overviewPage is what the area is about: another page is made anew.
+type overviewPage struct {
+	kind int
+	id   string
+}
+
+// browsing pages sit beside the list of bots.
+func (o overviewPage) browsing() bool { return o.kind == showNothing || o.kind >= showBotMissing }
+
+func (s *State) overviewPage() overviewPage {
+	switch {
+	case s.Unavailable != "":
+		return overviewPage{kind: showUnavailable}
+	case s.Page != "":
+		return overviewPage{showGroupForm, s.EditGroup.ID}
+	case len(s.Bots) == 0 && s.Loading:
+		return overviewPage{kind: showLoading}
+	case len(s.Bots) == 0:
+		return overviewPage{kind: showNone}
+	}
+	if b := s.Selected(); b != nil {
+		switch b.Status {
+		case "home_missing":
+			return overviewPage{showBotMissing, b.ID}
+		case "imported":
+			return overviewPage{showBotImported, b.ID}
+		}
+	}
+	return overviewPage{}
+}
+
 // Render draws the Bots area: the list on the left, the selected bot's page on the right.
-func Render(c *ui.Context, s *State, cb Callbacks) {
-	p := cb.Palette
-	ui.Column(c).Grow(1).FillHeight().MinWidth(0).Background(p.BgChrome).Children(func() {
-		if s.HasDetail() {
-			if s.GroupID != "" {
-				renderGroupDetail(c, s, cb)
-				return
-			}
-			renderDetail(c, s, *s.Selected(), cb)
-			return
+func Render(s *State, cb Callbacks) {
+	v := newView(s, cb)
+	type target struct {
+		id    string
+		group bool
+	}
+	open := rx.Derive(func() target {
+		switch {
+		case !s.HasDetail():
+			return target{}
+		case s.GroupID != "":
+			return target{s.GroupID, true}
 		}
-		renderTopBar(c, s, p, cb)
-		ui.Row(c).FillWidth().Grow(1).MinHeight(0).Background(p.BgPanel).Radius(theme.RadiusSheet, 0, 0, 0).Clip().Children(func() {
+		return target{id: s.SelectedID}
+	}, &s.Rev)
+	ui.Column().Style(style.Grow(1), style.Height(style.Fill), style.MinWidth(0), style.Background(v.p.BgChrome)).Children(func() {
+		ui.DynamicOn(open.Get, func(at target) {
 			switch {
-			case s.Unavailable != "":
-				uikit.EmptyState(c, icons.Bot, "Bots aren't available here", s.Unavailable, "", p, nil)
-				return
-			case s.Page != "":
-				renderGroupForm(c, s, p, cb)
-				return
-			case len(s.Bots) == 0 && s.Loading:
-				uikit.EmptyState(c, icons.LoaderCircle, "Loading bots…", "", "", p, nil)
-				return
-			case len(s.Bots) == 0:
-				uikit.EmptyState(c, icons.Bot, "Create your first bot", "Start a chat with a local agent that remembers its work and can run tasks on a schedule.", "New bot", p, func() { s.StartNewBot() })
-				return
+			case at.group:
+				v.groupDetail()
+			case at.id == "":
+				v.overview()
+			default:
+				v.aboutID(at.id).page()
 			}
-			if !cb.Embedded {
-				ui.Scroll(c).Width(listWidth).FillHeight().Shrink(0).Children(func() { renderList(c, s, p, cb, true) })
-				theme.VDivider(c, p.BorderSubtle)
-			}
-			ui.Column(c).Grow(1).FillHeight().MinWidth(0).Children(func() {
-				if b := s.Selected(); b != nil {
-					if b.Status == "home_missing" {
-						uikit.EmptyState(c, icons.Bot, "Home folder missing", "Restore the local folder before continuing.", "Restore home", p, func() {
-							if cb.OnRestore != nil && !s.Busy["restore"] {
-								cb.OnRestore(*b)
-							}
-						})
-						return
-					}
-					if b.Status == "imported" {
-						uikit.EmptyState(c, icons.Bot, "Import "+b.Name, "Copy this bot into a local home before starting a chat. The original folder stays untouched.", "Import bot", p, func() {
-							if cb.OnRestore != nil && !s.Busy["restore"] {
-								cb.OnRestore(*b)
-							}
-						})
-						return
-					}
+		})
+	})
+}
+
+// aboutID is about for a bot of the list. A bot leaving the list keeps its last
+// look until its page goes.
+func (v *view) aboutID(id string) *view {
+	last := Bot{ID: id}
+	return v.about(func() Bot {
+		if b := v.s.byID(id); b != nil {
+			last = *b
+		}
+		return last
+	})
+}
+
+func (v *view) overview() {
+	s, p := v.s, v.p
+	v.topBar()
+	page := rx.Derive(s.overviewPage, &s.Rev)
+	ui.Row().Style(fill, style.Grow(1), style.MinHeight(0), style.Background(p.BgPanel), style.Overflow(style.Clip), style.Radius(theme.RadiusSheet, 0, 0, 0)).Children(func() {
+		ui.Show(func() bool { return page.Get().browsing() }, func() {
+			ui.Show(rx.Not(v.cb.Embedded), func() {
+				ui.ScrollView().Style(style.Width(listWidth), style.Height(style.Fill), style.NoShrink(true)).Children(func() { v.list(uikit.Yes) })
+				theme.VDivider(p.BorderSubtle)
+			})
+			ui.Column().Style(style.Grow(1), style.Height(style.Fill), style.MinWidth(0)).Children(func() { ui.DynamicOn(page.Get, v.overviewBody) })
+		}, func() { ui.DynamicOn(page.Get, v.overviewBody) })
+	})
+}
+
+func (v *view) overviewBody(at overviewPage) {
+	s, p := v.s, v.p
+	restore := func() {
+		if b := s.byID(at.id); b != nil && v.cb.OnRestore != nil && !s.Busy["restore"] {
+			v.change(func() { v.cb.OnRestore(*b) })
+		}
+	}
+	switch at.kind {
+	case showUnavailable:
+		uikit.EmptyState(icons.Bot, "Bots aren't available here", v.read(func() string { return s.Unavailable }), "", p, nil)
+	case showGroupForm:
+		v.groupForm()
+	case showLoading:
+		uikit.EmptyState(icons.LoaderCircle, "Loading bots…", "", "", p, nil)
+	case showNone:
+		uikit.EmptyState(icons.Bot, "Create your first bot", "Start a chat with a local agent that remembers its work and can run tasks on a schedule.", "New bot", p, func() { v.change(s.StartNewBot) })
+	case showBotMissing:
+		uikit.EmptyState(icons.Bot, "Home folder missing", "Restore the local folder before continuing.", "Restore home", p, restore)
+	case showBotImported:
+		bot := v.aboutID(at.id).bot
+		uikit.EmptyState(icons.Bot, func() string { return "Import " + bot().Name }, "Copy this bot into a local home before starting a chat. The original folder stays untouched.", "Import bot", p, restore)
+	}
+}
+
+func (v *view) topBar() {
+	s, p, cb := v.s, v.p, v.cb
+	leftPad := func() float32 {
+		if runtime.GOOS != "darwin" || rx.On(cb.Embedded) {
+			return 16
+		}
+		return choose[float32](rx.On(cb.RailVisible), 36, 76)
+	}
+	problem := func(get func() string) {
+		text := v.read(get)
+		ui.Show(func() bool { return text() != "" }, func() {
+			ui.Text(text).Style(style.FontSize(theme.FontXS), style.TextColor(p.Danger), oneLine, style.Shrink(1), style.MinWidth(0))
+		})
+	}
+	ui.Row().Style(fill, style.Height(theme.HeaderH), style.Padding(0, 16, 0, 0), style.PaddingLeft(leftPad), style.Gap(8), style.Align(style.Center), style.NoShrink(true), style.Background(p.BgChrome)).DragWindow().Children(func() {
+		if cb.OnBack != nil {
+			uikit.ActionIcon(icons.ArrowLeft, p, uikit.ActionIconProps{Title: "Back to workspace", BoxSize: theme.ControlSM, GlyphSize: 16}).
+				Key("back-workspace").OnClick(cb.OnBack)
+		}
+		ui.Text("Bots").Style(style.FontSize(theme.FontBase), semibold, style.TextColor(p.TextPrimary))
+		problem(func() string { return s.ActionError })
+		problem(func() string { return s.Err })
+		ui.Box().Style(style.Grow(1))
+		ui.Show(v.read(func() bool { return s.Page == "" && s.Unavailable == "" }), func() {
+			v.action("import", "Import", nil, func() {
+				if cb.OnImport != nil {
+					v.startImport()
 				}
 			})
+			ui.Show(v.read(func() bool { return len(s.Bots) >= 2 }), func() {
+				v.action("group", "New group", nil, func() { s.openPage("group") })
+			})
+			ui.Show(v.read(func() bool { return len(s.Bots) > 0 }), func() {
+				uikit.Button("New bot", p, uikit.ButtonProps{Variant: uikit.BtnPrimary, Size: theme.SizeSM, Icon: icons.Plus}).
+					Key("add-bot").OnClick(func() { v.change(s.StartNewBot) })
+			})
+		})
+		uikit.Button("Refresh", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, Loading: v.read(func() bool { return s.Loading })}).
+			Key("bots-refresh").OnClick(func() {
+			if cb.OnRefresh != nil {
+				cb.OnRefresh()
+			}
 		})
 	})
 }
 
-func renderTopBar(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
-	leftPad := float32(16)
-	if runtime.GOOS == "darwin" && !cb.Embedded {
-		leftPad = 76
-		if cb.RailVisible {
-			leftPad = 36
+// startImport opens the new bot's dialog on the bots found on this computer.
+func (v *view) startImport() {
+	v.s.StartNewBot()
+	if d := v.s.NewBot; d != nil {
+		d.Panel = "import"
+		if v.cb.OnImport != nil {
+			v.cb.OnImport()
 		}
 	}
-	ui.Row(c).FillWidth().Height(theme.HeaderH).PaddingLeft(leftPad).PaddingRight(16).Gap(8).
-		AlignItems(ui.Center).Shrink(0).DragWindow().Background(p.BgChrome).Children(func() {
-		if cb.OnBack != nil && uikit.ActionIcon(c.Key("back-workspace"), icons.ArrowLeft, p, uikit.ActionIconProps{Title: "Back to workspace", BoxSize: theme.ControlSM, GlyphSize: 16}).Clicked() {
-			cb.OnBack()
-		}
-		ui.Text(c, "Bots").FontSize(theme.FontBase).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
-		if s.ActionError != "" {
-			ui.Text(c, s.ActionError).FontSize(theme.FontXS).TextColor(p.Danger).SingleLine().Shrink(1).MinWidth(0).Ellipsis("…")
-		}
-		if s.Err != "" {
-			ui.Text(c, s.Err).FontSize(theme.FontXS).TextColor(p.Danger).SingleLine().Shrink(1).MinWidth(0).Ellipsis("…")
-		}
-		ui.Box(c).Grow(1)
-		if s.Page == "" && s.Unavailable == "" {
-			if action(c, "import", "Import", p, false) && cb.OnImport != nil {
-				startImport(s, cb)
-			}
-			if len(s.Bots) >= 2 && action(c, "group", "New group", p, false) {
-				s.openPage("group")
-			}
-			if len(s.Bots) > 0 && uikit.Button(c.Key("add-bot"), "New bot", p, uikit.ButtonProps{Variant: uikit.BtnPrimary, Size: theme.SizeSM, Icon: icons.Plus}).Clicked() {
-				s.StartNewBot()
-			}
-		}
-		if uikit.Button(c.Key("bots-refresh"), "Refresh", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, Loading: s.Loading}).Clicked() && cb.OnRefresh != nil {
-			cb.OnRefresh()
-		}
+}
+
+// scrollPage lays out a page of sections, one under the other.
+func scrollPage(body func()) {
+	ui.ScrollView().Style(fill, style.Height(style.Fill)).Children(func() {
+		ui.Column().Style(fill, style.Padding(16, 20), style.Gap(18), style.MaxWidth(860)).Children(body)
 	})
 }
-
-func renderBotPage(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
-	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
-		switch s.Tab {
-		case TabChat:
-			if s.Editing != "" && cb.RenderEditor != nil {
-				renderEditorBar(c, s, b, p, cb)
-				cb.RenderEditor(c, b, s.Editing)
-				return
-			}
-			if cb.RenderChat != nil {
-				if s.ChatID != "" {
-					b.ChatSessionID = s.ChatID
-					for _, ch := range s.Detail(b.ID).Chats {
-						if ch.ID == s.ChatID && ch.Agent != "" {
-							b.Agent = ch.Agent
-						}
-					}
-				}
-				cb.RenderChat(c, b)
-			}
-		case TabItems:
-			renderItems(c, s, b, p, cb)
-		case TabSchedules:
-			renderSchedules(c, s, b, p, cb)
-
-		}
-	})
-}
-
-func renderEditorBar(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
-	ui.Row(c).FillWidth().Padding(6, 12).Gap(8).AlignItems(ui.Center).Shrink(0).Background(p.BgChrome).Children(func() {
-		ui.Text(c, b.Name+" · "+s.Editing).FontSize(theme.FontSM).TextColor(p.TextSecondary)
-		if s.Editing == "MEMORY.md" {
-			ui.Text(c, "Saving records each change in the bot's memory history (you can undo it).").FontSize(theme.FontXS).TextColor(p.TextMuted).SingleLine().Shrink(1).MinWidth(0).Ellipsis("…")
-		}
-		ui.Box(c).Grow(1)
-		if uikit.Button(c.Key("close-editor"), "Back to chat", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, Icon: icons.ChevronLeft}).Clicked() && cb.OnCloseFile != nil {
-			cb.OnCloseFile()
-		}
-	})
-	theme.HDivider(c, p.BorderSubtle)
-}
-
-func page(c *ui.Context, body func()) {
-	ui.Scroll(c).Fill().Children(func() {
-		ui.Column(c).FillWidth().Padding(16, 20).Gap(18).MaxWidth(860).Children(body)
-	})
-}
-
-// ---------- items ----------
-
-func statusTone(st string) uikit.Tone {
-	switch st {
-	case "needs_you":
-		return uikit.ToneWarning
-	case "done":
-		return uikit.ToneSuccess
-	case "waiting":
-		return uikit.ToneInfo
-	case "canceled":
-		return uikit.ToneNeutral
-	}
-	return uikit.ToneAccent
-}
-
-func renderItems(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
-	items := s.Detail(b.ID).Items
-	if len(items) == 0 && len(s.Detail(b.ID).Suggestions) == 0 && len(s.Detail(b.ID).Work) == 0 {
-		uikit.EmptyState(c, icons.CircleCheck, "No open items", "What "+b.Name+" is doing for you, and what it needs from you, shows here.", "", p, nil)
-		return
-	}
-	page(c, func() {
-		for _, x := range s.Detail(b.ID).Suggestions {
-			uikit.SettingRow(c, x.Title, x.Why, nil, p, func() {
-				for _, act := range []string{"Start", "Dismiss"} {
-					if action(c, act+x.ID, act, p, s.Busy[x.ID]) && cb.OnSuggestion != nil {
-						cb.OnSuggestion(b, x.ID, strings.ToLower(act))
-					}
-				}
-			})
-		}
-		for _, w := range s.Detail(b.ID).Work {
-			title := w.TaskID
-			if title == "" {
-				title = w.DispatchID
-			}
-			uikit.SettingRow(c, title, w.WorkerStatus+" "+w.PR, nil, p, func() {
-				if action(c, "work-"+w.DispatchID, "Open chat", p, w.ChatID == "") {
-					s.ChatID = w.ChatID
-					s.Tab = TabChat
-				}
-			})
-		}
-		for _, it := range items {
-			renderItem(c, s, b, it, cb)
-		}
-	})
-}
-
-func renderItem(c *ui.Context, s *State, b Bot, it Item, cb Callbacks) {
-	p := cb.Palette
-	ui.Column(c).FillWidth().Padding(12, 10).Gap(8).Radius(theme.RadiusMD).Background(p.BgSurface).Border(1, p.BorderSubtle).Children(func() {
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, fmt.Sprintf("#%d", it.Number)).FontSize(theme.FontSM).TextColor(p.TextMuted).Shrink(0)
-			ui.Text(c, it.Title).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary).Wrap().Grow(1).MinWidth(0)
-			uikit.StatusBadge(c, strings.ReplaceAll(it.Status, "_", " "), statusTone(it.Status), p)
-		})
-		if it.Description != "" {
-			ui.Text(c, it.Description).FontSize(theme.FontBase).TextColor(p.TextPrimary).Wrap().Selectable()
-		}
-		if it.WaitingOn != "" {
-			ui.Text(c, "Waiting on "+it.WaitingOn).FontSize(theme.FontSM).TextColor(p.TextSecondary).Wrap()
-		}
-		if it.Stale {
-			uikit.Tag(c, "Stale", p, uikit.TagProps{Tone: uikit.ToneWarning})
-		}
-		if it.DoneMeans != "" {
-			ui.Text(c, "Done means: "+it.DoneMeans).FontSize(theme.FontSM).TextColor(p.TextMuted).Wrap()
-		}
-		key := fmt.Sprintf("item-%s-%d", b.ID, it.Number)
-		text := s.Drafts[key]
-		submit := uikit.Input(c.Key(key), &text, p, uikit.InputProps{Label: "Reply to item", Placeholder: "Leave a comment"}).Submitted()
-		s.Drafts[key] = text
-		busy := s.Busy[key]
-		ui.Row(c).FillWidth().Gap(theme.Space2).Wrap().Children(func() {
-			if (action(c, key+"-comment", "Reply", p, busy || strings.TrimSpace(text) == "") || submit) && !busy && strings.TrimSpace(text) != "" {
-				cb.OnItemChange(b, it, key, text)
-			}
-			if it.Status != "done" && it.Status != "canceled" && action(c, key+"-done", "Mark done", p, busy) {
-				cb.OnItemChange(b, it, key, "")
-			}
-		})
-		if it.Status != "needs_you" {
-			return
-		}
-		for qi, q := range it.Questions {
-			qi, q := qi, q
-			ui.Text(c, q.Text).FontSize(theme.FontBase).TextColor(p.TextPrimary).Wrap()
-			ui.Row(c).FillWidth().Gap(8).Wrap().Children(func() {
-				for oi, opt := range q.Options {
-					label := opt
-					variant := uikit.BtnDefault
-					if q.Recommended == oi+1 {
-						label += " (recommended)"
-						variant = uikit.BtnPrimary
-					}
-					key := fmt.Sprintf("answer-%s-%d-%d", b.ID, it.Number, qi)
-					if uikit.Button(c.Key(fmt.Sprintf("%s-%d", key, oi)), label, p, uikit.ButtonProps{Variant: variant, Size: theme.SizeSM, Disabled: s.Busy[key]}).Clicked() && cb.OnAnswer != nil {
-						s.Busy[key] = true
-						cb.OnAnswer(b, it, qi, opt, key)
-					}
-				}
-			})
-		}
-	})
-}
-
-// ---------- settings ----------
 
 var (
 	agents    = []string{"claude", "codex", "omp"}
 	permModes = []string{"default", "acceptEdits", "plan"}
 	staleDays = []string{"3", "7", "14", "30", "never"}
 )
-
-func indexOf(list []string, v string) int {
-	for i, x := range list {
-		if x == v {
-			return i
-		}
-	}
-	return 0
-}
-
-func startImport(s *State, cb Callbacks) {
-	s.StartNewBot()
-	if s.NewBot != nil {
-		s.NewBot.Panel = "import"
-		if cb.OnImport != nil {
-			cb.OnImport()
-		}
-	}
-}

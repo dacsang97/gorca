@@ -11,6 +11,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcadserver/workspace"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
 )
@@ -18,16 +19,18 @@ import (
 // Every picker belongs to its originating runtime. A slow scan, native
 // folder chooser or save must never update a later picker on another host.
 type projectMembersDialog struct {
-	open      bool
+	open    *ui.Signal[bool]
+	query   *ui.Signal[string]
+	name    *ui.Signal[string]
+	path    *ui.Signal[string]
+	url     *ui.Signal[string]
+	initGit *ui.Signal[bool]
+
+	mode      string // Fixed, as the parent and the client are
+	rev       rx.Rev // Of the fields below
 	busy      bool
 	loading   bool
-	mode      string
-	query     string
-	name      string
-	path      string
-	url       string
 	errText   string
-	initGit   bool
 	parent    state.Project
 	repos     []orcarpc.RepoInfo
 	members   []state.Project
@@ -38,16 +41,26 @@ type projectMembersDialog struct {
 	scanID    int
 }
 
-func (a *App) newProjectMembersDialog(client *orcarpc.Client, project state.Project, mode string) *projectMembersDialog {
+func newProjectMembersDialog(mode string, parent state.Project) *projectMembersDialog {
 	return &projectMembersDialog{
-		open:      true,
-		mode:      mode,
-		parent:    project,
-		selected:  make(map[string]bool),
-		detached:  make(map[string]bool),
-		canBrowse: client.Local != nil && a.BrowseFolder != nil,
-		client:    client,
+		open:     ui.NewSignal(true),
+		query:    ui.NewSignal(""),
+		name:     ui.NewSignal(""),
+		path:     ui.NewSignal(""),
+		url:      ui.NewSignal(""),
+		initGit:  ui.NewSignal(false),
+		mode:     mode,
+		parent:   parent,
+		selected: make(map[string]bool),
+		detached: make(map[string]bool),
 	}
+}
+
+func (a *App) newProjectMembersDialog(client *orcarpc.Client, project state.Project, mode string) *projectMembersDialog {
+	d := newProjectMembersDialog(mode, project)
+	d.canBrowse = client.Local != nil && a.BrowseFolder != nil
+	d.client = client
+	return d
 }
 
 func projectMembers(projects []state.Project, parentID string) []state.Project {
@@ -86,27 +99,29 @@ func (a *App) openProjectMembers(project state.Project, mode string) {
 	a.projectDialog = d
 	switch mode {
 	case "rename":
-		d.name = project.Name
+		d.name.Set(project.Name)
 	case "add", "initial", "scan", "manage":
 		a.scanProjectMembers(d)
 	}
 	a.InvalidateViews()
 }
 
-func (a *App) renderProjectMembers(c *ui.Context, p theme.Palette) {
-	d := a.projectDialog
-	if d == nil {
-		return
-	}
-	if !a.currentProjectDialog(d) {
-		a.projectDialog = nil
-		return
-	}
-	d.render(c, p, func() { a.saveProjectMembers(d) }, func() { a.browseProjectMember(d) }, func() { a.scanProjectMembers(d) })
+func (a *App) renderProjectMembers(p theme.Palette) {
+	ui.DynamicOn(func() *projectMembersDialog {
+		a.rev.Track()
+		if d := a.projectDialog; d != nil && a.Client() == d.client {
+			return d
+		}
+		return nil
+	}, func(d *projectMembersDialog) {
+		if d != nil {
+			d.render(p, func() { a.saveProjectMembers(d) }, func() { a.browseProjectMember(d) }, func() { a.scanProjectMembers(d) })
+		}
+	})
 }
 
 func (a *App) currentProjectDialog(d *projectMembersDialog) bool {
-	return a.projectDialog == d && d.open && a.Client() == d.client
+	return a.projectDialog == d && d.open.Peek() && a.Client() == d.client
 }
 
 func (a *App) browseProjectMember(d *projectMembersDialog) {
@@ -123,9 +138,10 @@ func (a *App) browseProjectMember(d *projectMembersDialog) {
 			if err != nil {
 				d.errText = err.Error()
 			} else if path != "" {
-				d.path = path
+				d.path.Set(path)
 				d.errText = ""
 			}
+			d.rev.Touch()
 			a.InvalidateViews()
 		})
 	}()
@@ -135,6 +151,7 @@ func (a *App) scanProjectMembers(d *projectMembersDialog) {
 	d.scanID++
 	serial := d.scanID
 	d.loading, d.errText = true, ""
+	d.rev.Touch()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
@@ -150,9 +167,10 @@ func (a *App) scanProjectMembers(d *projectMembersDialog) {
 				d.repos = repos
 				a.acknowledgeRepositories(d.parent.ID, repos)
 				if d.mode == "initial" && len(repos) == 0 {
-					d.open = false
+					d.open.Set(false)
 				}
 			}
+			d.rev.Touch()
 			a.InvalidateViews()
 		})
 	}()
@@ -168,17 +186,17 @@ func (d *projectMembersDialog) changes() (orcarpc.NestedImportParams, error) {
 		params.ParentID = d.parent.ProjectGroupID
 		params.DetachIDs = []string{d.parent.ID}
 	case "clone", "create":
-		params.CreateName = strings.TrimSpace(d.name)
+		params.CreateName = strings.TrimSpace(d.name.Peek())
 		if params.CreateName == "" || strings.ContainsAny(params.CreateName, "/\\") || params.CreateName == "." || params.CreateName == ".." {
 			return params, errors.New("Enter a single folder name inside this project")
 		}
 		if d.mode == "clone" {
-			params.CloneURL = strings.TrimSpace(d.url)
+			params.CloneURL = strings.TrimSpace(d.url.Peek())
 			if params.CloneURL == "" {
 				return params, errors.New("Enter a repository URL")
 			}
 		} else {
-			params.InitGit = d.initGit
+			params.InitGit = d.initGit.Peek()
 		}
 	case "initial", "add", "scan", "manage":
 		for _, repo := range d.repos {
@@ -186,7 +204,7 @@ func (d *projectMembersDialog) changes() (orcarpc.NestedImportParams, error) {
 				params.Paths = append(params.Paths, repo.Path)
 			}
 		}
-		if path := strings.TrimSpace(d.path); path != "" && !slices.ContainsFunc(params.Paths, func(other string) bool { return workspace.PathsEqual(other, path) }) {
+		if path := strings.TrimSpace(d.path.Peek()); path != "" && !slices.ContainsFunc(params.Paths, func(other string) bool { return workspace.PathsEqual(other, path) }) {
 			params.Paths = append(params.Paths, path)
 		}
 		if d.mode == "manage" {
@@ -213,8 +231,9 @@ func (a *App) addExplorerWorkspace(parent state.Project, path string) {
 		return
 	}
 	d := a.newProjectMembersDialog(cl, parent, "add")
-	d.path = path
+	d.path.Set(path)
 	a.projectDialog = d
+	a.touch()
 	a.saveProjectMembers(d)
 }
 
@@ -222,26 +241,29 @@ func (a *App) saveProjectMembers(d *projectMembersDialog) {
 	if !a.currentProjectDialog(d) || d.busy {
 		return
 	}
-	name := strings.TrimSpace(d.name)
+	name := strings.TrimSpace(d.name.Peek())
 	var params orcarpc.NestedImportParams
 	if d.mode == "rename" {
 		if name == "" {
 			d.errText = "Enter a project name"
+			d.rev.Touch()
 			return
 		}
 	} else {
 		changes, err := d.changes()
 		if err != nil {
 			d.errText = err.Error()
+			d.rev.Touch()
 			return
 		}
 		params = changes
 		if len(params.Paths)+len(params.DetachIDs)+len(params.Order) == 0 && params.CreateName == "" {
-			d.open = false
+			d.open.Set(false)
 			return
 		}
 	}
 	d.busy, d.loading, d.errText = true, false, ""
+	d.rev.Touch()
 	d.scanID++
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
@@ -259,7 +281,7 @@ func (a *App) saveProjectMembers(d *projectMembersDialog) {
 				if err != nil {
 					d.errText = err.Error()
 				} else {
-					d.open = false
+					d.open.Set(false)
 				}
 			} else if err != nil {
 				a.PostToast("Workspace update failed: " + err.Error())
@@ -272,6 +294,7 @@ func (a *App) saveProjectMembers(d *projectMembersDialog) {
 			} else {
 				a.requestMachineCatalogRefresh()
 			}
+			d.rev.Touch()
 			a.InvalidateViews()
 		})
 	}()

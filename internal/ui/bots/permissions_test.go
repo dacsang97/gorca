@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
 )
@@ -43,16 +44,15 @@ func TestPermissionChoicesFollowTheAgent(t *testing.T) {
 func TestPermissionPickerInTheComposer(t *testing.T) {
 	s := NewState()
 	b := Bot{ID: "a", Name: "Scout", Agent: "omp", PermissionMode: "default"}
-	var picked, pending string
-	tt := ui.NewTester(func(c *ui.Context) {
-		c.SetTheme(theme.Light.UITheme())
-		RenderPermissionPicker(c, s, b, pending, true, theme.Light, func(m string) { picked = m })
+	var picked string
+	tt := ui.NewTester(func() {
+		RenderPermissionPicker(s, b, rx.Const(true), theme.Light, func(m string) { picked = m })
 	}, 480, 420)
 	tt.Frame()
 	if err := tt.Click("Permissions for Scout: Ask for approval"); err != nil {
 		t.Fatal(err, tt.Texts())
 	}
-	tt.Frame()
+	settle(tt)
 	// One line per mode: the description waits for a hover.
 	if !tt.HasText("Full access") || tt.HasText("Accept edits") || tt.HasText("Oh My Pi asks before each tool call, including reads and file edits.") {
 		t.Fatal(tt.Texts())
@@ -60,13 +60,15 @@ func TestPermissionPickerInTheComposer(t *testing.T) {
 	if err := tt.Click("Full access"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Frame()
+	settle(tt)
 	if picked != FullAccess {
 		t.Fatalf("picked %q", picked)
 	}
-	pending = FullAccess
+	s.PermPending = map[string]string{b.ID: FullAccess}
+	s.Rev.Touch()
 	tt.Frame()
 	if _, ok := tt.Find("Permissions for Scout: Ask for approval (asking for Full access)"); !ok {
 		t.Fatal("no waiting state", tt.Texts())
 	}
+	checkReactive(t, tt)
 }

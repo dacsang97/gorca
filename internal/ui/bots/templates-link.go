@@ -11,6 +11,7 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -123,31 +124,33 @@ func (d *NewBotDraft) applyLink(raw string) string {
 }
 
 // fromLink is the From a link panel inside the templates dialog.
-func (d *NewBotDraft) fromLink(c *ui.Context, s *State, cb Callbacks) {
-	p, v := cb.Palette, &d.browser
-	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Padding(18, 22).Gap(12).Children(func() {
-		ui.Column(c).FillWidth().MaxWidth(620).Gap(10).Children(func() {
-			ui.Text(c, "Paste a built-in template's id or link (gorca://template/pr-review), or a bot config with a name, a purpose, a templateId or a mascot. Nothing is downloaded: you review the bot before it is made.").
-				FontSize(theme.FontSM).TextColor(p.TextSecondary).Wrap()
-			input := uikit.Input(c.Key("template-link"), &v.linkText, p, uikit.InputProps{Label: "Template link or bot config", Placeholder: "gorca://template/pr-review", Clearable: true, AutoFocus: true})
-			if input.Changed() {
-				v.linkErr = ""
+func (n *newBotDialog) fromLink() {
+	p, v := n.p, &n.d.browser
+	apply := func() {
+		n.change(func() {
+			if v.linkErr = n.d.applyLink(v.linkText); v.linkErr == "" {
+				v.link, v.linkText = false, ""
 			}
-			if v.linkErr != "" {
-				ui.Text(c, v.linkErr).FontSize(theme.FontSM).TextColor(p.Danger).Wrap()
-			}
-			ui.Row(c).Gap(8).Children(func() {
-				if uikit.Button(c.Key("template-link-apply"), "Review bot", p, uikit.ButtonProps{Variant: uikit.BtnPrimary, Size: theme.SizeSM}).Clicked() || input.Submitted() {
-					if v.linkErr = d.applyLink(v.linkText); v.linkErr == "" {
-						v.link, v.linkText = false, ""
-					}
-				}
-				if uikit.Button(c.Key("template-link-import"), "Import from this computer", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM}).Clicked() {
-					d.Panel = "import"
-					if cb.OnImport != nil {
-						cb.OnImport()
-					}
-				}
+		})
+	}
+	ui.Column().Style(fill, style.Grow(1), style.MinHeight(0), style.Padding(18, 22), style.Gap(12)).Children(func() {
+		ui.Column().Style(fill, style.MaxWidth(620), style.Gap(10)).Children(func() {
+			ui.Text("Paste a built-in template's id or link (gorca://template/pr-review), or a bot config with a name, a purpose, a templateId or a mascot. Nothing is downloaded: you review the bot before it is made.").
+				Style(n.small(p.TextSecondary))
+			n.input(func() string { return v.linkText }, func(text string) { v.linkText, v.linkErr = text, "" }, uikit.InputProps{Label: "Template link or bot config", Placeholder: "gorca://template/pr-review", Clearable: true, AutoFocus: true}).
+				OnSubmit(apply).Key("template-link")
+			problem := n.read(func() string { return v.linkErr })
+			ui.Show(func() bool { return problem() != "" }, func() { ui.Text(problem).Style(n.small(p.Danger)) })
+			ui.Row().Style(style.Gap(8)).Children(func() {
+				uikit.Button("Review bot", p, uikit.ButtonProps{Variant: uikit.BtnPrimary, Size: theme.SizeSM}).Key("template-link-apply").OnClick(apply)
+				uikit.Button("Import from this computer", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM}).Key("template-link-import").OnClick(func() {
+					n.change(func() {
+						n.d.Panel = "import"
+						if n.cb.OnImport != nil {
+							n.cb.OnImport()
+						}
+					})
+				})
 			})
 		})
 	})

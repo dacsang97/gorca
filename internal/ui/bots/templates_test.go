@@ -15,10 +15,8 @@ func galleryTester(t *testing.T, onImport func()) (*State, *ui.Tester, func(stri
 	s.StartNewBot()
 	s.NewBot.Panel = "template"
 	cb := Callbacks{Palette: theme.Dark, LocalActions: LocalActions{OnImport: onImport}}
-	tt := ui.NewTester(func(c *ui.Context) {
-		c.SetTheme(cb.Palette.UITheme())
-		RenderNewBot(c, s, cb, map[string]bool{"claude": true})
-	}, 1100, 800)
+	tt := ui.NewTester(func() { RenderNewBot(s, cb, func() map[string]bool { return map[string]bool{"claude": true} }) }, 1100, 800)
+	t.Cleanup(func() { checkReactive(t, tt) })
 	tt.Frame()
 	return s, tt, func(label string) {
 		t.Helper()

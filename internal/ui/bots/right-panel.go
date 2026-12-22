@@ -3,11 +3,14 @@ package bots
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -19,84 +22,121 @@ const (
 	panelPeople
 )
 
-// panelTabs are the tabs in the order they are drawn.
-var panelTabs = []struct {
-	id    int
-	label string
-	icon  *ui.SVG
-}{
-	{panelHome, "Home", icons.House},
-	{panelConnectors, "Connectors", icons.Plug},
-	{panelChats, "Chats", icons.MessageSquare},
-	{panelPeople, "People", icons.Users},
-	{panelFiles, "Files", icons.Folder},
+// panelPage is what the bot's panel shows: another page is made anew.
+type panelPage struct {
+	tab                    int
+	settings               bool
+	automation, suggestion string
+	item                   int
 }
 
-func renderRightPanel(c *ui.Context, s *State, b Bot, cb Callbacks) {
-	d, p := &s.Panel, cb.Palette
-	ui.Column(c).Fill().MinWidth(0).Background(p.BgSidebar).Clip().Children(func() {
-		header := ui.Row(c).FillWidth().Height(theme.HeaderH).PaddingLeft(6).PaddingRight(6 + c.TitleBar().Right).Gap(2).Shrink(0).AlignItems(ui.Center).DragWindow()
-		header.Children(func() {
-			for _, tab := range panelTabs {
-				label := tab.label
-				// Only the open tab carries its title; the others are their glyph, with the
-				// title as tooltip and name. Home's count of what waits shows either way.
-				text, tip := "", label
-				if d.tab == tab.id {
-					text = label
-				}
-				if tab.id == panelHome {
-					if n := s.NeedsYou(b.ID) + s.PendingTools(b.ID); n > 0 {
-						text = strings.TrimSpace(fmt.Sprintf("%s %d", text, n))
-						tip = fmt.Sprintf("%s: %d waiting", label, n)
-					}
-				}
-				if uikit.Button(c.Key("bot-panel-"+label), text, p, uikit.ButtonProps{Icon: tab.icon, Variant: uikit.BtnGhost, Size: theme.SizeSM, Active: d.tab == tab.id, Label: "Bot " + label, Tooltip: tip}).Clicked() {
-					s.ClearKeys()
-					d.tab = tab.id
-					d.home()
-					s.Confirm = ""
-				}
-			}
-			ui.Box(c).Grow(1)
-			panelToggle(c, d, p)
+// panelPage skips an automation, suggestion or item that is gone.
+func (v *view) panelPage() panelPage {
+	d, data := &v.s.Panel, v.detail()
+	switch {
+	case d.tab != panelHome:
+		return panelPage{tab: d.tab}
+	case d.settings:
+		return panelPage{settings: true}
+	case findAutomation(data, d.automation) != nil:
+		return panelPage{automation: d.automation}
+	case findSuggestion(data, d.suggestion) != nil:
+		return panelPage{suggestion: d.suggestion}
+	case findItem(data, d.item) != nil:
+		return panelPage{item: d.item}
+	}
+	return panelPage{}
+}
+
+func (v *view) rightPanel() {
+	p, d := v.p, &v.s.Panel
+	titleBar := ui.Current().TitleBar()
+	ui.Column().Style(fill, style.Height(style.Fill), style.MinWidth(0), style.Background(p.BgSidebar), style.Overflow(style.Clip)).Children(func() {
+		ui.Row().Style(fill, style.Height(theme.HeaderH), style.PaddingLeft(6), style.PaddingRight(func() float32 { return 6 + titleBar.Get().Right }), style.Gap(2), style.NoShrink(true), style.Align(style.Center)).DragWindow().Children(func() {
+			v.panelTab(panelHome, "Home", icons.House)
+			v.panelTab(panelConnectors, "Connectors", icons.Plug)
+			v.panelTab(panelChats, "Chats", icons.MessageSquare)
+			v.panelTab(panelPeople, "People", icons.Users)
+			v.panelTab(panelFiles, "Files", icons.Folder)
+			ui.Box().Style(style.Grow(1))
+			v.panelToggle()
 		})
-		theme.HDivider(c, p.BorderSubtle)
+		theme.HDivider(p.BorderSubtle)
 		if d.member != "" {
-			renderMemberCrumb(c, s, b, cb)
+			v.memberCrumb(v.botID)
 		}
-		ui.Column(c.Key("panel-" + b.ID)).FillWidth().Grow(1).MinHeight(0).Clip().Children(func() {
-			switch d.tab {
-			case panelChats:
-				renderPanelChats(c, s, b, cb)
-			case panelConnectors:
-				renderPanelConnectors(c, s, b, cb)
-			case panelPeople:
-				renderPanelPeople(c, s, b, cb)
-			case panelFiles:
-				if cb.RenderFiles != nil {
-					cb.RenderFiles(c, b)
-				}
-			default:
-				if d.settings {
-					renderSettings(c, s, b, p, cb)
-					return
-				}
-				if renderActivityDetail(c, s, b, cb) {
-					return
-				}
-				if d.item != 0 {
-					for _, it := range s.Detail(b.ID).Items {
-						if it.Number == d.item {
-							panelBack(c, d, fmt.Sprintf("Item #%d", it.Number), p)
-							ui.Scroll(c.Key("detail-item")).Fill().Children(func() { ui.Column(c).FillWidth().PaddingX(10).Children(func() { renderItemActivity(c, s, b, it, cb) }) })
-							return
-						}
+		ui.Column().Key("panel-"+v.botID).Style(fill, style.Grow(1), style.MinHeight(0), style.Overflow(style.Clip)).Children(func() {
+			page := ui.NewMemo(v.panelPage)
+			ui.DynamicOn(page.Get, func(at panelPage) {
+				switch {
+				case at.tab == panelChats:
+					v.panelChats()
+				case at.tab == panelConnectors:
+					v.panelConnectors()
+				case at.tab == panelPeople:
+					v.panelPeople()
+				case at.tab == panelFiles:
+					if v.cb.RenderFiles != nil {
+						v.cb.RenderFiles(ui.Untrack(v.bot))
 					}
-					d.item = 0
+				case at.settings:
+					v.settings()
+				case at.automation != "":
+					v.automationPage(at.automation)
+				case at.suggestion != "":
+					v.suggestionPage(at.suggestion)
+				case at.item != 0:
+					v.itemPage(at.item)
+				default:
+					v.panelHome()
 				}
-				renderPanelHome(c, s, b, cb)
-			}
+			})
+			// What is gone does not come back by itself.
+			ui.Watch(v.read(func() bool {
+				at := page.Get()
+				return at == panelPage{} && (d.automation != "" || d.suggestion != "" || d.item != 0)
+			}), func(gone, _ bool) {
+				if gone {
+					v.change(func() { d.automation, d.suggestion, d.item = "", "", 0 })
+				}
+			})
+		})
+	})
+}
+
+// waiting counts what waits on the owner.
+func (v *view) waiting() int {
+	v.s.Rev.Track()
+	return v.s.NeedsYou(v.botID) + v.s.PendingTools(v.botID)
+}
+
+// panelTab opens a tab of the panel. Only the open tab carries its title; the others are
+// their glyph, with the title as tooltip and name. Home's count of what waits shows either way.
+func (v *view) panelTab(tab int, label string, icon *ui.SVG) {
+	s, d := v.s, &v.s.Panel
+	open := v.read(func() bool { return d.tab == tab })
+	waiting := func() int {
+		if tab != panelHome {
+			return 0
+		}
+		return v.waiting()
+	}
+	v.styleGhost(ui.ButtonBase(), ghost{
+		icon: rx.Const(icon), active: open,
+		text: func() string {
+			return strings.TrimSpace(choose(open(), label, "") + " " + countText(waiting)())
+		},
+	}).Label("Bot " + label).Tooltip(func() string {
+		if n := waiting(); n > 0 {
+			return fmt.Sprintf("%s: %d waiting", label, n)
+		}
+		return label
+	}).Key("bot-panel-" + label).OnClick(func() {
+		v.change(func() {
+			s.ClearKeys()
+			d.tab = tab
+			d.home()
+			s.Confirm = ""
 		})
 	})
 }
@@ -106,278 +146,196 @@ func (d *DetailPanel) home() {
 	d.settings, d.item, d.automation, d.suggestion = false, 0, "", ""
 }
 
-func panelBack(c *ui.Context, d *DetailPanel, title string, p theme.Palette) {
-	c.OnWindowShortcut(0, ui.KeyEscape, d.home)
-	ui.Row(c).FillWidth().Padding(8).Gap(6).AlignItems(ui.Center).Children(func() {
-		if panelIcon(c, "Back to bot home", icons.ArrowLeft, p) {
-			d.home()
-		}
-		ui.Text(c, title).FontSize(theme.FontBase).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
+// panelBack heads a page of the panel, which Escape leaves too.
+func (v *view) panelBack(title string) {
+	p, home := v.p, v.s.Panel.home
+	ui.Shortcut(0, ui.KeyEscape, func() { v.change(home) })
+	ui.Row().Style(fill, style.Padding(8), style.Gap(6), style.Align(style.Center)).Children(func() {
+		v.panelIcon("Back to bot home", icons.ArrowLeft, home)
+		ui.Text(title).Style(style.FontSize(theme.FontBase), semibold, style.TextColor(p.TextPrimary))
 	})
 }
 
-func panelNote(c *ui.Context, text string, p theme.Palette) {
-	ui.Column(c).FillWidth().Padding(4, 8, 4, 30).Children(func() {
-		ui.Text(c, text).FontSize(theme.FontSM).TextColor(p.TextMuted).Wrap()
+func (v *view) panelHome() {
+	ui.Row().Style(fill, style.Padding(14, 12, 12, 16), style.Gap(10), style.Align(style.Center), style.NoShrink(true)).Children(v.panelHeader)
+	ui.ScrollView().Key("bot-activity").Style(fill, style.Height(style.Fill)).Children(func() {
+		ui.Column().Style(fill, style.Padding(0, 8, 14, 14), style.Gap(4)).Children(v.panelSections)
 	})
 }
 
-func panelRow(c *ui.Context, id, title, detail string, icon *ui.SVG, p theme.Palette) bool {
-	row := ui.ButtonBase(c.Key(id)).FillWidth().Padding(7, 8).Radius(theme.RadiusMD).Label(title).Cursor(ui.CursorPointer)
-	if row.Hovered() {
-		row.Background(p.FillTertiary)
+func (v *view) openPreferences(page string) func() {
+	return func() { v.s.Panel.openPreferences(v.bot(), page) }
+}
+
+// panelHeader is who the bot is and what it is doing.
+func (v *view) panelHeader() {
+	p, d := v.p, &v.s.Panel
+	type activity struct {
+		line    string
+		running bool
 	}
-	row.Children(func() {
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, icon).Size(14, 14).Shrink(0).TextColor(p.TextSecondary)
-			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-				ui.Text(c, title).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary).SingleLine().Ellipsis("…")
-				if detail != "" {
-					ui.Text(c, detail).FontSize(theme.FontSM).TextColor(p.TextMuted).SingleLine().Ellipsis("…")
-				}
+	now := ui.NewMemo(func() activity {
+		b := v.bot()
+		line, _, running := botActivity(b, liveChats(v.detail().Chats, v.cb))
+		if n := v.waiting(); n > 0 && !b.Paused {
+			line = choose(n == 1, "Needs you", fmt.Sprintf("%d need your attention", n))
+		}
+		return activity{line, running}
+	})
+	v.pictureButton("bot-picture", "Change bot picture", 9, p.TextSecondary)
+	ui.Column().Style(grow, style.Gap(3)).Children(func() {
+		ui.Text(func() string { return v.bot().Name }).Style(style.FontSize(theme.FontMD), semibold, style.TextColor(p.TextPrimary), oneLine)
+		ui.Row().Style(fill, style.Gap(5), style.Align(style.Center)).Children(func() {
+			ui.Show(func() bool { return now.Get().running }, func() { uikit.Spinner(11, p.TextMuted) }, func() {
+				ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(func() style.Color {
+					return choose(v.waiting() > 0, p.Warning, p.TextMuted)
+				}))
 			})
-			ui.Icon(c, icons.ChevronRight).Size(12, 12).Shrink(0).TextColor(p.TextMuted)
+			ui.Text(func() string { return now.Get().line }).Style(grow, v.small(p.TextMuted), oneLine)
 		})
 	})
-	return row.Clicked()
+	needsOnly := v.read(func() bool { return d.needsOnly })
+	ui.Show(func() bool { return needsOnly() || len(v.detail().Items) > 0 }, func() {
+		uikit.ActionIcon(icons.ListFilter, p, uikit.ActionIconProps{BoxSize: 24, GlyphSize: 15, Title: "Filter items needing you", Active: needsOnly}).
+			Key("bot-filter").OnClick(func() { v.change(func() { d.needsOnly = !d.needsOnly }) })
+	})
+	v.panelIcon("Bot settings", icons.Gear, v.openPreferences(""))
 }
 
-func renderPanelHome(c *ui.Context, s *State, b Bot, cb Callbacks) {
-	d, p, data := &s.Panel, cb.Palette, s.Detail(b.ID)
-	n, tools := s.NeedsYou(b.ID), s.PendingTools(b.ID)
-	line, _, running := botActivity(b, liveChats(data.Chats, cb))
-	if n+tools > 0 && !b.Paused {
-		line = fmt.Sprintf("%d need your attention", n+tools)
-		if n+tools == 1 {
-			line = "Needs you"
-		}
-	}
-	ui.Row(c).FillWidth().Padding(14, 12, 12, 16).Gap(10).AlignItems(ui.Center).Shrink(0).Children(func() {
-		avatar := ui.ButtonBase(c.Key("bot-picture")).Size(36, 36).AlignItems(ui.Center).Justify(ui.Center).Radius(9).Clip().Background(p.FillTertiary).Cursor(ui.CursorPointer).Label("Change bot picture")
-		avatar.Children(func() {
-			if _, ok := botLookBox(c, b, 36); ok {
-				return
-			}
-			if pic := Picture(b.Avatar); pic != nil {
-				ui.Image(c, pic).Size(36, 36)
-			} else {
-				icons.RenderAgent(c, b.Agent, 20, p.TextSecondary)
-			}
-		})
-		if avatar.Clicked() {
-			d.openPreferences(b, "Picture")
-		}
-		ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-			ui.Text(c, b.Name).FontSize(theme.FontMD).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine().Ellipsis("…")
-			ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
-				if running {
-					uikit.Spinner(c, 11, p.TextMuted)
-				} else {
-					color := p.TextMuted
-					if n+tools > 0 {
-						color = p.Warning
-					}
-					ui.Box(c).Size(6, 6).Radius(3).Background(color)
-				}
-				ui.Text(c, line).MinWidth(0).Grow(1).FontSize(theme.FontSM).TextColor(p.TextMuted).SingleLine().Ellipsis("…")
+// pictureButton shows the bot's picture and opens the page changing it.
+func (v *view) pictureButton(key, label string, radius float32, ink style.Color) {
+	ui.ButtonBase().Key(key).Label(label).
+		Style(style.Width(36), style.Height(36), centered, style.Radius(radius), style.Overflow(style.Clip), style.Background(v.p.FillTertiary), style.Cursor(style.CursorPointer)).
+		OnClick(func() { v.change(v.openPreferences("Picture")) }).
+		Children(func() { v.picture(func() face { return faceOf(v.bot()) }, 36, 20, ink) })
+}
+
+func (v *view) panelSections() {
+	s, d, p, cb := v.s, &v.s.Panel, v.p, v.cb
+	needsOnly := v.read(func() bool { return d.needsOnly })
+	tools := func() int { s.Rev.Track(); return s.PendingTools(v.botID) }
+	ui.Show(func() bool { return needsOnly() || v.waiting() > 0 }, func() {
+		v.panelSection("Needs you", v.waiting, nil, func() {
+			ui.Show(func() bool { return tools() > 0 }, func() {
+				v.panelRow("pending-tools", func() string { return fmt.Sprintf("Approvals (%d)", tools()) }, rx.Const("Review pending tools"), icons.Shield, v.openPreferences("Tools"))
 			})
-		})
-		if (len(data.Items) > 0 || d.needsOnly) && uikit.ActionIcon(c.Key("bot-filter"), icons.ListFilter, p, uikit.ActionIconProps{BoxSize: 24, GlyphSize: 15, Title: "Filter items needing you", Active: d.needsOnly}).Clicked() {
-			d.needsOnly = !d.needsOnly
-		}
-		if panelIcon(c, "Bot settings", icons.Gear, p) {
-			d.openPreferences(b, "")
-		}
-	})
-	ui.Scroll(c.Key("bot-activity")).Fill().Children(func() {
-		ui.Column(c).FillWidth().Padding(0, 8, 14, 14).Gap(4).Children(func() {
-			if (n+tools > 0 || d.needsOnly) && panelSection(c, d, "Needs you", n+tools, p, nil) {
-				if tools > 0 && panelRow(c, "pending-tools", fmt.Sprintf("Approvals (%d)", tools), "Review pending tools", icons.Shield, p) {
-					d.openPreferences(b, "Tools")
-				}
-				for _, it := range data.Items {
-					if it.Status == "needs_you" {
-						panelItem(c, d, it, p)
-					}
-				}
-				if n+tools == 0 {
-					panelNote(c, "Nothing needs your attention.", p)
-				}
-			}
-			if !d.needsOnly {
-				if len(data.Items) == 0 && tools == 0 {
-					ui.Column(c).FillWidth().Padding(44, 8).Gap(8).Children(func() {
-						ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-							ui.Icon(c, icons.CircleCheck).Size(16, 16).TextColor(p.TextMuted)
-							ui.Text(c, "No items yet").FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary)
-						})
-						ui.Text(c, "When "+b.Name+" takes on something for you, it shows up here with what it is doing and what it needs from you.").FontSize(theme.FontSM).TextColor(p.TextMuted).Wrap()
-					})
-				}
-				for _, group := range []struct{ status, title string }{{"working", "Working"}, {"waiting", "Waiting"}, {"planned", "Planned"}, {"done", "Done"}, {"canceled", "Canceled"}} {
-					count := 0
-					for _, it := range data.Items {
-						if it.Status == group.status {
-							count++
-						}
-					}
-					if count == 0 {
-						continue
-					}
-					if panelSection(c, d, group.title, count, p, nil) {
-						for _, it := range data.Items {
-							if it.Status == group.status {
-								panelItem(c, d, it, p)
-							}
-						}
-					}
-				}
-			}
-			theme.HDivider(c, p.BorderSubtle)
-			if panelSection(c, d, "Automations", len(data.Automations), p, func() {
-				if panelIcon(c, "New automation", icons.Plus, p) {
-					if s.Schedule.BotID != b.ID {
-						s.Schedule = Schedule{BotID: b.ID, At: "09:00"}
-					}
-					cb.OnTab(TabSchedules)
-				}
-			}) {
-				if len(data.Automations) == 0 {
-					panelNote(c, "Ask "+b.Name+" in chat to run something on a schedule.", p)
-				}
-				for _, a := range data.Automations {
-					if panelRow(c, "automation-"+a.ID, a.Name, automationDetail(a), icons.CalendarClock, p) {
-						s.Confirm = ""
-						d.automation = a.ID
-					}
-				}
-			}
-			if (b.Agent == "claude" && b.LookAroundOn) || len(data.Suggestions) > 0 {
-				theme.HDivider(c, p.BorderSubtle)
-				if !panelSection(c, d, "Up next", len(data.Suggestions), p, func() {
-					if b.Agent == "claude" && cb.OnLookNow != nil && panelIcon(c, "Look around now", icons.Refresh, p) {
-						cb.OnLookNow(b)
-					}
-				}) {
-					return
-				}
-				if len(data.Suggestions) == 0 {
-					panelNote(c, "No suggestions yet.", p)
-				}
-				for _, x := range data.Suggestions {
-					if panelRow(c, "suggestion-"+x.ID, x.Title, x.Why, icons.Sparkles, p) {
-						d.suggestion = x.ID
-					}
-				}
-			}
+			v.panelItems("needs_you")
+			ui.Show(func() bool { return v.waiting() == 0 }, func() { v.panelNote("Nothing needs your attention.") })
 		})
 	})
-}
-
-func panelItem(c *ui.Context, d *DetailPanel, it Item, p theme.Palette) {
-	detail := ""
-	if it.Status == "needs_you" && len(it.Questions) > 0 {
-		detail = it.Questions[0].Text
-	}
-	if panelRow(c, fmt.Sprintf("open-item-%d", it.Number), it.Title, detail, icons.CircleCheck, p) {
-		d.activity = nil
-		d.item = it.Number
-	}
-}
-
-func renderPanelChats(c *ui.Context, s *State, b Bot, cb Callbacks) {
-	p, data := cb.Palette, s.Detail(b.ID)
-	ui.Column(c).FillWidth().Padding(10).Children(func() {
-		uikit.Input(c.Key("panel-search"), &s.Panel.search, p, uikit.InputProps{Label: "Search chats and workers", Placeholder: "Search chats and workers", Clearable: true, Variant: uikit.FieldSidebarSearch})
-	})
-	q := strings.ToLower(strings.TrimSpace(s.Panel.search))
-	history := s.Panel.historyMatches(c, b, cb, q)
-	workers := map[string][]Work{}
-	for _, w := range data.Work {
-		if workerMatches(w, q) {
-			workers[w.ChatID] = append(workers[w.ChatID], w)
-		}
-	}
-	chats := slices.DeleteFunc(slices.Clone(liveChats(data.Chats, cb)), func(ch Chat) bool {
-		return !ch.listed() || q != "" && !history[ch.ID] && len(workers[ch.ID]) == 0 && !chatMatches(b, ch, q) && !strings.Contains(strings.ToLower(ch.LastAnswer), q)
-	})
-	rank := func(ch Chat) int {
-		switch {
-		case ch.Home:
-			return 0
-		case ch.NeedsReply:
-			return 1
-		case ch.Status == "running":
-			return 2
-		case ch.Unseen:
-			return 3
-		}
-		return 4
-	}
-	slices.SortStableFunc(chats, func(a, b Chat) int { return rank(a) - rank(b) })
-	ui.Scroll(c.Key("panel-chats")).Fill().Children(func() {
-		ui.Column(c).FillWidth().Padding(0, 10, 12, 10).Gap(4).Children(func() {
-			uikit.SectionHeader(c, "Chats", len(chats), p, func() {
-				if cb.OnNewChat != nil && !s.Busy["new-chat"] && panelIcon(c, "Start new chat", icons.Plus, p) {
-					cb.OnNewChat(b)
-				}
-			})
-			for _, ch := range chats {
-				renderChatRow(c, s, b, ch, cb, true, s.Tab == TabChat && s.Editing == "" && (s.ChatID == ch.ID || ch.Home && s.ChatID == ""))
-				if group := workers[ch.ID]; len(group) > 0 {
-					ui.Column(c.Key("workers-" + ch.ID)).FillWidth().PaddingLeft(theme.Space4).Children(func() {
-						for _, w := range group {
-							renderWorker(c, s, b, w, cb)
-						}
-					})
-					delete(workers, ch.ID)
-				}
-			}
-			for _, w := range data.Work {
-				if _, ok := workers[w.ChatID]; ok && workerMatches(w, q) {
-					renderWorker(c, s, b, w, cb)
-				}
-			}
-			if len(chats) == 0 && len(workers) == 0 {
-				if h := s.Panel.history; h != nil && (h.loading || !h.due.IsZero() || h.err != nil) {
-					return
-				}
-				if q != "" {
-					panelNote(c, "No matches", p)
-				} else {
-					panelNote(c, "No chats yet.", p)
-				}
-			}
-		})
-	})
-}
-
-func panelSection(c *ui.Context, d *DetailPanel, title string, count int, p theme.Palette, actions func()) bool {
-	folded := d.folded[title]
-	ui.Row(c).FillWidth().Height(28).AlignItems(ui.Center).PaddingX(8).Children(func() {
-		icon, label := icons.ChevronDown, "Collapse "
-		if folded {
-			icon, label = icons.ChevronRight, "Expand "
-		}
-		button := ui.ButtonBase(c.Key("fold-" + title)).Grow(1).MinWidth(0).Height(28).Cursor(ui.CursorPointer).Label(label + title)
-		button.Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(5).Children(func() {
-				ui.Text(c, title).FontSize(theme.FontSM).FontWeight(theme.WeightSemibold).TextColor(p.TextMuted)
-				if count > 0 {
-					ui.Text(c, fmt.Sprint(count)).FontSize(theme.FontSM).TextColor(p.TextMuted)
-				}
-				ui.Icon(c, icon).Size(12, 12).TextColor(p.TextMuted)
+	ui.Show(rx.Not(needsOnly), func() {
+		ui.Show(func() bool { return len(v.detail().Items) == 0 && tools() == 0 }, func() {
+			ui.Column().Style(fill, style.Padding(44, 8), style.Gap(8)).Children(func() {
+				ui.Row().Style(fill, style.Gap(8), style.Align(style.Center)).Children(func() {
+					ui.Icon(icons.CircleCheck).Style(style.Width(16), style.Height(16), style.TextColor(p.TextMuted))
+					ui.Text("No items yet").Style(style.FontSize(theme.FontBase), medium, style.TextColor(p.TextPrimary))
+				})
+				ui.Text(func() string {
+					return "When " + v.bot().Name + " takes on something for you, it shows up here with what it is doing and what it needs from you."
+				}).Style(v.small(p.TextMuted))
 			})
 		})
-		if button.Clicked() {
-			if d.folded == nil {
-				d.folded = map[string]bool{}
+		for _, group := range []struct{ status, title string }{{"working", "Working"}, {"waiting", "Waiting"}, {"planned", "Planned"}, {"done", "Done"}, {"canceled", "Canceled"}} {
+			count := func() int {
+				n := 0
+				for _, it := range v.detail().Items {
+					if it.Status == group.status {
+						n++
+					}
+				}
+				return n
 			}
-			d.folded[title] = !folded
+			ui.Show(func() bool { return count() > 0 }, func() {
+				v.panelSection(group.title, count, nil, func() { v.panelItems(group.status) })
+			})
 		}
+	})
+	theme.HDivider(p.BorderSubtle)
+
+	automations := rx.DeriveDeep(func() []Automation { return slices.Clone(v.detail().Automations) })
+	v.panelSection("Automations", func() int { return len(automations.Get()) }, func() {
+		v.panelIcon("New automation", icons.Plus, func() {
+			v.draftSchedule()
+			cb.OnTab(TabSchedules)
+		})
+	}, func() {
+		ui.Show(func() bool { return len(automations.Get()) == 0 }, func() {
+			v.panelNote(func() string { return "Ask " + v.bot().Name + " in chat to run something on a schedule." })
+		})
+		ui.ForStore(automations, func(a Automation) string { return a.ID }, func(a *ui.Store[Automation]) {
+			id := a.Peek().ID
+			v.panelRow("automation-"+id, func() string { return a.Get().Name }, func() string { return automationDetail(a.Get()) }, icons.CalendarClock, func() {
+				s.Confirm = ""
+				d.automation = id
+			})
+		})
+	})
+
+	suggestions := rx.DeriveDeep(func() []Suggestion { return slices.Clone(v.detail().Suggestions) })
+	claude := func() bool { return v.bot().Agent == "claude" }
+	ui.Show(func() bool { return claude() && v.bot().LookAroundOn || len(suggestions.Get()) > 0 }, func() {
+		theme.HDivider(p.BorderSubtle)
+		v.panelSection("Up next", func() int { return len(suggestions.Get()) }, func() {
+			ui.Show(func() bool { return claude() && cb.OnLookNow != nil }, func() {
+				v.panelIcon("Look around now", icons.Refresh, func() { cb.OnLookNow(v.bot()) })
+			})
+		}, func() {
+			ui.Show(func() bool { return len(suggestions.Get()) == 0 }, func() { v.panelNote("No suggestions yet.") })
+			ui.ForStore(suggestions, func(x Suggestion) string { return x.ID }, func(x *ui.Store[Suggestion]) {
+				id := x.Peek().ID
+				v.panelRow("suggestion-"+id, func() string { return x.Get().Title }, func() string { return x.Get().Why }, icons.Sparkles, func() { d.suggestion = id })
+			})
+		})
+	})
+}
+
+// panelItems lists the bot's items of one status.
+func (v *view) panelItems(status string) {
+	type row struct {
+		number        int
+		title, detail string
+	}
+	rows := rx.DeriveDeep(func() []row {
+		var rows []row
+		for _, it := range v.detail().Items {
+			if it.Status != status {
+				continue
+			}
+			r := row{number: it.Number, title: it.Title}
+			if status == "needs_you" && len(it.Questions) > 0 {
+				r.detail = it.Questions[0].Text
+			}
+			rows = append(rows, r)
+		}
+		return rows
+	})
+	ui.ForStore(rows, func(r row) int { return r.number }, func(r *ui.Store[row]) {
+		number := r.Peek().number
+		v.panelRow("open-item-"+strconv.Itoa(number), func() string { return r.Get().title }, func() string { return r.Get().detail }, icons.CircleCheck, func() {
+			d := &v.s.Panel
+			d.activity, d.item = nil, number
+		})
+	})
+}
+
+// panelSection is a titled part of the panel that folds. actions may be nil.
+func (v *view) panelSection(title string, count func() int, actions, body func()) {
+	p, d := v.p, &v.s.Panel
+	open := v.read(func() bool { return !d.folded[title] })
+	ui.Row().Style(fill, style.Height(28), style.Align(style.Center), style.Padding(0, 8, 0, 8)).Children(func() {
+		ui.ButtonBase().Key("fold-"+title).Label(func() string { return choose(open(), "Collapse ", "Expand ") + title }).
+			Style(grow, style.Height(28), style.Cursor(style.CursorPointer)).
+			OnClick(func() { v.change(func() { setFlag(&d.folded, title, !d.folded[title]) }) }).
+			Children(func() {
+				ui.Row().Style(fill, style.Align(style.Center), style.Gap(5)).Children(func() {
+					ui.Text(title).Style(v.small(p.TextMuted), semibold)
+					ui.Show(func() bool { return count() > 0 }, func() { ui.Text(countText(count)).Style(v.small(p.TextMuted)) })
+					ui.Icon(chevron(open)).Style(style.Width(12), style.Height(12), style.TextColor(p.TextMuted))
+				})
+			})
 		if actions != nil {
 			actions()
 		}
 	})
-	return !folded
+	ui.Show(open, body)
 }

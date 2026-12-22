@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
-	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 )
@@ -97,9 +96,9 @@ func TestAgentReplacementNeverPaintsBlankAndAcceptsInput(t *testing.T) {
 	}
 	defer term.Close()
 	sess := &PaneSession{Conn: conn, Term: term}
-	tt := ui.NewTester(func(c *ui.Context) { Render(c, sess, theme.Dark) }, 440, 260)
+	tt := ui.NewTester(func() { showSession(sess) }, 440, 260)
 	tt.SetWindowActive(true)
-	tt.ClickAt(25, 25)
+	tt.ClickAt(ui.Point{X: 25, Y: 25})
 	term.Feed([]byte("\x1b[?25lprevious agent screen"))
 	tt.Frame()
 	before := bytes.Clone(tt.Image().Pix)

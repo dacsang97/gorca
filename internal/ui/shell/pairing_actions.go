@@ -36,7 +36,7 @@ func (a *App) removeSSHTarget(id string) {
 	a.refreshSettingsHosts()
 }
 
-func (a *App) OpenMobilePairing() { a.openPairing(); a.InvalidateViews() }
+func (a *App) OpenMobilePairing() { a.openPairing() }
 
 func (a *App) openPairing() {
 	a.backFromSettings()
@@ -52,6 +52,7 @@ func (a *App) openPairing() {
 	if a.Pairing.Reach == "" && a.cloud != nil && a.cloud.account.Relay {
 		a.Pairing.Reach = "relay"
 	}
+	a.InvalidateViews()
 	reach := a.Pairing.Reach
 	go a.requestMobilePairingOfferWithReach(ctx, reach, true, false)
 	go func() {
@@ -66,6 +67,7 @@ func (a *App) openPairing() {
 				}
 				a.Pairing.HostTailscaleIP = hostTS
 				a.Pairing.HostLANIP = hostLAN
+				a.InvalidateViews()
 			})
 			a.refreshPairedDevices(ctx)
 			select {
@@ -170,6 +172,7 @@ func (a *App) requestMobilePairingOfferWithReach(ctx context.Context, reach stri
 		} else {
 			_ = a.Pairing.SetOffer(offer)
 		}
+		a.InvalidateViews()
 	})
 }
 

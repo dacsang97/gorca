@@ -1,14 +1,13 @@
 package chatpane
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/linediff"
-	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -42,55 +41,60 @@ func foldRow(key string) string {
 	return id
 }
 
-// renderDiff draws a diff row; a shortened one is read whole once it is open.
-func renderDiff(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, openByDefault bool, cb Callbacks) {
-	d := s.derive(it)
-	if len(d.files) == 0 {
-		return
-	}
-	renderFileDiff(c, s, it.ItemID, &d.files[0], openByDefault, cb.Palette, func() {
-		loadWhole(c, s, it, cb)
+// renderDiff shows a diff row; a shortened one is read whole once it is open.
+func (r item) renderDiff(openByDefault bool) {
+	file := ui.NewMemo(func() *fileDiff {
+		if files := r.s.derive(r.it.Get()).files; len(files) > 0 {
+			return &files[0]
+		}
+		return nil
+	})
+	ui.Show(func() bool { return file.Get() != nil }, func() {
+		// A diff on its way out still shows its last lines.
+		last := &fileDiff{}
+		r.renderFileDiff(r.id, func() *fileDiff {
+			if f := file.Get(); f != nil {
+				last = f
+			}
+			return last
+		}, openByDefault, r.renderRest)
 	})
 }
 
-// renderFileDiff draws a file's change as a card: its path and counts,
+// renderFileDiff shows a file's change as a card: its path and counts,
 // and under them, once open, its lines. tail adds to the open card.
-func renderFileDiff(c *ui.Context, s *SessionState, key string, f *fileDiff, openByDefault bool, p theme.Palette, tail func()) {
-	open := s.open(key, openByDefault)
-	ui.Column(c).FillWidth().Radius(theme.RadiusMD).Background(p.BgSurface).Border(1, p.BorderSubtle).Clip().Children(func() {
-		hdr := ui.ButtonBase(c).FillWidth().MinHeight(30).PaddingX(10).Justify(ui.Start).
-			Label("Changes to " + f.path).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
-		if hdr.Hovered() || hdr.Focused() {
-			hdr.Background(p.FillTertiary)
-		}
-		hdr.Children(func() {
-			ui.Row(c).FillWidth().Gap(8).Children(func() {
-				ui.Icon(c, icons.File).Size(13, 13).TextColor(p.TextMuted).Shrink(0)
-				ui.Text(c, f.path).Font("monospace").FontSize(theme.FontSM).TextColor(p.TextSecondary).
-					SingleLine().TruncateStart().Grow(1).MinWidth(0)
-				diffStat(c, []fileDiff{*f}, p)
-				chevron(c, open, p)
+func (v *view) renderFileDiff(key string, file func() *fileDiff, openByDefault bool, tail func()) {
+	s, p := v.s, v.p
+	open := follow(s, func() bool { return s.open(key, openByDefault) })
+	path := func() string { return file().path }
+	ui.Column().Style(style.Width(style.Fill), style.Radius(theme.RadiusMD), style.Background(p.BgSurface), style.BorderWidth(1), style.BorderColor(p.BorderSubtle), style.Overflow(style.Clip)).Children(func() {
+		lit := style.Background(p.FillTertiary)
+		ui.ButtonBase().Style(style.Width(style.Fill), style.MinHeight(30), style.Padding(0, 10, 0, 10), style.Justify(style.Start), style.Cursor(style.CursorPointer), style.Hover(lit), style.Focused(lit), theme.ButtonTransition).
+			Label(func() string { return "Changes to " + path() }).
+			Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+					ui.Icon(icons.File).Style(style.Width(13), style.Height(13), style.TextColor(p.TextMuted), style.NoShrink(true))
+					ui.Text(path).Style(style.Font("monospace"), style.FontSize(theme.FontSM), style.TextColor(p.TextSecondary), style.SingleLine(true), style.Grow(1), style.MinWidth(0)).TruncateStart()
+					diffStat(func() []*fileDiff { return []*fileDiff{file()} }, p)
+					chevron(open, p)
+				})
+			}).
+			OnClick(func() { s.toggle(key, openByDefault) })
+		ui.Show(open, func() {
+			theme.HDivider(p.BorderSubtle)
+			ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(380), style.Background(p.BgPanel)).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Padding(4, 0, 4, 0)).Children(func() {
+					ui.DynamicOn(file, func(f *fileDiff) { diffLines(f, p) })
+				})
 			})
+			if tail != nil {
+				tail()
+			}
 		})
-		if hdr.Clicked() {
-			s.toggle(key, openByDefault)
-		}
-		if !open {
-			return
-		}
-		theme.HDivider(c, p.BorderSubtle)
-		ui.Scroll(c).FillWidth().MaxHeight(380).Background(p.BgPanel).Children(func() {
-			ui.Column(c).FillWidth().PaddingY(4).Children(func() {
-				diffLines(c, f, p)
-			})
-		})
-		if tail != nil {
-			tail()
-		}
 	})
 }
 
-func diffLines(c *ui.Context, f *fileDiff, p theme.Palette) {
+func diffLines(f *fileDiff, p theme.Palette) {
 	shown, total := 0, 0
 	for _, h := range f.hunks {
 		total += len(h.Lines)
@@ -98,34 +102,32 @@ func diffLines(c *ui.Context, f *fileDiff, p theme.Palette) {
 	for hi, h := range f.hunks {
 		switch {
 		case !f.excerpt:
-			ui.Text(c, fmt.Sprintf("@@ -%d,%d +%d,%d @@", h.OldStart, h.OldLines, h.NewStart, h.NewLines)).
-				Font("monospace").FontSize(theme.FontXS).TextColor(p.TextMuted).SingleLine().Padding(3, 10)
+			ui.Textf("@@ -%d,%d +%d,%d @@", h.OldStart, h.OldLines, h.NewStart, h.NewLines).
+				Style(style.Font("monospace"), style.FontSize(theme.FontXS), style.TextColor(p.TextMuted), style.SingleLine(true), style.Padding(3, 10))
 		case hi > 0:
-			ui.Box(c).FillWidth().Height(1).MarginY(4).Background(p.BorderSubtle)
+			ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Margin(4, 0, 4, 0), style.Background(p.BorderSubtle))
 		}
 		for _, line := range h.Lines {
 			if shown == diffLineLimit {
-				ui.Text(c, fmt.Sprintf("… %d more lines", total-shown)).FontSize(theme.FontXS+0.5).
-					TextColor(p.TextMuted).SingleLine().Padding(4, 10)
+				ui.Textf("… %d more lines", total-shown).Style(style.FontSize(theme.FontXS+0.5), style.TextColor(p.TextMuted), style.SingleLine(true), style.Padding(4, 10))
 				return
 			}
-			diffLine(c, line, p)
+			diffLine(line, p)
 			shown++
 		}
 	}
 }
 
-func diffLine(c *ui.Context, line linediff.Line, p theme.Palette) {
-	fill, ink, markInk := ui.Transparent, p.TextSecondary, p.TextMuted
+func diffLine(line linediff.Line, p theme.Palette) {
+	fill, ink, markInk := style.Transparent, p.TextSecondary, p.TextMuted
 	switch line.Op {
 	case linediff.Add:
 		fill, ink, markInk = p.SuccessSoft, p.TextPrimary, p.Success
 	case linediff.Del:
 		fill, ink, markInk = p.DangerSoft, p.TextPrimary, p.Danger
 	}
-	ui.RichText(c,
-		ui.Span{Text: string(rune(line.Op)) + " ", Color: markInk},
-		ui.Span{Text: line.Text, Color: ink},
-	).Font("monospace").FontSize(theme.FontSM).LineHeight(1.5).TabSize(4).
-		FillWidth().PaddingX(10).Background(fill).PreserveSpaces()
+	ui.RichText(func() {
+		ui.Text(string(rune(line.Op)) + " ").Style(style.TextColor(markInk))
+		ui.Text(line.Text).Style(style.TextColor(ink))
+	}).Style(style.Font("monospace"), style.FontSize(theme.FontSM), style.LineHeight(1.5), style.TabSize(4), style.Width(style.Fill), style.Padding(0, 10, 0, 10), style.Background(fill)).PreserveSpaces()
 }

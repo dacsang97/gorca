@@ -4,12 +4,14 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -83,6 +85,7 @@ func (s *SessionState) attach(files ...PendingAttachment) int {
 		}
 		s.attachments = append(s.attachments, f)
 	}
+	s.Rev.Touch()
 	left := len(files) - took
 	if left > 0 {
 		noun := "files were"
@@ -121,6 +124,7 @@ func (s *SessionState) removeAttachment(i int) {
 		return
 	}
 	s.attachments = append(s.attachments[:i:i], s.attachments[i+1:]...)
+	s.Rev.Touch()
 }
 
 // noteLocally shows reason above the composer, as a refused send does.
@@ -129,49 +133,67 @@ func (s *SessionState) noteLocally(reason string) {
 	s.notice = reason
 	s.mu.Unlock()
 	s.f.notice = reason
+	s.Rev.Touch()
+}
+
+// attachmentChip is a file of the next message as its chip shows it.
+type attachmentChip struct {
+	// state is the file's own; at is its place, for a file without one.
+	state     *AttachmentState
+	at        int
+	name, err string
 }
 
 // renderAttachments are the chips of the files the next message carries; a chip whose file
 // could not go says why.
-func renderAttachments(c *ui.Context, s *SessionState, p theme.Palette) {
-	if len(s.attachments) == 0 {
-		return
-	}
-	ui.Row(c).FillWidth().Gap(6).Wrap().Children(func() {
+func (v *view) renderAttachments() {
+	s := v.s
+	chips := ui.NewMemoFunc(func() []attachmentChip {
+		s.shown.Track()
+		out := make([]attachmentChip, len(s.attachments))
 		for i, att := range s.attachments {
-			props := uikit.TagProps{
-				Outlined: true,
-				Icon:     icons.Paperclip,
-				Closable: true,
-				OnClose:  func() { s.removeAttachment(i) },
+			out[i] = attachmentChip{state: att.State, name: att.Name, err: att.State.Error()}
+			if att.State == nil {
+				out[i].at = i
 			}
-			label := att.Name
-			if reason := att.State.Error(); reason != "" {
-				props.Icon = icons.CircleX
-				label = att.Name + ": " + reason
-			}
-			uikit.Tag(c.Key(fmt.Sprintf("%d:%s", i, att.Name)), label, p, props)
 		}
+		return out
+	}, slices.Equal)
+	type key struct {
+		state *AttachmentState
+		at    int
+	}
+	ui.Show(func() bool { return len(chips.Get()) > 0 }, func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Wrap(true)).Children(func() {
+			ui.For(chips, func(chip attachmentChip) key { return key{chip.state, chip.at} }, func(chip attachmentChip) {
+				glyph, label := icons.Paperclip, chip.name
+				if chip.err != "" {
+					glyph, label = icons.CircleX, chip.name+": "+chip.err
+				}
+				uikit.Tag(label, v.p, uikit.TagProps{Outlined: true, Icon: glyph, Closable: true, OnClose: func() {
+					at := chip.at
+					if chip.state != nil {
+						at = slices.IndexFunc(s.attachments, func(a PendingAttachment) bool { return a.State == chip.state })
+					}
+					s.removeAttachment(at)
+				}})
+			})
+		})
 	})
 }
 
 // renderAttachButton is the bar's "+ Attach file": it opens the system's file picker, where the
 // chat's next agent takes files.
-func renderAttachButton(c *ui.Context, s *SessionState, bar optionBar, cb Callbacks) {
-	if cb.OnPickFiles == nil {
+func (v *view) renderAttachButton() {
+	s := v.s
+	if v.cb.OnPickFiles == nil {
 		return
 	}
-	props := uikit.ButtonProps{
-		Variant:  uikit.BtnGhost,
-		Size:     theme.SizeSM,
-		Icon:     icons.Plus,
-		Label:    "Attach file",
-		Tooltip:  "Attach file",
-		Disabled: !s.f.takesFiles || len(s.attachments) >= attachmentLimit,
-	}
-	if uikit.Button(c.Key("attach"), "", bar.p, props).Shrink(0).KeepFocus().Clicked() {
-		cb.OnPickFiles(s.SessionID)
-	}
+	// An icon alone, as the bar's other controls crowd its one line.
+	uikit.Button("", v.p, uikit.ButtonProps{
+		Variant: uikit.BtnGhost, Size: theme.SizeSM, Icon: icons.Plus, Label: "Attach file", Tooltip: "Attach file",
+		Disabled: follow(s, func() bool { return !s.f.takesFiles || len(s.attachments) >= attachmentLimit }).Get,
+	}).Style(style.NoShrink(true)).KeepFocus().OnClick(func() { v.cb.OnPickFiles(s.SessionID) })
 }
 
 // contextCritical is the share of the window past which the ring turns red (Orca's).
@@ -213,28 +235,33 @@ func contextSummary(u *orcarpc.ChatContextUsage) string {
 
 // renderContextRing shows how full the chat's context window is, beside Send. Without a valid
 // reading for the chat's current conversation and model it shows nothing.
-func renderContextRing(c *ui.Context, s *SessionState, p theme.Palette) {
-	u := s.f.contextUsage
-	if u == nil || u.WindowTokens <= 0 || u.UsedTokens < 0 {
-		return
-	}
-	pct := contextPercent(u)
-	fill := float32(min(max(pct, 0), 100)) / 100
-	ink := p.TextSecondary
-	if pct >= contextCritical {
-		ink = p.Danger
-	}
-	track := p.BorderSubtle
-	summary := contextSummary(u)
-	ui.Box(c.Key("context-ring")).Size(contextRingSize, contextRingSize).Shrink(0).
-		Tooltip(summary).Label(summary).Draw(func(painter *ui.Painter, r ui.Rect) {
-		cx, cy := r.X+r.W/2, r.Y+r.H/2
-		radius := min(r.W, r.H)/2 - 3
-		const width float32 = 2.5
-		painter.StrokePolyline(ringArc(cx, cy, radius, 1), width, track)
-		if fill > 0 {
-			painter.StrokePolyline(ringArc(cx, cy, radius, fill), width, ink)
+func (v *view) renderContextRing() {
+	s, p := v.s, v.p
+	usage := follow(s, func() orcarpc.ChatContextUsage {
+		if u := s.f.contextUsage; u != nil && u.WindowTokens > 0 && u.UsedTokens >= 0 {
+			return *u
 		}
+		return orcarpc.ChatContextUsage{}
+	})
+	ui.Show(func() bool { return usage.Get().WindowTokens > 0 }, func() {
+		summary := ui.NewMemo(func() string { u := usage.Get(); return contextSummary(&u) })
+		ring := ui.Box().Style(style.Width(contextRingSize), style.Height(contextRingSize), style.NoShrink(true)).
+			Tooltip(summary).Label(summary).Draw(func(painter *ui.Painter, r ui.Rect) {
+			u := usage.Peek()
+			pct := contextPercent(&u)
+			ink := p.TextSecondary
+			if pct >= contextCritical {
+				ink = p.Danger
+			}
+			cx, cy := r.X+r.W/2, r.Y+r.H/2
+			radius := min(r.W, r.H)/2 - 3
+			const width float32 = 2.5
+			painter.StrokePolyline(ringArc(cx, cy, radius, 1), width, p.BorderSubtle)
+			if fill := float32(min(max(pct, 0), 100)) / 100; fill > 0 {
+				painter.StrokePolyline(ringArc(cx, cy, radius, fill), width, ink)
+			}
+		})
+		ui.Watch(usage.Get, func(_, _ orcarpc.ChatContextUsage) { ring.Repaint() })
 	})
 }
 

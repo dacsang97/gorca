@@ -9,13 +9,27 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// clean fails the test for what a retained view must not do.
+func clean(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	for what, found := range map[string][]string{
+		"untracked reads": tt.Untracked(), "owned writes": tt.OwnedWrites(),
+		"static effects": tt.StaticEffects(), "disposed memos": tt.DisposedMemos(),
+	} {
+		if len(found) > 0 {
+			t.Errorf("%s: %v", what, found)
+		}
+	}
+}
+
 func TestWorkspaceDocumentEmptyReadIsReady(t *testing.T) {
 	st := NewFromTab(splittree.Tab{WorktreeID: "worktree", DocFilePath: "empty.md"})
 	path, request := st.BeginDocumentLoad(false)
 	if path != "empty.md" || request == 0 {
 		t.Fatalf("initial read = (%q, %d), want empty.md", path, request)
 	}
-	tester := ui.NewTester(func(c *ui.Context) { Render(c, st, Callbacks{Palette: theme.Dark}) }, 600, 360)
+	tester := ui.NewTester(func() { Render(st, Callbacks{Palette: theme.Colors}) }, 600, 360)
+	defer func() { clean(t, tester) }()
 	const loading = "Loading workspace document…"
 	if !tester.HasText(loading) {
 		t.Fatalf("pending read did not show loading: %v", tester.Texts())
@@ -24,6 +38,7 @@ func TestWorkspaceDocumentEmptyReadIsReady(t *testing.T) {
 		t.Fatal("pending read started a duplicate request")
 	}
 	st.CompleteDocumentLoad(request, "", nil)
+	st.Rev.Touch()
 	tester.Frame()
 	if tester.HasText(loading) || !tester.HasText("This document is empty.") {
 		t.Fatalf("empty result should be ready: %v", tester.Texts())
@@ -43,11 +58,12 @@ func TestWorkspaceDocumentIgnoresOldSelectionAndRetriesExplicitly(t *testing.T) 
 	})
 	_, first := st.BeginDocumentLoad(false)
 	var retry uint64
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, st, Callbacks{Palette: theme.Dark, OnRetryDocument: func() {
+	tester := ui.NewTester(func() {
+		Render(st, Callbacks{Palette: theme.Colors, OnRetryDocument: func() {
 			_, retry = st.BeginDocumentLoad(true)
 		}})
 	}, 600, 360)
+	defer func() { clean(t, tester) }()
 	click := func(label string) {
 		t.Helper()
 		if err := tester.Click(label); err != nil {
@@ -69,6 +85,7 @@ func TestWorkspaceDocumentIgnoresOldSelectionAndRetriesExplicitly(t *testing.T) 
 		t.Fatal("a superseded reply updated the selected document")
 	}
 	st.CompleteDocumentLoad(current, "", errors.New("workspace disconnected"))
+	st.Rev.Touch()
 	tester.Frame()
 	if !tester.HasText("Could not load document: workspace disconnected") {
 		t.Fatalf("failed read did not show an error: %v", tester.Texts())
@@ -81,6 +98,7 @@ func TestWorkspaceDocumentIgnoresOldSelectionAndRetriesExplicitly(t *testing.T) 
 		t.Fatal("retry did not start a read")
 	}
 	st.CompleteDocumentLoad(retry, "Recovered document", nil)
+	st.Rev.Touch()
 	tester.Frame()
 	if tester.HasText("Retry") || !tester.HasText("Recovered document") {
 		t.Fatalf("successful retry did not replace the error: %v", tester.Texts())

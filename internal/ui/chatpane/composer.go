@@ -3,11 +3,15 @@ package chatpane
 import (
 	"fmt"
 	"math"
+	"slices"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 )
@@ -15,73 +19,86 @@ import (
 // attachmentLimit is how many files one message carries.
 const attachmentLimit = 20
 
-func renderComposer(c *ui.Context, s *SessionState, cb Callbacks) {
-	ui.Row(c).FillWidth().Shrink(0).Padding(4, 16, 14, 16).Justify(ui.Center).Children(func() {
-		ui.Column(c).FillWidth().MaxWidth(contentWidth).Gap(8).Children(func() {
-			renderComposerState(c, s, cb)
-			renderWaiting(c, s, cb)
+func (v *view) renderComposer() {
+	ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Padding(4, 16, 14, 16), style.Justify(style.Center)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.MaxWidth(contentWidth), style.Gap(8)).Children(func() {
+			v.renderComposerState()
+			v.renderWaiting()
 			// The context line sits under the card, close enough to read as its caption.
-			ui.Column(c.Key("card-and-context")).FillWidth().Gap(4).Children(func() {
-				renderContextLine(c, s, renderComposerCard(c, s, cb), cb)
-			})
+			ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() { v.renderContextLine(v.renderComposerCard()) })
 		})
 	})
 }
 
-// strip is a one-line notice above the composer.
-func strip(c *ui.Context, tone uikit.Tone, busy bool, text string, p theme.Palette, onClose func()) {
-	glyph, ink, fill, edge := icons.Info, p.TextMuted, p.FillTertiary, p.BorderSubtle
-	switch tone {
-	case uikit.ToneDanger:
-		glyph, ink, fill, edge = icons.CircleX, p.Danger, theme.Mix(p.BgPanel, p.Danger, 0.08), p.DangerBorder
-	case uikit.ToneWarning:
-		glyph, ink, fill, edge = icons.TriangleAlert, p.Warning, theme.Mix(p.BgPanel, p.Warning, 0.08), p.WarningBorder
-	}
-	ui.Row(c).FillWidth().Padding(7, 10).Gap(8).AlignItems(ui.Start).Radius(theme.RadiusMD).
-		Background(fill).Border(1, edge).Children(func() {
-		if busy {
-			uikit.Spinner(c, 13, ink).MarginTop(2)
-		} else {
-			ui.Icon(c, glyph).Size(13, 13).MarginTop(2).TextColor(ink).Shrink(0)
+// notice is a one-line message above the composer. One without text is not shown.
+type notice struct {
+	tone uikit.Tone
+	busy bool
+	text string
+}
+
+// strip shows what at returns; onClose, unless nil, gives it a button.
+func strip(at func() notice, p theme.Palette, onClose func()) {
+	ui.DynamicOn(at, func(n notice) {
+		if n.text == "" {
+			return
 		}
-		ui.Text(c, text).FontSize(theme.FontSM).LineHeight(1.4).TextColor(p.TextPrimary).Grow(1).MinWidth(0).Selectable()
-		if onClose != nil && uikit.ActionIcon(c, icons.Close, p, uikit.ActionIconProps{
-			BoxSize: 18, GlyphSize: 11, Title: "Dismiss message",
-		}).Clicked() {
-			onClose()
+		glyph, ink, fill, edge := icons.Info, p.TextMuted, p.FillTertiary, p.BorderSubtle
+		switch n.tone {
+		case uikit.ToneDanger:
+			glyph, ink, fill, edge = icons.CircleX, p.Danger, dangerWash, p.DangerBorder
+		case uikit.ToneWarning:
+			glyph, ink, fill, edge = icons.TriangleAlert, p.Warning, warningWash, p.WarningBorder
 		}
+		ui.Row().Style(style.Width(style.Fill), style.Padding(7, 10), style.Gap(8), style.Align(style.Start), style.Radius(theme.RadiusMD), style.Background(fill), style.BorderWidth(1), style.BorderColor(edge)).Children(func() {
+			if n.busy {
+				uikit.Spinner(13, ink).Style(style.Margin(2, 0, 0, 0))
+			} else {
+				leadGlyph(glyph, 13, 2, ink)
+			}
+			ui.Text(n.text).Style(style.FontSize(theme.FontSM), style.LineHeight(1.4), style.TextColor(p.TextPrimary), style.Grow(1), style.MinWidth(0)).Selectable()
+			if onClose != nil {
+				uikit.ActionIcon(icons.Close, p, uikit.ActionIconProps{BoxSize: 18, GlyphSize: 11, Title: "Dismiss message"}).OnClick(onClose)
+			}
+		})
 	})
 }
 
 // renderComposerState says why the chat cannot take a message, and why
 // the last message or choice was refused.
-func renderComposerState(c *ui.Context, s *SessionState, cb Callbacks) {
-	p := cb.Palette
+func (v *view) renderComposerState() {
+	s := v.s
 	f := &s.f
-	switch {
-	case f.ended && len(s.tl.rows) == 0:
-		// The empty timeline says it.
-	case f.ended:
-		strip(c, uikit.ToneNeutral, false, "This chat is no longer on the host. "+endedReason(f), p, nil)
-	case cb.Offline:
-		strip(c, uikit.ToneWarning, false, "Not connected to the host. You can send again once it is back.", p, nil)
-	case f.link == linkLost:
-		strip(c, uikit.ToneNeutral, true, "Reconnecting to the chat…", p, nil)
-	case f.next != nil && !f.next.Runnable() && len(s.tl.rows) > 0:
-		strip(c, uikit.ToneWarning, false, unavailableReason(f.next), p, nil)
-	}
-	// The picker says it itself while it shows.
-	if f.targetErr != "" && !s.picker.open {
-		strip(c, uikit.ToneDanger, false, f.targetErr, p, s.clearTargetErr)
-	}
-	if f.notice != "" {
-		tone := uikit.ToneDanger
+	strip(follow(s, func() notice {
+		switch {
+		case f.ended && len(s.tl.rows) == 0:
+			// The empty timeline says it.
+		case f.ended:
+			return notice{tone: uikit.ToneNeutral, text: "This chat is no longer on the host. " + endedReason(f)}
+		case f.offline:
+			return notice{tone: uikit.ToneWarning, text: "Not connected to the host. You can send again once it is back."}
+		case f.link == linkLost:
+			return notice{tone: uikit.ToneNeutral, busy: true, text: "Reconnecting to the chat…"}
+		case f.next != nil && !f.next.Runnable() && len(s.tl.rows) > 0:
+			return notice{tone: uikit.ToneWarning, text: unavailableReason(f.next)}
+		}
+		return notice{}
+	}).Get, v.p, nil)
+	targetErr := follow(s, func() string { return f.targetErr })
+	strip(func() notice {
+		// The picker says it itself while it shows.
+		if s.picker.open.Get() {
+			return notice{}
+		}
+		return notice{tone: uikit.ToneDanger, text: targetErr.Get()}
+	}, v.p, s.clearTargetErr)
+	strip(follow(s, func() notice {
 		if f.notice == sendUnconfirmed {
 			// Not a failure: the message may well be in the chat.
-			tone = uikit.ToneWarning
+			return notice{tone: uikit.ToneWarning, text: f.notice}
 		}
-		strip(c, tone, false, f.notice, p, s.clearNotice)
-	}
+		return notice{tone: uikit.ToneDanger, text: f.notice}
+	}).Get, v.p, s.clearNotice)
 }
 
 // messageLine is a message in one line, for a chip.
@@ -100,168 +117,188 @@ func messageLine(body *orcarpc.ChatBody) string {
 	}
 }
 
+// waiting is a message not in the chat yet: queued on the host under id,
+// or on its way there.
+type waiting struct {
+	id, text string
+	sending  bool
+}
+
 // renderWaiting shows the message on its way to the host and those the
 // host keeps until the running turn ends.
-func renderWaiting(c *ui.Context, s *SessionState, cb Callbacks) {
-	p := cb.Palette
-	f := &s.f
-	if f.sending == nil && len(f.queued) == 0 {
-		return
-	}
-	ui.Row(c).FillWidth().Gap(6).Wrap().Children(func() {
-		for i := range f.queued {
-			q := &f.queued[i]
-			text := messageLine(&q.Body)
-			waitingChip(c.Key(q.MessageID), text, false, p, func() {
-				if cb.OnDeleteQueued != nil {
-					cb.OnDeleteQueued(s.SessionID, q.MessageID)
-				}
-			})
+func (v *view) renderWaiting() {
+	s := v.s
+	chips := ui.NewMemoFunc(func() []waiting {
+		s.shown.Track()
+		var out []waiting
+		for i := range s.f.queued {
+			q := &s.f.queued[i]
+			out = append(out, waiting{id: q.MessageID, text: messageLine(&q.Body)})
 		}
-		if f.sending != nil {
-			text := firstLine(f.sending.text)
+		if d := s.f.sending; d != nil {
+			text := firstLine(d.text)
 			if text == "" {
-				text = fmt.Sprintf("%d attachments", len(f.sending.attachments))
+				text = fmt.Sprintf("%d attachments", len(d.attachments))
 			}
-			waitingChip(c.Key("sending"), text, true, p, nil)
+			out = append(out, waiting{id: d.id, text: text, sending: true})
 		}
+		return out
+	}, slices.Equal)
+	type key struct {
+		id      string
+		sending bool
+	}
+	ui.Show(func() bool { return len(chips.Get()) > 0 }, func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Wrap(true)).Children(func() {
+			ui.For(chips, func(w waiting) key { return key{w.id, w.sending} }, v.renderWaitingChip)
+		})
 	})
 }
 
-func waitingChip(c *ui.Context, text string, sending bool, p theme.Palette, onRemove func()) {
-	ui.Row(c).Height(26).MaxWidth(300).PaddingLeft(9).PaddingRight(5).Gap(6).Radius(theme.RadiusPill).
-		Background(p.FillTertiary).Border(1, p.BorderSubtle).Children(func() {
-		if sending {
-			uikit.Spinner(c, 11, p.TextMuted)
-		} else {
-			ui.Icon(c, icons.ChatQueued).Size(12, 12).TextColor(p.TextMuted).Shrink(0)
-		}
+func (v *view) renderWaitingChip(w waiting) {
+	p := v.p
+	ui.Row().Style(style.Height(26), style.MaxWidth(300), style.Padding(0, 5, 0, 9), style.Gap(6), style.Radius(theme.RadiusPill), style.Background(p.FillTertiary), style.BorderWidth(1), style.BorderColor(p.BorderSubtle)).Children(func() {
 		caption := "Queued"
-		if sending {
+		if w.sending {
 			caption = "Sending"
+			uikit.Spinner(11, p.TextMuted)
+		} else {
+			ui.Icon(icons.ChatQueued).Style(style.Width(12), style.Height(12), style.TextColor(p.TextMuted), style.NoShrink(true))
 		}
-		ui.Text(c, caption).FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).TextColor(p.TextMuted).
-			SingleLine().Shrink(0)
-		ui.Text(c, text).FontSize(theme.FontSM).TextColor(p.TextSecondary).SingleLine().Shrink(1).MinWidth(0)
-		if onRemove == nil {
-			ui.Box(c).Width(4)
+		ui.Text(caption).Style(style.FontSize(theme.FontXS), style.FontWeight(style.Weight(theme.WeightSemibold)), style.TextColor(p.TextMuted), style.SingleLine(true), style.NoShrink(true))
+		ui.Text(w.text).Style(style.FontSize(theme.FontSM), style.TextColor(p.TextSecondary), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+		if w.sending {
+			ui.Box().Style(style.Width(4))
 			return
 		}
-		remove := ui.ButtonBase(c).Size(18, 18).Radius(theme.RadiusPill).Shrink(0).
-			Label("Remove queued message: " + text).Cursor(ui.CursorPointer)
-		ink := p.TextMuted
-		if remove.Hovered() || remove.Focused() {
-			remove.Background(p.FillSecondary)
-			ink = p.TextPrimary
-		}
-		remove.Children(func() { ui.Icon(c, icons.Close).Size(10, 10).TextColor(ink) })
-		if remove.Clicked() {
-			onRemove()
-		}
+		lit := style.Of(style.Background(p.FillSecondary), style.TextColor(p.TextPrimary))
+		ui.ButtonBase().Style(style.Width(18), style.Height(18), style.Radius(theme.RadiusPill), style.NoShrink(true), style.Cursor(style.CursorPointer), style.TextColor(p.TextMuted), style.Hover(lit), style.Focused(lit)).
+			Label("Remove queued message: " + w.text).
+			Children(func() { ui.Icon(icons.Close).Style(style.Width(10), style.Height(10)) }).
+			OnClick(func() {
+				if v.cb.OnDeleteQueued != nil {
+					v.cb.OnDeleteQueued(v.s.SessionID, w.id)
+				}
+			})
 	})
 }
 
 // dropTransition fades the drop target in and out, as a popup does.
-var dropTransition = ui.ElementTransition{
-	Duration:     theme.PopupTransition.Duration,
-	Ease:         theme.PopupTransition.Ease,
-	ExitDuration: theme.PopupTransition.ExitDuration,
-	ExitEase:     theme.PopupTransition.ExitEase,
-	Colors:       true,
-	Enter:        &ui.Motion{},
-	Exit:         &ui.Motion{},
-}
+var dropTransition = style.Of(ui.Animate(&ui.Transition{
+	Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: theme.EaseOut}, Opacity: true, Colors: true,
+	ExitDuration: 80 * time.Millisecond, ExitEase: theme.ExitEase,
+}), style.Enter(style.Opacity(0)), style.Exit(style.Opacity(0)))
+
+// dropVeil is what the drop target covers the pane with.
+var dropVeil = theme.Colors.BgPanel.Alpha(0.8)
 
 // renderDropTarget covers the pane while files are dragged over it, to
 // say that letting go attaches them.
-func renderDropTarget(c *ui.Context, p theme.Palette) {
-	ui.Column(c.Key("drop")).Absolute().Top(0).Right(0).Bottom(0).Left(0).Padding(theme.Space6).
-		AlignItems(ui.Center).Justify(ui.Center).Background(p.BgPanel.Alpha(0.8)).
-		PassThrough().Transition(dropTransition).Children(func() {
-		ui.Column(c).MaxWidth(360).Padding(theme.Space5, theme.Space7).Gap(theme.Space2).AlignItems(ui.Center).
-			Radius(theme.RadiusLG).Background(p.BgElevated).Border(1, p.BorderStrong).BorderStyle(ui.BorderDashed).
+func renderDropTarget(p theme.Palette) {
+	ui.Column().Style(style.Position(style.Absolute), style.Top(0), style.Right(0), style.Bottom(0), style.Left(0), style.Padding(theme.Space6), style.Align(style.Center), style.Justify(style.Center), style.Background(dropVeil), dropTransition).
+		PassThrough(true).Children(func() {
+		ui.Column().Style(style.MaxWidth(360), style.Padding(theme.Space5, theme.Space7), style.Gap(theme.Space2), style.Align(style.Center), style.Radius(theme.RadiusLG), style.Background(p.BgElevated), style.BorderWidth(1), style.BorderColor(p.BorderStrong), style.BorderStyle(style.Dashed)).
 			Children(func() {
-				ui.Row(c).Size(theme.ControlLG, theme.ControlLG).Radius(theme.RadiusPill).Background(p.FillSecondary).
-					AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-					ui.Icon(c, icons.Paperclip).Size(16, 16).TextColor(p.TextPrimary)
+				ui.Row().Style(style.Width(theme.ControlLG), style.Height(theme.ControlLG), style.Radius(theme.RadiusPill), style.Background(p.FillSecondary), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+					ui.Icon(icons.Paperclip).Style(style.Width(16), style.Height(16), style.TextColor(p.TextPrimary))
 				})
-				ui.Text(c, "Drop to attach to this chat").FontSize(theme.FontBase).FontWeight(theme.WeightMedium).
-					TextColor(p.TextPrimary).TextAlign(ui.Center)
-				ui.Text(c, "Files are added to your message as paths the agent can read.").FontSize(theme.FontSM).
-					TextColor(p.TextMuted).TextAlign(ui.Center).Balance()
+				ui.Text("Drop to attach to this chat").Style(style.FontSize(theme.FontBase), style.FontWeight(style.Weight(theme.WeightMedium)), style.TextColor(p.TextPrimary), style.TextAlign(style.Center))
+				ui.Text("Files are added to your message as paths the agent can read.").Style(style.FontSize(theme.FontSM), style.TextColor(p.TextMuted), style.TextAlign(style.Center), style.Balance(true))
 			})
 	})
 }
 
-func renderComposerCard(c *ui.Context, s *SessionState, cb Callbacks) (barWidth float32) {
-	p := cb.Palette
-	f := &s.f
+// renderComposerCard makes the message field over the bar of choices, and
+// returns the bar's size.
+func (v *view) renderComposerCard() (bar ui.Reader[ui.Size]) {
+	p := v.p
+	// The card's edge stays as it is with the focus in it: the caret says
+	// where the keys go.
+	ui.Column().Style(style.Width(style.Fill), style.Padding(10, 12, 8, 12), style.Gap(6), style.Radius(theme.RadiusXL), style.Background(p.ChatComposer), style.BorderWidth(1), style.BorderColor(p.ChatComposerBorder), p.Elevate(theme.ElevationCard)).Children(func() {
+		v.renderReplyStrip()
+		v.renderAttachments()
+		v.renderMessageField()
 
-	// The notices and chips above come and go: keys keep the card and its
-	// field, with their focus and text, the same elements. Its edge stays
-	// as it is with the focus in it: the caret says where the keys go.
-	card := ui.Column(c.Key("composer")).FillWidth().Padding(10, 12, 8, 12).Gap(6).Radius(theme.RadiusXL).
-		Background(p.ChatComposer).Border(1, p.ChatComposerBorder)
-	p.Elevate(card, theme.ElevationCard)
-	card.Children(func() {
-		if s.reply != nil {
-			renderReplyStrip(c, s, p)
-		}
-		renderAttachments(c, s, p)
-
-		// A chat without messages starts with the agent it is about to switch to.
-		agent := f.agentID
-		if len(s.tl.rows) == 0 {
-			agent = s.nextAgent()
-		}
-		placeholder := "Ask " + s.agentLabel(agent) + " anything"
-		// Orca's bot placeholder also offers "@ or /"; this composer has neither menu.
-		if cb.BotName != "" {
-			placeholder = "Ask anything"
-		}
-		if f.working {
-			placeholder = "Send a message to run after this turn…"
-		}
-		if cb.Placeholder != "" {
-			placeholder = cb.Placeholder
-		}
-		svc := c.Services()
-		field := ui.TextAreaBufferBase(c.Key("message"), s.composer).Label("Message").Placeholder(placeholder).
-			FillWidth().PaddingX(6).PaddingY(2).Lines(2, 10).FocusRing(false).
-			FontSize(theme.FontMD).LineHeight(1.45).TextColor(p.TextPrimary).PlaceholderColor(p.TextPlaceholder).
-			Disabled(!f.canSend).
-			OnTextKey(func(k ui.TextKey) bool {
-				// Shift+Enter breaks the line; plain Enter sends.
-				if k.Key != ui.KeyEnter || k.Mods != 0 {
-					return false
-				}
-				if s.submit(k.Text(), cb) {
-					k.SetText("")
-				}
-				return true
-			})
-		if f.takesFiles {
-			field.OnPaste(func(text string) bool {
-				if text != "" {
-					return false
-				}
-				data := svc.ReadClipboardData(transfer.FileList, transfer.PNG)
-				if files, _ := data.Files(); len(files) > 0 {
-					s.attachPaths(files)
-					return true
-				}
-				picture, err := data.Read(transfer.PNG)
-				if err != nil || len(picture) == 0 {
-					return false
-				}
-				s.attach(PendingAttachment{
-					Name:     fmt.Sprintf("pasted-%d.png", len(s.attachments)+1),
-					MimeType: "image/png",
-					Data:     picture,
+		actions := ui.Row().Style(style.Width(style.Fill), style.Gap(4), style.Align(style.Center))
+		// The bar's width is the pane's to give, whatever it holds; before
+		// its first layout it is taken to have room.
+		size := actions.Size()
+		bar = size
+		v.compactBar = ui.NewMemo(func() bool { w := size.Get().Width; return w > 0 && w < compactBarWidth })
+		actions.Children(func() {
+			// Start: what the message carries and how freely the agent runs.
+			// End: the model, how full its context is, then Send or Stop.
+			v.renderAttachButton()
+			if v.cb.RenderBarStart != nil {
+				v.cb.RenderBarStart(p, v.canSend.Get)
+			} else {
+				ui.DynamicOn(func() bool { return v.bot.Get() != "" }, func(bot bool) {
+					if !bot {
+						v.renderModeOptions()
+					}
 				})
-				return true
-			})
+			}
+			ui.Box().Style(style.Grow(1))
+			if v.cb.Member != nil {
+				v.renderMemberPicker()
+			} else {
+				v.renderPicker()
+			}
+			v.renderContextRing()
+			// The filled circle is its own edge: it stands a little apart.
+			ui.Box().Style(style.Width(2))
+			v.renderPrimaryAction()
+		})
+	})
+	return bar
+}
+
+func (v *view) renderMessageField() {
+	s, p, cb := v.s, v.p, v.cb
+	name := follow(s, func() string {
+		// A chat without messages starts with the agent it is about to switch to.
+		if len(s.tl.rows) == 0 {
+			return s.agentLabel(s.nextAgent())
 		}
+		return s.agentLabel(s.f.agentID)
+	})
+	field := ui.TextAreaBufferBase(s.composer).Placeholder(func() string {
+		bot := v.bot.Get()
+		switch {
+		case cb.Placeholder != "":
+			return cb.Placeholder
+		case v.working.Get():
+			return "Send a message to run after this turn…"
+		case bot != "":
+			// Orca's bot placeholder also offers "@ or /"; this composer has neither menu.
+			return "Ask anything"
+		}
+		return "Ask " + name.Get() + " anything"
+	}).
+		Lines(2, 10).
+		OnTextKey(func(k ui.TextKey) bool {
+			// Shift+Enter breaks the line; plain Enter sends.
+			if k.Key != ui.KeyEnter || k.Mods != 0 {
+				return false
+			}
+			if s.submit(k.Text(), cb) {
+				k.SetText("")
+			}
+			return true
+		}).
+		OnPaste(func(text string) bool { return text == "" && s.f.takesFiles && v.pasteFiles() }).
+		OnChange(func() {
+			if s.f.notice != "" {
+				s.clearNotice()
+			}
+		})
+	field.Label("Message").
+		Style(style.Width(style.Fill), style.Padding(2, 6, 2, 6), style.FontSize(theme.FontMD), style.LineHeight(1.45), style.TextColor(p.TextPrimary), style.PlaceholderColor(p.TextPlaceholder)).
+		FocusRing(false).Disabled(rx.Not(v.canSend.Get))
+	if s.focusComposer {
+		field.AutoFocus()
+	}
+	v.afterSync(func() {
 		if s.caretToEnd {
 			s.caretToEnd = false
 			field.SetTextSelection(math.MaxInt, math.MaxInt)
@@ -270,216 +307,118 @@ func renderComposerCard(c *ui.Context, s *SessionState, cb Callbacks) (barWidth 
 			s.focusComposer = false
 			field.Focus()
 		}
-		if field.Changed() && f.notice != "" {
-			s.clearNotice()
-		}
-
-		actions := ui.Row(c.Key("actions")).FillWidth().Gap(4).AlignItems(ui.Center)
-		// The bar's width is the pane's to give, whatever it holds; before
-		// its first layout it is taken to have room.
-		w := actions.LayoutBounds().W
-		barWidth = w
-		bar := optionBar{p: p, enabled: f.canSend, compact: w > 0 && w < compactBarWidth}
-		actions.Children(func() {
-			// Start: what the message carries and how freely the agent runs.
-			// End: the model, how full its context is, then Send or Stop.
-			renderAttachButton(c, s, bar, cb)
-			if cb.RenderBarStart != nil {
-				cb.RenderBarStart(c, bar.p, bar.enabled)
-			} else if cb.BotName == "" {
-				renderModeOptions(c, s, bar, cb)
-			}
-			ui.Box(c.Key("gap")).Grow(1)
-			if m := cb.Member; m != nil {
-				m.Chat.sync(cb.Offline)
-				m.Chat.bounds = s.bounds
-				renderPicker(c, m.Chat, bar, Callbacks{Palette: cb.Palette, OnSetOption: m.OnSetOption, bareModel: true})
-			} else {
-				renderPicker(c, s, bar, cb)
-			}
-			renderContextRing(c, s, bar.p)
-			// The filled circle is its own edge: it stands a little apart.
-			ui.Box(c.Key("apart")).Width(2)
-			renderPrimaryAction(c, s, cb)
-		})
 	})
-	return barWidth
+}
+
+// pasteFiles attaches the files or the picture on the clipboard, and
+// reports whether there was one.
+func (v *view) pasteFiles() bool {
+	s := v.s
+	data := v.c.Clipboard().Data(transfer.FileList, transfer.PNG)
+	if files, _ := data.Files(); len(files) > 0 {
+		s.attachPaths(files)
+		return true
+	}
+	picture, err := data.Read(transfer.PNG)
+	if err != nil || len(picture) == 0 {
+		return false
+	}
+	s.attach(PendingAttachment{
+		Name:     fmt.Sprintf("pasted-%d.png", len(s.attachments)+1),
+		MimeType: "image/png",
+		Data:     picture,
+	})
+	return true
+}
+
+// renderMemberPicker is the model picker of the group member that would answer, in place of
+// the pane's own; it shows none while several or no member would.
+func (v *view) renderMemberPicker() {
+	ui.DynamicOn(func() *SessionState {
+		v.s.shown.Track()
+		return v.cb.Member()
+	}, func(chat *SessionState) {
+		if chat == nil {
+			return
+		}
+		member := &view{
+			s: chat, p: v.p, c: v.c, root: v.root,
+			cb:         Callbacks{Palette: v.p, Offline: v.cb.Offline, OnSetOption: v.cb.OnSetMemberOption, bareModel: true},
+			compactBar: ui.NewMemo(func() bool { return false }),
+		}
+		member.follow()
+		member.renderPicker()
+	})
 }
 
 // primarySize is the composer's round button across, both ways (Orca's size-8).
 const primarySize float32 = 32
 
+// Orca's neutral grey for a Send that cannot send, not a faded accent.
+var sendOff = theme.Colors.TextPrimary.Alpha(.12)
+
 // renderPrimaryAction is the composer's round button: Send, or Stop while
 // the agent works and there is nothing to send.
-func renderPrimaryAction(c *ui.Context, s *SessionState, cb Callbacks) {
-	p := cb.Palette
-	f := &s.f
-	stops := f.working && !s.drafting()
-	label, tip, glyph, glyphSize := "Send", "Send (Enter)", icons.ArrowUp, float32(16)
-	sending := !stops && f.sending != nil
-	disabled := !stops && (sending || !s.drafting() || !f.canSend)
-	if stops {
-		label, tip, glyph, glyphSize = "Stop", "Stop the agent (Esc)", icons.ChatStop, 14
+func (v *view) renderPrimaryAction() {
+	s, p, cb := v.s, v.p, v.cb
+	drafting := follow(s, s.drafting)
+	sending := follow(s, func() bool { return s.f.sending != nil })
+	// round makes the button; click gets which press in a row it was.
+	round := func(label, tip string, click func(presses int)) ui.Element {
+		// A press leaves the focus in the message being written.
+		return ui.ButtonBase().Label(label).Tooltip(tip).
+			Style(style.Width(primarySize), style.Height(primarySize), style.Radius(theme.RadiusPill), style.NoShrink(true),
+				style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer), theme.ButtonTransition).
+			KeepFocus().
+			ObserveInput(func(ev ui.InputEvent) {
+				if ev.Kind == ui.InputPointerDown {
+					s.primaryPresses = ev.Clicks
+				}
+			}).
+			OnClick(func() {
+				presses := s.primaryPresses
+				s.primaryPresses = 0
+				click(presses)
+			})
 	}
-	// A press leaves the focus in the message being written.
-	action := ui.ButtonBase(c.Key("primary")).Label(label).Tooltip(tip).
-		Size(primarySize, primarySize).Radius(theme.RadiusPill).Shrink(0).KeepFocus().
-		AlignItems(ui.Center).Justify(ui.Center).Cursor(ui.CursorPointer).
-		Disabled(disabled).DimDisabled(false).Transition(theme.ButtonTransition)
-	bg, fg := p.Solid, p.SolidText
-	switch {
-	case stops:
-		action.KeyShortcuts(0, ui.KeyEscape)
-		bg, fg = p.FillSecondary, p.SecondaryText
-		if action.Hovered() || action.Focused() {
-			bg = p.Fill
-		}
-	case disabled:
-		// Orca's neutral grey, not a faded accent.
-		bg, fg = p.TextPrimary.Alpha(.12), p.TextMuted
-		action.Cursor(ui.CursorNotAllowed)
-	case action.Pressed():
-		bg = p.SolidActive
-	case action.Hovered():
-		bg = p.SolidHover
+	glyph := func(svg *ui.SVG, size float32) {
+		ui.Icon(svg).Style(style.Width(size), style.Height(size), style.NoShrink(true))
 	}
-	action.Background(bg).TextColor(fg)
-	action.Children(func() {
-		if sending {
-			uikit.Spinner(c, glyphSize, fg)
+	ui.DynamicOn(func() bool { return v.working.Get() && !drafting.Get() }, func(stops bool) {
+		if !stops {
+			send := round("Send", "Send (Enter)", func(int) {
+				if s.submit(s.composer.String(), cb) {
+					s.composer.Set("")
+				}
+			})
+			send.Disabled(func() bool { return sending.Get() || !drafting.Get() || !v.canSend.Get() }).DimDisabled(false).
+				Style(style.Background(p.Solid), style.TextColor(p.SolidText),
+					style.Hover(style.Background(p.SolidHover)), style.Pressed(style.Background(p.SolidActive)),
+					style.Disabled(style.Background(sendOff), style.TextColor(p.TextMuted), style.Cursor(style.CursorNotAllowed))).
+				Children(func() {
+					ui.Show(sending.Get, func() { uikit.Spinner(16, p.TextMuted) }, func() { glyph(icons.ArrowUp, 16) })
+				})
 			return
 		}
-		ui.Icon(c, glyph).Size(glyphSize, glyphSize).TextColor(fg).Shrink(0)
-	})
-	action.ObserveInput(func(ev ui.InputEvent) {
-		if ev.Kind == ui.InputPointerDown {
-			s.primaryPresses = ev.Clicks
-		}
-	})
-	if !action.Clicked() {
-		return
-	}
-	presses := s.primaryPresses
-	s.primaryPresses = 0
-	if !stops {
-		if s.submit(s.composer.String(), cb) {
-			s.composer.Set("")
-		}
-		return
-	}
-	// The second press of a double click on Send lands on Stop: it must
-	// not stop the turn the first one started.
-	if cb.OnStop != nil && presses < 2 {
-		cb.OnStop(s.SessionID)
-	}
-}
-
-// Context says where the chat's agent works. A value the host does not
-// know stays empty and has no place on the line.
-type Context struct {
-	// Machine names the computer the workspace runs on.
-	Machine string
-	// Folder labels the workspace; FolderPath is where it is on Machine.
-	Folder     string
-	FolderPath string
-	Branch     string
-}
-
-const (
-	contextLineHeight float32 = 22
-	contextGlyph      float32 = 12
-	// The widest a segment grows, so one long name leaves the others room.
-	contextMachineWidth float32 = 160
-	contextNameWidth    float32 = 224
-	// contextBranchBarWidth is the bar's width under which the line keeps
-	// the folder alone. The machine already left at compactBarWidth.
-	contextBranchBarWidth = 300
-)
-
-// The line's copies say so the way a copied message does, under these
-// names in SessionState.copied.
-const (
-	copiedFolder = "context:folder"
-	copiedBranch = "context:branch"
-)
-
-// renderContextLine is the caption under the composer: the machine, folder
-// and branch the chat works in. barWidth is the options bar's, which is
-// about as wide as this row.
-func renderContextLine(c *ui.Context, s *SessionState, barWidth float32, cb Callbacks) {
-	ctx := cb.Context
-	machine, branch := ctx.Machine, ctx.Branch
-	// A bot chat's line is its machine alone, so a narrow pane keeps it.
-	if barWidth > 0 && barWidth < compactBarWidth && cb.BotName == "" {
-		machine = ""
-	}
-	if barWidth > 0 && barWidth < contextBranchBarWidth {
-		branch = ""
-	}
-	if machine == "" && ctx.Folder == "" && branch == "" {
-		return
-	}
-	// MinWidth(0) keeps long names from widening the card: they are cut instead.
-	ui.Row(c.Key("context")).FillWidth().MinWidth(0).Height(contextLineHeight).Shrink(0).Gap(6).PaddingX(12).
-		AlignItems(ui.Center).Children(func() {
-		if machine != "" {
-			ui.Row(c.Key("machine")).MaxWidth(contextMachineWidth).MinWidth(0).Shrink(1).Gap(4).
-				AlignItems(ui.Center).Tooltip(machine).Children(func() {
-				contextSegmentBody(c, icons.Server, machine, false, cb.Palette.TextMuted)
-			})
-		}
-		if ctx.Folder != "" {
-			contextCopy(c.Key("folder"), s, copiedFolder, icons.Folder, ctx.Folder, ctx.FolderPath, "Copy path", false, cb.Palette)
-		}
-		if branch != "" {
-			contextCopy(c.Key("branch"), s, copiedBranch, icons.Branch, branch, branch, "Copy branch name", true, cb.Palette)
-		}
-	})
-}
-
-func contextSegmentBody(c *ui.Context, glyph *ui.SVG, text string, mono bool, ink ui.Color) {
-	ui.Icon(c, glyph).Size(contextGlyph, contextGlyph).TextColor(ink).Shrink(0)
-	label := ui.Text(c, text).FontSize(theme.FontXS).TextColor(ink).SingleLine().Shrink(1).MinWidth(0)
-	if mono {
-		label.Font("monospace")
-	}
-}
-
-// contextCopy is a segment that copies value when clicked, and says so for
-// a moment. With nothing to copy it only shows its text.
-func contextCopy(c *ui.Context, s *SessionState, id string, glyph *ui.SVG, text, value, title string, mono bool, p theme.Palette) {
-	if value == "" {
-		ui.Row(c).MaxWidth(contextNameWidth).MinWidth(0).Shrink(1).Gap(4).AlignItems(ui.Center).Children(func() {
-			contextSegmentBody(c, glyph, text, mono, p.TextMuted)
-		})
-		return
-	}
-	tip := value
-	if s.copied == id && c.Now().Before(s.copiedUntil) {
-		glyph, title, tip = icons.Check, "Copied", "Copied"
-		c.After(s.copiedUntil.Sub(c.Now()))
-	}
-	b := ui.ButtonBase(c).Label(title).Tooltip(tip).MaxWidth(contextNameWidth).MinWidth(0).Shrink(1).
-		Height(contextLineHeight).Gap(4).Justify(ui.Start).Cursor(ui.CursorPointer)
-	ink := p.TextMuted
-	if b.Hovered() || b.Focused() {
-		ink = p.TextSecondary
-	}
-	b.Children(func() {
-		contextSegmentBody(c, glyph, text, mono, ink)
-	})
-	if b.Clicked() {
-		until := c.Now().Add(copiedFor)
-		c.WriteClipboardThen(value, func(err error) {
-			if err == nil {
-				s.copied, s.copiedUntil = id, until
+		// A step above the filled button's own fill, to read on the card.
+		lit := style.Background(p.Fill)
+		round("Stop", "Stop the agent (Esc)", func(presses int) {
+			// The second press of a double click on Send lands on Stop: it
+			// must not stop the turn the first one started.
+			if cb.OnStop != nil && presses < 2 {
+				cb.OnStop(s.SessionID)
 			}
-		})
-	}
+		}).KeyShortcuts(0, ui.KeyEscape).
+			Style(style.Background(p.FillSecondary), style.TextColor(p.SecondaryText), style.Hover(lit), style.Focused(lit)).
+			Children(func() { glyph(icons.ChatStop, 14) })
+	})
 }
 
-// FocusComposer moves keyboard focus into the message field on the next render.
-func (s *SessionState) FocusComposer() { s.focusComposer = true }
+// FocusComposer moves keyboard focus into the message field, at once or as the chat next shows.
+func (s *SessionState) FocusComposer() {
+	s.focusComposer = true
+	s.Rev.Touch()
+}
 
 // AddDraft inserts a suggested request for review without sending or replacing typed text.
 func (s *SessionState) AddDraft(text string) {
@@ -487,6 +426,6 @@ func (s *SessionState) AddDraft(text string) {
 		text = prev + "\n" + text
 	}
 	s.composer.Set(text)
-	s.focusComposer = true
 	s.caretToEnd = true
+	s.FocusComposer()
 }

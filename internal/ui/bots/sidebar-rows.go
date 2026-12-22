@@ -1,0 +1,232 @@
+package bots
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+// botRow is what the list shows of a bot and its chats.
+type botRow struct {
+	id, name, line     string
+	face               face
+	at                 int64
+	waiting            int // on the owner
+	running, current   bool
+	foldable, expanded bool
+	searching          bool
+	showOlder          bool
+	chats, older       []chatRow
+}
+
+// chatRow is what a list shows of a chat.
+type chatRow struct {
+	id, label, answer                         string
+	at                                        int64
+	home, needsReply, running, unseen, active bool
+}
+
+func newChatRow(b Bot, ch Chat, active bool) chatRow {
+	return chatRow{
+		id: ch.ID, label: chatLabel(b, ch), answer: strings.TrimSpace(ch.LastAnswer), at: ch.UpdatedAt,
+		home: ch.Home, needsReply: ch.NeedsReply, running: ch.Status == "running", unseen: ch.Unseen, active: active,
+	}
+}
+
+// showsChat tells whether the selected bot's page shows ch.
+func (s *State) showsChat(ch Chat) bool {
+	return s.Editing == "" && s.Tab == TabChat && (s.ChatID == ch.ID || s.ChatID == "" && ch.Home)
+}
+
+func (v *view) botRows(active bool) []botRow {
+	s, query := v.s, v.s.query()
+	cutoff := time.Now().Add(-24 * time.Hour).UnixMilli()
+	var rows []botRow
+	for _, entry := range s.sidebarEntries(v.cb, active) {
+		b, chats := entry.bot, entry.chats
+		match := strings.Contains(strings.ToLower(b.Name+" "+b.Agent+" "+b.Specialty), query)
+		if !match && !slices.ContainsFunc(chats, func(ch Chat) bool { return !ch.Closed && chatMatches(b, ch, query) }) {
+			continue
+		}
+		row := botRow{
+			id: b.ID, name: b.Name, face: faceOf(b), waiting: s.NeedsYou(b.ID) + s.PendingTools(b.ID),
+			current:   active && s.Page == "" && s.GroupID == "" && b.ID == s.SelectedID,
+			foldable:  b.foldable(),
+			searching: query != "", showOlder: s.ShowOlder[b.ID],
+		}
+		row.line, row.at, row.running = botActivity(b, chats)
+		row.expanded = row.foldable && (row.searching || !s.Collapsed[b.ID])
+		if row.expanded {
+			for _, ch := range homeFirst(chats) {
+				if !ch.listed() || !match && !chatMatches(b, ch, query) {
+					continue
+				}
+				shown := row.current && s.showsChat(ch)
+				if query == "" && !ch.Home && !ch.Unseen && !ch.NeedsReply && !shown && ch.Status == "idle" && ch.UpdatedAt > 0 && ch.UpdatedAt < cutoff {
+					row.older = append(row.older, newChatRow(b, ch, false))
+					continue
+				}
+				row.chats = append(row.chats, newChatRow(b, ch, shown))
+			}
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+func (v *view) botRow(row func() botRow, ago clock, visible func() []string) {
+	p, id := v.p, ui.Untrack(row).id
+	name := func() string { return row().name }
+	active := style.Background(p.BgActive)
+	card := ui.Row().Key("bot-card-"+id).Style(fill, style.Align(style.Center), style.Radius(theme.RadiusMD), style.Padding(0, 4, 0, 0), v.hoverFill(),
+		style.When(func() bool { return row().current }, active, style.Hover(active)))
+	// A bot moves by its menu, or by dragging its row onto another to land just before that one.
+	over := ui.NewSignal(false)
+	card.ContextMenu(func(m *ui.Menu) { v.botRowMenu(m, id, visible()) }).
+		Drag(botRowDrag{ID: id}).
+		OnDragOver(func(drag botRowDrag, in bool) { over.Set(in && drag.ID != id) }).
+		OnDrop(func(drag botRowDrag, _ ui.Point) {
+			over.Set(false)
+			v.change(func() {
+				if v.s.query() == "" && v.s.moveBotBefore(drag.ID, id, visible()) {
+					v.s.saveLayout(v.cb)
+				}
+			})
+		}).
+		Style(style.When(over, style.BorderWidth(1), style.BorderColor(p.Accent)))
+	card.Children(func() {
+		ui.ButtonBase().Key("bot-row-"+id).Label(name).Style(grow, style.Padding(6, 4, 6, 8), style.Cursor(style.CursorPointer)).
+			OnClick(func() { v.change(func() { v.openBot(id) }) }).
+			Children(func() {
+				ui.Row().Style(fill, style.Gap(8), style.Align(style.Center)).Children(func() {
+					v.botFace(func() face { return row().face }, 32).Style(style.Radius(theme.RadiusSM))
+					ui.Column().Style(grow, style.Gap(2)).Children(func() {
+						ui.Row().Style(fill, style.Align(style.Center), style.Gap(4)).Children(func() {
+							ui.Text(name).Style(grow, oneLine, style.FontSize(theme.FontBase), medium, style.TextColor(p.TextPrimary))
+							v.age(ago, func() int64 { return row().at })
+						})
+						ui.Text(func() string { return row().line }).Style(v.small(p.TextMuted), oneLine, style.MinWidth(0))
+					})
+				})
+			})
+		waiting := func() int { return row().waiting }
+		ui.Show(func() bool { return waiting() > 0 }, func() {
+			uikit.Tag(countText(waiting), p, uikit.TagProps{Tone: uikit.ToneWarning, Round: true, Tabular: true})
+		}, func() {
+			ui.Show(func() bool { return row().running }, func() { uikit.Spinner(12, p.TextSecondary) })
+		})
+		ui.Show(func() bool { return row().foldable && !row().searching }, func() {
+			expanded := func() bool { return row().expanded }
+			uikit.ActionIcon(icons.ChevronRight, p, uikit.ActionIconProps{
+				Glyph:     chevron(expanded),
+				TitleFunc: func() string { return choose(expanded(), "Collapse ", "Expand ") + name() },
+				BoxSize:   22, GlyphSize: 14,
+			}).Key("fold-" + id).OnClick(func() {
+				v.change(func() {
+					setFlag(&v.s.Collapsed, id, ui.Untrack(expanded))
+					v.s.saveLayout(v.cb)
+				})
+			})
+		})
+	})
+}
+
+func (v *view) botChats(row func() botRow, ago clock) {
+	id := ui.Untrack(row).id
+	list := func(get func(botRow) []chatRow) {
+		chats := ui.NewMemoFunc(func() []chatRow { return get(row()) }, slices.Equal)
+		ui.ForStore(chats, func(ch chatRow) string { return ch.id }, func(ch *ui.Store[chatRow]) {
+			v.chatRow(ch.Get, ago, false, func() { v.openChat(id, ch.Peek().id, ch.Peek().home) })
+		})
+	}
+	ui.Column().Style(fill, style.Padding(0, 0, 0, 12), style.Gap(4)).Children(func() {
+		ui.Show(func() bool { return !row().searching }, func() {
+			uikit.Button("New chat", v.p, uikit.ButtonProps{Icon: icons.Plus, Variant: uikit.BtnGhost, Block: true, AlignStart: true, Size: theme.SizeSM, Disabled: v.busy("new-chat")}).
+				Label(func() string { return "New chat with " + row().name }).
+				Key("new-chat-" + id).OnClick(func() { v.change(func() { v.newChat(row) }) })
+		})
+		list(func(b botRow) []chatRow { return b.chats })
+		ui.Show(func() bool { return len(row().older) > 0 }, func() {
+			shown := func() bool { return row().showOlder }
+			label := func() string {
+				if shown() {
+					return "Hide older"
+				}
+				return fmt.Sprintf("Show %d older", len(row().older))
+			}
+			v.styleGhost(ui.ButtonBase().Label(label), ghost{icon: chevron(shown), text: label, block: true}).
+				Key("older-" + id).OnClick(func() { v.change(func() { setFlag(&v.s.ShowOlder, id, !ui.Untrack(shown)) }) })
+			ui.Show(shown, func() { list(func(b botRow) []chatRow { return b.older }) })
+		})
+	})
+}
+
+// chatRow is a chat of a list. preview adds the first line of its last answer.
+func (v *view) chatRow(row func() chatRow, ago clock, preview bool, open func()) {
+	p := v.p
+	label := func() string { return row().label }
+	answered := func() bool { return preview && row().answer != "" }
+	active := style.Background(p.BgActive)
+	b := ui.ButtonBase().Key("chat-"+ui.Untrack(row).id).Label(label).
+		Style(fill, style.Height(24), style.Padding(0, 6), style.Radius(theme.RadiusSM), style.Cursor(style.CursorPointer), v.hoverFill(),
+			style.When(func() bool { return row().active }, active, style.Hover(active))).
+		OnClick(func() { v.change(open) })
+	if preview {
+		b.Style(style.When(answered, style.Height(46), style.Direction(style.Vertical), style.Align(style.Start), style.Gap(theme.Space1)))
+	}
+	b.Children(func() {
+		ui.Row().Style(fill, style.Align(style.Center), style.Gap(6)).Children(func() {
+			v.chatMark(row)
+			ui.Text(label).Style(grow, v.small(p.TextPrimary), oneLine, style.When(func() bool { return row().active || row().unseen }, semibold))
+			ui.Show(func() bool { return row().unseen }, func() {
+				ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(p.TextPrimary)).Tooltip("Unread")
+			})
+			v.age(ago, func() int64 { return row().at })
+		})
+		if preview {
+			ui.Show(answered, func() {
+				ui.Text(func() string { return firstAnswerLine(row().answer) }).Style(style.Padding(0, 0, 0, 19), fill, oneLine, v.small(p.TextMuted))
+			})
+		}
+	})
+}
+
+// chatMark is a chat's state, or its kind while it has none.
+func (v *view) chatMark(row func() chatRow) {
+	const (
+		plain = iota
+		home
+		running
+		asking
+	)
+	p := v.p
+	ui.DynamicOn(func() int {
+		switch ch := row(); {
+		case ch.needsReply:
+			return asking
+		case ch.running:
+			return running
+		case ch.home:
+			return home
+		}
+		return plain
+	}, func(mark int) {
+		switch mark {
+		case asking:
+			ui.Icon(icons.ChatQuestion).Style(style.Width(13), style.Height(13), style.TextColor(p.Warning)).Tooltip("Needs you")
+		case running:
+			uikit.Spinner(13, p.TextSecondary)
+		case home:
+			ui.Icon(icons.House).Style(square(13), style.TextColor(p.TextMuted))
+		default:
+			ui.Icon(icons.MessageSquare).Style(square(13), style.TextColor(p.TextMuted))
+		}
+	})
+}

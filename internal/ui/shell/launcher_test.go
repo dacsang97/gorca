@@ -23,7 +23,7 @@ import (
 
 // newTabTester shows the tab strip of pane with the app's New Tab launcher
 // behind its + button; redraw fires when host data arrives.
-func newTabTester(app *App, pane *splittree.Node, worktreeID string) (tester *ui.Tester, redraw chan struct{}) {
+func newTabTester(app *App, pane *splittree.Node, worktreeID string) (tester *appTester, redraw chan struct{}) {
 	redraw = make(chan struct{}, 8)
 	app.Invalidate = func() {
 		select {
@@ -31,18 +31,18 @@ func newTabTester(app *App, pane *splittree.Node, worktreeID string) (tester *ui
 		default:
 		}
 	}
-	var strip tabstrip.State
-	tester = ui.NewTester(func(c *ui.Context) {
-		tabstrip.Render(c, pane, &strip, tabstrip.Callbacks{
+	strip := tabstrip.NewState()
+	tester = newAppTester(app, func() {
+		tabstrip.Render(func() splittree.Node { app.rev.Track(); return *pane }, strip, tabstrip.Callbacks{
 			Palette: theme.Dark,
-			NewTab:  func() tabstrip.Launcher { return app.newTabLauncher(pane, worktreeID, false, true) },
+			NewTab:  func() tabstrip.Launcher { app.rev.Track(); return app.newTabLauncher(pane, worktreeID, false, true) },
 		})
 	}, 900, 640)
 	return tester, redraw
 }
 
 // awaitLauncher redraws as host data arrives until shown reports true.
-func awaitLauncher(t *testing.T, tester *ui.Tester, redraw chan struct{}, what string, shown func() bool) {
+func awaitLauncher(t *testing.T, tester *appTester, redraw chan struct{}, what string, shown func() bool) {
 	t.Helper()
 	deadline := time.After(10 * time.Second)
 	for {
@@ -60,19 +60,19 @@ func awaitLauncher(t *testing.T, tester *ui.Tester, redraw chan struct{}, what s
 
 // settleLauncher lets the popover's panels finish appearing: until then
 // they report the size they came in with.
-func settleLauncher(tester *ui.Tester) {
+func settleLauncher(tester *appTester) {
 	tester.Frame()
 	tester.Advance(300 * time.Millisecond)
 	tester.Frame()
 }
 
-func hoverLauncher(t *testing.T, tester *ui.Tester, label string) {
+func hoverLauncher(t *testing.T, tester *appTester, label string) {
 	t.Helper()
 	r, ok := tester.Find(label)
 	if !ok {
 		t.Fatalf("the launcher does not show %q: %v", label, tester.Texts())
 	}
-	tester.Move(r.X+r.W/2, r.Y+r.H/2)
+	tester.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	settleLauncher(tester)
 }
 
@@ -344,10 +344,14 @@ func TestNewTabLauncherSetsUpAndLaunchesAnAgent(t *testing.T) {
 			t.Fatal(err)
 		}
 		awaitLauncher(t, tester, redraw, "the Claude row with its setup panel", func() bool {
+			if _, ok := tester.Find("Claude"); !ok {
+				return false
+			}
+			hoverLauncher(t, tester, "Browser") // The panel follows the pointer onto the row.
+			hoverLauncher(t, tester, "Claude")
 			claude, ok := tester.AccessByRole(ui.RoleMenuItem, "Claude")
-			return ok && claude.Expandable
+			return ok && claude.Expanded
 		})
-		hoverLauncher(t, tester, "Claude")
 		// Haiku comes with the CLI's own listing, fetched after the built-in list.
 		awaitLauncher(t, tester, redraw, "Claude's models", func() bool { return tester.HasText("Haiku") })
 		hoverLauncher(t, tester, "Launch terminal")

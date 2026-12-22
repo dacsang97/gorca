@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.22.1](https://github.com/dacsang97/gorca/compare/v0.22.0...v0.22.1) (2026-12-22)
+
+
+### Performance Improvements
+
+* speed up the terminal engine and stop file watcher rescans ([#250](https://github.com/dacsang97/gorca/issues/250)) ([42acdfe](https://github.com/dacsang97/gorca/commit/42acdfe2f1ee23b254761defc774a6fe00dd7cee))
+
 ## [0.22.0](https://github.com/dacsang97/gorca/compare/v0.21.1...v0.22.0) (2026-12-22)
 
 

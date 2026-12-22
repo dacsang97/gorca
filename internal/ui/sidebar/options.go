@@ -6,24 +6,12 @@ import (
 
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
-
-func saveOptions(cb Callbacks) {
-	if cb.OnPreferencesChanged != nil {
-		cb.OnPreferencesChanged()
-	}
-}
-
-func (s *State) resetFilters(cb Callbacks) {
-	s.ClearFilter()
-	if !s.Activity && cb.OnMachineScopeChanged != nil {
-		cb.OnMachineScopeChanged(nil)
-	}
-	saveOptions(cb)
-}
 
 func (s *State) filterCount() int {
 	scope := s.ProjectScope
@@ -41,253 +29,272 @@ func (s *State) filterCount() int {
 	return n
 }
 
-func renderStatusOptions(c *ui.Context, s *State, cb Callbacks) {
-	p := cb.Palette
-	if uikit.Checkbox(c, &s.FilterAttention, "Needs attention", false, p) {
+// checkOption draws a checkbox over a plain option of the sidebar.
+func (v *view) checkOption(label string, get func() bool, set func(on bool)) {
+	uikit.Checkbox(rx.Mirror(track(v, get)), label, nil, v.p, func(on bool) {
+		set(on)
+		v.s.Rev.Touch()
+	})
+}
+
+func (v *view) statusOptions() {
+	st, cb := v.s, v.cb
+	v.checkOption("Needs attention", func() bool { return st.FilterAttention }, func(on bool) {
+		st.FilterAttention = on
 		saveOptions(cb)
-	}
-	if uikit.Checkbox(c, &s.FilterRunning, "Agents running", false, p) {
+	})
+	v.checkOption("Agents running", func() bool { return st.FilterRunning }, func(on bool) {
+		st.FilterRunning = on
 		saveOptions(cb)
-	}
-	if uikit.Checkbox(c, &s.HideAutomationWorkspaces, "Hide automation-created", false, p) {
+	})
+	v.checkOption("Hide automation-created", func() bool { return st.HideAutomationWorkspaces }, func(on bool) {
+		st.HideAutomationWorkspaces = on
 		if cb.OnHideAutomationsChanged != nil {
-			cb.OnHideAutomationsChanged(s.HideAutomationWorkspaces)
+			cb.OnHideAutomationsChanged(on)
 		} else {
 			saveOptions(cb)
 		}
-	}
+	})
 }
 
-func renderOptions(c *ui.Context, s *State, snap state.Snapshot, cb Callbacks) {
-	p := cb.Palette
-	if !cb.RailVisible {
-		title := "View activity"
-		if s.Activity {
-			title = "Turn off activity view"
+// options draws a section header's buttons for Activity and for the options.
+func (v *view) options() {
+	st, p := v.s, v.p
+	ui.Show(func() bool { return !v.railVisible() }, func() {
+		needsYou := ui.NewMemo(func() bool {
+			d := v.data.Get()
+			return !st.Activity && HasAttention(d.snap, d.machines)
+		})
+		uikit.ActionIcon(icons.Bell, p, uikit.ActionIconProps{BoxSize: 22, GlyphSize: 14, TitleFunc: track(v, func() string {
+			if st.Activity {
+				return "Turn off activity view"
+			}
+			return "View activity"
+		}), Active: track(v, func() bool { return st.Activity }), Dot: func() (c style.Color) {
+			if needsYou.Get() {
+				c = p.Warning
+			}
+			return c
+		}}).OnClick(func() { st.SetActivity(!st.Activity) })
+	})
+	title := track(v, func() string {
+		if st.Activity {
+			return "Activity options"
 		}
-		props := uikit.ActionIconProps{Title: title, Active: s.Activity, BoxSize: 22, GlyphSize: 14}
-		if !s.Activity && HasAttention(snap, cb.Machines) {
-			props.Dot = p.Warning
+		return "Workspace options"
+	})
+	count := track(v, st.filterCount)
+	btn := uikit.ActionIcon(icons.Sliders, p, uikit.ActionIconProps{TitleFunc: title, BoxSize: 22, GlyphSize: 14, Active: st.optionsOpen.Get, Dot: func() (c style.Color) {
+		if count() > 0 {
+			c = p.Accent
 		}
-		if uikit.ActionIcon(c, icons.Bell, p, props).Clicked() {
-			s.SetActivity(!s.Activity)
-			return
+		return c
+	}}).Tooltip(func() string {
+		if n := count(); n > 0 {
+			return title() + " (" + strconv.Itoa(n) + " active)"
 		}
-	}
-	title := "Workspace options"
-	if s.Activity {
-		title = "Activity options"
-	}
-	props := uikit.ActionIconProps{Title: title, BoxSize: 22, GlyphSize: 14, Active: s.optionsOpen}
-	if n := s.filterCount(); n > 0 {
-		props.Dot = p.Accent
-		props.Tooltip = title + " (" + strconv.Itoa(n) + " active)"
-	}
-	btn := uikit.ActionIcon(c, icons.Sliders, p, props)
-	if btn.Clicked() {
-		s.optionsOpen = !s.optionsOpen
-		s.optionsPage = ""
-		s.projectQuery = ""
-	}
-	ui.PopoverBase(c, btn, &s.optionsOpen, func(panel ui.Element) {
+		return title()
+	})
+	btn.OnClick(func() {
+		st.optionsPage.Set("")
+		st.projectQuery.Set("")
+		st.optionsOpen.Set(!st.optionsOpen.Peek())
+	})
+	ui.PopoverBase(btn, st.optionsOpen, func(panel ui.Element) {
 		uikit.StyleMenuPopup(panel, 256, p)
-		panel.Children(func() {
-			ui.Scroll(c.Key("options:" + s.optionsPage)).FillWidth().MaxHeight(456).Children(func() { renderOptionRows(c, s, snap, cb) })
+		ui.DynamicOn(st.optionsPage.Get, func(page string) {
+			ui.ScrollView().Style(fillWidth, style.MaxHeight(456)).Children(func() {
+				if page == "" {
+					v.optionRows()
+				} else {
+					v.optionPage(page)
+				}
+			})
 		})
 	})
 }
 
-func renderOptionRows(c *ui.Context, s *State, snap state.Snapshot, cb Callbacks) {
-	p := cb.Palette
-	scope := &s.ProjectScope
-	if s.Activity {
-		scope = &s.ActivityScope
-	}
-	check := func(label string, value *bool) {
-		if uikit.Checkbox(c, value, label, false, p) {
-			saveOptions(cb)
+func (v *view) optionPage(page string) {
+	st, p := v.s, v.p
+	back := func() { st.optionsPage.Set("") }
+	scopeRow("Back", "Back", icons.ArrowLeft, nil, false, p).OnClick(back)
+	popoverDivider(p)
+	var choices []optionChoice
+	var selected *string
+	switch page {
+	case "Hosts":
+		v.machineChoices(back)
+		return
+	case "Projects":
+		v.projectPicker()
+		return
+	case "Group by":
+		if st.Activity {
+			choices = []optionChoice{{"None", "none"}, {"Status", "priority"}, {"Project", "project"}, {"Worktree", "grouped"}, {"Agent", "agent"}}
+			selected = &st.AgentSortMode
+		} else {
+			choices = []optionChoice{{"None", "None"}, {"Status", "Status"}, {"PR", "PR"}, {"Project", ""}}
+			selected = &st.WorkspaceGroup
 		}
+	case "Status":
+		choices, selected = activityStatuses, &st.Status
+	case "Sort by":
+		choices = []optionChoice{{"Manual", ""}, {"Name", "Name"}, {"Recent", "Recent"}, {"Agent Activity", "Agent Activity"}, {"Project", "Project"}}
+		selected = &st.ProjectSort
+	}
+	for _, choice := range choices {
+		scopeRow(choice.label, choice.label, icons.Layers, track(v, func() bool { return *selected == choice.value }), false, p).OnClick(func() {
+			*selected = choice.value
+			st.Rev.Touch()
+			back()
+			saveOptions(v.cb)
+		})
+	}
+}
+
+// scopeOptions is the shared scope of the view that shows.
+func (s *State) scopeOptions() *Scope {
+	if s.Activity {
+		return &s.ActivityScope
+	}
+	return &s.ProjectScope
+}
+
+func (v *view) optionRows() {
+	st, p, cb := v.s, v.p, v.cb
+	scope := st.scopeOptions()
+	check := func(label string, value *bool) {
+		v.checkOption(label, func() bool { return *value }, func(on bool) {
+			*value = on
+			saveOptions(cb)
+		})
 	}
 	link := func(label string, icon *ui.SVG) {
-		if scopeRow(c, label, label, icon, false, false, p) {
-			s.optionsPage = label
-			s.projectQuery = ""
-		}
+		scopeRow(label, label, icon, nil, false, p).OnClick(func() {
+			st.projectQuery.Set("")
+			st.optionsPage.Set(label)
+		})
 	}
-	if s.optionsPage != "" {
-		if scopeRow(c, "Back", "Back", icons.ArrowLeft, false, false, p) {
-			s.optionsPage = ""
-			return
-		}
-		popoverDivider(c, p)
-		if s.optionsPage == "Hosts" {
-			renderMachineChoices(c, s, p, cb, func() { s.optionsPage = "" })
-			return
-		}
-		if s.optionsPage == "Projects" {
-			renderProjectPicker(c, s, scope, cb)
-			return
-		}
-		var choices []optionChoice
-		var selected *string
-		switch s.optionsPage {
-		case "Group by":
-			if s.Activity {
-				choices = []optionChoice{
-					{"None", "none"},
-					{"Status", "priority"},
-					{"Project", "project"},
-					{"Worktree", "grouped"},
-					{"Agent", "agent"},
-				}
-				selected = &s.AgentSortMode
-			} else {
-				choices = []optionChoice{
-					{"None", "None"},
-					{"Status", "Status"},
-					{"PR", "PR"},
-					{"Project", ""},
-				}
-				selected = &s.WorkspaceGroup
-			}
-		case "Status":
-			choices = activityStatuses
-			selected = &s.Status
-		case "Sort by":
-			choices = []optionChoice{
-				{"Manual", ""},
-				{"Name", "Name"},
-				{"Recent", "Recent"},
-				{"Agent Activity", "Agent Activity"},
-				{"Project", "Project"},
-			}
-			selected = &s.ProjectSort
-		}
-		for _, choice := range choices {
-			if scopeRow(c, choice.label, choice.label, icons.Layers, *selected == choice.value, false, p) {
-				*selected = choice.value
-				s.optionsPage = ""
-				saveOptions(cb)
-			}
-		}
-		return
-	}
-	ui.Text(c, "Filters").Padding(5, 9).FontSize(theme.FontXS).TextColor(p.TextMuted).FontWeight(theme.WeightSemibold)
+	ui.Text("Filters").Style(style.Padding(5, 9), style.FontSize(theme.FontXS), style.TextColor(p.TextMuted), weight(theme.WeightSemibold))
 	link("Hosts", icons.Desktop)
 	link("Projects", icons.Folder)
-	if s.Activity {
+	if st.Activity {
 		link("Status", icons.Activity)
-		check("Show unread only", &s.UnreadOnly)
+		check("Show unread only", &st.UnreadOnly)
 		check("Hide automation-created", &scope.HideAutomation)
 	} else {
-		check("Hide sleeping", &s.HideSleeping)
-		if s.HideSleeping {
-			except := !s.IncludeSleepingMain
-			if uikit.Checkbox(c, &except, "Except default branch", false, p) {
-				s.IncludeSleepingMain = !except
+		check("Hide sleeping", &st.HideSleeping)
+		ui.Show(track(v, func() bool { return st.HideSleeping }), func() {
+			v.checkOption("Except default branch", func() bool { return !st.IncludeSleepingMain }, func(on bool) {
+				st.IncludeSleepingMain = !on
 				saveOptions(cb)
-			}
-		}
-		check("Hide default branch", &s.HideDefault)
-		check("Hide detached HEAD", &s.HideDetached)
-		renderStatusOptions(c, s, cb)
+			})
+		})
+		check("Hide default branch", &st.HideDefault)
+		check("Hide detached HEAD", &st.HideDetached)
+		v.statusOptions()
 	}
 	check("Hide CLI-created", &scope.HideCLI)
-	if s.Activity {
+	if st.Activity {
 		check("Hide other-client agents", &scope.HideOther)
 	} else {
 		check("Hide other-client workspaces", &scope.HideOther)
 	}
-	if s.FilterActive() && scopeRow(c, "Reset filters", "Reset filters", icons.Close, false, false, p) {
-		s.resetFilters(cb)
-	}
-	popoverDivider(c, p)
-	if !s.Activity {
-		link("Group by", icons.Layers)
+	ui.Show(track(v, st.FilterActive), func() {
+		scopeRow("Reset filters", "Reset filters", icons.Close, nil, false, p).OnClick(func() { st.resetFilters(cb) })
+	})
+	popoverDivider(p)
+	link("Group by", icons.Layers)
+	if !st.Activity {
 		link("Sort by", icons.Clock)
-		if s.WorkspaceGroup == "" {
-			check("Recent projects first", &s.RecentProjects)
-		}
+		ui.Show(track(v, func() bool { return st.WorkspaceGroup == "" }), func() { check("Recent projects first", &st.RecentProjects) })
 		return
 	}
-	link("Group by", icons.Layers)
 	for _, item := range []struct {
 		label  string
 		hidden *bool
-	}{{"Show child agents", &s.HideChildren}, {"Compact mode", &s.Detailed}, {"Show search", &s.HideSearch}} {
-		on := !*item.hidden
-		if uikit.Checkbox(c, &on, item.label, false, p) {
+	}{{"Show child agents", &st.HideChildren}, {"Compact mode", &st.Detailed}, {"Show search", &st.HideSearch}} {
+		v.checkOption(item.label, func() bool { return !*item.hidden }, func(on bool) {
 			*item.hidden = !on
-			if s.HideSearch {
-				s.activityQuery = ""
-				s.filterFocused = false
+			if st.HideSearch {
+				st.activityQuery = ""
 			}
 			saveOptions(cb)
-		}
+		})
 	}
-	check("Show idle agents", &s.ShowIdleAgents)
-	if cb.OnSetAgentUnread != nil && scopeRow(c, "Mark all read", "Mark all read", icons.Check, false, false, p) {
-		var markRead func(*state.AgentItem)
-		markRead = func(a *state.AgentItem) {
-			if a.Unread {
-				cb.OnSetAgentUnread(a, false)
-			}
-			for _, child := range a.Children {
-				markRead(child)
-			}
-		}
-		for _, a := range snap.Agents {
-			if a != s.scopeExempt && (snap.HostFilter == "" || a.HostKind == "" || a.HostKind == snap.HostFilter) && (s.ShowIdleAgents || a.RolledUrgency != state.UrgencyIdle) {
-				markRead(a)
-			}
-		}
-		s.optionsOpen = false
+	check("Show idle agents", &st.ShowIdleAgents)
+	if cb.OnSetAgentUnread != nil {
+		scopeRow("Mark all read", "Mark all read", icons.Check, nil, false, p).OnClick(func() {
+			v.markAllRead()
+			st.optionsOpen.Set(false)
+		})
 	}
 }
 
-func renderProjectPicker(c *ui.Context, s *State, scope *Scope, cb Callbacks) {
-	p := cb.Palette
-	input := uikit.Input(c, &s.projectQuery, p, uikit.InputProps{Label: "Filter projects", Placeholder: "Filter projects…", Prefix: icons.Search, Clearable: true})
-	if scopeRow(c, "Select all", "Select all projects", icons.Layers, false, false, p) {
-		scope.Projects = nil
-		for _, m := range cb.Machines {
-			for _, proj := range m.Projects {
-				scope.Projects = append(scope.Projects, m.key()+"/project:"+proj.ID)
-			}
+// markAllRead marks the agents Activity lists, and their sub-agents, as read.
+// An agent listed only because it has the focus keeps its mark.
+func (v *view) markAllRead() {
+	d := v.now()
+	snap, exempt := v.s.activityAgents(d.snap, d.machines, v.cb)
+	var markRead func(*state.AgentItem)
+	markRead = func(a *state.AgentItem) {
+		if a.Unread {
+			v.cb.OnSetAgentUnread(a, false)
 		}
-		saveOptions(cb)
-	}
-	if len(scope.Projects) > 0 && scopeRow(c, "Clear", "Clear project filter", icons.Close, false, false, p) {
-		scope.Projects = nil
-		saveOptions(cb)
-	}
-	found := false
-	q := newProjectFilter(s.projectQuery, false, false)
-	for _, m := range cb.Machines {
-		for _, proj := range m.Projects {
-			if !q.textMatch(proj.Name, proj.Path, m.Name) {
-				continue
-			}
-			key := m.key() + "/project:" + proj.ID
-			label := proj.Name
-			if len(cb.Machines) > 1 {
-				label += " · " + m.Name
-			}
-			idx := slices.Index(scope.Projects, key)
-			c.Key(key)
-			if scopeRow(c, label, label, icons.Folder, idx >= 0, false, p) || !found && input.Submitted() {
-				if idx >= 0 {
-					scope.Projects = slices.Delete(scope.Projects, idx, idx+1)
-				} else {
-					scope.Projects = append(scope.Projects, key)
-				}
-				s.projectQuery = ""
-				saveOptions(cb)
-			}
-			found = true
+		for _, child := range a.Children {
+			markRead(child)
 		}
 	}
-	if !found {
-		ui.Text(c, "No projects match").FontSize(theme.FontSM).TextColor(p.TextMuted).Padding(8)
+	for _, a := range snap.Agents {
+		if a != exempt && (snap.HostFilter == "" || a.HostKind == "" || a.HostKind == snap.HostFilter) && (v.s.ShowIdleAgents || a.RolledUrgency != state.UrgencyIdle) {
+			markRead(a)
+		}
 	}
+}
+
+// projectPicker chooses the projects the view shows.
+func (v *view) projectPicker() {
+	st, p := v.s, v.p
+	scope := st.scopeOptions()
+	set := func(projects []string) {
+		scope.Projects = projects
+		st.Rev.Touch()
+		saveOptions(v.cb)
+	}
+	matches := func() []projectChoice {
+		q := newProjectFilter(st.projectQuery.Get(), false, false)
+		all := v.projectChoices()
+		return slices.DeleteFunc(all, func(c projectChoice) bool { return !q.textMatch(c.name, c.path, c.machine) })
+	}
+	toggle := func(key string) {
+		next := slices.Clone(scope.Projects)
+		if at := slices.Index(next, key); at >= 0 {
+			next = slices.Delete(next, at, at+1)
+		} else {
+			next = append(next, key)
+		}
+		st.projectQuery.Set("")
+		set(next)
+	}
+	uikit.Input(st.projectQuery, p, uikit.InputProps{Label: "Filter projects", Placeholder: "Filter projects…", Prefix: icons.Search, Clearable: true}).OnSubmit(func() {
+		if found := ui.Untrack(matches); len(found) > 0 {
+			toggle(found[0].key)
+		}
+	})
+	scopeRow("Select all", "Select all projects", icons.Layers, nil, false, p).OnClick(func() {
+		var all []string
+		for _, c := range ui.Untrack(v.projectChoices) {
+			all = append(all, c.key)
+		}
+		set(all)
+	})
+	ui.Show(track(v, func() bool { return len(scope.Projects) > 0 }), func() {
+		scopeRow("Clear", "Clear project filter", icons.Close, nil, false, p).OnClick(func() { set(nil) })
+	})
+	ui.For(matches, func(c projectChoice) string { return c.key }, func(c projectChoice) {
+		scopeRow(c.label, c.label, icons.Folder, track(v, func() bool { return slices.Contains(scope.Projects, c.key) }), false, p).OnClick(func() { toggle(c.key) })
+	})
+	ui.Show(func() bool { return len(matches()) == 0 }, func() {
+		ui.Text("No projects match").Style(style.FontSize(theme.FontSM), style.TextColor(p.TextMuted), style.Padding(8))
+	})
 }

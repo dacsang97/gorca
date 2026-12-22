@@ -3,11 +3,14 @@ package bots
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -45,25 +48,57 @@ func (d *connectorPage) trigger() string {
 	return ""
 }
 
-// ensureConnectors reads the bot's connectors the first time they are wanted.
-func ensureConnectors(prefs *botPreferences, b Bot, cb Callbacks) {
-	if prefs.connectors == nil {
-		readConnectors(prefs, b, cb, false)
-	}
+func (d *connectorPage) resetForm() { d.kind, d.name, d.prompt, d.repo = "", "", "", "" }
+
+// ready tells whether the form has all a new connector needs.
+func (d *connectorPage) ready() bool {
+	return d.trigger() != "" && strings.TrimSpace(d.name) != "" && strings.TrimSpace(d.prompt) != ""
 }
 
-// readConnectors reads them again; refresh also re-checks the GitHub login.
-func readConnectors(prefs *botPreferences, b Bot, cb Callbacks, refresh bool) {
-	if cb.LoadConnectors == nil {
-		return
+// hooks are the page's webhooks.
+func (d *connectorPage) hooks() []connectorSummary {
+	return slices.DeleteFunc(slices.Clone(d.status.Connectors), func(hook connectorSummary) bool { return hook.Kind != "webhooks" })
+}
+
+// githubStatus is this computer's GitHub login, if the host tells of one.
+type githubStatus struct {
+	known, signedIn, wakes bool
+	detail                 string
+}
+
+func (d *connectorPage) githubStatus() githubStatus {
+	for _, gh := range d.status.Services {
+		if gh.Source == "github" {
+			return githubStatus{true, gh.SignedIn, gh.Wakes, gh.Detail}
+		}
 	}
-	d := prefs.connectors
-	if d == nil {
-		d = &connectorPage{webhooks: true}
-		prefs.connectors = d
-	}
-	d.loading = true
-	cb.LoadConnectors(b, refresh, func(status ConnectorStatus, err error) { d.status, d.err, d.loading = status, err, false })
+	return githubStatus{}
+}
+
+// loadConnectors reads the connectors of the bot into d.
+func (v *view) loadConnectors(d *connectorPage, refresh bool) {
+	v.change(func() { d.loading = true })
+	v.cb.LoadConnectors(v.bot(), refresh, func(status ConnectorStatus, err error) {
+		v.change(func() {
+			d.status, d.err, d.loading = status, err, false
+			// A form cannot outlast the login it is for.
+			if gh := d.githubStatus(); err == nil && gh.known && !gh.signedIn && d.kind == "GitHub" {
+				d.resetForm()
+			}
+		})
+	})
+}
+
+// ensureConnectors reads the bot's connectors the first time the view wants them.
+func (v *view) ensureConnectors() {
+	prefs := v.prefs()
+	ui.Watch(v.read(func() bool { return prefs.connectors == nil }), func(missing, _ bool) {
+		if missing && v.cb.LoadConnectors != nil {
+			d := &connectorPage{webhooks: true}
+			prefs.connectors = d
+			v.loadConnectors(d, false)
+		}
+	})
 }
 
 // connectorsCountLabel counts the bot's connectors; blank until the read lands, so a slow or
@@ -75,229 +110,232 @@ func connectorsCountLabel(d *connectorPage) string {
 	return countLabel(len(d.status.Connectors), "None")
 }
 
-func renderConnectors(c *ui.Context, s *State, b Bot, cb Callbacks, note func(string)) {
-	p := cb.Palette
-	if cb.LoadConnectors == nil {
-		note("Connectors require a local daemon.")
+func (v *view) connectors() {
+	prefs := v.prefs()
+	if v.cb.LoadConnectors == nil {
+		v.note("Connectors require a local daemon.")
 		return
 	}
-	prefs := &s.Panel.prefs
-	ensureConnectors(prefs, b, cb)
-	d := prefs.connectors
-	load := func(refresh bool) { readConnectors(prefs, b, cb, refresh) }
-	if d.loading {
-		note("Checking connectors…")
-		return
+	v.ensureConnectors()
+	type shown struct {
+		page    *connectorPage
+		loading bool
+		problem string
 	}
-	busy := s.Busy["connector-"+b.ID]
-	if d.err != nil {
-		note(d.err.Error())
-		if action(c, "retry-connectors", "Retry", p, false) {
-			load(true)
+	ui.DynamicOn(v.read(func() shown {
+		d := prefs.connectors
+		switch {
+		case d == nil || d.loading:
+			return shown{loading: true}
+		case d.err != nil:
+			return shown{page: d, problem: d.err.Error()}
 		}
-		return
-	}
-	add := func(kind, label string) {
-		if d.kind == kind {
-			d.form(c, b, cb, busy, func() { load(false) }, note)
-		} else if cb.OnAddConnector != nil {
-			ui.Row(c).FillWidth().Children(func() {
-				if uikit.Button(c.Key("add-"+kind), label, p, uikit.ButtonProps{Variant: uikit.BtnGhost, Icon: icons.Plus, Size: theme.SizeSM, Disabled: busy || d.kind != ""}).Clicked() && !busy && d.kind == "" {
-					d.kind = kind
-				}
-			})
+		return shown{page: d}
+	}), func(at shown) {
+		switch {
+		case at.loading:
+			v.note("Checking connectors…")
+		case at.problem != "":
+			v.note(at.problem)
+			v.action("retry-connectors", "Retry", nil, func() { v.loadConnectors(at.page, true) })
+		default:
+			v.connectorPage(at.page)
 		}
-	}
-	count := 0
-	for _, hook := range d.status.Connectors {
-		if hook.Kind == "webhooks" {
-			count++
-		}
-	}
-	caption := "Receive requests from other apps"
-	if count == 1 {
-		caption = "1 hook configured"
-	} else if count > 1 {
-		caption = fmt.Sprintf("%d hooks configured", count)
-	}
-	inset(c, p, "", func() {
-		d.renderDiscord(c, s, b, cb, note, load)
-		for _, gh := range d.status.Services {
-			if gh.Source != "github" {
-				continue
+	})
+}
+
+func (v *view) connectorPage(d *connectorPage) {
+	s, p, cb := v.s, v.p, v.cb
+	busy := v.busy("connector-" + v.botID)
+	hooks := rx.DeriveDeep(d.hooks, &s.Rev)
+	v.inset("", func() {
+		v.discordConnector(d)
+		ui.Show(v.read(func() bool { return d.githubStatus().known }), func() { v.githubConnector(d) })
+		open := v.read(func() bool { return d.webhooks })
+		v.connectorRow(icons.Webhook, "Webhooks", func() string {
+			switch n := len(hooks.Get()); n {
+			case 0:
+				return "Receive requests from other apps"
+			case 1:
+				return "1 hook configured"
+			default:
+				return fmt.Sprintf("%d hooks configured", n)
 			}
-			detail := "Sign in with GitHub CLI"
-			if gh.SignedIn {
-				who, _, _ := strings.Cut(gh.Detail, ";")
-				detail = "Signed in " + who + "."
-			} else if d.kind == "GitHub" {
-				d.resetForm()
+		}, nil, open, func() {
+			if d.webhooks = !d.webhooks; !d.webhooks {
+				s.ClearKeys()
 			}
-			connectorRow(c, p, icons.GitHub, "GitHub", detail, gh.SignedIn, &d.github)
-			if d.github {
-				ui.Column(c).FillWidth().Padding(0, 12, 12, 12).Gap(8).Children(func() {
-					if !gh.SignedIn {
-						note("Run gh auth login on this computer, then refresh.")
-						return
-					}
-					if gh.Wakes {
-						note("Watching GitHub events")
-					} else {
-						note("No active GitHub automations")
-					}
-					add("GitHub", "Watch pull requests")
+		})
+		ui.Show(open, func() {
+			ui.Column().Style(fill, style.Padding(0, 12, 8, 12), style.Gap(6)).Children(func() {
+				ui.Show(func() bool { return len(hooks.Get()) == 0 }, func() { v.note("Add a webhook to start an automation with an HTTP POST.") })
+				ui.ForStore(hooks, func(hook connectorSummary) string { return hook.Instance }, func(hook *ui.Store[connectorSummary]) {
+					v.hook(d, hook.Peek().Instance, hook.Get, func() bool { return len(hooks.Get()) == 1 })
 				})
-			}
-			theme.HDivider(c, p.BorderSubtle)
-		}
-		if connectorRow(c, p, icons.Webhook, "Webhooks", caption, false, &d.webhooks) && !d.webhooks {
-			s.ClearKeys()
-		}
-		if !d.webhooks {
-			return
-		}
-		ui.Column(c).FillWidth().Padding(0, 12, 8, 12).Gap(6).Children(func() {
-			if count == 0 {
-				note("Add a webhook to start an automation with an HTTP POST.")
-			}
-			for _, hook := range d.status.Connectors {
-				if hook.Kind != "webhooks" {
-					continue
-				}
-				d.renderHook(c, s, b, cb, hook, count == 1, note)
-			}
-			theme.HDivider(c, p.BorderSubtle)
-			add("Webhooks", "Add webhook")
-			renderWebhookListener(c, s, b, cb, note)
+				theme.HDivider(p.BorderSubtle)
+				v.addConnector(d, "Webhooks", "Add webhook")
+				v.webhookListener(d)
+			})
 		})
 	})
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-		if cb.OnTab != nil && uikit.Button(c.Key("connector-tasks"), "Manage automations", p, uikit.ButtonProps{Size: theme.SizeSM, Icon: icons.CalendarClock, Variant: uikit.BtnGhost, Disabled: busy}).Clicked() && !busy {
-			cb.OnTab(TabSchedules)
+	ui.Row().Style(fill, style.Align(style.Center)).Children(func() {
+		if cb.OnTab != nil {
+			uikit.Button("Manage automations", p, uikit.ButtonProps{Size: theme.SizeSM, Icon: icons.CalendarClock, Variant: uikit.BtnGhost, Disabled: busy}).
+				Key("connector-tasks").OnClick(func() { v.change(func() { cb.OnTab(TabSchedules) }) })
 		}
-		ui.Box(c).Grow(1)
-		if panelIcon(c, "Refresh", icons.Refresh, p) && !busy {
-			load(true)
-		}
+		ui.Box().Style(style.Grow(1))
+		v.panelIcon("Refresh", icons.Refresh, func() {
+			if !busy() {
+				v.loadConnectors(d, true)
+			}
+		})
 	})
 }
 
-func (d *connectorPage) renderHook(c *ui.Context, s *State, b Bot, cb Callbacks, hook connectorSummary, onlyHook bool, note func(string)) {
-	id, name, state := hook.Instance, hook.Place, hook.State
-	if name == "" {
-		name = id
-	}
-	p := cb.Palette
-	open, ok := d.expanded[id]
-	if !ok {
-		open = onlyHook
-	}
-	theme.HDivider(c, p.BorderSubtle)
-	row := ui.ButtonBase(c.Key("hook-" + id)).Label(name).Row().AlignItems(ui.Center).FillWidth().MinHeight(34).Gap(6).Cursor(ui.CursorPointer)
-	if row.Hovered() {
-		row.Background(p.FillTertiary)
-	}
-	row.Children(func() {
-		ui.Text(c, name).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary).SingleLine().Ellipsis("…").MinWidth(0).Grow(1).Tooltip(name)
-		arrow := icons.ChevronDown
-		if open {
-			arrow = icons.ChevronUp
-		} else {
-			ui.Text(c, state).FontSize(theme.FontSM).TextColor(p.TextSecondary)
+func (v *view) githubConnector(d *connectorPage) {
+	status := rx.Derive(d.githubStatus, &v.s.Rev).Get
+	signedIn := func() bool { return status().signedIn }
+	open := v.read(func() bool { return d.github })
+	v.connectorRow(icons.GitHub, "GitHub", func() string {
+		if !signedIn() {
+			return "Sign in with GitHub CLI"
 		}
-		ui.Icon(c, arrow).Size(14, 14).TextColor(p.TextMuted).Shrink(0)
+		who, _, _ := strings.Cut(status().detail, ";")
+		return "Signed in " + who + "."
+	}, signedIn, open, func() { d.github = !d.github })
+	ui.Show(open, func() {
+		ui.Column().Style(fill, style.Padding(0, 12, 12, 12), style.Gap(8)).Children(func() {
+			ui.Show(signedIn, func() {
+				v.note(func() string {
+					return choose(status().wakes, "Watching GitHub events", "No active GitHub automations")
+				})
+				v.addConnector(d, "GitHub", "Watch pull requests")
+			}, func() { v.note("Run gh auth login on this computer, then refresh.") })
+		})
 	})
-	if row.Clicked() {
-		if d.expanded == nil {
-			d.expanded = make(map[string]bool)
-		}
-		open = !open
-		d.expanded[id] = open
-		if !open {
-			s.ClearKeys()
-		}
-	}
-	if open && id != "" {
-		renderLocalHook(c, s, b, cb, id, state, note)
-		if cb.RenderCloudWebhook != nil {
-			cb.RenderCloudWebhook(c, id)
-		}
-	}
+	theme.HDivider(v.p.BorderSubtle)
 }
 
-func (d *connectorPage) resetForm() { d.kind, d.name, d.prompt, d.repo = "", "", "", "" }
+// addConnector is the button starting a connector of a kind, or its form once started.
+func (v *view) addConnector(d *connectorPage, kind, label string) {
+	busy := v.busy("connector-" + v.botID)
+	ui.Show(v.read(func() bool { return d.kind == kind }), func() { v.connectorForm(d, busy) }, func() {
+		if v.cb.OnAddConnector == nil {
+			return
+		}
+		ui.Row().Style(fill).Children(func() {
+			uikit.Button(label, v.p, uikit.ButtonProps{Variant: uikit.BtnGhost, Icon: icons.Plus, Size: theme.SizeSM, Disabled: func() bool { return busy() || d.kind != "" }}).
+				Key("add-" + kind).OnClick(func() { v.change(func() { d.kind = kind }) })
+		})
+	})
+}
 
-func (d *connectorPage) form(c *ui.Context, b Bot, cb Callbacks, busy bool, load func(), note func(string)) {
-	p := cb.Palette
+func (v *view) connectorForm(d *connectorPage, busy func() bool) {
 	input := func(key, label string, value *string) {
-		uikit.Input(c.Key(key), value, p, uikit.InputProps{Label: label, Placeholder: label})
+		v.input(func() string { return *value }, func(text string) { *value = text }, uikit.InputProps{Label: label, Placeholder: label}).Key(key)
 	}
 	if d.kind == "GitHub" {
-		note("Run when someone else opens a pull request.")
+		v.note("Run when someone else opens a pull request.")
 		input("connector-repo", "owner/repository", &d.repo)
 	}
 	input("connector-name", "Task name", &d.name)
 	input("connector-prompt", "Instructions", &d.prompt)
-	trigger := d.trigger()
-	name, prompt := strings.TrimSpace(d.name), strings.TrimSpace(d.prompt)
-	ui.Row(c).Gap(6).Children(func() {
-		if action(c, "create-connector", "Create", p, busy || trigger == "" || name == "" || prompt == "") {
-			cb.OnAddConnector(b, name, prompt, trigger, func() { d.resetForm(); load() })
+	ui.Row().Style(style.Gap(6)).Children(func() {
+		v.action("create-connector", "Create", func() bool { return busy() || !d.ready() }, func() {
+			v.cb.OnAddConnector(v.bot(), strings.TrimSpace(d.name), strings.TrimSpace(d.prompt), d.trigger(), func() {
+				d.resetForm()
+				v.loadConnectors(d, false)
+			})
+		})
+		v.action("cancel-connector", "Cancel", busy, d.resetForm)
+	})
+}
+
+// hook is one webhook. The only one starts open.
+func (v *view) hook(d *connectorPage, id string, hook func() connectorSummary, only func() bool) {
+	s, p := v.s, v.p
+	open := v.read(func() bool {
+		if open, ok := d.expanded[id]; ok {
+			return open
 		}
-		if action(c, "cancel-connector", "Cancel", p, busy) {
-			d.resetForm()
+		return only()
+	})
+	name := func() string { h := hook(); return choose(h.Place == "", id, h.Place) }
+	state := func() string { return hook().State }
+	theme.HDivider(p.BorderSubtle)
+	ui.ButtonBase().Key("hook-"+id).Label(name).
+		Style(fill, style.Direction(style.Horizontal), style.Align(style.Center), style.MinHeight(34), style.Gap(6), style.Cursor(style.CursorPointer), v.hoverFill()).
+		OnClick(func() {
+			v.change(func() {
+				show := !open()
+				setFlag(&d.expanded, id, show)
+				if !show {
+					s.ClearKeys()
+				}
+			})
+		}).
+		Children(func() {
+			ui.Text(name).Style(grow, style.FontSize(theme.FontBase), medium, style.TextColor(p.TextPrimary), oneLine).Tooltip(name)
+			ui.Show(rx.Not(open), func() { ui.Text(state).Style(v.small(p.TextSecondary)) })
+			ui.Icon(upDown(open)).Style(square(14), style.TextColor(p.TextMuted))
+		})
+	ui.Show(func() bool { return open() && id != "" }, func() {
+		v.localHook(id, state)
+		if v.cb.RenderCloudWebhook != nil {
+			v.cb.RenderCloudWebhook(id)
 		}
 	})
 }
 
-func renderLocalHook(c *ui.Context, s *State, b Bot, cb Callbacks, id, state string, note func(string)) {
-	p := cb.Palette
-	h := Hook{HookID: id}
-	WebhookEndpoint(c, p, "Local", state, func() {
-		if action(c, "reveal-"+id, "Show key", p, !s.IsDesktop || s.Busy["reveal-"+id]) && cb.OnRevealKey != nil {
-			s.Busy["reveal-"+id] = true
-			cb.OnRevealKey(b, h)
+func (v *view) localHook(id string, state func() string) {
+	s := v.s
+	WebhookEndpoint(v.p, "Local", state, func() {
+		ask := func(key, label string, run func(Bot, Hook)) {
+			key += "-" + id
+			v.action(key, label, v.read(func() bool { return !s.IsDesktop || s.Busy[key] }), func() {
+				if run != nil {
+					s.Busy[key] = true
+					run(v.bot(), Hook{HookID: id})
+				}
+			})
 		}
-		if action(c, "newkey-"+id, "New key", p, !s.IsDesktop || s.Busy["newkey-"+id]) && cb.OnNewKey != nil {
-			s.Busy["newkey-"+id] = true
-			cb.OnNewKey(b, h)
-		}
+		ask("reveal", "Show key", v.cb.OnRevealKey)
+		ask("newkey", "New key", v.cb.OnNewKey)
 	})
-	if key := s.NewKeys[id]; key != "" {
-		note("New key: " + key)
-	} else if key := s.Revealed[id]; key != "" {
-		note("Key: " + key)
-	}
+	key := v.read(func() string {
+		if key := s.NewKeys[id]; key != "" {
+			return "New key: " + key
+		}
+		if key := s.Revealed[id]; key != "" {
+			return "Key: " + key
+		}
+		return ""
+	})
+	ui.Show(func() bool { return key() != "" }, func() { v.note(key) })
 }
 
-func renderWebhookListener(c *ui.Context, s *State, b Bot, cb Callbacks, note func(string)) {
-	p := cb.Palette
-	d := s.Panel.prefs.connectors
-	l := s.Detail(b.ID).Listener
-	arrow := icons.ChevronDown
-	if d.listener {
-		arrow = icons.ChevronUp
-	}
-	if uikit.Button(c.Key("listener-settings"), "Local listener", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Icon: icons.Server, TrailingIcon: arrow, Block: true, AlignStart: true, Size: theme.SizeSM}).Clicked() {
-		d.listener = !d.listener
-		s.ListenerDraft = l.Bind
-	}
-	if !d.listener {
-		return
-	}
-	if !s.IsDesktop {
-		note(NoDesktopNote)
-	}
-	if l.Error != "" {
-		note(l.Error)
-	}
-	if l.URL != "" {
-		note(l.URL)
-	}
-	note("Listener address")
-	uikit.Input(c.Key("listener-bind"), &s.ListenerDraft, p, uikit.InputProps{Placeholder: "127.0.0.1:8787", Label: "Listener address"})
-	if action(c, "listener-set", "Move listener", p, !s.IsDesktop || s.Busy["listener"] || s.ListenerDraft == l.Bind || strings.TrimSpace(s.ListenerDraft) == "") && cb.OnSetListener != nil {
-		s.Busy["listener"] = true
-		cb.OnSetListener(s.ListenerDraft)
-	}
+func (v *view) webhookListener(d *connectorPage) {
+	s := v.s
+	listener := func() Listener { return v.detail().Listener }
+	open := v.read(func() bool { return d.listener })
+	v.styleGhost(ui.ButtonBase().Label("Local listener"), ghost{icon: rx.Const(icons.Server), trailing: upDown(open), text: rx.Const("Local listener"), block: true}).
+		Key("listener-settings").OnClick(func() {
+		v.change(func() { d.listener, s.ListenerDraft = !d.listener, listener().Bind })
+	})
+	ui.Show(open, func() {
+		ui.Show(v.read(func() bool { return !s.IsDesktop }), func() { v.note(NoDesktopNote) })
+		optional := func(text func() string) { ui.Show(func() bool { return text() != "" }, func() { v.note(text) }) }
+		optional(func() string { return listener().Error })
+		optional(func() string { return listener().URL })
+		v.note("Listener address")
+		v.input(func() string { return s.ListenerDraft }, func(text string) { s.ListenerDraft = text }, uikit.InputProps{Placeholder: "127.0.0.1:8787", Label: "Listener address"}).Key("listener-bind")
+		v.action("listener-set", "Move listener", func() bool {
+			return !s.IsDesktop || s.Busy["listener"] || s.ListenerDraft == listener().Bind || strings.TrimSpace(s.ListenerDraft) == ""
+		}, func() {
+			if v.cb.OnSetListener != nil {
+				s.Busy["listener"] = true
+				v.cb.OnSetListener(s.ListenerDraft)
+			}
+		})
+	})
 }

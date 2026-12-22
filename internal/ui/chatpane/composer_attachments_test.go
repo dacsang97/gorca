@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 )
 
@@ -13,7 +14,7 @@ import (
 // longer take files keeps its draft as it was.
 func TestAttachPickedKeepsTwentyInOrder(t *testing.T) {
 	s := idleChat(t)
-	tester := pane(s, &Callbacks{Palette: theme.Dark, OnPickFiles: func(string) {}}, 900, 640)
+	tester := pane(t, s, &Callbacks{Palette: theme.Dark, OnPickFiles: func(string) {}}, 900, 640)
 	tester.Frame()
 	files := make([]PendingAttachment, 25)
 	for i := range files {
@@ -41,9 +42,9 @@ func TestAttachPickedKeepsTwentyInOrder(t *testing.T) {
 
 // The round button is a circle of Orca's size in every state and width, on the bar's middle line.
 func TestPrimaryButtonIsACircle(t *testing.T) {
-	for _, width := range []int{900, 340} {
+	for _, width := range []float32{900, 340} {
 		s := idleChat(t)
-		tester := pane(s, &Callbacks{Palette: theme.Light, BotName: "Ana", OnPickFiles: func(string) {}}, width, 640)
+		tester := pane(t, s, &Callbacks{Palette: theme.Light, BotName: rx.Const("Ana"), OnPickFiles: func(string) {}}, width, 640)
 		for _, draft := range []string{"", "one\ntwo\nthree"} {
 			s.composer.Set(draft)
 			tester.Frame()
@@ -51,7 +52,7 @@ func TestPrimaryButtonIsACircle(t *testing.T) {
 			send, ok := tester.Find("Send")
 			attach, _ := tester.Find("Attach file")
 			if !ok || send.W != primarySize || send.H != primarySize || send.Y+send.H/2 != attach.Y+attach.H/2 {
-				t.Errorf("width %d draft %q: Send %+v, Attach %+v", width, draft, send, attach)
+				t.Errorf("width %v draft %q: Send %+v, Attach %+v", width, draft, send, attach)
 			}
 		}
 	}
@@ -62,7 +63,7 @@ func TestPrimaryButtonIsACircle(t *testing.T) {
 func TestAttachButtonAndFailedChip(t *testing.T) {
 	s := idleChat(t)
 	picked := ""
-	tester := pane(s, &Callbacks{Palette: theme.Light, BotName: "Ana", OnPickFiles: func(id string) { picked = id }}, 900, 640)
+	tester := pane(t, s, &Callbacks{Palette: theme.Light, BotName: rx.Const("Ana"), OnPickFiles: func(id string) { picked = id }}, 900, 640)
 	tester.Frame()
 	tester.Frame()
 	attach, ok := tester.Find("Attach file")
@@ -81,12 +82,13 @@ func TestAttachButtonAndFailedChip(t *testing.T) {
 	}
 	s.attach(PendingAttachment{Name: "big.bin", Path: "/tmp/big.bin"})
 	s.attachments[0].State.SetError("larger than 50 MB")
+	s.Rev.Touch()
 	tester.Frame()
 	if !tester.HasText("big.bin: larger than 50 MB") {
 		t.Fatalf("chip: %v", tester.Texts())
 	}
 	// A plain chat (no picker wired) has no Attach file.
-	plain := pane(idleChat(t), &Callbacks{Palette: theme.Light}, 900, 640)
+	plain := pane(t, idleChat(t), &Callbacks{Palette: theme.Light}, 900, 640)
 	plain.Frame()
 	if _, ok := plain.Find("Attach file"); ok {
 		t.Fatal("a plain chat shows Attach file")
@@ -97,7 +99,7 @@ func TestAttachButtonAndFailedChip(t *testing.T) {
 // without one.
 func TestContextRingShowsTheReading(t *testing.T) {
 	s := idleChat(t)
-	tester := pane(s, &Callbacks{Palette: theme.Dark}, 900, 640)
+	tester := pane(t, s, &Callbacks{Palette: theme.Dark}, 900, 640)
 	tester.Frame()
 	if _, ok := tester.Find("Context: "); ok {
 		t.Fatal("a ring without a reading")
@@ -106,6 +108,7 @@ func TestContextRingShowsTheReading(t *testing.T) {
 	s.journal.ContextUsage = &orcarpc.ChatContextUsage{UsedTokens: 20518, WindowTokens: 500000, Epoch: testEpoch, Sequence: 1}
 	s.journal.Version++
 	s.mu.Unlock()
+	s.Rev.Touch()
 	tester.Frame()
 	tester.Frame()
 	want := "Context: 20.5k of 500k tokens (4%)"
@@ -126,7 +129,7 @@ func TestContextRingShowsTheReading(t *testing.T) {
 
 // A bot chat's caption is its machine then its folder, on one line that a narrow pane keeps.
 func TestBotContextLineIsOneLineOfMachineAndFolder(t *testing.T) {
-	tester := pane(idleChat(t), &Callbacks{Palette: theme.Dark, BotName: "Ana", Context: Context{Machine: "Ana's Mac", Folder: "Ana home", FolderPath: "/bots/ana"}}, 360, 640)
+	tester := pane(t, idleChat(t), &Callbacks{Palette: theme.Dark, BotName: rx.Const("Ana"), Context: rx.Const(Context{Machine: "Ana's Mac", Folder: "Ana home", FolderPath: "/bots/ana"})}, 360, 640)
 	tester.Frame()
 	tester.Frame()
 	machine, ok1 := tester.Find("Ana's Mac")

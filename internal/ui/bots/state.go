@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/dacsang97/gorca/internal/ui/rx"
 )
 
 // KeyShownFor is how long a webhook key stays on screen.
@@ -210,7 +212,9 @@ type Detail struct {
 	Automations []Automation
 }
 
+// State is touched through Rev after a change made outside the package.
 type State struct {
+	Rev   rx.Rev
 	Panel DetailPanel
 	LocalState
 	Bots        []Bot
@@ -232,16 +236,17 @@ type State struct {
 	Editing        string            // "SOUL.md" or "MEMORY.md" while its editor is open
 	// PermPending is bot id -> the permission mode asked for and not yet saved.
 	PermPending map[string]string
-	PermMenus   map[string]*bool // bot id -> its composer permission menu is open
 }
 
 func NewState() *State {
-	return &State{LocalState: LocalState{Drafts: map[string]string{}}, IsDesktop: true, KeysShownAt: map[string]time.Time{}, Details: map[string]*Detail{}, Busy: map[string]bool{}, Revealed: map[string]string{}, NewKeys: map[string]string{}, PrecheckDrafts: map[string]string{}}
+	return &State{Panel: newDetailPanel(), LocalState: LocalState{Drafts: map[string]string{}}, IsDesktop: true, KeysShownAt: map[string]time.Time{}, Details: map[string]*Detail{}, Busy: map[string]bool{}, Revealed: map[string]string{}, NewKeys: map[string]string{}, PrecheckDrafts: map[string]string{}}
 }
 
-func (s *State) Selected() *Bot {
+func (s *State) Selected() *Bot { return s.byID(s.SelectedID) }
+
+func (s *State) byID(id string) *Bot {
 	for i := range s.Bots {
-		if s.Bots[i].ID == s.SelectedID {
+		if s.Bots[i].ID == id {
 			return &s.Bots[i]
 		}
 	}

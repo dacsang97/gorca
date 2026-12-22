@@ -7,54 +7,46 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 type sidebarView struct {
-	open, hidePaused, hideSleeping bool
-	order                          string
+	hidePaused, hideSleeping bool
+	order                    string
 }
 
-func (s *State) renderOptions(c *ui.Context, p theme.Palette, cb Callbacks) {
-	v := &s.view
-	menu := ui.MenuBase(c.Key("bot-options"), &v.open)
-	changed := v.order != "" || v.hidePaused || v.hideSleeping
-	uikit.StyleActionIcon(c, menu.Trigger, icons.Sliders, p, uikit.ActionIconProps{Title: "Bot options", Tooltip: "Bot options", Active: v.open || changed, BoxSize: theme.ControlSM, GlyphSize: 14})
+func (o sidebarView) changed() bool { return o != sidebarView{} }
+
+func (v *view) options() {
+	p, o := v.p, &v.s.view
+	open := ui.NewSignal(false)
+	changed := v.read(func() bool { return o.changed() })
+	menu := ui.MenuBase(open)
+	uikit.StyleActionIcon(menu.Trigger.Key("bot-options"), icons.Sliders, p, uikit.ActionIconProps{
+		Title: "Bot options", Tooltip: "Bot options", Active: func() bool { return open.Get() || changed() }, BoxSize: theme.ControlSM, GlyphSize: 14,
+	})
+	// A choice closes the menu, which shows the options as they are when it opens.
 	menu.Popup(func(panel ui.Element) {
 		uikit.StyleMenuPopup(panel, 210, p)
-		option := func(label string, on bool) bool {
+		option := func(label string, on bool, run func()) {
 			var glyph *ui.SVG
 			if on {
 				glyph = icons.Check
 			}
-			return uikit.MenuRow(c, menu, glyph, label, "", false, false, p).Clicked()
+			uikit.MenuRow(menu, glyph, label, "", false, nil, p).OnClick(func() { v.change(run) })
 		}
-		ui.Text(c, "Sort by").Padding(theme.Space2).FontSize(theme.FontXS).TextColor(p.TextMuted)
+		ui.Text("Sort by").Style(style.Padding(theme.Space2), style.FontSize(theme.FontXS), style.TextColor(p.TextMuted))
+		save := func() { v.s.saveLayout(v.cb) }
 		for _, order := range []string{"", "Agent Activity", "Recent", sortCustom} {
-			label := order
-			if label == "" {
-				label = "Name"
-			}
-			if option(label, v.order == order) {
-				v.order = order
-				s.saveLayout(cb)
-			}
+			option(choose(order == "", "Name", order), o.order == order, func() { o.order = order; save() })
 		}
-		theme.HDivider(c, p.BorderSubtle)
-		if option("Hide paused bots", v.hidePaused) {
-			v.hidePaused = !v.hidePaused
-			s.saveLayout(cb)
-		}
-		if option("Hide sleeping bots", v.hideSleeping) {
-			v.hideSleeping = !v.hideSleeping
-			s.saveLayout(cb)
-		}
-		if changed {
-			theme.HDivider(c, p.BorderSubtle)
-			if option("Reset bot options", false) {
-				*v = sidebarView{}
-				s.saveLayout(cb)
-			}
+		theme.HDivider(p.BorderSubtle)
+		option("Hide paused bots", o.hidePaused, func() { o.hidePaused = !o.hidePaused; save() })
+		option("Hide sleeping bots", o.hideSleeping, func() { o.hideSleeping = !o.hideSleeping; save() })
+		if o.changed() {
+			theme.HDivider(p.BorderSubtle)
+			option("Reset bot options", false, func() { *o = sidebarView{}; save() })
 		}
 	})
 }
@@ -123,12 +115,21 @@ func (s *State) sidebarEntries(cb Callbacks, active bool) []sidebarEntry {
 
 // botRowMenu is a bot row's right-click menu: where it sits in the list. Moving one makes the
 // owner's own order the sort.
-func (s *State) botRowMenu(m *ui.Menu, b Bot, visible []string, cb Callbacks) {
-	i := slices.Index(visible, b.ID)
-	if i > 0 && m.Item("Move up").Chosen() && s.moveBotBy(b.ID, visible, -1) {
-		s.saveLayout(cb)
+func (v *view) botRowMenu(m *ui.Menu, id string, visible []string) {
+	i := slices.Index(visible, id)
+	move := func(delta int) func() {
+		return func() {
+			v.change(func() {
+				if v.s.moveBotBy(id, visible, delta) {
+					v.s.saveLayout(v.cb)
+				}
+			})
+		}
 	}
-	if i >= 0 && i < len(visible)-1 && m.Item("Move down").Chosen() && s.moveBotBy(b.ID, visible, 1) {
-		s.saveLayout(cb)
+	if i > 0 {
+		m.Item("Move up").OnClick(move(-1))
+	}
+	if i >= 0 && i < len(visible)-1 {
+		m.Item("Move down").OnClick(move(1))
 	}
 }

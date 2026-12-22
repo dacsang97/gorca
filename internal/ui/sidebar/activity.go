@@ -8,6 +8,7 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -83,12 +84,19 @@ func HasAttention(snap state.Snapshot, machines []MachineCatalog) bool {
 }
 
 func (s *State) activitySnapshot(snap state.Snapshot, cb Callbacks) state.Snapshot {
-	scope := s.ActivityScope.resolved(cb.Machines)
+	shown, _ := s.activityAgents(snap, get(cb.Machines), cb)
+	return shown
+}
+
+// activityAgents narrows the agents to those Activity shows. exempt is the
+// focused agent when it shows only because it is focused.
+func (s *State) activityAgents(snap state.Snapshot, all []MachineCatalog, cb Callbacks) (shown state.Snapshot, exempt *state.AgentItem) {
+	botHomes := get(cb.BotHomes)
+	scope := s.ActivityScope.resolved(all)
 	query := newProjectFilter(s.activityQuery, false, false)
-	machines := scopedMachines(s.ActivityMachines, cb.Machines)
-	s.scopeExempt = nil
+	machines := scopedMachines(s.ActivityMachines, all)
 	snap.Agents = nil
-	for _, m := range cb.Machines {
+	for _, m := range all {
 		visible := slices.ContainsFunc(machines, func(other MachineCatalog) bool { return m.ID == other.ID })
 		if !visible && !m.Active {
 			continue
@@ -105,7 +113,7 @@ func (s *State) activitySnapshot(snap state.Snapshot, cb Callbacks) state.Snapsh
 			projects[proj.ID] = proj.Name
 		}
 		for _, a := range m.Agents {
-			if m.ID == "" && cb.BotHomes[a.WorktreeID] {
+			if m.ID == "" && botHomes[a.WorktreeID] {
 				// A bot's chats live in Bots, which opens and closes them; here a row's close
 				// would detach the bot's Home Chat like a workspace tab.
 				continue
@@ -115,7 +123,7 @@ func (s *State) activitySnapshot(snap state.Snapshot, cb Callbacks) state.Snapsh
 				if !m.Active || !isAgentActive(a, m.ID, cb) {
 					continue
 				}
-				s.scopeExempt = a
+				exempt = a
 			}
 			failed := a.Status == "failed" || a.Status == "error"
 			if s.UnreadOnly && !a.RolledUnread && !a.Unread && a.RolledUrgency != state.UrgencyBlocked && !failed {
@@ -139,27 +147,27 @@ func (s *State) activitySnapshot(snap state.Snapshot, cb Callbacks) state.Snapsh
 			if s.HideChildren && len(a.Children) > 0 {
 				root := *a
 				root.Children = nil
-				if s.scopeExempt == a {
-					s.scopeExempt = &root
+				if exempt == a {
+					exempt = &root
 				}
 				a = &root
 			}
-			if len(query.terms) > 0 && !activityMatches(a, wt, projects[wt.RepoID], query, cb) {
+			if len(query.terms) > 0 && !activityMatches(a, wt, projects[wt.RepoID], query, all, cb) {
 				continue
 			}
 			snap.Agents = append(snap.Agents, a)
 		}
 	}
 	state.SortAgents(snap.Agents)
-	return snap
+	return snap, exempt
 }
 
-func activityMatches(a *state.AgentItem, wt state.Worktree, project string, q projectFilter, cb Callbacks) bool {
+func activityMatches(a *state.AgentItem, wt state.Worktree, project string, q projectFilter, machines []MachineCatalog, cb Callbacks) bool {
 	var title, reply string
 	if a.TerminalHandle != "" {
 		if cb.MachineTerminalTitle != nil {
 			title = cb.MachineTerminalTitle(a.MachineID, a.TerminalHandle, a.Provider)
-		} else if cb.TerminalTitle != nil && a.MachineID == activeMachineID(cb.Machines) {
+		} else if cb.TerminalTitle != nil && a.MachineID == activeMachineID(machines) {
 			title = cb.TerminalTitle(a.TerminalHandle)
 		}
 		if cb.TerminalSummary != nil {
@@ -170,7 +178,7 @@ func activityMatches(a *state.AgentItem, wt state.Worktree, project string, q pr
 		return true
 	}
 	for _, child := range a.Children {
-		if activityMatches(child, wt, project, q, cb) {
+		if activityMatches(child, wt, project, q, machines, cb) {
 			return true
 		}
 	}
@@ -192,36 +200,43 @@ func activityGroup(a *state.AgentItem, mode string, projects map[string]state.Wo
 	return agentMachineKey(a.MachineID, key), label
 }
 
-// The rail inbox exposes the two most frequently changed filters directly.
-func (s *State) activityToolbar(c *ui.Context, cb Callbacks) {
-	p := cb.Palette
-	ui.Row(c).FillWidth().Height(32).PaddingX(6).AlignItems(ui.Center).Children(func() {
-		if uikit.Button(c, "Unreads", p, uikit.ButtonProps{Size: theme.SizeSM, Variant: uikit.BtnGhost, Active: s.UnreadOnly}).Clicked() {
-			s.UnreadOnly = !s.UnreadOnly
-			saveOptions(cb)
-		}
-		ui.Box(c).Grow(1)
-		label := s.Status
-		if label == "" {
-			label = "All"
-		} else if label == "Needs attention" {
-			label = "Needs you"
-		}
-		btn := uikit.Button(c, label, p, uikit.ButtonProps{Label: "Filter by status", Size: theme.SizeSM, Variant: uikit.BtnGhost, TrailingIcon: icons.ChevronDown, Active: s.Status != ""})
-		if btn.Clicked() {
-			s.statusOpen = !s.statusOpen
-		}
-		ui.PopoverBase(c, btn, &s.statusOpen, func(panel ui.Element) {
+// activityToolbar puts the two most frequently changed filters of the rail's
+// inbox in reach.
+func (v *view) activityToolbar() {
+	st, p := v.s, v.p
+	ui.Row().Style(fillWidth, style.Height(32), style.PaddingX(6), style.Align(style.Center)).Children(func() {
+		uikit.Button("Unreads", p, uikit.ButtonProps{
+			Size: theme.SizeSM, Variant: uikit.BtnGhost,
+			Active: track(v, func() bool { return st.UnreadOnly }),
+		}).OnClick(func() {
+			st.UnreadOnly = !st.UnreadOnly
+			st.Rev.Touch()
+			saveOptions(v.cb)
+		})
+		ui.Box().Style(style.Grow(1))
+		btn := uikit.Button(track(v, func() string {
+			switch st.Status {
+			case "":
+				return "All"
+			case "Needs attention":
+				return "Needs you"
+			}
+			return st.Status
+		}), p, uikit.ButtonProps{
+			Label: "Filter by status", Size: theme.SizeSM, Variant: uikit.BtnGhost, TrailingIcon: icons.ChevronDown,
+			Active: track(v, func() bool { return st.Status != "" }),
+		})
+		btn.OnClick(func() { st.statusOpen.Set(!st.statusOpen.Peek()) })
+		ui.PopoverBase(btn, st.statusOpen, func(panel ui.Element) {
 			uikit.StyleMenuPopup(panel, 174, p)
-			panel.Children(func() {
-				for _, choice := range activityStatuses {
-					if scopeRow(c, choice.label, choice.label, icons.Activity, s.Status == choice.value, false, p) {
-						s.Status = choice.value
-						s.statusOpen = false
-						saveOptions(cb)
-					}
-				}
-			})
+			for _, choice := range activityStatuses {
+				scopeRow(choice.label, choice.label, icons.Activity, track(v, func() bool { return st.Status == choice.value }), false, p).OnClick(func() {
+					st.Status = choice.value
+					st.statusOpen.Set(false)
+					st.Rev.Touch()
+					saveOptions(v.cb)
+				})
+			}
 		})
 	})
 }

@@ -2,98 +2,95 @@ package bots
 
 import (
 	"fmt"
-	"strings"
 	"time"
 	"unicode/utf8"
 
-	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
 )
 
+const historyQueryMax = 200
+
 type historySearch struct {
-	query   string
-	due     time.Time
-	matches map[string]bool
-	loading bool
-	more    int
-	err     error
+	query            string
+	matches          map[string]bool
+	waiting, loading bool // waiting is before the request, while the owner may still type
+	more             int
+	err              error
 }
 
-// Each request owns its result. A late reply never replaces a newer query or another bot.
-func (d *DetailPanel) historyMatches(c *ui.Context, b Bot, cb Callbacks, q string) map[string]bool {
-	if q == "" || cb.SearchChats == nil {
+// historyMatches are the chats the host found for q.
+func (d *DetailPanel) historyMatches(q string) map[string]bool {
+	if h := d.history; h != nil && h.query == q {
+		return h.matches
+	}
+	return nil
+}
+
+// searchHistory asks the host for the chats whose history has the query, once typing pauses,
+// and notes how that goes. Each request owns its result: a late reply never replaces a newer
+// query or another bot.
+func (v *view) searchHistory(query func() string) {
+	d := &v.s.Panel
+	if v.cb.SearchChats == nil {
 		d.history = nil
-		return nil
+		return
 	}
-	if utf8.RuneCountInString(q) > 200 {
-		d.history = nil
-		panelNote(c, "Use up to 200 characters to search history.", cb.Palette)
-		return nil
-	}
-	if d.history == nil || d.history.query != q {
-		d.history = &historySearch{query: q, due: c.Now().Add(220 * time.Millisecond)}
-	}
-	h := d.history
-	if !h.due.IsZero() {
-		if c.Now().Before(h.due) {
-			c.After(h.due.Sub(c.Now()))
-			return nil
-		}
-		h.due = time.Time{}
-		h.loading = true
-		cb.SearchChats(b, q, func(ids []string, more int, err error) {
-			h.loading, h.err, h.more = false, err, more
-			h.matches = make(map[string]bool, len(ids))
-			for _, id := range ids {
-				h.matches[id] = true
-			}
-		})
-	}
-	switch {
-	case h.loading:
-		panelNote(c, "Searching history…", cb.Palette)
-	case h.err != nil:
-		if uikit.Button(c.Key("retry-history"), "Retry history search", cb.Palette, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, Tooltip: h.err.Error()}).Clicked() {
-			d.history = nil
-		}
-	case h.more > 0:
-		panelNote(c, fmt.Sprintf("%d more matches. Narrow your search.", h.more), cb.Palette)
-	}
-	return h.matches
-}
-
-func workerMatches(w Work, q string) bool {
-	return q == "" || strings.Contains(strings.ToLower(w.Title+" "+w.TaskID+" "+w.DispatchID+" "+w.PR+" "+w.WorkerStatus), q)
-}
-
-func renderWorker(c *ui.Context, s *State, b Bot, w Work, cb Callbacks) {
-	title := w.Title
-	if title == "" {
-		title = w.TaskID
-	}
-	if title == "" {
-		title = w.DispatchID
-	}
-	// Only a worker still running can be stopped; the stop is its own click, never the row's.
-	stoppable := w.WorkerStatus == "running" && w.DispatchID != "" && cb.OnStopWorker != nil
-	ui.Row(c.Key("worker-box-" + w.DispatchID)).FillWidth().Gap(2).AlignItems(ui.Center).Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Children(func() {
-			if w.ChatID == "" {
-				panelNote(c, title+" · "+w.WorkerStatus, cb.Palette)
-			} else if panelRow(c, "worker-"+w.DispatchID, title, w.WorkerStatus+" "+w.PR, icons.Layers, cb.Palette) {
-				openBot(s, cb, b.ID)
-				s.Tab = TabChat
-				if w.ChatID != b.ChatSessionID {
-					s.ChatID = w.ChatID
-				} else {
-					s.ChatID = ""
+	c, cancel := ui.Current(), func() {}
+	ui.OnCleanup(func() { cancel() })
+	search := func(q string) {
+		cancel()
+		h := &historySearch{query: q, waiting: true}
+		v.change(func() { d.history = h })
+		cancel = c.After(220*time.Millisecond, func() {
+			v.change(func() { h.waiting, h.loading = false, true })
+			v.cb.SearchChats(v.bot(), q, func(ids []string, more int, err error) {
+				matches := make(map[string]bool, len(ids))
+				for _, id := range ids {
+					matches[id] = true
 				}
-			}
+				v.change(func() { h.loading, h.err, h.more, h.matches = false, err, more, matches })
+			})
 		})
-		if stoppable && uikit.Button(c.Key("worker-stop-"+w.DispatchID), "Stop", cb.Palette, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, Label: "Stop worker " + title, Disabled: s.Busy["stop-"+w.DispatchID]}).Clicked() {
-			cb.OnStopWorker(b, w)
+	}
+	tooLong := func(q string) bool { return utf8.RuneCountInString(q) > historyQueryMax }
+	ui.Watch(query, func(q, _ string) {
+		switch h := d.history; {
+		case q == "" || tooLong(q):
+			cancel()
+			if h != nil {
+				v.change(func() { d.history = nil })
+			}
+		case h == nil || h.query != q || h.waiting:
+			search(q)
+		}
+	})
+
+	type status struct {
+		note, problem string
+	}
+	ui.DynamicOn(v.read(func() status {
+		h := d.history
+		switch {
+		case tooLong(query()):
+			return status{note: fmt.Sprintf("Use up to %d characters to search history.", historyQueryMax)}
+		case h == nil:
+		case h.loading:
+			return status{note: "Searching history…"}
+		case h.err != nil:
+			return status{problem: h.err.Error()}
+		case h.more > 0:
+			return status{note: fmt.Sprintf("%d more matches. Narrow your search.", h.more)}
+		}
+		return status{}
+	}), func(at status) {
+		switch {
+		case at.problem != "":
+			uikit.Button("Retry history search", v.p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, Tooltip: at.problem}).
+				Key("retry-history").OnClick(func() { search(ui.Untrack(query)) })
+		case at.note != "":
+			v.panelNote(at.note)
 		}
 	})
 }

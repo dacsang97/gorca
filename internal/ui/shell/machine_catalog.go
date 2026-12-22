@@ -17,7 +17,6 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/gitpane"
 	"github.com/dacsang97/gorca/internal/ui/sidebar"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
-	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo"
 )
 
@@ -480,8 +479,8 @@ func (a *App) SetMachineClient(c *orcarpc.Client, request MachineActivation, tar
 	switching := a.activeMachineID != id && a.client != nil
 	a.mu.RUnlock()
 	if switching {
-		cb := a.sidebarCallbacks(previous, theme.Dark)
 		outgoingTitles = make(map[string]string)
+		a.titles = nil
 		var handles []string
 		if a.Layout != nil {
 			a.Layout.Lock()
@@ -494,11 +493,8 @@ func (a *App) SetMachineClient(c *orcarpc.Client, request MachineActivation, tar
 			}
 			a.Layout.Unlock()
 		}
-		a.mu.RLock()
-		curMachineID := a.activeMachineID
-		a.mu.RUnlock()
 		for _, h := range handles {
-			if t := cb.MachineTerminalTitle(curMachineID, h, ""); t != "" {
+			if t := a.terminalTitle(h, ""); t != "" {
 				outgoingTitles[h] = t
 			}
 		}
@@ -563,13 +559,13 @@ func (a *App) SetMachineClient(c *orcarpc.Client, request MachineActivation, tar
 		a.mu.Unlock()
 		a.Diffs = make(map[string]*gitpane.DiffReviewState)
 		a.Comments = make(map[string][]gitpane.ReviewComment)
-		a.Search.QuickOpenVisible = false
+		a.Search.QuickOpenVisible.Set(false)
 		a.Explorer.ResetForWorktree("", "", "")
 		a.setGitWorktree("")
 		a.Sidebar.CloseNewSpace()
 		a.projectDialog = nil
-		a.AddPathModalOpen = false
-		a.AddPathInput = ""
+		a.AddPathModalOpen.Set(false)
+		a.AddPathInput.Set("")
 		a.Store.Enqueue(state.Event{Kind: state.EventProjectsReplaced, Projects: seed.Projects})
 		a.Store.Enqueue(state.Event{Kind: state.EventWorktreesReplaced, Worktrees: seed.Spaces})
 		// After the cached spaces, which would otherwise make their first one

@@ -6,9 +6,6 @@ import (
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/state"
-	"github.com/dacsang97/gorca/internal/ui/icons"
-	"github.com/dacsang97/gorca/internal/ui/uikit"
-	"github.com/egoist/mygo/ui"
 )
 
 func (s *State) workspaceRows(m *MachineCatalog, host string, f projectFilter) ([]projectRow, int, int) {
@@ -207,68 +204,5 @@ func (s *State) sortSpaces(rows []projectRow) {
 			}
 		}
 		return a.LastActivityAt > b.LastActivityAt
-	})
-}
-
-func (s *State) projectActions(c *ui.Context, rows []projectRow, cb Callbacks) {
-	p := cb.Palette
-	var keys []string
-	expanded := false
-	for _, r := range rows {
-		if r.isHeader && r.worktree.ID == "" {
-			key := rowKey(r)
-			keys = append(keys, key)
-			expanded = expanded || !s.collapsedProjects[key]
-		}
-	}
-	if len(keys) > 0 && !s.workspaceFilterActive() {
-		title, icon := "Expand all", icons.ChevronRight
-		if expanded {
-			title, icon = "Collapse all", icons.ChevronDown
-		}
-		if uikit.ActionIcon(c, icon, p, uikit.ActionIconProps{Title: title, BoxSize: 20, GlyphSize: 13}).Clicked() {
-			for _, key := range keys {
-				if s.collapsedProjects[key] != expanded {
-					s.toggleProjectSection(key)
-				}
-			}
-		}
-	}
-	if uikit.ActionIcon(c, icons.FolderPlus, p, uikit.ActionIconProps{Title: "Add project", Tooltip: "Open project folder (⌘O)", BoxSize: 22, GlyphSize: 14}).Clicked() && cb.OnBrowseProject != nil {
-		cb.OnBrowseProject()
-	}
-	if cb.OnOpenMachineProject == nil && cb.OnCreateSpace == nil {
-		return
-	}
-	btn := uikit.ActionIcon(c, icons.Plus, p, uikit.ActionIconProps{Title: "New workspace", BoxSize: 22, GlyphSize: 14})
-	if btn.Clicked() {
-		s.newWorkspaceMenu = !s.newWorkspaceMenu
-	}
-	ui.PopoverBase(c, btn, &s.newWorkspaceMenu, func(panel ui.Element) {
-		uikit.StyleMenuPopup(panel, 240, p)
-		panel.Children(func() {
-			ui.Scroll(c).FillWidth().Height(220).Children(func() {
-				for _, m := range cb.Machines {
-					for _, project := range m.Projects {
-						label := project.Name
-						if len(cb.Machines) > 1 {
-							label += " · " + m.Name
-						}
-						if scopeRow(c, label, label, icons.Folder, false, false, p) {
-							s.newWorkspaceMenu = false
-							if cb.OnOpenMachineProject != nil {
-								cb.OnOpenMachineProject(m.ID, project)
-							} else {
-								s.OpenNewSpace(project)
-							}
-						}
-					}
-				}
-				if cb.OnBrowseProject != nil && scopeRow(c, "Add project", "Add project folder", icons.FolderPlus, false, false, p) {
-					s.newWorkspaceMenu = false
-					cb.OnBrowseProject()
-				}
-			})
-		})
 	})
 }

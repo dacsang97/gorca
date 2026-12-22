@@ -7,8 +7,8 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/orcaskills"
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
-	"github.com/egoist/mygo/ui"
 )
 
 func TestDeveloperSettingsTogglesModeAndDebugSkill(t *testing.T) {
@@ -17,8 +17,8 @@ func TestDeveloperSettingsTogglesModeAndDebugSkill(t *testing.T) {
 	st.Developer = &orcarpc.DeveloperStatus{Build: "development"}
 	var patches []orcarpc.DeveloperPatch
 	copied := map[string]string{}
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, st, state.RuntimeStatus{Connected: true, Owned: true}, theme.Dark, Callbacks{
+	tester := newTester(t, true, func() {
+		Render(st, rx.Const(state.RuntimeStatus{Connected: true, Owned: true}), theme.Colors, Callbacks{
 			OnConfigureDeveloper: func(p orcarpc.DeveloperPatch) { patches = append(patches, p) },
 			OnCopyText:           func(what, text string) { copied[what] = text },
 		})
@@ -39,9 +39,9 @@ func TestDeveloperSettingsTogglesModeAndDebugSkill(t *testing.T) {
 		Logs:       []orcarpc.DeveloperLogFile{{Name: "orcad", Path: "/p/orcad-go.log", Size: 2048}},
 		DebugSkill: &orcaskills.Status{Skills: orcaskills.DebugSkills},
 	}
-	tester.Frame()
+	refresh(st, tester)
 	tester.Advance(time.Second)
-	tester.Frame()
+	refresh(st, tester)
 	saveSettingsSnapshot(t, "developer-debug-skill", tester)
 	for _, want := range []string{"Debug Skill", "gorca-debug skill", "Remote Debugging", "orcad · 2 KB"} {
 		if !tester.HasText(want) {

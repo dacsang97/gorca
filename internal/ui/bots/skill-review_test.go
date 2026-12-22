@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/ui/theme"
-	"github.com/egoist/mygo/ui"
 )
 
 func TestProjectSkillsNeedExplicitApprovalOfTheExactText(t *testing.T) {
@@ -36,11 +35,7 @@ func TestProjectSkillsNeedExplicitApprovalOfTheExactText(t *testing.T) {
 	s := NewState()
 	s.SetBots([]Bot{b})
 	s.Panel.openPreferences(b, "Skills")
-	tt := ui.NewTester(func(c *ui.Context) {
-		c.SetTheme(cb.Palette.UITheme())
-		ui.Column(c).Fill().Children(func() { renderSettings(c, s, b, cb.Palette, cb) })
-	}, 900, 900)
-	tt.Frame()
+	tt := mountBot(t, s, cb, b.ID, (*view).settings, 900, 900)
 	click := func(label string) {
 		t.Helper()
 		if err := tt.Click(label); err != nil {
@@ -66,6 +61,7 @@ func TestProjectSkillsNeedExplicitApprovalOfTheExactText(t *testing.T) {
 	}
 	scan.Projects = []SkillProjectView{project}
 	s.Panel.prefs.scan = nil // the host's next scan lists it as linked
+	s.Rev.Touch()
 	tt.Frame()
 	click("Unlink")
 	if len(writes) != 1 {
@@ -93,11 +89,7 @@ func TestProjectSkillReviewFailureStaysInTheDialog(t *testing.T) {
 	s := NewState()
 	s.SetBots([]Bot{b})
 	s.Panel.openPreferences(b, "Skills")
-	tt := ui.NewTester(func(c *ui.Context) {
-		c.SetTheme(cb.Palette.UITheme())
-		ui.Column(c).Fill().Children(func() { renderSettings(c, s, b, cb.Palette, cb) })
-	}, 900, 900)
-	tt.Frame()
+	tt := mountBot(t, s, cb, b.ID, (*view).settings, 900, 900)
 	for _, label := range []string{"Review", "Approve skills"} {
 		if err := tt.Click(label); err != nil {
 			t.Fatal(err, tt.Texts())

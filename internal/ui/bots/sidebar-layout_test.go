@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
 )
@@ -13,7 +14,8 @@ func layoutSidebar(t *testing.T, saved *[]SidebarLayout) (*State, *ui.Tester, fu
 	s := NewState()
 	s.SetBots([]Bot{{ID: "a", Name: "Alpha", Agent: "claude"}, {ID: "b", Name: "Beta", Agent: "claude"}, {ID: "c", Name: "Gamma", Agent: "claude"}})
 	cb := Callbacks{Palette: theme.Dark, OnSidebarLayout: func(l SidebarLayout) { *saved = append(*saved, l) }}
-	tt := ui.NewTester(func(c *ui.Context) { c.SetTheme(cb.Palette.UITheme()); RenderSidebar(c, s, cb, false) }, 300, 600)
+	tt := ui.NewTester(func() { RenderSidebar(s, cb, rx.Const(false)) }, 300, 600)
+	t.Cleanup(func() { checkReactive(t, tt) })
 	tt.Frame()
 	return s, tt, func(label string) {
 		t.Helper()
@@ -123,6 +125,8 @@ func TestMoveUpMoveDownAndDragMakeTheOwnersOrderTheSort(t *testing.T) {
 	if s.moveBotBefore("b", "b", []string{"b", "a", "c"}) {
 		t.Fatal("dropping a row on itself moved it")
 	}
+	s.Rev.Touch()
+	tt.Frame()
 	// The first bot has no Move up and the last no Move down.
 	if err := tt.RightClick("Beta"); err == nil {
 		tt.Frame()

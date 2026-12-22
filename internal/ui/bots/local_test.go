@@ -3,7 +3,9 @@ package bots
 import (
 	"testing"
 
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -32,11 +34,9 @@ func TestAGroupOpensAsATabBesideItsPanel(t *testing.T) {
 		t.Fatal("a group has no detail pane")
 	}
 	drawn := ""
-	cb := Callbacks{Palette: theme.Dark, Embedded: true, RenderRoom: func(_ *ui.Context, g Group) { drawn = g.ID }}
-	tt := ui.NewTester(func(c *ui.Context) {
-		c.SetTheme(theme.Dark.UITheme())
-		Render(c, s, cb)
-	}, 1200, 700)
+	cb := Callbacks{Palette: theme.Dark, Embedded: uikit.Yes, RenderRoom: func(g Group) { drawn = g.ID }}
+	tt := ui.NewTester(func() { Render(s, cb) }, 1200, 700)
+	t.Cleanup(func() { checkReactive(t, tt) })
 	tt.Frame()
 	tt.Frame()
 	if drawn != "g" {
@@ -55,10 +55,8 @@ func TestAGroupOpensAsATabBesideItsPanel(t *testing.T) {
 func TestSidebarShowsAGroupsNewestPostAmongTheBots(t *testing.T) {
 	s := groupState()
 	cb := Callbacks{Palette: theme.Dark}
-	tt := ui.NewTester(func(c *ui.Context) {
-		c.SetTheme(theme.Dark.UITheme())
-		RenderSidebar(c, s, cb, false)
-	}, 320, 600)
+	tt := ui.NewTester(func() { RenderSidebar(s, cb, rx.Const(false)) }, 320, 600)
+	t.Cleanup(func() { checkReactive(t, tt) })
 	tt.Frame()
 	tt.Frame()
 	preview, ok := tt.Find("Ada: shipped it")
@@ -78,10 +76,10 @@ func TestReplyPickerSetsWhoAnswers(t *testing.T) {
 	g := s.Groups[0]
 	g.ReplyMode.Kind, g.ReplyMode.BotID = "bot", "a"
 	var kind, bot string
-	tt := ui.NewTester(func(c *ui.Context) {
-		c.SetTheme(theme.Dark.UITheme())
-		s.RenderReplyPicker(c, g, theme.Dark, true, func(k, b string) { kind, bot = k, b })
+	tt := ui.NewTester(func() {
+		s.RenderReplyPicker(func() Group { s.Rev.Track(); return g }, theme.Dark, rx.Const(false), func(k, b string) { kind, bot = k, b })
 	}, 500, 500)
+	t.Cleanup(func() { checkReactive(t, tt) })
 	tt.Frame()
 	if err := tt.Click("Replies: Ada"); err != nil {
 		t.Fatal(err, tt.Texts())
@@ -119,11 +117,9 @@ func TestAGroupPanelShowsAMembersDetails(t *testing.T) {
 	s := groupState()
 	s.EnterRoom("g", "")
 	s.Room.Group = s.Groups[0]
-	cb := Callbacks{Palette: theme.Dark, Embedded: true}
-	tt := ui.NewTester(func(c *ui.Context) {
-		c.SetTheme(theme.Dark.UITheme())
-		Render(c, s, cb)
-	}, 1200, 700)
+	cb := Callbacks{Palette: theme.Dark, Embedded: uikit.Yes}
+	tt := ui.NewTester(func() { Render(s, cb) }, 1200, 700)
+	t.Cleanup(func() { checkReactive(t, tt) })
 	frames := func() { tt.Frame(); tt.Frame() }
 	frames()
 	s.Panel.Hidden = true
@@ -155,11 +151,13 @@ func TestAGroupPanelShowsAMembersDetails(t *testing.T) {
 		t.Fatal(err, tt.Texts())
 	}
 	s.Bots = s.Bots[:1] // Zed is deleted while shown.
+	s.Rev.Touch()
 	frames()
 	if !tt.HasText("This bot is no longer here.") {
 		t.Fatalf("a deleted bot: %q", tt.Texts())
 	}
 	s.EnterRoom("g", "other")
+	s.Rev.Touch()
 	if s.PanelBotID() != "" {
 		t.Fatalf("another chat still shows %q", s.PanelBotID())
 	}

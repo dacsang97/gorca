@@ -8,25 +8,14 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func rightPanelTester(t *testing.T, b Bot, width int, cb Callbacks) (*State, *ui.Tester, func(string)) {
+func rightPanelTester(t *testing.T, b Bot, width float32, cb Callbacks) (*State, *ui.Tester, func(string)) {
 	t.Helper()
 	s := NewState()
 	s.SetBots([]Bot{b})
 	s.Details[b.ID] = &Detail{}
 	cb.Palette = theme.Dark
-	tt := ui.NewTester(func(c *ui.Context) {
-		c.SetTheme(cb.Palette.UITheme())
-		ui.Column(c).Fill().Children(func() { renderRightPanel(c, s, b, cb) })
-	}, width, 700)
-	tt.Frame()
-	tt.Frame()
-	return s, tt, func(label string) {
-		t.Helper()
-		if err := tt.Click(label); err != nil {
-			t.Fatal(err, tt.Texts())
-		}
-		tt.Frame()
-	}
+	tt := mountBot(t, s, cb, b.ID, (*view).rightPanel, width, 700)
+	return s, tt, clicker(t, tt)
 }
 
 func TestRightPanelConnectorsTabShowsWhatOrcadReports(t *testing.T) {
@@ -94,7 +83,8 @@ func TestRightPanelPeopleListsAddsAndRemovesWithoutLosingOthers(t *testing.T) {
 	}
 	// Someone already on the list is not added twice.
 	s.Panel.people = peopleDraft{source: 0, id: "400000000000000001", name: "Dana again"}
-	tt.Frame()
+	s.Rev.Touch()
+	settle(tt)
 	before := len(saved)
 	if err := tt.Click("Add person"); err == nil && len(saved) != before {
 		t.Fatal("a person already listed was added again")
@@ -106,6 +96,8 @@ func TestRightPanelPeopleIsReadOnlyAwayFromTheOwnersApp(t *testing.T) {
 	var saved int
 	s, tt, click := rightPanelTester(t, b, 380, Callbacks{OnMembers: func(Bot, []Member) { saved++ }})
 	s.IsDesktop = false
+	s.Rev.Touch()
+	settle(tt)
 	click("Bot People")
 	if !tt.HasText("Dana") || tt.HasText("Add person") {
 		t.Fatalf("a non-owner window offers to add people: %v", tt.Texts())
@@ -145,13 +137,8 @@ func TestOpeningSettingsWarmsTheAgentList(t *testing.T) {
 		t.Fatalf("the agent list was read before Settings opened: %d", asked)
 	}
 	s.Panel.openPreferences(Bot{ID: "b", Name: "Scout"}, "")
-	tt := ui.NewTester(func(c *ui.Context) {
-		c.SetTheme(theme.Dark.UITheme())
-		ui.Column(c).Fill().Children(func() {
-			renderRightPanel(c, s, Bot{ID: "b", Name: "Scout"}, Callbacks{Palette: theme.Dark, SettingsAgents: func() map[string]bool { asked++; return nil }})
-		})
-	}, 380, 700)
-	tt.Frame()
+	s.Rev.Touch()
+	mountBot(t, s, Callbacks{Palette: theme.Dark, SettingsAgents: func() map[string]bool { asked++; return nil }}, "b", (*view).rightPanel, 380, 700)
 	if asked == 0 {
 		t.Fatal("opening Settings did not start reading the agent list, so Generate a picture appears late")
 	}

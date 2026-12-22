@@ -16,6 +16,7 @@ import (
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/egoist/mygo/transfer"
+	"github.com/egoist/mygo/ui"
 	_ "golang.org/x/image/bmp"
 	_ "golang.org/x/image/tiff"
 )
@@ -33,14 +34,21 @@ type terminalAttachments struct {
 }
 
 func (s *PaneSession) pasteClipboardAttachment() bool {
-	if _, ok := transfer.PreferredFormat(s.clipboard.ClipboardFormats(), attachmentFormats...); !ok {
+	c := s.context.Load()
+	if c == nil {
 		return false
 	}
-	return s.attachments.paste(s.clipboard.ReadClipboardData(attachmentFormats...), false, s.Term.Paste)
+	clipboard := c.Clipboard()
+	if _, ok := transfer.PreferredFormat(clipboard.Formats(), attachmentFormats...); !ok {
+		return false
+	}
+	return s.attachments.paste(clipboard.Data(attachmentFormats...), false, s.Term.Paste)
 }
 
 func (s *PaneSession) dropAttachmentPaths(paths []string) bool {
-	s.dropFocus = true
+	if s.mounted.Valid() {
+		s.mounted.Focus(ui.FocusOptions{PreventScroll: true})
+	}
 	if s.Conn != nil {
 		s.Conn.noteDesktopActivity()
 	}

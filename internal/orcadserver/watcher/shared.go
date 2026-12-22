@@ -21,6 +21,7 @@ type Subscription struct {
 	sidecar *SharedSidecar
 	path    string
 	filter  Filter
+	backend string // set before Subscribe returns
 	batches chan []Event
 	done    chan struct{}
 
@@ -30,6 +31,9 @@ type Subscription struct {
 
 // Batches returns coalesced filesystem event batches for this subscription.
 func (s *Subscription) Batches() <-chan []Event { return s.batches }
+
+// Backend names what reports the changes, for diagnostics.
+func (s *Subscription) Backend() string { return s.backend }
 
 // Close unsubscribes this subscription from the shared sidecar without disturbing other watchers.
 func (s *Subscription) Close() error {
@@ -186,6 +190,7 @@ func (s *SharedSidecar) Subscribe(ctx context.Context, path string, filter Filte
 		sidecar: s,
 		path:    path,
 		filter:  filter,
+		backend: "sidecar",
 		batches: make(chan []Event, 128),
 		done:    make(chan struct{}),
 	}

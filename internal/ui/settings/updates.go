@@ -7,12 +7,12 @@ import (
 
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
-
-func helperUpdateAvailable(st HelperStatus) bool { return st.UpdateAvailable() }
 
 // UpdateAvailable reports a checked helper release newer than the installed one.
 func (st HelperStatus) UpdateAvailable() bool {
@@ -49,264 +49,362 @@ func formatVersionSummary(st HelperStatus, rt state.RuntimeStatus) string {
 	return strings.TrimSpace(b.String())
 }
 
+// updates is what the Updates page shows.
+type updates struct {
+	st HelperStatus
+
+	managed, restarting, runtimeAction, canRestart, canForce, webUpdate bool
+
+	desktop, desktopLabel          string
+	desktopPrimary, desktopRestart bool
+
+	core, coreLabel string
+	coreBadge       badge // instead of a button
+
+	web, webLabel, webAction string
+}
+
+func (u updates) webButton() bool { return u.managed && !u.runtimeAction }
+func (u updates) canRepair() bool { return u.webButton() && !u.webUpdate }
+
+func (v *view) updates() updates {
+	s, st, rt := v.s, v.s.Helpers, v.rt.Get()
+	u := updates{st: st, managed: st.Managed && v.helperAction() != nil, canRestart: s.CanRestartHelpers}
+	u.restarting = st.Busy && (st.Operation == "restart" || st.Operation == "auto-restart" || st.Operation == "force-restart")
+	u.runtimeAction = u.managed && st.Installed != "" && (st.RestartRequired || st.RestartFailed || u.restarting)
+	u.canForce = u.runtimeAction && s.CanRestartHelpers && !st.Busy && st.ForceTargetPID > 0 && (st.RestartFailed || st.BusyRefused)
+	u.webUpdate = u.managed && (st.Installed == "" || st.UpdateAvailable())
+
+	u.desktop, u.desktopLabel = st.DesktopVersion, "Check for updates…"
+	if u.desktop == "" {
+		u.desktop = "Development build"
+	}
+	if s.DesktopRelease != "" {
+		u.desktop += " → " + s.DesktopRelease
+		u.desktopLabel = "Update GOrca…"
+		if s.DesktopReady {
+			u.desktopLabel, u.desktopRestart = "Restart GOrca", true
+		}
+	}
+	u.desktopPrimary = !u.runtimeAction && !u.webUpdate && !st.Busy
+
+	u.core = "Updates with GOrca desktop"
+	if st.CoreVersion != "" {
+		u.core = "Build " + st.CoreVersion
+	}
+	switch {
+	case !u.runtimeAction:
+		u.coreBadge = badge{"Offline", uikit.ToneNeutral}
+		if rt.Connected || st.CorePID > 0 || rt.PID > 0 {
+			u.coreBadge = badge{"Running", uikit.ToneSuccess}
+		}
+	case !s.CanRestartHelpers:
+		u.coreBadge = badge{"Manual restart", uikit.ToneWarning}
+	}
+	if u.runtimeAction {
+		switch {
+		case u.restarting:
+			u.core = "Reconnecting terminal sessions…"
+		case st.RestartFailed:
+			u.core = "Runtime update failed"
+		case st.BusyRefused:
+			u.core = "Waiting for a safe restart"
+		default:
+			u.core = "Restart required"
+		}
+	}
+	switch {
+	case u.restarting && st.Operation == "force-restart":
+		u.coreLabel = "Force restarting…"
+	case u.restarting:
+		u.coreLabel = "Restarting…"
+	case st.RestartFailed || st.BusyRefused:
+		u.coreLabel = "Retry restart"
+	default:
+		u.coreLabel = "Restart Orcad"
+	}
+
+	u.web, u.webLabel, u.webAction = st.Installed, "Check Web Shell", "check"
+	switch {
+	case !u.managed:
+		u.web = "Managed externally"
+	case st.Busy && !u.restarting:
+		switch st.Operation {
+		case "":
+			u.webLabel = "Preparing…"
+		case "check":
+			u.webLabel = "Checking…"
+		case "download":
+			u.webLabel = "Downloading…"
+		case "repair":
+			u.webLabel = "Repairing…"
+		default:
+			u.webLabel = "Installing…"
+		}
+		if u.web == "" {
+			u.web = "For mobile and browser access"
+		}
+	case st.Installed == "":
+		u.web, u.webLabel, u.webAction = "Not installed", "Install Web Shell", "install"
+	case u.runtimeAction:
+		u.web += " · Installed"
+	case st.UpdateAvailable():
+		u.web += " → " + st.Available
+		u.webLabel, u.webAction = "Update Web Shell", "install"
+	case st.Available != "" && st.Error == "":
+		u.web += " · Up to date"
+	}
+	return u
+}
+
+// helperAction is how update actions run now, nil while they cannot.
+func (v *view) helperAction() func(string) {
+	if v.cb.OnHelperAction != nil {
+		return v.cb.OnHelperAction
+	}
+	return v.s.RunHelperAction
+}
+
+func (v *view) runHelper(action string) {
+	if run := v.helperAction(); run != nil {
+		run(action)
+	}
+}
+
 // Keep the control beside the component it affects. The version line may
 // wrap (for example, a prerelease build) without squeezing the action.
-func updateRow(c *ui.Context, p theme.Palette, icon *ui.SVG, name, detail string, action func()) {
-	ui.Row(c).FillWidth().Padding(theme.Space4).Gap(theme.Space3).AlignItems(ui.Center).Children(func() {
-		ui.Icon(c, icon).Size(theme.FontLG, theme.FontLG).TextColor(p.TextSecondary).Shrink(0)
-		ui.Column(c).Grow(1).MinWidth(0).Gap(theme.Space1).Children(func() {
-			ui.Text(c, name).FontSize(theme.FontBase).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).Wrap()
-			ui.Text(c, detail).FontSize(theme.FontSM).FontFeatures("tnum").TextColor(p.TextSecondary).Wrap()
+func updateRow(p theme.Palette, icon *ui.SVG, name string, detail func() string, action func()) {
+	ui.Row().Style(style.Width(style.Fill), style.Padding(theme.Space4), style.Gap(theme.Space3), style.Align(style.Center)).Children(func() {
+		ui.Icon(icon).Style(style.Width(theme.FontLG), style.Height(theme.FontLG), style.TextColor(p.TextSecondary), style.NoShrink(true))
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(theme.Space1)).Children(func() {
+			ui.Text(name).Style(style.FontSize(theme.FontBase), style.FontWeight(style.Weight(theme.WeightSemibold)), style.TextColor(p.TextPrimary))
+			ui.Text(detail).Style(style.FontSize(theme.FontSM), style.FontFeatures("tnum"), style.TextColor(p.TextSecondary))
 		})
-		ui.Row(c).Shrink(0).AlignItems(ui.Center).Children(action)
+		ui.Row().Style(style.NoShrink(true), style.Align(style.Center)).Children(action)
 	})
 }
 
-func updatesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb Callbacks) {
-	st := s.Helpers
-	managed := st.Managed && cb.OnHelperAction != nil
-	restarting := st.Busy && (st.Operation == "restart" || st.Operation == "auto-restart" || st.Operation == "force-restart")
-	runtimeAction := managed && st.Installed != "" && (st.RestartRequired || st.RestartFailed || restarting)
-	canForce := runtimeAction && s.CanRestartHelpers && !st.Busy && st.ForceTargetPID > 0 && (st.RestartFailed || st.BusyRefused)
-	if !canForce || s.ConfirmForcePID != st.ForceTargetPID {
-		s.ConfirmForcePID = 0
-	}
-	webUpdate := managed && (st.Installed == "" || st.UpdateAvailable())
-	desktopPrimary := !runtimeAction && !webUpdate && !st.Busy
-	uikit.SectionGroup(c, "", "", p, func() {
-		desktop := st.DesktopVersion
-		if desktop == "" {
-			desktop = "Development build"
-		}
-		label, check := "Check for updates…", cb.OnCheckAppUpdates
-		if s.DesktopRelease != "" {
-			desktop += " → " + s.DesktopRelease
-			label = "Update GOrca…"
-			if s.DesktopReady {
-				label, check = "Restart GOrca", cb.OnRestartApp
-			}
-		}
-		updateRow(c, p, icons.Desktop, "GOrca desktop", desktop, func() {
-			variant := uikit.BtnDefault
-			if desktopPrimary && check != nil {
-				variant = uikit.BtnPrimary
-			}
-			// A change of intent must not inherit the previous button's
-			// press or animate its old background under the new foreground.
-			disabled := check == nil || (s.DesktopReady && st.Busy)
-			key := struct {
-				label   string
-				variant uikit.ButtonVariant
-			}{label, variant}
-			if uikit.Button(c.Key(key), label, p, uikit.ButtonProps{Variant: variant, Disabled: disabled}).Clicked() && !disabled {
-				check()
-			}
-		})
-		theme.HDivider(c, p.BorderSubtle)
-
-		core, status, tone := "Updates with GOrca desktop", "Offline", uikit.ToneNeutral
-		if rt.Connected || st.CorePID > 0 || rt.PID > 0 {
-			status, tone = "Running", uikit.ToneSuccess
-		}
-		if st.CoreVersion != "" {
-			core = "Build " + st.CoreVersion
-		}
-		if runtimeAction {
-			switch {
-			case restarting:
-				core = "Reconnecting terminal sessions…"
-			case st.RestartFailed:
-				core = "Runtime update failed"
-			case st.BusyRefused:
-				core = "Waiting for a safe restart"
-			default:
-				core = "Restart required"
-			}
-		}
-		updateRow(c, p, icons.Server, "Orcad core", core, func() {
-			switch {
-			case !runtimeAction:
-				uikit.StatusBadge(c, status, tone, p)
-			case !s.CanRestartHelpers:
-				uikit.StatusBadge(c, "Manual restart", uikit.ToneWarning, p)
-			case s.ConfirmForcePID == 0:
-				label := "Restart Orcad"
-				switch {
-				case restarting && st.Operation == "force-restart":
-					label = "Force restarting…"
-				case restarting:
-					label = "Restarting…"
-				case st.RestartFailed || st.BusyRefused:
-					label = "Retry restart"
-				}
-				s.helperButton(c, p, cb, label, "restart", true, restarting)
-			}
-		})
-		if runtimeAction && !restarting {
-			runtimeRecovery(c, s, p, cb, canForce)
-		}
-		theme.HDivider(c, p.BorderSubtle)
-
-		web, label, action := st.Installed, "Check Web Shell", "check"
-		switch {
-		case !managed:
-			web = "Managed externally"
-		case st.Busy && !restarting:
-			switch st.Operation {
-			case "":
-				label = "Preparing…"
-			case "check":
-				label = "Checking…"
-			case "download":
-				label = "Downloading…"
-			case "repair":
-				label = "Repairing…"
-			default:
-				label = "Installing…"
-			}
-			if web == "" {
-				web = "For mobile and browser access"
-			}
-		case st.Installed == "":
-			web, label, action = "Not installed", "Install Web Shell", "install"
-		case runtimeAction:
-			web += " · Installed"
-		case st.UpdateAvailable():
-			web += " → " + st.Available
-			label, action = "Update Web Shell", "install"
-		case st.Available != "" && st.Error == "":
-			web += " · Up to date"
-		}
-		updateRow(c, p, icons.Globe, "Orca Web Shell", web, func() {
-			if managed && !runtimeAction {
-				s.helperButton(c, p, cb, label, action, webUpdate, st.Busy)
-			} else if runtimeAction && st.HelpersOutdated {
-				uikit.StatusBadge(c, "Pending restart", uikit.ToneWarning, p)
-			}
-		})
-		if managed && !runtimeAction && !st.Busy && st.Error != "" {
-			uikit.Alert(c, "Web Shell update failed", p, uikit.AlertProps{Tone: uikit.ToneDanger, Description: st.Error, Flush: true})
+func (v *view) updatesPage() {
+	s, p, cb := v.s, v.p, v.cb
+	u := rx.Derive(v.updates, &s.Rev)
+	confirming := func() bool { return s.ConfirmForcePID.Get() != 0 }
+	// The process asked about must still be the one that would be stopped.
+	ui.Watch(func() bool {
+		now := u.Get()
+		return confirming() && (!now.canForce || s.ConfirmForcePID.Get() != now.st.ForceTargetPID)
+	}, func(stale, _ bool) {
+		if stale {
+			s.ConfirmForcePID.Set(0)
 		}
 	})
+	focus := s.takeHelperFocus(ui.Untrack(u.Get))
 
-	updateDetails(c, s, rt, p, cb, managed && !runtimeAction && !webUpdate)
-}
-
-func (s *State) helperButton(c *ui.Context, p theme.Palette, cb Callbacks, label, action string, primary, loading bool) {
-	variant := uikit.BtnDefault
-	if primary && !s.Helpers.Busy {
-		variant = uikit.BtnPrimary
-	}
-	b := uikit.Button(c.Key(label), label, p, uikit.ButtonProps{Variant: variant, Disabled: s.Helpers.Busy, Loading: loading})
-	if s.focusHelperAction && !s.Helpers.Busy {
-		b.Focus()
-		s.focusHelperAction = false
-	}
-	if b.Clicked() && !s.Helpers.Busy {
-		cb.OnHelperAction(action)
-	}
-}
-
-func runtimeRecovery(c *ui.Context, s *State, p theme.Palette, cb Callbacks, canForce bool) {
-	st := s.Helpers
-	ui.Column(c).FillWidth().Padding(theme.Space3, theme.Space4).Gap(theme.Space2).Background(p.FillQuaternary).Children(func() {
-		if s.ConfirmForcePID != 0 {
-			ui.Text(c, fmt.Sprintf("Force restart Orcad (PID %d)?", s.ConfirmForcePID)).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).Wrap()
-			ui.Text(c, "This interrupts active agent turns. Terminal sessions stay open.").TextColor(p.TextSecondary).Wrap()
-			cancel := func() {
-				s.ConfirmForcePID = 0
-				c.Invalidate()
-			}
-			c.OnWindowShortcut(0, ui.KeyEscape, cancel)
-			// Keep the destructive target away from the disclosure's click
-			// position, even when the error above it was a single line.
-			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).Children(func() {
-				if uikit.Button(c.Key("confirm-force"), "Force restart", p, uikit.ButtonProps{Variant: uikit.BtnDanger}).Clicked() {
-					cancel()
-					cb.OnHelperAction("force-restart")
+	uikit.SectionGroup("", "", p, func() {
+		updateRow(p, icons.Desktop, "GOrca desktop", func() string { return u.Get().desktop }, func() {
+			check := func() func() {
+				if u.Get().desktopRestart {
+					return cb.OnRestartApp
 				}
-				b := uikit.Button(c.Key("cancel-force"), "Cancel", p, uikit.ButtonProps{})
-				if s.focusHelperAction {
-					b.Focus()
-					s.focusHelperAction = false
-				}
-				if b.Clicked() {
-					cancel()
-				}
-			})
-			return
-		}
-		ui.Row(c).FillWidth().Gap(theme.Space3).AlignItems(ui.Center).Children(func() {
-			icon, color := icons.Refresh, p.TextSecondary
-			detail := "Restart Orcad to apply the update. Paired machines are not affected."
-			switch {
-			case !s.CanRestartHelpers:
-				detail = "Restart local Orcad manually to apply the update."
-			case st.BusyRefused:
-				icon, color = icons.Clock, p.Warning
-				detail = "GOrca will retry automatically when agents, approvals and terminals are ready."
-			case st.RestartFailed:
-				detail = "Retry to reconnect your terminals."
+				return cb.OnCheckAppUpdates
 			}
-			if st.Error != "" || st.RestartFailed {
-				icon, color = icons.TriangleAlert, p.Danger
-			}
-			ui.Icon(c, icon).Size(theme.FontLG, theme.FontLG).TextColor(color).Shrink(0)
-			ui.Column(c).Grow(1).MinWidth(0).Gap(theme.Space1).Children(func() {
-				if st.Error != "" {
-					ui.Text(c, st.Error).FontSize(theme.FontSM).TextColor(p.TextPrimary).Wrap()
-				}
-				if st.Error == "" || !s.CanRestartHelpers {
-					ui.Text(c, detail).FontSize(theme.FontSM).TextColor(p.TextSecondary).Wrap().Pretty()
-				}
-			})
-			if canForce && uikit.Button(c.Key("force-restart"), "Force restart…", p, uikit.ButtonProps{Variant: uikit.BtnDefault}).Shrink(0).Clicked() {
-				s.ConfirmForcePID, s.focusHelperAction = st.ForceTargetPID, true
-				c.Invalidate()
-			}
-		})
-	})
-}
-
-func updateDetails(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb Callbacks, canRepair bool) {
-	st := s.Helpers
-	chevron := icons.ChevronRight
-	if s.helperDetails {
-		chevron = icons.ChevronDown
-	}
-	ui.Column(c).FillWidth().Gap(theme.Space2).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-			button := uikit.Button(c.Key("helper-details"), "Version details", p, uikit.ButtonProps{Icon: chevron, Variant: uikit.BtnGhost}).Expanded(s.helperDetails)
-			if s.focusHelperAction && s.ConfirmForcePID == 0 {
-				button.Focus()
-				s.focusHelperAction = false
-			}
-			if button.Clicked() || (s.helperDetails && button.Shortcut(0, ui.KeyEscape)) {
-				s.helperDetails = !s.helperDetails
-				button.Focus()
-				c.Invalidate()
-			}
-			if cb.OnCopyText != nil && uikit.Button(c.Key("copy-version-info"), "Copy version info", p, uikit.ButtonProps{Icon: icons.Copy, Variant: uikit.BtnGhost}).Clicked() {
-				cb.OnCopyText("version info", formatVersionSummary(st, rt))
-			}
-		})
-		if s.helperDetails {
-			uikit.SectionGroup(c, "", "", p, func() {
-				ui.Column(c).FillWidth().Padding(theme.Space3, theme.Space4).Children(func() {
-					ui.Text(c, formatVersionSummary(st, rt)).FontSize(theme.FontSM).FontFeatures("tnum").TextColor(p.TextSecondary).Wrap()
-					if st.UpdateAvailable() {
-						ui.Text(c, "Latest Web Shell release: "+st.Available).FontSize(theme.FontSM).TextColor(p.TextSecondary).Wrap()
+			// Another intent must not inherit the previous button's press.
+			ui.DynamicOn(func() string { return u.Get().desktopLabel }, func(label string) {
+				variantButton(rx.Const(label), func() bool { return u.Get().desktopPrimary && check() != nil }, p, uikit.ButtonProps{
+					Disabled: func() bool {
+						return check() == nil || follow(v, func() bool { return s.DesktopReady })() && u.Get().st.Busy
+					},
+				}, func() {
+					if run := ui.Untrack(check); run != nil {
+						run()
 					}
 				})
-				if canRepair {
-					theme.HDivider(c, p.BorderSubtle)
-					uikit.SettingRow(c, "Reinstall Web Shell", "Use this if browser access stops working.", nil, p, func() {
-						if uikit.Button(c.Key("repair-web-shell"), "Repair Web Shell", p, uikit.ButtonProps{Disabled: st.Busy}).Clicked() && !st.Busy {
-							cb.OnHelperAction("install")
-						}
-					})
-				}
 			})
+		})
+		theme.HDivider(p.BorderSubtle)
+
+		updateRow(p, icons.Server, "Orcad core", func() string { return u.Get().core }, func() {
+			statusBadge(p, func() badge { return u.Get().coreBadge })
+			ui.Show(func() bool { return u.Get().coreBadge.label == "" && !confirming() }, func() {
+				v.helperButton(u, func() string { return u.Get().coreLabel }, "restart", func() bool { return true }, func() bool { return u.Get().restarting }, focus == "restart")
+			})
+		})
+		ui.Show(func() bool { return u.Get().runtimeAction && !u.Get().restarting }, func() {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(theme.Space3, theme.Space4), style.Gap(theme.Space2), style.Background(p.FillQuaternary)).Children(func() {
+				ui.Show(confirming, v.confirmForceRestart, func() { v.runtimeRecovery(u) })
+			})
+		})
+		theme.HDivider(p.BorderSubtle)
+
+		updateRow(p, icons.Globe, "Orca Web Shell", func() string { return u.Get().web }, func() {
+			ui.Show(func() bool { return u.Get().webButton() }, func() {
+				v.helperButton(u, func() string { return u.Get().webLabel }, "", func() bool { return u.Get().webUpdate }, func() bool { return u.Get().st.Busy }, focus == "web")
+			}, func() {
+				ui.Show(func() bool { return u.Get().runtimeAction && u.Get().st.HelpersOutdated }, func() {
+					uikit.StatusBadge("Pending restart", uikit.ToneWarning, p)
+				})
+			})
+		})
+		ui.Show(func() bool { return u.Get().webButton() && !u.Get().st.Busy && u.Get().st.Error != "" }, func() {
+			uikit.Alert("Web Shell update failed", p, uikit.AlertProps{Tone: uikit.ToneDanger, Description: func() string { return u.Get().st.Error }, Flush: true})
+		})
+	})
+	v.updateDetails(u, focus == "details")
+}
+
+// takeHelperFocus answers a request for the keyboard with the first control
+// that can take it: "restart", "web" or "details", "" when none was asked.
+func (s *State) takeHelperFocus(u updates) string {
+	if !s.focusHelperAction {
+		return ""
+	}
+	s.focusHelperAction = false
+	switch {
+	case !u.st.Busy && u.coreBadge.label == "":
+		return "restart"
+	case !u.st.Busy && u.webButton():
+		return "web"
+	}
+	return "details"
+}
+
+// helperButton runs action, or the web shell's action of the moment for "".
+func (v *view) helperButton(u *ui.Memo[updates], label func() string, action string, primary, loading func() bool, focus bool) {
+	ui.DynamicOn(func() bool { return primary() && !u.Get().st.Busy }, func(primary bool) {
+		variant := uikit.BtnDefault
+		if primary {
+			variant = uikit.BtnPrimary
 		}
+		b := uikit.Button(label, v.p, uikit.ButtonProps{Variant: variant, Disabled: func() bool { return u.Get().st.Busy }, Loading: loading}).OnClick(func() {
+			now := u.Peek()
+			switch {
+			case now.st.Busy:
+			case action != "":
+				v.runHelper(action)
+			default:
+				v.runHelper(now.webAction)
+			}
+		})
+		if focus {
+			focus = false
+			b.AutoFocus()
+		}
+	})
+}
+
+func (v *view) confirmForceRestart() {
+	s, p := v.s, v.p
+	// It stays while the section closes, when the signal is 0 already.
+	pid := s.ConfirmForcePID.Peek()
+	ui.Text(fmt.Sprintf("Force restart Orcad (PID %d)?", pid)).Style(style.FontWeight(style.Weight(theme.WeightSemibold)), style.TextColor(p.TextPrimary))
+	ui.Text("This interrupts active agent turns. Terminal sessions stay open.").Style(style.TextColor(p.TextSecondary))
+	cancel := func() { s.ConfirmForcePID.Set(0) }
+	ui.Shortcut(0, ui.KeyEscape, cancel)
+	// Keep the destructive target away from the disclosure's click
+	// position, even when the error above it was a single line.
+	ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween)).Children(func() {
+		uikit.Button("Force restart", p, uikit.ButtonProps{Variant: uikit.BtnDanger}).OnClick(func() {
+			cancel()
+			v.runHelper("force-restart")
+		})
+		uikit.Button("Cancel", p, uikit.ButtonProps{}).OnClick(cancel).AutoFocus()
+	})
+}
+
+func (v *view) runtimeRecovery(u *ui.Memo[updates]) {
+	p := v.p
+	ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space3), style.Align(style.Center)).Children(func() {
+		failed := func() bool { return u.Get().st.Error != "" || u.Get().st.RestartFailed }
+		waiting := func() bool { return u.Get().canRestart && u.Get().st.BusyRefused }
+		problem := func() string { return u.Get().st.Error }
+		ui.Icon(func() *ui.SVG {
+			switch {
+			case failed():
+				return icons.TriangleAlert
+			case waiting():
+				return icons.Clock
+			}
+			return icons.Refresh
+		}).Style(style.Width(theme.FontLG), style.Height(theme.FontLG), style.NoShrink(true), style.TextColor(func() style.Color {
+			switch {
+			case failed():
+				return p.Danger
+			case waiting():
+				return p.Warning
+			}
+			return p.TextSecondary
+		}))
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(theme.Space1)).Children(func() {
+			ui.Show(func() bool { return problem() != "" }, func() {
+				ui.Text(problem).Style(style.FontSize(theme.FontSM), style.TextColor(p.TextPrimary))
+			})
+			ui.Show(func() bool { return problem() == "" || !u.Get().canRestart }, func() {
+				ui.Text(func() string {
+					switch now := u.Get(); {
+					case !now.canRestart:
+						return "Restart local Orcad manually to apply the update."
+					case now.st.BusyRefused:
+						return "GOrca will retry automatically when agents, approvals and terminals are ready."
+					case now.st.RestartFailed:
+						return "Retry to reconnect your terminals."
+					}
+					return "Restart Orcad to apply the update. Paired machines are not affected."
+				}).Style(style.FontSize(theme.FontSM), style.TextColor(p.TextSecondary), style.Pretty(true))
+			})
+		})
+		ui.Show(func() bool { return u.Get().canForce }, func() {
+			uikit.Button("Force restart…", p, uikit.ButtonProps{Variant: uikit.BtnDefault}).Style(style.NoShrink(true)).
+				OnClick(func() { v.s.ConfirmForcePID.Set(u.Peek().st.ForceTargetPID) })
+		})
+	})
+}
+
+func (v *view) updateDetails(u *ui.Memo[updates], focus bool) {
+	s, p, cb := v.s, v.p, v.cb
+	open := s.helperDetails
+	summary := ui.NewMemo(func() string { return formatVersionSummary(u.Get().st, v.rt.Get()) })
+	ui.Column().Style(style.Width(style.Fill), style.Gap(theme.Space2)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+			button := swapIconButton("Version details", func() *ui.SVG {
+				if open.Get() {
+					return icons.ChevronDown
+				}
+				return icons.ChevronRight
+			}, p, uikit.ButtonProps{Variant: uikit.BtnGhost}).Expanded(open)
+			toggle := func() {
+				open.Set(!open.Peek())
+				button.Focus()
+			}
+			button.OnClick(toggle).OnKey(func(k ui.KeyEvent) bool {
+				if k.Key != ui.KeyEscape || k.Mods != 0 || !open.Peek() {
+					return false
+				}
+				toggle()
+				return true
+			})
+			if focus {
+				button.AutoFocus()
+			}
+			if cb.OnCopyText != nil {
+				uikit.Button("Copy version info", p, uikit.ButtonProps{Icon: icons.Copy, Variant: uikit.BtnGhost}).
+					OnClick(func() { cb.OnCopyText("version info", summary.Peek()) })
+			}
+		})
+		ui.Show(open, func() {
+			uikit.SectionGroup("", "", p, func() {
+				ui.Column().Style(style.Width(style.Fill), style.Padding(theme.Space3, theme.Space4)).Children(func() {
+					ui.Text(summary).Style(style.FontSize(theme.FontSM), style.FontFeatures("tnum"), style.TextColor(p.TextSecondary))
+					ui.Show(func() bool { return u.Get().st.UpdateAvailable() }, func() {
+						ui.Text(func() string { return "Latest Web Shell release: " + u.Get().st.Available }).Style(style.FontSize(theme.FontSM), style.TextColor(p.TextSecondary))
+					})
+				})
+				ui.Show(func() bool { return u.Get().canRepair() }, func() {
+					theme.HDivider(p.BorderSubtle)
+					uikit.SettingRow("Reinstall Web Shell", "Use this if browser access stops working.", nil, p, func() {
+						uikit.Button("Repair Web Shell", p, uikit.ButtonProps{Disabled: func() bool { return u.Get().st.Busy }}).
+							OnClick(func() { v.runHelper("install") })
+					})
+				})
+			})
+		})
 	})
 }

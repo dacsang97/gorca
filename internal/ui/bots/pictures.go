@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/image/webp"
 )
@@ -83,24 +84,22 @@ func Picture(avatar string) *ui.Bitmap {
 	return bitmap
 }
 
-func picturePicker(c *ui.Context, p theme.Palette, selected string, choose func(string)) {
-	ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
+// picturePicker offers the mascots, marking the avatar in use.
+func (v *view) picturePicker(selected func() string, pick func(avatar string)) {
+	p := v.p
+	ui.Row().Style(fill, style.Wrap(true), style.Gap(6)).Children(func() {
 		for _, id := range mascots {
 			avatar := "mascot:" + id
 			img := Picture(avatar)
 			if img == nil {
 				continue
 			}
-			tile := ui.ButtonBase(c.Key("mascot-"+id)).Size(42, 42).Radius(theme.RadiusMD).Cursor(ui.CursorPointer).Label("Mascot " + id)
-			if avatar == selected {
-				tile.Background(p.BgActive).Border(1, p.TextPrimary)
-			} else if tile.Hovered() {
-				tile.Background(p.FillTertiary)
-			}
-			tile.Children(func() { ui.Image(c, img).Size(38, 38) })
-			if tile.Clicked() {
-				choose(avatar)
-			}
+			lit := style.Background(p.BgActive)
+			ui.ButtonBase().Key("mascot-"+id).Label("Mascot "+id).
+				Style(style.Width(42), style.Height(42), style.Radius(theme.RadiusMD), style.Cursor(style.CursorPointer), v.hoverFill(),
+					style.When(func() bool { return selected() == avatar }, lit, style.BorderWidth(1), style.BorderColor(p.TextPrimary), style.Hover(lit))).
+				OnClick(func() { v.change(func() { pick(avatar) }) }).
+				Children(func() { ui.Image(img).Style(style.Width(38), style.Height(38)) })
 		}
 	})
 }

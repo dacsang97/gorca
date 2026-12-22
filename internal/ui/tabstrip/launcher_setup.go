@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/modelgroup"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
 )
@@ -60,16 +61,15 @@ type LaunchPicks struct {
 // agentDraft is what the user last chose for one agent. The picks last for
 // the app session; search and cursor start over each time the panel opens.
 type agentDraft struct {
+	rev           rx.Rev // the prompt tells of its own changes
 	model, effort string
 	fast          bool
 	prompt        ui.TextBuffer
 	search        string
 	// cursor is the row of the filtered model list the arrow keys are on;
-	// reveal asks the list to scroll to it once.
+	// reveal has the list scroll to it as it moves.
 	cursor int
 	reveal bool
-	// effortPos is the slider's place among the effort stops.
-	effortPos float64
 }
 
 // setup reads one agent's draft against the models its host lists.

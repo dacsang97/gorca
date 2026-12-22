@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -256,29 +257,25 @@ var agentBitmaps = sync.OnceValue(func() map[string]*ui.Bitmap {
 })
 
 // RenderAgent preserves intrinsic color and tints monochrome marks with the caller's ink.
-func RenderAgent(c *ui.Context, provider string, size float32, tint ui.Color) ui.Element {
-	return RenderAgentWithOpacity(c, provider, size, tint, 1)
+func RenderAgent(provider string, size float32, tint style.Color) ui.Element {
+	return RenderAgentWithOpacity(provider, size, tint, 1)
 }
 
 // RenderAgentWithOpacity renders an agent mark and dims full-color brand badges when opacity < 1
 // (matching Herdr & Orca inactive tab icon dimming).
-func RenderAgentWithOpacity(c *ui.Context, provider string, size float32, tint ui.Color, opacity float32) ui.Element {
+func RenderAgentWithOpacity(provider string, size float32, tint style.Color, opacity float32) ui.Element {
 	if bitmap := agentBitmaps()[strings.ToLower(strings.TrimSpace(provider))]; bitmap != nil {
-		return ui.Image(c, bitmap).Size(size, size).Shrink(0).Opacity(opacity)
+		return ui.Image(bitmap).Style(style.Width(size), style.Height(size), style.NoShrink(true), style.Opacity(opacity))
 	}
 	svg, fullColor := AgentSpec(provider)
-	return renderMark(c, svg, fullColor, size, tint, opacity)
+	return renderMark(svg, fullColor, size, tint, opacity)
 }
 
-func renderMark(c *ui.Context, svg *ui.SVG, fullColor bool, size float32, tint ui.Color, opacity float32) ui.Element {
+func renderMark(svg *ui.SVG, fullColor bool, size float32, tint style.Color, opacity float32) ui.Element {
 	if fullColor {
-		el := ui.Image(c, svg).Size(size, size).Shrink(0)
-		if opacity > 0 && opacity < 1 {
-			el.Opacity(opacity)
-		}
-		return el
+		return ui.Image(svg).Style(style.Width(size), style.Height(size), style.NoShrink(true), style.Opacity(opacity))
 	}
-	return ui.Icon(c, svg).Size(size, size).TextColor(tint).Shrink(0)
+	return ui.Icon(svg).Style(style.Width(size), style.Height(size), style.TextColor(tint), style.NoShrink(true))
 }
 
 // ProviderSpec resolves the mark of a model provider as an agent names it
@@ -311,9 +308,9 @@ func ProviderSpec(provider string) (svg *ui.SVG, fullColor bool) {
 }
 
 // RenderProvider renders a model provider's mark, as RenderAgent does an agent's.
-func RenderProvider(c *ui.Context, provider string, size float32, tint ui.Color) ui.Element {
+func RenderProvider(provider string, size float32, tint style.Color) ui.Element {
 	svg, fullColor := ProviderSpec(provider)
-	return renderMark(c, svg, fullColor, size, tint, 1)
+	return renderMark(svg, fullColor, size, tint, 1)
 }
 
 // ShellSpec resolves a terminal shell identifier (e.g. pwsh, cmd.exe, wsl, git-bash, zsh)
@@ -340,9 +337,9 @@ func ShellSpec(shell string) (svg *ui.SVG, fullColor bool) {
 }
 
 // RenderShell renders the leading icon for a non-agent terminal tab.
-func RenderShell(c *ui.Context, shell string, size float32, tint ui.Color, opacity float32) ui.Element {
+func RenderShell(shell string, size float32, tint style.Color, opacity float32) ui.Element {
 	svg, fullColor := ShellSpec(shell)
-	return renderMark(c, svg, fullColor, size, tint, opacity)
+	return renderMark(svg, fullColor, size, tint, opacity)
 }
 
 // InferAgentFromTitle conservatively extracts an agent provider ID when a raw or normalized

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -18,14 +19,15 @@ func TestOnlyRunningWorkersOfferStopAndItIsTheirOwnClick(t *testing.T) {
 		{DispatchID: "d2", ChatID: "side", Title: "Old job", WorkerStatus: "gone"},
 		{DispatchID: "d3", Title: "Unattached", WorkerStatus: "running"},
 	}
-	tt := ui.NewTester(func(c *ui.Context) {
-		c.SetTheme(cb.Palette.UITheme())
-		ui.Column(c).Fill().Children(func() {
+	tt := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			v := newView(s, cb).about(func() Bot { return b })
 			for _, w := range work {
-				renderWorker(c, s, b, w, cb)
+				v.worker(w)
 			}
 		})
 	}, 420, 400)
+	t.Cleanup(func() { checkReactive(t, tt) })
 	tt.Frame()
 	if len(stopped) != 0 {
 		t.Fatal("rendering stopped a worker")

@@ -23,31 +23,78 @@ var sgrAttrCodes = [...]int{1, 2, 3, 4, 5, 6, 7, 8, 9, 21, 53}
 func (p *sgrPen) set(code int)   { p.attrs |= 1 << code }
 func (p *sgrPen) clear(code int) { p.attrs &^= 1 << code }
 
-func (p sgrPen) String() string {
-	var parts []string
+// appendTo appends the canonical parameter list that selects p.
+func (p *sgrPen) appendTo(dst []byte) []byte {
+	start := len(dst)
+	sep := func() {
+		if len(dst) > start {
+			dst = append(dst, ';')
+		}
+	}
 	for _, code := range sgrAttrCodes {
 		if p.attrs&(1<<code) == 0 {
 			continue
 		}
+		sep()
 		if code == 4 && p.ulStyle != "" {
-			parts = append(parts, p.ulStyle)
+			dst = append(dst, p.ulStyle...)
 			continue
 		}
-		parts = append(parts, strconv.Itoa(code))
+		dst = strconv.AppendInt(dst, int64(code), 10)
 	}
 	for _, color := range [...]string{p.fg, p.bg, p.ul} {
 		if color != "" {
-			parts = append(parts, color)
+			sep()
+			dst = append(dst, color...)
 		}
 	}
-	return strings.Join(parts, ";")
+	return dst
 }
 
+// sgrStep is an SGR parameter list applied to an interned style. Programs
+// repeat a small set of these, so the style each leads to is remembered.
+type sgrStep struct {
+	from   uint32
+	params string
+}
+
+const (
+	maxSGRSteps      = 4096
+	maxSGRStepParams = 64
+)
+
 // applySGR folds one SGR parameter list into the current pen.
-func (v *vtState) applySGR(clean string) {
-	v.curPen.apply(clean)
-	v.curSGR = v.curPen.String()
-	v.curSGRID = v.internSGRLocked(v.curSGR)
+func (v *vtState) applySGR(params []byte) {
+	if id, ok := v.sgrSteps[sgrStep{v.curSGRID, string(params)}]; ok {
+		v.curSGRID = id
+		v.curSGR = v.sgrString(id)
+		return
+	}
+	step := sgrStep{v.curSGRID, string(params)}
+	pen := parseSGRPen(v.curSGR)
+	pen.apply(step.params)
+	var buf [96]byte
+	canonical := pen.appendTo(buf[:0])
+	id, ok := v.sgrIndex[string(canonical)]
+	switch {
+	case len(canonical) == 0:
+		id = 0
+	case !ok:
+		id = v.internSGRLocked(string(canonical))
+	}
+	v.curSGRID = id
+	v.curSGR = v.sgrString(id)
+	if v.sgrSteps == nil {
+		// Interning may have renumbered the styles; this step is not kept then.
+		v.sgrSteps = make(map[sgrStep]uint32)
+		return
+	}
+	if len(params) <= maxSGRStepParams {
+		if len(v.sgrSteps) >= maxSGRSteps {
+			clear(v.sgrSteps)
+		}
+		v.sgrSteps[step] = v.curSGRID
+	}
 }
 
 func parseSGRPen(canonical string) sgrPen {
@@ -63,10 +110,11 @@ func (p *sgrPen) apply(params string) {
 		*p = sgrPen{}
 		return
 	}
-	parts := strings.Split(params, ";")
-	for i := 0; i < len(parts); i++ {
-		part := parts[i]
-		if strings.Contains(part, ":") {
+	for more := true; more; {
+		tail := params
+		var part string
+		part, params, more = strings.Cut(params, ";")
+		if strings.IndexByte(part, ':') >= 0 {
 			p.applyColon(part)
 			continue
 		}
@@ -116,34 +164,54 @@ func (p *sgrPen) apply(params string) {
 		case code == 59:
 			p.ul = ""
 		case code == 38 || code == 48 || code == 58:
-			color, used := extendedColor(code, parts[i+1:])
-			i += used
+			// Only the parameters a color can take are looked at.
+			var args [4]string
+			n := 0
+			for rest, ok := params, more; ok && n < len(args); n++ {
+				args[n], rest, ok = strings.Cut(rest, ";")
+			}
+			used, ok := extendedColor(args[:n])
+			size := len(part)
+			for _, arg := range args[:used] {
+				size += len(";") + len(arg)
+				_, params, more = strings.Cut(params, ";")
+			}
+			if !ok {
+				continue
+			}
+			color := tail[:size]
+			if len(part) != len("38") { // leading zeros
+				color = strconv.Itoa(code) + tail[len(part):size]
+			}
 			p.setColor(code, color)
 		}
 	}
 }
 
-// extendedColor reads the ";5;n" or ";2;r;g;b" tail of 38/48/58 and returns
-// how many parameters it consumed. A malformed tail consumes what it names so
-// its numbers are never taken for attributes.
-func extendedColor(code int, rest []string) (string, int) {
-	if len(rest) == 0 {
-		return "", 0
+// extendedColor checks the "5;n" or "2;r;g;b" parameters of 38/48/58 and
+// returns how many of them it consumed. A malformed tail consumes what it names
+// so its numbers are never taken for attributes.
+func extendedColor(args []string) (used int, ok bool) {
+	if len(args) == 0 {
+		return 0, false
 	}
-	prefix := strconv.Itoa(code)
-	switch rest[0] {
+	switch args[0] {
 	case "5":
-		if len(rest) < 2 || !isColorComponent(rest[1]) {
-			return "", min(len(rest), 2)
-		}
-		return prefix + ";5;" + rest[1], 2
+		used = 2
 	case "2":
-		if len(rest) < 4 || !isColorComponent(rest[1]) || !isColorComponent(rest[2]) || !isColorComponent(rest[3]) {
-			return "", min(len(rest), 4)
-		}
-		return prefix + ";2;" + rest[1] + ";" + rest[2] + ";" + rest[3], 4
+		used = 4
+	default:
+		return 1, false
 	}
-	return "", 1
+	if len(args) < used {
+		return len(args), false
+	}
+	for _, component := range args[1:used] {
+		if !isColorComponent(component) {
+			return used, false
+		}
+	}
+	return used, true
 }
 
 // applyColon handles ITU T.416 subparameters: "38:2::r:g:b", "38:2:r:g:b",
@@ -171,15 +239,13 @@ func (p *sgrPen) applyColon(part string) {
 		if len(args) >= 5 && args[0] == "2" {
 			args = append([]string{"2"}, args[2:5]...) // drop the color-space id
 		}
-		color, _ := extendedColor(code, args)
-		p.setColor(code, color)
+		if used, ok := extendedColor(args); ok {
+			p.setColor(code, strconv.Itoa(code)+";"+strings.Join(args[:used], ";"))
+		}
 	}
 }
 
 func (p *sgrPen) setColor(code int, color string) {
-	if color == "" {
-		return
-	}
 	switch code {
 	case 38:
 		p.fg = color

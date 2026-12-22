@@ -16,10 +16,17 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// renderBotRoom draws the open group's chat in the chat pane.
-func (a *App) renderBotRoom(c *ui.Context, g bots.Group, p theme.Palette) {
-	s, thread := a.Bots, a.Bots.ThreadID
-	key := "group:" + g.ID + "/" + thread
+// renderBotRoom is the open group's chat in the chat pane. It is made anew for another of the
+// group's chats, and follows the room as it is read.
+func (a *App) renderBotRoom(g bots.Group, p theme.Palette) {
+	ui.DynamicOn(func() string { a.Bots.Rev.Track(); return a.Bots.ThreadID }, func(thread string) {
+		a.renderBotThread(g.ID, thread, p)
+	})
+}
+
+func (a *App) renderBotThread(groupID, thread string, p theme.Palette) {
+	s := a.Bots
+	key := "group:" + groupID + "/" + thread
 	sess := a.botsMeta.rooms[key]
 	if sess == nil {
 		if a.botsMeta.rooms == nil {
@@ -32,86 +39,139 @@ func (a *App) renderBotRoom(c *ui.Context, g bots.Group, p theme.Palette) {
 		a.botsMeta.room = key
 		sess.ScrollToLatest()
 	}
+	// The group as last read, which stays what it was while another one opens.
+	last := s.OpenGroup()
+	group := func() bots.Group {
+		s.Rev.Track()
+		if s.GroupID == groupID {
+			last = s.OpenGroup()
+		}
+		return last
+	}
 	sess.MDOpts.OnLink = func(link string) {
 		if id, ok := strings.CutPrefix(link, chatpane.MentionScheme); ok {
 			s.ShowMember(id)
+			a.touchBots()
 			return
 		}
-		a.openChatLink("folder:"+g.FolderWorkspaceID, link)
-	}
-	var names []orcarpc.MentionName
-	for _, m := range g.Members {
-		if i := slices.IndexFunc(s.Bots, func(b bots.Bot) bool { return b.ID == m.BotID }); i >= 0 {
-			names = append(names, orcarpc.MentionName{ID: m.BotID, Name: s.Bots[i].Name})
-		}
-	}
-
-	msgs := s.Room.Messages
-	room := chatpane.GroupRoom{
-		Name:     g.Name,
-		Posts:    roomPosts(msgs),
-		Names:    names,
-		Working:  bots.RoomWorking(msgs),
-		HasOlder: s.Room.HasOlder,
-		Face:     func(c *ui.Context, botID string, size float32) { s.Face(c, botID, size, p) },
-		Faces:    func(c *ui.Context) { s.GroupFaces(c, g, 20, p) },
-		OnOlder:  func() { a.openBotRoom(g.ID, thread, msgs[0].Sequence) },
-		OnBot:    s.ShowMember,
-		OnTitle:  func() { s.ShowMember("") },
+		a.openChatLink("folder:"+last.FolderWorkspaceID, link)
 	}
 	reload := func() {
 		a.postUI(func() {
-			if s.GroupID == g.ID && s.ThreadID == thread {
-				a.openBotRoom(g.ID, thread, 0)
+			if s.GroupID == groupID && s.ThreadID == thread {
+				a.openBotRoom(groupID, thread, 0)
 			}
 		})
 	}
+	msgs := func() []bots.Message {
+		if s.Room.Group.ID == groupID && s.ThreadID == thread {
+			return s.Room.Messages
+		}
+		return nil
+	}
+	room := func() chatpane.GroupRoom {
+		g := group()
+		var names []orcarpc.MentionName
+		for _, m := range g.Members {
+			if b := a.botByID(m.BotID); b != nil {
+				names = append(names, orcarpc.MentionName{ID: m.BotID, Name: b.Name})
+			}
+		}
+		posts := msgs()
+		return chatpane.GroupRoom{
+			Name:     g.Name,
+			Posts:    roomPosts(posts),
+			Names:    names,
+			Working:  bots.RoomWorking(posts),
+			HasOlder: s.Room.HasOlder,
+			Face:     func(botID string, size float32) { s.Face(botID, size, p) },
+			Faces:    func() { s.GroupFaces(groupID, 20, p) },
+			OnOlder: func() {
+				if older := msgs(); len(older) > 0 {
+					a.openBotRoom(groupID, thread, older[0].Sequence)
+					a.touchBots()
+				}
+			},
+			OnBot:   func(botID string) { s.ShowMember(botID); a.touchBots() },
+			OnTitle: func() { s.ShowMember(""); a.touchBots() },
+		}
+	}
+
 	// Model and permission belong to one bot: they show while exactly one would answer.
-	member, bot, one := s.Responder(g, thread, sess.Draft())
-	var picker *chatpane.MemberPicker
-	a.botsMeta.responder = ""
-	if one {
-		a.botsMeta.responder = bot.ID
-		a.ensureChatSession(splittree.Tab{SessionID: member.SessionID, WorktreeID: g.FolderWorkspaceID, Agent: bot.Agent}, 0)
-		picker = &chatpane.MemberPicker{Chat: a.chatSession(member.SessionID), OnSetOption: func(id, key, value string) {
+	type answering struct{ session, bot, agent string }
+	responder, picked := ui.NewSignal(""), ui.NewSignal[*chatpane.SessionState](nil)
+	ui.Watch(func() answering {
+		g := group()
+		member, bot, one := s.Responder(g, thread, sess.Draft())
+		if !one {
+			return answering{}
+		}
+		return answering{member.SessionID, bot.ID, bot.Agent}
+	}, func(now, _ answering) {
+		a.botsMeta.responder = now.bot
+		responder.Set(now.bot)
+		if now.bot == "" || now.session == "" {
+			picked.Set(nil)
+			return
+		}
+		a.ensureChatSession(splittree.Tab{SessionID: now.session, WorktreeID: last.FolderWorkspaceID, Agent: now.agent}, 0)
+		picked.Set(a.chatSession(now.session))
+	})
+
+	chatpane.RenderGroup(sess, room, chatpane.Callbacks{
+		Palette: p,
+		Member:  picked.Get,
+		OnSetMemberOption: func(id, key, value string) {
+			name := "the bot"
+			if b := a.botByID(a.botsMeta.responder); b != nil {
+				name = b.Name
+			}
 			a.setChatOption(id, key, value, func(_ *chatpane.SessionState, err error) {
 				if err != nil {
-					sess.Fail("Could not change " + bot.Name + "'s setting: " + chatReason(err))
+					sess.Fail("Could not change " + name + "'s setting: " + chatReason(err))
+					a.redrawChat(sess)
 				}
 			})
-		}}
-	}
-	chatpane.RenderGroup(c, sess, room, chatpane.Callbacks{
-		Palette:     p,
-		Member:      picker,
-		Offline:     a.Client() == nil,
+		},
+		Offline:     func() bool { a.rev.Track(); return a.Client() == nil },
 		Placeholder: "Message the group, @ to mention a bot",
-		Context:     chatpane.Context{Machine: a.localMachineName(), Folder: g.Name, FolderPath: g.Folder},
+		Context: func() chatpane.Context {
+			a.rev.Track()
+			g := group()
+			return chatpane.Context{Machine: a.localMachineName(), Folder: g.Name, FolderPath: g.Folder}
+		},
 		OnSend: func(_, _, text string, _ []chatpane.PendingAttachment) {
+			g := last
 			go func() {
 				id, err := orcad.NewUUIDv4()
 				if err == nil {
 					err = a.botsCall(botsCallTimeout, "bots.groups.send", map[string]any{"groupId": g.ID, "threadId": thread, "revision": g.Revision, "messageId": id, "text": text}, nil)
 				}
 				sess.SendReplied(err)
+				a.redrawChat(sess)
 				reload()
 			}()
 		},
 		OnStop: func(string) {
 			go func() {
-				if err := a.botsCall(botsCallTimeout, "bots.groups.stop", map[string]any{"groupId": g.ID, "threadId": thread}, nil); err != nil {
+				if err := a.botsCall(botsCallTimeout, "bots.groups.stop", map[string]any{"groupId": groupID, "threadId": thread}, nil); err != nil {
 					sess.Fail("Could not stop: " + err.Error())
+					a.redrawChat(sess)
 				}
 				reload()
 			}()
 		},
-		RenderBarStart: func(c *ui.Context, p theme.Palette, enabled bool) {
-			s.RenderReplyPicker(c, g, p, enabled && !s.Busy["replies"], func(kind, botID string) {
-				a.localBotActions().OnGroupReplyMode(g, kind, botID)
+		RenderBarStart: func(p theme.Palette, enabled func() bool) {
+			s.RenderReplyPicker(group, p, func() bool { s.Rev.Track(); return !enabled() || s.Busy["replies"] }, func(kind, botID string) {
+				a.localBotActions().OnGroupReplyMode(last, kind, botID)
+				a.touchBots()
 			})
-			if one {
-				bots.RenderPermissionPicker(c, s, bot, s.PermPending[bot.ID], enabled, p, func(mode string) { a.setBotPermission(bot, mode) })
-			}
+			ui.DynamicOn(responder.Get, func(id string) {
+				if b := a.botByID(id); b != nil {
+					bot := *b
+					bots.RenderPermissionPicker(s, bot, enabled, p, func(mode string) { a.setBotPermission(*a.botByID(id), mode) })
+				}
+			})
 		},
 	})
 }

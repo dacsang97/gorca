@@ -6,30 +6,26 @@ import (
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/state"
-	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/theme"
-	"github.com/dacsang97/gorca/internal/ui/uikit"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
+// State is what a strip remembers beside its tabs.
 type State struct {
-	view     stripView
 	launcher launcherState
 }
 
-// stripView is what the strip last showed; a change scrolls the active tab into view.
-type stripView struct {
-	paneID, tabID string
-	index         int
-	scrollID      uint64
-	scrollWidth   float32
-	windowWidth   float32
+func NewState() *State {
+	return &State{launcher: launcherState{open: ui.NewSignal(false)}}
 }
 
+// Callbacks configures a strip. The functions reading state are followed.
 type Callbacks struct {
 	Palette theme.Palette
-	Zoomed  bool
+	Zoomed  func() bool
 	// NewTab says what the + button's popover offers; it is read only while the popover shows.
 	NewTab func() Launcher
 	// Urgency reports a tab's live agent status. Without it the strip falls
@@ -51,197 +47,149 @@ type Callbacks struct {
 	OnReorder      func(paneID string, fromIdx, toIdx int)
 }
 
-// Render draws the workspace header with a separate, softly rounded active tab.
-func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks) {
-	p := cb.Palette
-	activeID := ""
-	if i := leaf.ActiveTab; i >= 0 && i < len(leaf.Tabs) {
-		activeID = leaf.Tabs[i].ID
+// tabView is what the strip shows of a tab.
+type tabView struct {
+	tab                      splittree.Tab
+	index                    int
+	label                    tabLabel
+	urgency                  state.Urgency
+	active, unread, closable bool
+	// separated draws the line to the next tab, which has no background.
+	separated bool
+}
+
+// lit tabs show in full ink.
+func (t tabView) lit() bool { return t.active || t.unread }
+
+type stripView struct {
+	paneID string
+	active int
+	tabs   []tabView
+}
+
+func (v stripView) tab(id string) (tabView, bool) {
+	for _, t := range v.tabs {
+		if t.tab.ID == id {
+			return t, true
+		}
 	}
+	return tabView{}, false
+}
 
-	ui.Column(c).FillWidth().Shrink(0).Background(p.BgBase).Children(func() {
-		bar := ui.Row(c).FillWidth().Height(theme.HeaderH).PaddingLeft(theme.Space1).PaddingRight(10).
-			AlignItems(ui.Center)
+func newStripView(leaf splittree.Node, cb Callbacks) stripView {
+	v := stripView{paneID: leaf.PaneID, active: leaf.ActiveTab, tabs: make([]tabView, len(leaf.Tabs))}
+	labels := labelsForTabs(leaf.Tabs)
+	for i, tab := range leaf.Tabs {
+		// The caller's tabs may share the pages with a tree that changes.
+		tab.BrowserPages = slices.Clone(tab.BrowserPages)
+		t := tabView{tab: tab, index: i, label: labels[i], urgency: tab.Urgency, active: i == leaf.ActiveTab}
+		if cb.Urgency != nil {
+			t.urgency = cb.Urgency(tab)
+		}
+		t.unread = !t.active && cb.Unread != nil && cb.Unread(tab) &&
+			t.urgency != state.UrgencyWorking && t.urgency != state.UrgencyBlocked
+		t.closable = cb.CanClose == nil || cb.CanClose(tab)
+		v.tabs[i] = t
+	}
+	for i := range len(v.tabs) - 1 {
+		v.tabs[i].separated = !v.tabs[i].lit() && !v.tabs[i+1].lit()
+	}
+	return v
+}
 
-		bar.Children(func() {
-			if len(leaf.Tabs) > 0 {
-				tabs := ui.TabsBase(c, &leaf.ActiveTab, len(leaf.Tabs))
-				tabs.List.Shrink(1).MinWidth(0).Height(theme.HeaderH).MarginRight(theme.Space1).Children(func() {
-					// Center the tabs above the scrollbar's separate bottom gutter.
-					scroll := ui.ScrollHorizontal(c).MinWidth(0).Height(theme.HeaderH).
-						PaddingTop((theme.HeaderH - theme.TabH) / 2).
-						AlignItems(ui.Start).ScrollbarStyle(ui.ScrollbarStyle{TrackWidth: theme.Space1, ThumbWidth: 2}).Gap(2)
-					windowWidth, _ := c.Size()
-					next := stripView{
-						paneID: leaf.PaneID, tabID: activeID, index: leaf.ActiveTab,
-						scrollID: scroll.ID(), scrollWidth: scroll.LayoutBounds().W, windowWidth: windowWidth,
-					}
-					// The selected tab can be clipped when a sidebar takes some of the strip's width.
-					revealActive := viewState.view != next
-					viewState.view = next
-					labels := labelsForTabs(leaf.Tabs)
-					tabShowsUnread := func(idx int) bool {
-						if idx < 0 || idx >= len(leaf.Tabs) || idx == leaf.ActiveTab || cb.Unread == nil {
-							return false
-						}
-						t := leaf.Tabs[idx]
-						if !cb.Unread(t) {
-							return false
-						}
-						urg := t.Urgency
-						if cb.Urgency != nil {
-							urg = cb.Urgency(t)
-						}
-						return urg != state.UrgencyWorking && urg != state.UrgencyBlocked
-					}
-					scroll.Children(func() {
-						for i, tab := range leaf.Tabs {
-							isActive := i == leaf.ActiveTab
-							label := labels[i]
-							tabRow := ui.Row(c.Key(tab.ID)).Height(theme.TabH).Shrink(0).Role(ui.RoleNone)
-							tabRow.PopoverMenu(func(menu *ui.Menu) {
-								if cb.ContinueInChat != nil {
-									if handOff := cb.ContinueInChat(tab); handOff != nil && menu.Item("Continue in chat").Chosen() {
-										handOff()
-									}
-								}
-								if menu.Item("Copy ID").Chosen() {
-									c.WriteClipboard(tab.CopyID())
-								}
-							})
+// strip is a mounted strip.
+type strip struct {
+	cb   Callbacks
+	view *ui.Memo[stripView]
+	tabs *ui.TabsParts
+}
 
-							urgency := tab.Urgency
-							if cb.Urgency != nil {
-								urgency = cb.Urgency(tab)
-							}
-							showUnread := tabShowsUnread(i)
+// Render draws the workspace header with a separate, softly rounded active
+// tab. leaf reads the pane to show, and is followed.
+func Render(leaf func() splittree.Node, st *State, cb Callbacks) {
+	p := cb.Palette
+	v := &strip{cb: cb, view: rx.DeriveDeep(func() stripView { return newStripView(leaf(), cb) })}
+	ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Background(p.BgBase)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(theme.HeaderH), s.Padding(0, 10, 0, theme.Space1), s.Align(s.Center)).Children(func() {
+			ui.Show(func() bool { return len(v.view.Get().tabs) > 0 }, v.list)
 
-							hovered := tabRow.Hovered() || tabRow.FocusWithin()
-							txtCol := p.TextMuted
-							if isActive {
-								tabRow.Radius(theme.RadiusMD)
-								tabRow.Background(p.BgTabActive)
-								if revealActive {
-									tabRow.ScrollIntoView(ui.ScrollIntoViewOptions{Inline: ui.ScrollEnd})
-								}
-								txtCol = p.TextPrimary
-							} else if showUnread {
-								if hovered {
-									tabRow.Radius(theme.RadiusMD).Background(p.Warning.Alpha(0.20))
-								} else {
-									tabRow.Radius(theme.RadiusMD).Background(p.WarningSoft)
-								}
-								txtCol = p.TextPrimary
-							} else if hovered {
-								tabRow.Radius(theme.RadiusMD).Background(p.FillTertiary)
-								txtCol = p.TextSecondary
-							}
-							nextFilled := i+1 == leaf.ActiveTab || tabShowsUnread(i+1)
-							if !isActive && !showUnread && !hovered && i+1 < len(leaf.Tabs) && !nextFilled {
-								tabRow.Draw(func(painter *ui.Painter, r ui.Rect) {
-									painter.Fill(ui.Rect{X: r.X + r.W - 1, Y: r.Y + (r.H-12)/2, W: 1, H: 12}, p.BorderSubtle, 0)
-								})
-							}
+			renderNewTab(&st.launcher, cb)
 
-							if dropped, ok := ui.Drop[splittree.TabDrag](tabRow); ok && dropped.SourcePaneID == leaf.PaneID && cb.OnReorder != nil {
-								cb.OnReorder(leaf.PaneID, dropped.TabIndex, i)
-							}
-
-							tabRow.Children(func() {
-								const itemGap = 6
-								tEl := tabs.Tab(i).Label(label.accessible).
-									Height(theme.TabH).PaddingLeft(10).PaddingRight(2).Gap(itemGap).
-									AlignItems(ui.Center).Cursor(ui.CursorPointer).Drag(splittree.TabDrag{
-									SourcePaneID: leaf.PaneID,
-									TabIndex:     i,
-									TabID:        tab.ID,
-								})
-								tEl.Children(func() {
-									renderTabLeadingIcon(c, tab, cb, p, txtCol, isActive, showUnread, hovered)
-									if showUnread {
-										ui.Icon(c, icons.BellFilled).Size(12, 12).TextColor(p.Warning).Shrink(0)
-									} else {
-										switch urgency {
-										case state.UrgencyWorking:
-											uikit.Spinner(c, 11, p.UrgencyWorking)
-										case state.UrgencyBlocked:
-											ui.Box(c).Size(6, 6).Radius(theme.RadiusPill).Shrink(0).Background(p.UrgencyBlocked)
-										}
-									}
-									if tab.Dirty {
-										ui.Box(c).Size(6, 6).Radius(theme.RadiusPill).Shrink(0).Background(p.Warning)
-									}
-									title := ui.Text(c, label.display).FontSize(theme.FontSM + 0.5).TextColor(txtCol).
-										SingleLine().MaxWidth(172).Ellipsis("…")
-									if isActive || showUnread {
-										title.FontWeight(theme.WeightMedium)
-									}
-									if isActive && cb.Zoomed {
-										ui.Icon(c, icons.Unzoom).Size(12, 12).TextColor(p.Accent).Shrink(0)
-									}
-								})
-								if tEl.Clicked() && cb.OnSelect != nil {
-									cb.OnSelect(leaf.PaneID, i)
-								}
-
-								if cb.CanClose != nil && !cb.CanClose(tab) {
-									ui.Box(c).Width(8)
-									return
-								}
-								// A tab is a leaf in MyGo's accessibility tree. Its Close
-								// button stays discoverable as a sibling even when its ink is hidden,
-								// while painting only a concentric 16×16 inner hover pill.
-								const closeBox = 16
-								const closeRightPad = 6
-								close := ui.ButtonBase(c).Size(closeBox+closeRightPad, theme.TabH).PaddingRight(closeRightPad).
-									AlignItems(ui.Center).Justify(ui.Center).
-									Label("Close " + label.accessible).Tooltip("Close " + label.accessible).
-									FocusRing(true).FocusRingOffset(-3).Cursor(ui.CursorPointer)
-								if !isActive && !hovered {
-									close.Opacity(0)
-								}
-								closeInk := p.TextMuted
-								var closeBg ui.Color
-								switch {
-								case close.Pressed():
-									closeBg = p.Fill
-									closeInk = p.TextPrimary
-								case close.Hovered() || close.Focused():
-									closeBg = p.FillSecondary
-									closeInk = p.TextPrimary
-								case isActive:
-									closeInk = p.TextSecondary
-								}
-								close.Children(func() {
-									pill := ui.Row(c).Size(closeBox, closeBox).Radius(theme.RadiusXS).
-										AlignItems(ui.Center).Justify(ui.Center).Transition(theme.ButtonTransition)
-									if closeBg.A > 0 {
-										pill.Background(closeBg)
-									}
-									pill.Children(func() {
-										ui.Icon(c, icons.Close).Size(10.5, 10.5).TextColor(closeInk)
-									})
-								})
-								if close.Clicked() && cb.OnClose != nil {
-									cb.OnClose(leaf.PaneID, i)
-								}
-							})
-						}
-					})
-				})
-			} else {
-				viewState.view = stripView{paneID: leaf.PaneID}
-			}
-
-			renderNewTab(c, &viewState.launcher, cb)
-
-			ui.Box(c).Grow(1).MinWidth(0).FillHeight().DragWindow()
+			ui.Box().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).DragWindow()
 
 			if cb.Trailing != nil {
-				ui.Row(c).Height(theme.TabH).Shrink(0).MarginLeft(theme.Space1).Gap(theme.Space1).AlignItems(ui.Center).Children(cb.Trailing)
+				ui.Row().Style(s.Height(theme.TabH), s.NoShrink(true), s.Margin(0, 0, 0, theme.Space1), s.Gap(theme.Space1), s.Align(s.Center)).Children(cb.Trailing)
 			}
 		})
 	})
+}
+
+// list draws the row of tabs.
+func (v *strip) list() {
+	selected := rx.Mirror(func() int { return v.view.Get().active })
+	v.tabs = ui.TabsBase(selected)
+	// The keys choose a tab here; a click runs the tab's own OnClick. Either
+	// way the caller decides, and the strip shows the tab it then gives.
+	v.tabs.List.OnChange(func() {
+		if now := v.view.Peek(); selected.Peek() < len(now.tabs) {
+			v.choose(now.tabs[selected.Peek()].tab.ID)
+		}
+		selected.Set(v.view.Peek().active)
+	})
+	ids := ui.NewMemoFunc(func() []string {
+		tabs := v.view.Get().tabs
+		ids := make([]string, len(tabs))
+		for i, t := range tabs {
+			ids[i] = t.tab.ID
+		}
+		return ids
+	}, slices.Equal)
+
+	c := ui.Current()
+	rows := map[string]ui.Element{}
+	v.tabs.List.Style(s.Shrink(1), s.MinWidth(0), s.Height(theme.HeaderH), s.Margin(0, theme.Space1, 0, 0)).Children(func() {
+		// Center the tabs above the scrollbar's separate bottom gutter.
+		scroll := ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.MinWidth(0), s.Height(theme.HeaderH), s.Padding((theme.HeaderH-theme.TabH)/2, 0, 0, 0), s.Align(s.Start), s.Gap(2)).
+			ScrollbarStyle(ui.ScrollbarStyle{TrackWidth: theme.Space1, ThumbWidth: 2})
+		width := scroll.Size()
+		scroll.Children(func() {
+			ui.For(ids, func(id string) string { return id }, func(id string) {
+				row := v.tab(id)
+				rows[id] = row
+				ui.OnCleanup(func() {
+					if rows[id] == row {
+						delete(rows, id)
+					}
+				})
+			})
+		})
+
+		type place struct {
+			paneID, tabID string
+			index         int
+			scroll, win   float32
+		}
+		ui.Watch(func() place {
+			now := v.view.Get()
+			at := place{paneID: now.paneID, index: now.active, scroll: width.Get().Width, win: c.Size().Get().Width}
+			if at.index >= 0 && at.index < len(now.tabs) {
+				at.tabID = now.tabs[at.index].tab.ID
+			}
+			return at
+		}, func(at, _ place) {
+			// The selected tab can be clipped when a sidebar takes some of the strip's width.
+			if row, ok := rows[at.tabID]; ok {
+				row.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.End})
+			}
+		})
+	})
+}
+
+func (v *strip) choose(id string) {
+	now := v.view.Peek()
+	if t, ok := now.tab(id); ok && v.cb.OnSelect != nil {
+		v.cb.OnSelect(now.paneID, t.index)
+	}
 }
 
 type tabLabel struct {
@@ -289,15 +237,4 @@ func labelsForTabs(tabs []splittree.Tab) []tabLabel {
 		}
 	}
 	return labels
-}
-
-func renderTabLeadingIcon(c *ui.Context, tab splittree.Tab, cb Callbacks, p theme.Palette, txtCol ui.Color, isActive, showUnread, hovered bool) {
-	brandOpacity := float32(0.76)
-	if isActive || showUnread {
-		brandOpacity = 1
-	} else if hovered {
-		brandOpacity = 0.9
-	}
-
-	tab.RenderIcon(c, p, txtCol, brandOpacity, isActive, cb.Agent, cb.Shell)
 }

@@ -17,8 +17,8 @@ type fakePage struct {
 
 func (f *fakePage) callbacks() Callbacks {
 	return Callbacks{
-		Palette:       theme.Dark,
-		RenderWebView: func(*ui.Context, string, string) bool { return true },
+		Palette:       theme.Colors,
+		RenderWebView: func(string, func() string) bool { return true },
 		Live:          func(string) (Live, bool) { return f.live, true },
 		OnCommand: func(key string, cmd Command) {
 			f.keys = append(f.keys, key)
@@ -39,7 +39,8 @@ func (f *fakePage) last(t *testing.T, want CommandKind) Command {
 func TestBrowserControlsFollowThePage(t *testing.T) {
 	st := NewFromTab(splittree.Tab{ID: "tab", ActivePageID: "page-1", URL: "https://example.com", BrowserPages: []splittree.BrowserPage{{ID: "page-1", URL: "https://example.com"}}})
 	f := &fakePage{live: Live{URL: "https://example.com", CanGoBack: true, Loading: true}}
-	tt := ui.NewTester(func(c *ui.Context) { Render(c, st, f.callbacks()) }, 900, 500)
+	tt := ui.NewTester(func() { Render(st, f.callbacks()) }, 900, 500)
+	defer func() { clean(t, tt) }()
 
 	if err := tt.Click("Stop"); err != nil {
 		t.Fatalf("a loading page has no Stop: %v (%v)", err, tt.Texts())
@@ -59,6 +60,7 @@ func TestBrowserControlsFollowThePage(t *testing.T) {
 	}
 
 	f.live = Live{URL: "https://example.com", LoadError: &LoadFailure{Description: "The server refused the connection or is not running."}}
+	st.Rev.Touch()
 	tt.Frame()
 	if !tt.HasText("This page couldn't load") || !tt.HasText("The server refused the connection or is not running.") {
 		t.Fatalf("load failure not shown: %v", tt.Texts())
@@ -69,6 +71,7 @@ func TestBrowserControlsFollowThePage(t *testing.T) {
 	f.last(t, CmdReload)
 
 	f.live = Live{URL: "https://example.com", Zoom: 1.25}
+	st.Rev.Touch()
 	tt.Frame()
 	if err := tt.Click("125%"); err != nil {
 		t.Fatalf("zoom is not shown: %v", tt.Texts())
@@ -79,16 +82,19 @@ func TestBrowserControlsFollowThePage(t *testing.T) {
 func TestBrowserShortcutsFindAndFocus(t *testing.T) {
 	st := NewFromTab(splittree.Tab{ID: "tab", URL: "https://example.com"})
 	f := &fakePage{live: Live{URL: "https://example.com", Find: FindResult{Matches: 3, Active: 1}}}
-	tt := ui.NewTester(func(c *ui.Context) { Render(c, st, f.callbacks()) }, 900, 500)
+	tt := ui.NewTester(func() { Render(st, f.callbacks()) }, 900, 500)
+	defer func() { clean(t, tt) }()
 	if err := tt.Click("Go"); err != nil { // focus inside the pane
 		t.Fatal(err)
 	}
 	tt.Key(ui.Cmd, ui.KeyF)
+	st.Rev.Touch()
 	tt.Frame()
 	if !tt.HasText("Find in page") {
 		t.Fatalf("Cmd+F did not open the find bar: %v", tt.Texts())
 	}
-	st.findQuery = "needle"
+	st.findQuery.Set("needle")
+	st.Rev.Touch()
 	tt.Frame()
 	if !tt.HasText("1 of 3") {
 		t.Fatalf("find result not shown: %v", tt.Texts())
@@ -112,6 +118,7 @@ func TestBrowserShortcutsFindAndFocus(t *testing.T) {
 		t.Fatalf("closing find did not clear its highlights: %+v", f.commands)
 	}
 	f.last(t, CmdFocusPage)
+	st.Rev.Touch()
 	tt.Frame()
 	if tt.HasText("1 of 3") {
 		t.Fatal("find bar stayed open")
@@ -128,7 +135,8 @@ func TestBrowserShortcutsFindAndFocus(t *testing.T) {
 func TestBrowserPromptsAnswerTheirPage(t *testing.T) {
 	st := NewFromTab(splittree.Tab{ID: "tab", URL: "https://meet.example"})
 	f := &fakePage{live: Live{URL: "https://meet.example", Prompt: &Prompt{ID: 7, Kind: PromptPermission, Origin: "https://meet.example", Permissions: []string{"camera", "microphone"}}}}
-	tt := ui.NewTester(func(c *ui.Context) { Render(c, st, f.callbacks()) }, 900, 500)
+	tt := ui.NewTester(func() { Render(st, f.callbacks()) }, 900, 500)
+	defer func() { clean(t, tt) }()
 	if !tt.HasText("meet.example wants to use your camera and use your microphone") {
 		t.Fatalf("permission prompt: %v", tt.Texts())
 	}
@@ -140,8 +148,11 @@ func TestBrowserPromptsAnswerTheirPage(t *testing.T) {
 	}
 
 	f.live.Prompt = &Prompt{ID: 8, Kind: PromptAuth, Host: "router.lan", Realm: "admin"}
+	st.Rev.Touch()
 	tt.Frame()
-	st.authUser, st.authPass = "root", "hunter2"
+	st.authUser.Set("root")
+	st.authPass.Set("hunter2")
+	st.Rev.Touch()
 	tt.Frame()
 	if err := tt.Click("Sign In"); err != nil {
 		t.Fatalf("auth prompt: %v (%v)", err, tt.Texts())
@@ -149,12 +160,13 @@ func TestBrowserPromptsAnswerTheirPage(t *testing.T) {
 	if a := f.answers[1]; a.ID != 8 || !a.Allow || a.Username != "root" || a.Password != "hunter2" {
 		t.Fatalf("sign in answer = %+v", a)
 	}
-	if st.authPass != "" {
+	if st.authPass.Peek() != "" {
 		t.Fatal("the password stayed in the pane after signing in")
 	}
 
 	f.live.Prompt = nil
 	f.live.Downloads = []Download{{ID: 1, Name: "report.pdf", Received: 512, Total: 1024}, {ID: 2, Name: "done.zip", Received: 2048, Done: true}}
+	st.Rev.Touch()
 	tt.Frame()
 	if !tt.HasText("50% · 512 B of 1.0 KB") || !tt.HasText("Saved · 2.0 KB") {
 		t.Fatalf("downloads: %v", tt.Texts())

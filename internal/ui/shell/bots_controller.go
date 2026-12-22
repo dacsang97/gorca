@@ -54,12 +54,12 @@ type botsMeta struct {
 	// machineName is this computer's name as its own runtime reports it.
 	machineName atomic.Pointer[string]
 	// rooms are the group chats opened, by group and thread: each keeps its draft and place.
-	// room is the one last drawn.
+	// room is the one last shown; responder is the bot its composer shows model and permission for.
 	rooms      map[string]*chatpane.SessionState
 	room       string
+	responder  string
 	drafts     map[botFileKey]botFileDraft
 	permCancel map[string]context.CancelFunc // bot id -> its permission request still waiting
-	responder  string                        // bot the open group's composer shows model and permission for
 	forks      map[string]*botForkIntent     // "source session|reply id" -> its fork, until it is settled
 }
 
@@ -378,8 +378,7 @@ func (a *App) botsDo(what, bot, busyKey string, timeout time.Duration, method st
 	}()
 }
 
-func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks {
-	a.cancelOtherBotPermissions(a.Bots.PanelBotID(), a.botsMeta.responder)
+func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 	upd := func(b bots.Bot, updates map[string]any) {
 		a.Bots.ActionError = ""
 		a.botsDo("Saving "+b.Name, b.ID, "", botsCallTimeout, "bots.update", map[string]any{"botId": b.ID, "updates": updates}, nil)
@@ -426,10 +425,11 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 		LoadItemEvents:     a.loadItemEvents,
 		LocalActions:       a.localBotActions(),
 		Palette:            pal,
-		RailVisible:        railVisible,
+		RailVisible:        a.railVisible,
 		OnRefresh:          func() { go a.refreshBots(true, "") },
 		OnBack:             func() { a.SetActiveSection(apprail.SectionWorkspaces) },
 		LiveChat: func(ch bots.Chat) bots.Chat {
+			a.rev.Track()
 			if sess := a.chatSession(ch.ID); sess != nil {
 				if ask, at, working, ok := sess.SidebarActivity(); ok {
 					ch.Status = "idle"
@@ -446,13 +446,13 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 		},
 		OnSelect:    a.selectBot,
 		OnTab:       func(tab int) { a.botsMeta.editorSeq++; a.Bots.ClearKeys(); a.Bots.Tab = tab; a.InvalidateViews() },
-		RenderFiles: func(c *ui.Context, b bots.Bot) { a.renderBotFiles(c, b, pal) },
-		RenderRoom:  func(c *ui.Context, g bots.Group) { a.renderBotRoom(c, g, pal) },
-		RenderChat: func(c *ui.Context, b bots.Bot) {
-			a.renderBotChat(c, b, pal)
+		RenderFiles: func(b bots.Bot) { a.renderBotFiles(b, pal) },
+		RenderRoom:  func(g bots.Group) { a.renderBotRoom(g, pal) },
+		RenderChat: func(b bots.Bot) {
+			a.renderBotChat(b, pal)
 		},
-		RenderEditor: func(c *ui.Context, b bots.Bot, file string) {
-			a.renderBotEditor(c, b, file, pal)
+		RenderEditor: func(b bots.Bot, file string) {
+			a.renderBotEditor(b, file, pal)
 		},
 		OnAnswer: func(b bots.Bot, it bots.Item, ask int, option, key string) {
 			a.botsDo("Answering", b.ID, key, botsCallTimeout, "bots.items.owner.comment", map[string]any{
@@ -530,8 +530,8 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 				}
 			})
 		},
-		SettingsAgents: func() map[string]bool { return a.chatInventory(a.Client()).runnable },
-		FolderPath:     func(b bots.Bot) string { return a.Store.Snapshot().WorktreeByID[b.WorkspaceID].Path },
+		SettingsAgents: func() map[string]bool { return a.chatInventory(a.trackedClient()).runnable },
+		FolderPath:     func(b bots.Bot) string { return a.snapshot().WorktreeByID[b.WorkspaceID].Path },
 		LoadConnectors: func(b bots.Bot, refresh bool, finish func(bots.ConnectorStatus, error)) {
 			cl := a.Client()
 			local, err := a.botsLocal()
@@ -646,8 +646,9 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 		},
 		RevealFolder: mygo.Shell.ShowItemInFolder,
 		FileDirty: func(b bots.Bot, file string) bool {
+			a.rev.Track()
 			if d := a.botsMeta.editorDoc; d != nil && d.WorktreeID == b.WorkspaceID && d.FilePath == file {
-				return d.Dirty()
+				return d.WatchDirty()
 			}
 			return a.botsMeta.drafts[botFileKey{b.WorkspaceID, file}].doc.Dirty()
 		},
@@ -695,55 +696,130 @@ func (a *App) botHomeIDs() map[string]bool {
 }
 
 // renderBotChat is the bot's Home Chat in the shell's chat pane, opened on first view.
-func (a *App) renderBotChat(c *ui.Context, b bots.Bot, pal theme.Palette) {
+func (a *App) renderBotChat(b bots.Bot, pal theme.Palette) {
+	type shown struct {
+		session *chatpane.SessionState
+		opening bool
+		failure string
+	}
+	ui.DynamicOn(func() shown {
+		a.rev.Track()
+		a.Bots.Rev.Track()
+		id := b.ChatSessionID
+		if now := a.botByID(b.ID); id == "" && now != nil {
+			id = now.ChatSessionID
+		}
+		switch {
+		case id != "":
+			return shown{session: a.chatSession(id), opening: true}
+		case a.Bots.OpenFailure == b.ID:
+			return shown{failure: a.Bots.ActionError}
+		}
+		return shown{opening: true}
+	}, func(at shown) {
+		switch {
+		case at.session != nil:
+			a.renderBotSession(b, at.session, pal)
+		case at.opening:
+			uikit.EmptyState(icons.LoaderCircle, "Opening chat…", "", "", pal, nil)
+		default:
+			uikit.EmptyState(icons.Bot, "Couldn’t open chat", at.failure, "Try again", pal, func() {
+				a.Bots.OpenFailure = ""
+				a.touchBots()
+			})
+		}
+	})
+	a.followBots(func() { a.openBotChat(b) })
+}
+
+// openBotChat has the bot's chat ready to show: hydrated, or opened when the bot has none yet.
+func (a *App) openBotChat(b bots.Bot) {
 	if b.ChatSessionID == "" {
-		if a.Bots.OpenFailure == b.ID {
-			uikit.EmptyState(c, icons.Bot, "Couldn’t open chat", a.Bots.ActionError, "Try again", pal, func() { a.Bots.OpenFailure = "" })
+		if now := a.botByID(b.ID); now != nil {
+			b = *now
+		}
+	}
+	if b.ChatSessionID != "" {
+		if a.chatSession(b.ChatSessionID) == nil {
+			defer a.touch()
+		}
+		a.ensureChatSession(splittree.Tab{SessionID: b.ChatSessionID, WorktreeID: b.WorkspaceID, Agent: b.Agent}, 0)
+		a.markChatSeen(b)
+		return
+	}
+	if a.Bots.OpenFailure == b.ID || !a.botsMeta.opening.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer func() { a.postUI(func() { a.botsMeta.opening.Store(false); a.InvalidateViews() }) }()
+		var out map[string]any
+		if err := a.botsCall(botsCallTimeout, "bots.chat.open", map[string]any{"botId": b.ID}, &out); err != nil {
+			a.postUI(func() { a.Bots.OpenFailure = b.ID; a.Bots.ActionError = err.Error(); a.InvalidateViews() })
 			return
 		}
-		if a.botsMeta.opening.CompareAndSwap(false, true) {
-			go func() {
-				defer func() { a.postUI(func() { a.botsMeta.opening.Store(false); a.InvalidateViews() }) }()
-				var out map[string]any
-				if err := a.botsCall(botsCallTimeout, "bots.chat.open", map[string]any{"botId": b.ID}, &out); err != nil {
-					a.postUI(func() { a.Bots.OpenFailure = b.ID; a.Bots.ActionError = err.Error(); a.InvalidateViews() })
-					return
-				}
-				a.refreshBots(false, b.ID)
-			}()
+		a.refreshBots(false, b.ID)
+	}()
+}
+
+// touchBots has the views read the bots again, after a change made on the UI thread.
+func (a *App) touchBots() {
+	a.Bots.Rev.Touch()
+	a.touch()
+}
+
+// followBots is follow for changes of the bots too.
+func (a *App) followBots(fn func()) {
+	type none = struct{}
+	ui.WatchFunc(func() none {
+		a.rev.Track()
+		a.Bots.Rev.Track()
+		return none{}
+	}, func(_, _ none) { fn() }, nil)
+}
+
+func (a *App) renderBotSession(b bots.Bot, sess *chatpane.SessionState, pal theme.Palette) {
+	bot := func() bots.Bot {
+		a.Bots.Rev.Track()
+		if now := a.botByID(b.ID); now != nil {
+			return *now
 		}
-		uikit.EmptyState(c, icons.LoaderCircle, "Opening chat…", "", "", pal, nil)
-		return
+		return b
 	}
-	a.ensureChatSession(splittree.Tab{SessionID: b.ChatSessionID, WorktreeID: b.WorkspaceID, Agent: b.Agent}, 0)
-	sess := a.chatSession(b.ChatSessionID)
-	if sess == nil {
-		return
-	}
-	a.markChatSeen(b)
-	if a.botsMeta.focusNewBot == b.ID && a.Bots.ChatID == "" {
-		sess.FocusComposer()
-		a.botsMeta.focusNewBot = ""
-	}
-	cb := a.chatCallbacks(a.Store.Snapshot(), b.WorkspaceID, pal)
-	cb.BotName, cb.BotPurpose, cb.BotPicture = b.Name, b.Specialty, bots.Picture(b.Avatar)
+	cb := a.chatCallbacks(b.WorkspaceID, pal)
+	cb.BotName = func() string { return bot().Name }
+	cb.BotPurpose = func() string { return bot().Specialty }
+	cb.BotPicture = func() *ui.Bitmap { return bots.Picture(bot().Avatar) }
 	inventory := cb.Agents
 	cb.Agents = func() []orcarpc.RegisteredAgent { return bots.ChatAgents(inventory()) }
 	// The bot's own machine and home folder, never a branch or another machine's name.
-	cb.Context = chatpane.Context{Machine: a.localMachineName(), Folder: b.Name, FolderPath: cb.Context.FolderPath}
+	home := cb.Context
+	cb.Context = func() chatpane.Context {
+		a.rev.Track()
+		return chatpane.Context{Machine: a.localMachineName(), Folder: bot().Name, FolderPath: home().FolderPath}
+	}
 	cb.OnPickFiles = a.pickChatFiles
 	cb.RenderFork = a.renderBotFork(b)
-	cb.RenderBarStart = func(c *ui.Context, p theme.Palette, enabled bool) {
-		bots.RenderPermissionPicker(c, a.Bots, b, a.Bots.PermPending[b.ID], enabled, p, func(mode string) { a.setBotPermission(b, mode) })
+	cb.RenderBarStart = func(p theme.Palette, enabled func() bool) {
+		bots.RenderPermissionPicker(a.Bots, b, enabled, p, func(mode string) { a.setBotPermission(bot(), mode) })
 	}
 	cb.OnRetryKickoff = func(string) {
 		a.botsDo("Trying again", b.ID, "retry-kickoff", botsCallTimeout, "bots.kickoff.retry", map[string]any{"botId": b.ID}, nil)
 	}
-	if a.Bots.AskFor == b.ID && a.Bots.PendingAsk != "" && a.Bots.ChatID == "" {
-		sess.AddDraft(a.Bots.PendingAsk)
-		a.Bots.AskFor, a.Bots.PendingAsk = "", ""
-	}
-	chatpane.Render(c, sess, cb)
+	chatpane.Render(sess, cb)
+	a.followBots(func() {
+		if a.Bots.ChatID != "" {
+			return
+		}
+		if a.botsMeta.focusNewBot == b.ID {
+			a.botsMeta.focusNewBot = ""
+			sess.FocusComposer()
+		}
+		if a.Bots.AskFor == b.ID && a.Bots.PendingAsk != "" {
+			ask := a.Bots.PendingAsk
+			a.Bots.AskFor, a.Bots.PendingAsk = "", ""
+			sess.AddDraft(ask)
+		}
+	})
 }
 
 type (
@@ -830,18 +906,21 @@ func (a *App) openBotFileAt(b bots.Bot, file string, line, col int) {
 	}()
 }
 
-func (a *App) renderBotEditor(c *ui.Context, b bots.Bot, file string, pal theme.Palette) {
-	doc := a.botsMeta.editorDoc
-	c.SetTheme(pal.UIThemeForCode(a.settings.FontSize))
-	editorpane.Render(c, doc, editorpane.Callbacks{
-		Palette: pal,
-		OnSave: func(d *editorpane.DocState, force bool) {
-			if file == "MEMORY.md" {
-				a.saveBotMemory(b, d)
-				return
-			}
-			go a.saveEditorDoc(d, force)
-		},
+func (a *App) renderBotEditor(b bots.Bot, file string, pal theme.Palette) {
+	doc := func() *editorpane.DocState { a.rev.Track(); return a.botsMeta.editorDoc }
+	a.inCodeFont(pal, func() {
+		ui.DynamicOn(doc, func(doc *editorpane.DocState) {
+			editorpane.Render(doc, editorpane.Callbacks{
+				Palette: pal,
+				OnSave: func(d *editorpane.DocState, force bool) {
+					if file == "MEMORY.md" {
+						a.saveBotMemory(b, d)
+						return
+					}
+					go a.saveEditorDoc(d, force)
+				},
+			})
+		})
 	})
 }
 
@@ -931,36 +1010,58 @@ func (a *App) botsSectionLeft() {
 
 // The terminal inventory includes CLIs without a bot driver. Chat availability
 // also accounts for custom agent commands configured on this host.
-func (a *App) renderNewBot(c *ui.Context, p theme.Palette) {
-	cb := a.botsCallbacks(p, false)
-	cl, inventory := a.installedAgentInventory("")
-	chat := a.chatInventory(cl)
-	cb.ScanningAgents = inventory.loading || chat.loading || a.Bots.Busy["rescan"]
-	cb.ScanFailed = inventory.failed || (!chat.checked.IsZero() && len(chat.agents) == 0)
-	cb.OtherAgents = bots.OtherInstalledAgents(inventory.agents)
-	if cl != nil && cl.Local != nil {
-		cb.OnRescan = func() {
-			a.Bots.Busy["rescan"] = true
-			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), agentRescanTimeout)
-				defer cancel()
-				err := cl.RefreshAgents(ctx)
-				a.postUI(func() {
-					delete(a.Bots.Busy, "rescan")
-					if a.Client() != cl {
-						return
-					}
-					if err != nil {
-						a.PostToast("Agent scan failed: " + err.Error())
-					}
-					a.mu.Lock()
-					delete(a.launcher.inventory, "")
-					a.launcher.chat = chatAgentInventory{}
-					a.mu.Unlock()
-					a.InvalidateViews()
-				})
-			}()
-		}
+func (a *App) renderNewBot(p theme.Palette) {
+	cb := a.botsCallbacks(p)
+	type inventory struct {
+		agents agentInventory
+		chat   chatAgentInventory
 	}
-	bots.RenderNewBot(c, a.Bots, cb, chat.runnable)
+	found := func() inventory {
+		a.rev.Track()
+		cl, agents := a.installedAgentInventory("")
+		return inventory{agents, a.chatInventory(cl)}
+	}
+	cb.ScanningAgents = func() bool {
+		a.Bots.Rev.Track()
+		at := found()
+		return at.agents.loading || at.chat.loading || a.Bots.Busy["rescan"]
+	}
+	cb.ScanFailed = func() bool {
+		at := found()
+		return at.agents.failed || (!at.chat.checked.IsZero() && len(at.chat.agents) == 0)
+	}
+	cb.OtherAgents = func() []string { return bots.OtherInstalledAgents(found().agents.agents) }
+	if cl := a.Client(); cl != nil && cl.Local != nil {
+		cb.OnRescan = a.rescanBotAgents
+	}
+	bots.RenderNewBot(a.Bots, cb, func() map[string]bool { return found().chat.runnable })
+}
+
+// rescanBotAgents has the host look for its agents again.
+func (a *App) rescanBotAgents() {
+	cl := a.Client()
+	if cl == nil || cl.Local == nil || a.Bots.Busy["rescan"] {
+		return
+	}
+	a.Bots.Busy["rescan"] = true
+	a.touchBots()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), agentRescanTimeout)
+		defer cancel()
+		err := cl.RefreshAgents(ctx)
+		a.postUI(func() {
+			delete(a.Bots.Busy, "rescan")
+			a.InvalidateViews()
+			if a.Client() != cl {
+				return
+			}
+			if err != nil {
+				a.PostToast("Agent scan failed: " + err.Error())
+			}
+			a.mu.Lock()
+			delete(a.launcher.inventory, "")
+			a.launcher.chat = chatAgentInventory{}
+			a.mu.Unlock()
+		})
+	}()
 }

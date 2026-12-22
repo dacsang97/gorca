@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
@@ -94,8 +95,11 @@ const (
 )
 
 // SessionState is one chat as its pane shows it. The UI thread draws it;
-// the goroutines that talk to the host report through its methods.
+// the goroutines that talk to the host report through its methods, and
+// have Rev touched on the UI thread for the pane to show it.
 type SessionState struct {
+	// Rev is touched after every change; the panes showing the chat follow it.
+	Rev        rx.Rev
 	SessionID  string
 	WorktreeID string
 	// AgentID is the agent the chat was opened with. Agent tells the one
@@ -104,11 +108,29 @@ type SessionState struct {
 	// Fence is the host's token for writes to the chat. The stream keeps it
 	// current; goroutines read it with CurrentFence.
 	Fence int
+	// mentions are the members a group's messages may name; linked keeps each reply with
+	// those names made links.
+	mentions []orcarpc.MentionName
+	linked   map[string]string
+	// room is the group the pane shows, when it shows one (RenderGroup).
+	room GroupRoom
 	// MDOpts shows the Markdown of replies.
 	MDOpts markdown.Options
 
 	// Only the UI thread touches the fields down to mu.
-	list        ui.ListState
+
+	// shown counts the copies sync made into tl and f, which is what the
+	// views read.
+	shown rx.Rev
+	// list is the timeline while a pane shows it, nil otherwise.
+	list *ui.ListElement[string, string]
+	// place is where the timeline of the last pane was scrolled, for the
+	// next one. topRow was its first row in view, at topIndex.
+	place    *ui.ScrollState
+	atEnd    bool
+	topRow   string
+	topIndex int
+
 	outline     promptOutline
 	reply       *replyTarget
 	composer    *ui.TextBuffer
@@ -119,13 +141,7 @@ type SessionState struct {
 	drafts   map[string]*questionDraft
 	derived  map[string]*rowDerived
 	picker   pickerState
-	modeMenu bool
-	// bounds is the pane's box on the last frame, which the picker stays in.
-	bounds ui.Rect
-	// mentions are the members a group's messages may name; linked keeps each reply with
-	// those names made links.
-	mentions []orcarpc.MentionName
-	linked   map[string]string
+	modeMenu *ui.Signal[bool]
 	// caretToEnd asks the composer to put its caret after a message that
 	// was put back.
 	caretToEnd bool
@@ -134,11 +150,8 @@ type SessionState struct {
 	primaryPresses int
 	// copied is the message, or the part of the composer's context line,
 	// last copied, which says so until copiedUntil.
-	copied      string
+	copied      *ui.Signal[string]
 	copiedUntil time.Time
-	// focusFree says the keyboard focus is in the pane or nowhere, where
-	// an approval that appears may take it.
-	focusFree bool
 	// promptFocus is the open approval that holds the keyboard focus. Once
 	// it is answered, focusComposer hands the focus on to the composer
 	// rather than leave it nowhere.
@@ -186,6 +199,7 @@ type SessionState struct {
 type frame struct {
 	version   uint64
 	built     bool
+	offline   bool
 	link      linkState
 	working   bool
 	hasOlder  bool
@@ -220,18 +234,23 @@ type frame struct {
 }
 
 func NewSessionState(sessionID, worktreeID, agentID string) *SessionState {
-	s := &SessionState{
+	return &SessionState{
 		SessionID:  sessionID,
 		WorktreeID: worktreeID,
 		AgentID:    agentID,
+		place:      ui.NewScrollState(),
+		atEnd:      true,
+		outline:    newPromptOutline(),
+		picker:     newPickerState(),
+		modeMenu:   ui.NewSignal(false),
+		MDOpts:     markdown.Options{Theme: theme.MarkdownTheme},
+		copied:     ui.NewSignal(""),
 		composer:   ui.NewTextBuffer(""),
 		expanded:   make(map[string]bool),
 		drafts:     make(map[string]*questionDraft),
 		derived:    make(map[string]*rowDerived),
 		work:       make(map[string]rowWork),
 	}
-	s.list.FollowEnd = true
-	return s
 }
 
 // CurrentFence is the write token to send with the next mutation.
@@ -631,6 +650,7 @@ func (s *SessionState) sync(offline bool) {
 	if landed && s.notice == sendUnconfirmed {
 		s.notice = ""
 	}
+	f.offline = offline
 	f.link = s.link
 	// A stream that broke may have missed the end of the turn.
 	f.working = j.Working && s.link == linkLive && !offline
@@ -669,6 +689,10 @@ func (s *SessionState) sync(offline bool) {
 	f.next = f.agent
 	if f.staged != nil {
 		f.next = findAgent(f.agents, f.staged.Agent)
+	}
+	if f.options == nil {
+		// The choices went with the agent the chat left: so does the picker.
+		s.picker.open.Set(false)
 	}
 	f.reachable = !offline && f.link == linkLive && !f.ended
 	f.canSend = f.reachable && (f.next == nil || f.next.Runnable())
@@ -753,11 +777,15 @@ func (s *SessionState) open(id string, byDefault bool) bool {
 // stays under the pointer in a chat that follows its end.
 func (s *SessionState) toggle(id string, byDefault bool) {
 	s.expanded[id] = !s.open(id, byDefault)
-	s.list.HoldPlace()
+	if s.list != nil {
+		s.list.HoldPlace()
+	}
+	s.Rev.Touch()
 }
 
 // drafting reports whether the composer holds a message.
 func (s *SessionState) drafting() bool {
+	s.composer.Edits()
 	return len(s.attachments) > 0 || strings.TrimSpace(s.composer.String()) != ""
 }
 
@@ -778,6 +806,7 @@ func (s *SessionState) submit(text string, cb Callbacks) bool {
 	s.mu.Unlock()
 	s.f.sending, s.f.notice = d, ""
 	cb.OnSend(s.SessionID, d.id, d.reply.message(d.text), d.attachments)
+	s.Rev.Touch()
 	return true
 }
 
@@ -788,6 +817,7 @@ func (s *SessionState) loadOlder(cb Callbacks) {
 	s.mu.Unlock()
 	s.f.loadingOlder, s.f.olderErr = true, ""
 	cb.OnLoadOlder(s.SessionID)
+	s.Rev.Touch()
 }
 
 func (s *SessionState) clearNotice() {
@@ -795,6 +825,7 @@ func (s *SessionState) clearNotice() {
 	s.notice = ""
 	s.mu.Unlock()
 	s.f.notice = ""
+	s.Rev.Touch()
 }
 
 func (s *SessionState) clearTargetErr() {
@@ -802,6 +833,7 @@ func (s *SessionState) clearTargetErr() {
 	s.targetErr = ""
 	s.mu.Unlock()
 	s.f.targetErr = ""
+	s.Rev.Touch()
 }
 
 // findAgent is what the host says of the agent id, nil when it does not
@@ -834,6 +866,7 @@ func (s *SessionState) pickTarget(target *orcarpc.ChatTarget, cb Callbacks) {
 	if cb.OnPickTarget != nil {
 		cb.OnPickTarget(s.SessionID, target)
 	}
+	s.Rev.Touch()
 }
 
 // pick stores a choice of the options bar at once and sends it to the host,
@@ -861,6 +894,7 @@ func (s *SessionState) pick(key, value string, cb Callbacks) {
 	if cb.OnSetOption != nil {
 		cb.OnSetOption(s.SessionID, key, value)
 	}
+	s.Rev.Touch()
 }
 
 // SidebarActivity reads the latest user prompt and turn state from the live stream.
@@ -883,10 +917,4 @@ func (s *SessionState) SidebarActivity() (ask string, at int64, working, live bo
 		}
 	}
 	return ask, at, s.journal.Working, true
-}
-
-// mdOpts is the Markdown options of the chat's prose, themed for the palette now in use.
-func (s *SessionState) mdOpts(pal theme.Palette) *markdown.Options {
-	s.MDOpts.Theme = pal.MarkdownTheme()
-	return &s.MDOpts
 }

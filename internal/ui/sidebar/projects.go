@@ -2,7 +2,6 @@ package sidebar
 
 import (
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -10,694 +9,396 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-type projectRow struct {
-	isHeader        bool
-	depth, children int
-	pinned          bool
-	isNestedWT      bool
-	isProjectTree   bool
-	hasChildren     bool
-	projectDepth    int
-	colorIdx        int
-	project         state.Project
-	worktree        state.Worktree
-	machine         *MachineCatalog
-	isMachine       bool
-	groupKey        string
+// rowKind is the shape of a sidebar list row.
+type rowKind uint8
+
+const (
+	rowMachine rowKind = iota
+	rowHeader
+	rowSpace
+)
+
+// rowRef is a row of the Projects list as the list sees it: it stays equal
+// while only what the row shows changes.
+type rowRef struct {
+	key  string
+	kind rowKind
 }
 
-// MachineCatalog contains only the metadata needed by the sidebar; sessions
-// and mutable operations stay on the window's active connection.
-type MachineCatalog struct {
-	ID, Name, Status string
-	// SavedName is the name the saved link carries; Name differs from it
-	// when the user renamed the machine in GOrca.
-	SavedName string
-	Host      string // host:port of a saved remote link
-	Active    bool
-	Projects  []state.Project
-	Spaces    []state.Worktree
-	Agents    []*state.AgentItem
+// projectsModel is one reading of the Projects section.
+type projectsModel struct {
+	order []rowRef
+	rows  map[string]projectRow
+	// targets are the rows the filter field's arrows and Enter move through:
+	// every row that opens a space.
+	targets []string
+	// folds are the keys of the sections that fold.
+	folds        []string
+	count, total int
+	filtered     bool // the filter narrows the list
+	narrowed     bool // the filter or the machine scope does
+	fresh        bool // this computer has no projects yet
 }
 
-func (m MachineCatalog) key() string {
-	if m.ID == "" {
-		return "machine:local"
+func (v *view) projectsModel() projectsModel {
+	st, d := v.s, v.data.Get()
+	scoped := len(st.MachineScope) > 0
+	machines := scopedMachines(st.MachineScope, d.machines)
+	if len(machines) == 0 && !scoped {
+		_, name := machineSection(d.snap)
+		machines = []MachineCatalog{{Name: name, Active: true, Projects: d.snap.Projects, Spaces: d.snap.Worktrees}}
 	}
-	return "machine:paired:" + m.ID
-}
-
-func (s *State) cachedProjectRows(snap state.Snapshot) []projectRow {
-	if snap.Version != 0 && s.cachedRows != nil && s.cachedRowsVer == snap.Version && s.cachedRowsHostFilter == snap.HostFilter {
-		return s.cachedRows
-	}
-	rows := buildProjectRows(snap)
-	if snap.Version != 0 {
-		s.cachedRows = rows
-		s.cachedRowsVer = snap.Version
-		s.cachedRowsHostFilter = snap.HostFilter
-	}
-	return rows
-}
-
-func buildProjectRows(snap state.Snapshot) []projectRow {
-	rows := make([]projectRow, 0, len(snap.Projects)+len(snap.Worktrees))
-	seenWT := make(map[string]bool)
-
-	eligible := make(map[string]state.Worktree, len(snap.Worktrees))
-	for _, wt := range snap.Worktrees {
-		if wt.Archived {
-			continue
-		}
-		if snap.HostFilter != "" && wt.HostKind != "" && wt.HostKind != snap.HostFilter {
-			continue
-		}
-		eligible[wt.ID] = wt
-	}
-
-	// Group ONLY explicit parentWorktreeId children (matching Orca's worktree lineage).
-	childrenByParent := make(map[string][]state.Worktree)
-	hasParent := make(map[string]bool)
-	for _, wt := range snap.Worktrees {
-		if _, ok := eligible[wt.ID]; !ok {
-			continue
-		}
-		pid := wt.ParentWorktreeID
-		if pid != "" && pid != wt.ID {
-			if _, ok := eligible[pid]; ok {
-				childrenByParent[pid] = append(childrenByParent[pid], wt)
-				hasParent[wt.ID] = true
-			}
-		}
-	}
-	for pid, kids := range childrenByParent {
-		sort.SliceStable(kids, func(i, j int) bool {
-			if kids[i].RolledUrgency != kids[j].RolledUrgency {
-				return kids[i].RolledUrgency > kids[j].RolledUrgency
-			}
-			return strings.ToLower(kids[i].Name) < strings.ToLower(kids[j].Name)
-		})
-		childrenByParent[pid] = kids
-	}
-
-	projByID := make(map[string]state.Project, len(snap.Projects))
-	for _, p := range snap.Projects {
-		projByID[p.ID] = p
-	}
-
-	appendChildren := func(parentID string, colorIdx int, fallbackProj state.Project) {
-		for _, child := range childrenByParent[parentID] {
-			if seenWT[child.ID] {
-				continue
-			}
-			seenWT[child.ID] = true
-			childProj := fallbackProj
-			if p, ok := projByID[child.RepoID]; ok {
-				childProj = p
-			}
-			rows = append(rows, projectRow{
-				isNestedWT: true,
-				colorIdx:   colorIdx,
-				project:    childProj,
-				worktree:   child,
-			})
-		}
-	}
-
-	for pIdx, proj := range snap.Projects {
-		if snap.HostFilter != "" && proj.HostKind != "" && proj.HostKind != snap.HostFilter {
-			continue
-		}
-		var activeWTs []state.Worktree
-		for _, wtID := range proj.WorktreeIDs {
-			wt, ok := eligible[wtID]
-			if !ok || hasParent[wt.ID] || seenWT[wt.ID] {
-				continue
-			}
-			activeWTs = append(activeWTs, wt)
-		}
-		if len(activeWTs) == 0 {
-			continue
-		}
-
-		if len(activeWTs) == 1 {
-			wt := activeWTs[0]
-			seenWT[wt.ID] = true
-			rows = append(rows, projectRow{
-				isHeader:   false,
-				isNestedWT: false,
-				colorIdx:   pIdx,
-				project:    proj,
-				worktree:   wt,
-			})
-			appendChildren(wt.ID, pIdx, proj)
-			continue
-		}
-
-		mainIdx := -1
-		for idx, wt := range activeWTs {
-			if wt.IsMain || (proj.Path != "" && wt.Path == proj.Path) {
-				mainIdx = idx
+	f := st.filter()
+	f.scope = f.scope.resolved(d.machines)
+	botHomes := get(v.cb.BotHomes)
+	model := projectsModel{rows: make(map[string]projectRow), filtered: f.active(), narrowed: f.active() || scoped}
+	add := func(r projectRow) {
+		key, kind := rowKey(r), rowSpace
+		for n, base := 2, key; ; n++ {
+			if _, taken := model.rows[key]; !taken {
 				break
 			}
+			key = base + "#" + strconv.Itoa(n)
 		}
-		if mainIdx >= 0 {
-			mainWT := activeWTs[mainIdx]
-			seenWT[mainWT.ID] = true
-			rows = append(rows, projectRow{
-				isHeader:   false,
-				isNestedWT: false,
-				colorIdx:   pIdx,
-				project:    proj,
-				worktree:   mainWT,
-			})
-			appendChildren(mainWT.ID, pIdx, proj)
-			for idx, wt := range activeWTs {
-				if idx == mainIdx || seenWT[wt.ID] {
-					continue
-				}
-				seenWT[wt.ID] = true
-				rows = append(rows, projectRow{
-					isNestedWT: true,
-					colorIdx:   pIdx,
-					project:    proj,
-					worktree:   wt,
-				})
-				appendChildren(wt.ID, pIdx, proj)
-			}
-		} else {
-			rows = append(rows, projectRow{
-				isHeader: true,
-				colorIdx: pIdx,
-				project:  proj,
-				worktree: activeWTs[0],
-			})
-			for _, wt := range activeWTs {
-				if seenWT[wt.ID] {
-					continue
-				}
-				seenWT[wt.ID] = true
-				rows = append(rows, projectRow{
-					isNestedWT: true,
-					colorIdx:   pIdx,
-					project:    proj,
-					worktree:   wt,
-				})
-				appendChildren(wt.ID, pIdx, proj)
+		switch {
+		case r.isMachine:
+			kind = rowMachine
+		case r.isHeader:
+			kind = rowHeader
+			if r.worktree.ID == "" {
+				model.folds = append(model.folds, key)
 			}
 		}
-	}
-
-	extraIdx := len(snap.Projects)
-	for _, wt := range snap.Worktrees {
-		if _, ok := eligible[wt.ID]; !ok || seenWT[wt.ID] || hasParent[wt.ID] {
-			continue
+		if model.filtered && !r.isMachine && r.worktree.ID != "" {
+			model.targets = append(model.targets, key)
 		}
-		seenWT[wt.ID] = true
-		rows = append(rows, projectRow{
-			colorIdx: extraIdx,
-			worktree: wt,
-		})
-		appendChildren(wt.ID, extraIdx, state.Project{})
-		extraIdx++
+		model.rows[key] = r
+		model.order = append(model.order, rowRef{key, kind})
 	}
-	return rows
-}
-
-// The window owns one runtime catalog. Its local and paired catalogs are
-// distinct machines, even when they contain repos with the same name or ID.
-func machineSection(snap state.Snapshot) (key, name string) {
-	if snap.Runtime.BindMode != "paired" {
-		return "machine:local", "This computer"
-	}
-	id, name := snap.Runtime.RuntimeID, snap.Runtime.BindHost
-	if name == "" {
-		name = "Remote machine"
-	}
-	return "machine:paired:" + id, name
-}
-
-// shouldHideAutomationSpace returns true when `hideAutomations` is enabled and `wt` was created
-// by a `new_per_run` automation, UNLESS `wt` is currently active or has an agent needing attention.
-func shouldHideAutomationSpace(wt state.Worktree, hideAutomations bool) bool {
-	if !hideAutomations || !wt.CreatedByAutomation {
-		return false
-	}
-	if wt.Active || wt.RolledUrgency == state.UrgencyBlocked || wt.RolledUnread {
-		return false
-	}
-	return true
-}
-
-// projectTreeRows lists one machine's projects and spaces. While f is active,
-// rows that do not match are left out and collapsed groups are shown open,
-// without touching the stored collapse state. shown counts the projects that
-// pass f; total counts them all.
-func projectTreeRows(snap state.Snapshot, collapsed map[string]bool, machine string, f projectFilter) (rows []projectRow, shown, total int) {
-	return projectTreeRowsWithOpts(snap, collapsed, machine, f, false)
-}
-
-func projectTreeRowsWithOpts(snap state.Snapshot, collapsed map[string]bool, machine string, f projectFilter, hideAutomations bool) (rows []projectRow, shown, total int) {
-	f.scope.HideAutomation = hideAutomations
-	hostOK := func(wt state.Worktree) bool {
-		if wt.Archived {
-			return false
-		}
-		return snap.HostFilter == "" || wt.HostKind == "" || wt.HostKind == snap.HostFilter
-	}
-	byRepo := make(map[string][]state.Worktree, len(snap.Projects))
-	for _, wt := range snap.Worktrees {
-		if hostOK(wt) {
-			byRepo[wt.RepoID] = append(byRepo[wt.RepoID], wt)
-		}
-	}
-	isCollapsed := func(key string) bool { return collapsed[key] && len(f.terms) == 0 && !f.statusActive() }
-	rows = make([]projectRow, 0, len(snap.Projects)+len(snap.Worktrees))
-	for i, proj := range snap.Projects {
-		spaces := byRepo[proj.ID]
-		delete(byRepo, proj.ID)
-		if snap.HostFilter != "" && proj.HostKind != "" && proj.HostKind != snap.HostFilter && len(spaces) == 0 {
-			continue
-		}
-		total++
-		if !f.scope.includes(machine, proj.ID) {
-			continue
-		}
-		kept, ok := f.filterSpaces(proj, spaces)
-		if !ok {
-			continue
-		}
-		shown++
-		if isCollapsed(machine) {
-			continue
-		}
-		// The row shape follows the unfiltered project, so a filtered
-		// multi-space project still names its matching spaces.
-		if len(spaces) == 1 && proj.Kind == "" && !spaces[0].IsPinned {
-			rows = append(rows, projectRow{isHeader: true, colorIdx: i, project: proj, worktree: kept[0]})
-			continue
-		}
-		rows = append(rows, projectRow{isHeader: true, colorIdx: i, project: proj})
-		if !isCollapsed(machine + "/project:" + proj.ID) {
-			for _, space := range kept {
-				rows = append(rows, projectRow{isNestedWT: true, colorIdx: i, project: proj, worktree: space})
-			}
-		}
-	}
-	if len(byRepo) != 0 && len(f.scope.Projects) == 0 {
-		var others []state.Worktree
-		for _, wt := range snap.Worktrees {
-			if hostOK(wt) && len(byRepo[wt.RepoID]) != 0 {
-				others = append(others, wt)
-			}
-		}
-		other := state.Project{Name: "Other Spaces"}
-		total++
-		if kept, ok := f.filterSpaces(other, others); ok {
-			shown++
-			if !isCollapsed(machine) {
-				rows = append(rows, projectRow{isHeader: true, project: other})
-				if !isCollapsed(machine + "/project:") {
-					for _, wt := range kept {
-						rows = append(rows, projectRow{isNestedWT: true, worktree: wt})
-					}
-				}
-			}
-		}
-	}
-	return rows, shown, total
-}
-
-func (s *State) toggleProjectSection(key string) {
-	if s.collapsedProjects == nil {
-		s.collapsedProjects = make(map[string]bool)
-	}
-	if s.collapsedProjects[key] {
-		delete(s.collapsedProjects, key)
-	} else {
-		s.collapsedProjects[key] = true
-	}
-}
-
-// renderProjectsSection lists the machines in cb.Machines; scoped says the
-// machine scope chose them, so an empty list is a filter result rather than
-// a sidebar with no machines.
-func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callbacks, scoped bool) {
-	p := cb.Palette
-	machines := scopedMachines(s.MachineScope, cb.Machines)
-	if len(machines) == 0 && !scoped {
-		_, name := machineSection(snap)
-		machines = []MachineCatalog{{Name: name, Active: true, Projects: snap.Projects, Spaces: snap.Worktrees}}
-	}
-	f := s.filter()
-	f.scope = f.scope.resolved(cb.Machines)
-	narrowed := f.active() || scoped
-	var rows []projectRow
-	count, total := 0, 0
 	for i := range machines {
 		m := &machines[i]
-		if m.ID == "" && len(cb.BotHomes) > 0 {
+		if m.ID == "" && len(botHomes) > 0 {
 			visible := *m
-			visible.Spaces = slices.DeleteFunc(slices.Clone(m.Spaces), func(w state.Worktree) bool { return cb.BotHomes[w.ID] })
+			visible.Spaces = slices.DeleteFunc(slices.Clone(m.Spaces), func(w state.Worktree) bool { return botHomes[w.ID] })
 			m = &visible
 		}
-		children, shown, all := s.workspaceRows(m, snap.HostFilter, f)
-		count += shown
-		total += all
-		if f.active() && shown == 0 {
+		children, shown, all := st.workspaceRows(m, d.snap.HostFilter, f)
+		model.count += shown
+		model.total += all
+		if model.filtered && shown == 0 {
 			continue
 		}
-		rows = append(rows, projectRow{machine: m, isMachine: true})
+		add(projectRow{machine: m, isMachine: true})
 		for _, row := range children {
 			row.machine = m
-			rows = append(rows, row)
+			add(row)
 		}
 	}
-	// Rows the filter field's arrows and Enter move through: every row that
-	// opens a space.
-	s.filterTargets = s.filterTargets[:0]
-	if f.active() {
-		for _, r := range rows {
-			if !r.isMachine && r.worktree.ID != "" {
-				s.filterTargets = append(s.filterTargets, r)
-			}
-		}
-	}
-	s.filterCursor = min(s.filterCursor, max(len(s.filterTargets)-1, 0))
-	cursorKey := ""
-	if s.filterFocused && len(s.filterTargets) > 0 {
-		cursorKey = rowKey(s.filterTargets[s.filterCursor])
-	}
+	model.fresh = model.count == 0 && len(machines) == 1 && machines[0].ID == "" && machineOnline(machines[0]) && !model.narrowed
+	return model
+}
 
-	folded := s.projectsFolded(cb)
-	section := ui.Column(c).MinWidth(0).Clip().Background(p.BgSidebar)
-	switch {
-	case folded:
-		section.FillWidth().Shrink(0)
-	case botsShown(cb):
-		// It grows from no size into what Bots leaves, as flex-1 does: a full-column height here
-		// would make flex shrink squeeze Bots below the height its seam was dragged to. Its
-		// minimum makes the Bots section above shrink first when the column runs short.
-		section.FillWidth().Grow(1).MinHeight(sectionHeaderHeight + projectsMinListHeight)
-	default:
-		section.Fill().MinHeight(0)
+// projectList is the mounted Projects section.
+type projectList struct {
+	*view
+	model *ui.Memo[projectsModel]
+	// cursor tells which row the filter field's arrows are on.
+	cursor *ui.Selector[string]
+}
+
+// newProjectList makes the section's memos. searching reports whether the
+// filter field has the focus.
+func (v *view) newProjectList(searching func() bool) *projectList {
+	l := &projectList{view: v}
+	l.model = ui.NewMemoFunc(v.projectsModel, never)
+	l.cursor = ui.NewSelector(ui.NewMemo(func() string {
+		targets := l.model.Get().targets
+		if len(targets) == 0 || !searching() {
+			return ""
+		}
+		return targets[clampCursor(v.s.filterCursor.Get(), len(targets))]
+	}))
+	return l
+}
+
+func clampCursor(at, n int) int { return max(min(at, n-1), 0) }
+
+// row is a row as it is now, for a handler. ok is false once it went.
+func (l *projectList) row(key string) (projectRow, bool) {
+	r, ok := l.model.Peek().rows[key]
+	return r, ok
+}
+
+// openTarget opens the space the filter's cursor is on.
+func (l *projectList) openTarget() {
+	targets := l.model.Peek().targets
+	if len(targets) == 0 {
+		return
 	}
-	s.projectsListHeight = max(section.Bounds().H-sectionHeaderHeight, 0)
-	section.Children(func() {
-		countText := ""
+	if r, ok := l.row(targets[clampCursor(l.s.filterCursor.Peek(), len(targets))]); ok {
+		selectProjectRow(l.cb, r)
+	}
+}
+
+type projectsState uint8
+
+const (
+	showList projectsState = iota
+	showFolded
+	showFresh
+	showNoMatch
+)
+
+var (
+	sectionFolded = style.Of(fillWidth, style.NoShrink(true))
+	// It grows from no size into what Bots leaves, as flex-1 does: a full-column height here
+	// would make flex shrink squeeze Bots below the height its seam was dragged to. Its
+	// minimum makes the Bots section above shrink first when the column runs short.
+	sectionBelowBots = style.Of(fillWidth, style.Grow(1), style.MinHeight(sectionHeaderHeight+projectsMinListHeight))
+	sectionAlone     = style.Of(fillBoth, style.MinHeight(0))
+)
+
+func (l *projectList) render() {
+	st, p := l.s, l.p
+	l.projectsBody = ui.Column().Style(style.MinWidth(0), style.Overflow(style.Clip), style.Background(p.BgSidebar), style.Dynamic(func() style.Attr {
 		switch {
-		case f.active():
-			countText = strconv.Itoa(count) + " / " + strconv.Itoa(total)
-		case count > 0:
-			countText = strconv.Itoa(count)
+		case l.projectsFolded():
+			return sectionFolded
+		case l.botsShown():
+			return sectionBelowBots
 		}
-		title := "Projects"
-		if s.WorkspaceGroup != "" {
-			title = "Workspaces"
+		return sectionAlone
+	}))
+	body := ui.NewMemo(func() projectsState {
+		m := l.model.Get()
+		switch {
+		case l.projectsFolded():
+			return showFolded
+		case m.fresh:
+			return showFresh
+		case m.narrowed && len(m.order) == 0:
+			return showNoMatch
 		}
-		actions := func() {
-			renderOptions(c, s, snap, cb)
-			s.projectActions(c, rows, cb)
-		}
-		if !botsShown(cb) {
-			uikit.SectionHeaderText(c, title, countText, p, actions)
-		} else {
-			fold := uikit.SectionFold{Collapsed: folded, Label: "Collapse " + title}
-			if folded {
-				fold.Label = "Expand " + title
-			}
-			if uikit.SectionHeaderFold(c, title, countText, p, fold, nil, actions) {
-				s.ProjectsFolded = !folded
-				saveOptions(cb)
-			}
-			if folded {
-				return
-			}
-		}
-		if count == 0 && len(machines) == 1 && machines[0].ID == "" && machineOnline(machines[0]) && !narrowed {
-			ui.Column(c).Fill().PaddingX(5).PaddingY(6).Children(func() {
-				ui.Column(c).FillWidth().Padding(14).Radius(theme.RadiusMD+2).
-					Background(p.BgSurface).Border(1, p.BorderSubtle).Gap(8).Children(func() {
-					ui.Text(c, "No projects yet").FontSize(theme.FontSM + 0.5).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
-					ui.Text(c, "Open a local folder or git repository to start working.").FontSize(theme.FontXS + 0.5).TextColor(p.TextMuted).Wrap().Pretty()
-					if uikit.Button(c, "Open Project Folder…", p, uikit.ButtonProps{
-						Variant: uikit.BtnPrimary,
-						Size:    theme.SizeSM,
-						Icon:    icons.FolderPlus,
-						Block:   true,
-					}).Clicked() && cb.OnBrowseProject != nil {
-						cb.OnBrowseProject()
-					}
-				})
-			})
-			return
-		}
-
-		if narrowed && len(rows) == 0 {
-			ui.Column(c).Fill().PaddingX(5).PaddingY(6).Children(func() {
-				ui.Column(c).FillWidth().Padding(14).Radius(theme.RadiusMD+2).
-					Background(p.BgSurface).Border(1, p.BorderSubtle).Gap(8).Children(func() {
-					msg := "No projects match the filter"
-					if q := strings.TrimSpace(s.FilterQuery); q != "" {
-						msg = "No projects match \u201c" + q + "\u201d"
-					}
-					ui.Text(c, msg).FontSize(theme.FontSM + 0.5).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).Wrap()
-					if uikit.Button(c, "Clear filter", p, uikit.ButtonProps{
-						Variant: uikit.BtnDefault,
-						Size:    theme.SizeSM,
-						Block:   true,
-					}).Clicked() {
-						s.resetFilters(cb)
-					}
-				})
-			})
-			return
-		}
-
-		s.ProjectsList.Key = func(i int) any { return rowKey(rows[i]) }
-		s.ProjectsList.KeepOffset = true
-		selectSpace := func(r projectRow) { selectProjectRow(cb, r) }
-
-		ui.List(c, &s.ProjectsList, len(rows), func(i int) {
-			r := rows[i]
-			if r.isMachine {
-				renderMachineRow(c, s, *r.machine, cb)
-				return
-			}
-			if r.isHeader {
-				projectKey := rowKey(r)
-				direct := r.worktree.ID != ""
-				projName := ProjectLabel(r.project)
-				actionClicked := false
-				chevronClicked := false
-				ui.Row(c).FillWidth().PaddingX(5).PaddingY(1).Children(func() {
-					left := float32(6)
-					if r.isProjectTree {
-						left += float32(14 * r.projectDepth)
-					}
-					hdr := ui.ButtonBase(c).FillWidth().Height(28).PaddingLeft(left).PaddingRight(6).Radius(theme.RadiusMD).
-						Label(projName).Selected(direct && r.worktree.Active).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
-					// Keep the whole button group mounted while either popup owns the pointer.
-					rootMenuKey := projectKey + "/root-actions"
-					actionsOpen := s.menuOpen(projectKey + "/actions")
-					showActions := hdr.Hovered() || hdr.Focused() || *actionsOpen || *s.menuOpen(rootMenuKey)
-					if direct && r.worktree.Active {
-						hdr.Background(p.BgSidebarActive)
-					} else if showActions || (direct && rowKey(r) == cursorKey) {
-						hdr.Background(p.BgHover)
-					}
-					hdr.Children(func() {
-						ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-							if r.groupKey == "" {
-								uikit.SpaceAvatar(c, theme.ProjectColor(r.project.BadgeColor, r.colorIdx), 16)
-							}
-							ui.Text(c, projName).FontSize(13).FontWeight(theme.WeightSemibold).
-								TextColor(p.TextSecondary).SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
-							if r.project.HostKind != "" && r.project.HostKind != "local" {
-								uikit.Tag(c, strings.ToUpper(r.project.HostKind), p, uikit.TagProps{Tone: uikit.ToneAccent})
-							}
-							if direct && r.worktree.IsPinned {
-								ui.Icon(c, icons.Pin).Size(12, 12).TextColor(p.TextMuted)
-							}
-							if r.project.ID != "" && showActions {
-								menu := ui.MenuBase(c, actionsOpen)
-								trigger := menu.Trigger.Size(20, 20).Radius(4).Label("Project actions for " + projName).Tooltip("Project actions").AlignItems(ui.Center).Justify(ui.Center).Cursor(ui.CursorPointer)
-								if trigger.Hovered() || *actionsOpen {
-									trigger.Background(p.FillSecondary)
-								}
-								trigger.Children(func() { ui.Icon(c, icons.MoreHorizontal).Size(14, 14).TextColor(p.TextSecondary) })
-								actionClicked = trigger.Clicked()
-								projectMenuItems(c, s, menu, r.machine.ID, r.project, r.colorIdx, cb)
-							}
-							if r.project.ID != "" && r.machine != nil && r.machine.Active && cb.ProjectDiscoveries[r.project.ID] > 0 {
-								uikit.Tag(c, strconv.Itoa(cb.ProjectDiscoveries[r.project.ID]), p, uikit.TagProps{Tone: uikit.ToneAccent})
-							}
-
-							if r.project.ID != "" && r.project.Kind == "folder" && cb.OnProjectAction != nil && showActions {
-								actionClicked = projectRootActionMenu(c, s, r.machine.ID, r.project, cb, rootMenuKey) || actionClicked
-							} else if r.project.ID != "" && showActions && (cb.OnOpenMachineProject != nil || cb.OnCreateSpace != nil) {
-								if uikit.ActionIcon(c, icons.Plus, p, uikit.ActionIconProps{
-									BoxSize:   20,
-									GlyphSize: 12,
-									Title:     "New workspace in " + projName,
-								}).Clicked() {
-									actionClicked = true
-									if cb.OnOpenMachineProject != nil {
-										cb.OnOpenMachineProject(r.machine.ID, r.project)
-									} else {
-										s.OpenNewSpace(r.project)
-									}
-								}
-							}
-							if r.isProjectTree && r.hasChildren {
-								folded := s.collapsedProjects[projectKey] && !s.workspaceFilterActive()
-								icon := icons.ChevronDown
-								if folded {
-									icon = icons.ChevronRight
-								}
-								if uikit.ActionIcon(c.Key(projectKey+"/toggle"), icon, p, uikit.ActionIconProps{
-									BoxSize: 18, GlyphSize: 12, Title: "Toggle child projects and workspaces of " + projName,
-								}).Clicked() {
-									chevronClicked = true
-									s.toggleProjectSection(projectKey)
-								}
-							} else if !direct {
-								folded := s.collapsedProjects[projectKey] && !s.workspaceFilterActive()
-								if folded || showActions {
-									renderProjectChevron(c, folded, p)
-								}
-							} else {
-								renderWorktreeAttention(c, r.worktree, p)
-							}
-						})
-					})
-					projectContextMenu(c, s, hdr, projectKey, r.machine.ID, r.project, r.colorIdx, cb)
-					if hdr.Clicked() && !actionClicked && !chevronClicked {
-						if direct {
-							selectSpace(r)
-						} else {
-							s.toggleProjectSection(projectKey)
-						}
-					}
-				})
-				return
-			}
-
-			renderWorkspaceCard(c, s, r, cb, rowKey(r) == cursorKey)
-		}).FillWidth().Grow(1).MinHeight(0)
+		return showList
 	})
-}
-
-func rowKey(r projectRow) string {
-	machine := r.machine.key()
-	switch {
-	case r.groupKey != "":
-		return r.groupKey
-	case r.isMachine:
-		return machine
-	case r.isHeader:
-		// A project row that opens its only space keeps its project key.
-		return machine + "/project:" + r.project.ID
-	}
-	return machine + "/space:" + r.worktree.ID
-}
-
-func selectProjectRow(cb Callbacks, r projectRow) {
-	if cb.OnSelectMachineSpace != nil {
-		cb.OnSelectMachineSpace(r.machine.ID, r.worktree)
-	} else if cb.OnSelectWorktree != nil {
-		cb.OnSelectWorktree(r.worktree.ID)
-	}
-}
-
-func renderWorktreeAttention(c *ui.Context, wt state.Worktree, p theme.Palette) {
-	switch {
-	case wt.RolledUrgency == state.UrgencyBlocked:
-		ui.Box(c).Size(6, 6).Radius(theme.RadiusPill).Shrink(0).Background(p.UrgencyBlocked)
-	case wt.RolledUrgency == state.UrgencyWorking:
-		uikit.Spinner(c, 11, p.UrgencyWorking)
-	case wt.RolledUnread:
-		ui.Icon(c, icons.BellFilled).Size(11, 11).TextColor(p.Warning).Shrink(0)
-	}
-}
-
-func renderProjectChevron(c *ui.Context, collapsed bool, p theme.Palette) {
-	glyph := icons.ChevronRight
-	if !collapsed {
-		glyph = icons.ChevronDown
-	}
-	ui.Icon(c, glyph).Size(12, 12).TextColor(p.TextMuted).Shrink(0)
-}
-
-func (s *State) RevealCreatedWorkspace(machineID, repoID string) {
-	m := MachineCatalog{ID: machineID}
-	delete(s.collapsedProjects, m.key())
-	delete(s.collapsedProjects, m.key()+"/project:"+repoID)
-	delete(s.collapsedProjects, m.key()+"/group:"+s.WorkspaceGroup+"/")
-	s.FilterQuery = ""
-}
-
-// RevealWorkspacePath expands a project and each grouped-project ancestor so
-// the sidebar can show a workspace reached from another part of the shell.
-func (s *State) RevealWorkspacePath(machineID string, projects []state.Project, repoID string) {
-	machineKey := (MachineCatalog{ID: machineID}).key()
-	delete(s.collapsedProjects, machineKey)
-	byID := make(map[string]state.Project, len(projects))
-	for _, project := range projects {
-		byID[project.ID] = project
-	}
-	seen := make(map[string]bool)
-	for id := repoID; id != "" && !seen[id]; {
-		seen[id] = true
-		delete(s.collapsedProjects, machineKey+"/project:"+id)
-		project, ok := byID[id]
-		if !ok {
-			break
-		}
-		id = project.ProjectGroupID
-	}
-	s.FilterQuery = ""
-}
-
-func renderMachineRow(c *ui.Context, s *State, m MachineCatalog, cb Callbacks) {
-	p := cb.Palette
-	ui.Row(c).FillWidth().PaddingX(5).Gap(4).AlignItems(ui.Center).Children(func() {
-		status, dot := m.Status, p.TextMuted
-		switch status {
-		case "", "Connected":
-			dot = p.Success
-			if status == "" {
-				status = "Reachable"
+	order := ui.NewMemoFunc(func() []rowRef { return l.model.Get().order }, slices.Equal)
+	l.projectsBody.Children(func() {
+		l.header()
+		ui.DynamicOn(body.Get, func(shown projectsState) {
+			switch shown {
+			case showFresh:
+				noticeCard(p, "No projects yet", func() {
+					ui.Text("Open a local folder or git repository to start working.").Style(style.FontSize(theme.FontXS+0.5), style.TextColor(p.TextMuted), style.Pretty(true))
+					uikit.Button("Open Project Folder…", p, uikit.ButtonProps{
+						Variant: uikit.BtnPrimary, Size: theme.SizeSM, Icon: icons.FolderPlus, Block: true,
+					}).OnClick(func() { run(l.cb.OnBrowseProject) })
+				})
+			case showNoMatch:
+				noticeCard(p, track(l.view, func() string {
+					if q := strings.TrimSpace(st.FilterQuery); q != "" {
+						return "No projects match \u201c" + q + "\u201d"
+					}
+					return "No projects match the filter"
+				}), func() {
+					uikit.Button("Clear filter", p, uikit.ButtonProps{Size: theme.SizeSM, Block: true}).OnClick(func() { st.resetFilters(l.cb) })
+				})
+			case showList:
+				ui.List(order, func(r rowRef) string { return r.key }, func(r rowRef, _ ui.ListRow) {
+					switch r.kind {
+					case rowMachine:
+						l.machineRow(r.key)
+					case rowHeader:
+						l.headerRow(r.key)
+					default:
+						l.workspaceCard(r.key)
+					}
+				}).KeepOffset(true).Style(listFill)
 			}
-		case "Unavailable":
-			dot = p.Warning
-		}
-		clickedConnect := false
-		btn := ui.ButtonBase(c.Key(m.key())).Grow(1).MinWidth(0).PaddingX(7).Height(theme.ControlMD).
-			Label(m.Name).Tooltip(m.Name + " · " + status).Cursor(ui.CursorPointer)
-		if btn.Hovered() || btn.Focused() {
-			btn.Background(p.BgHover).Radius(theme.RadiusMD)
-		}
-		btn.Children(func() {
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, icons.Server).Size(14, 14).TextColor(p.TextMuted).Shrink(0)
-				ui.Text(c, m.Name).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
-				ui.Box(c).Size(6, 6).Radius(theme.RadiusPill).Shrink(0).Background(dot)
-				if !m.Active && cb.OnConnectMachine != nil && uikit.ActionIcon(c, icons.ArrowRight, p, uikit.ActionIconProps{
-					BoxSize: 22, GlyphSize: 13, Title: "Connect to " + m.Name,
-				}).Clicked() {
-					clickedConnect = true
-					cb.OnConnectMachine(m.ID)
-				}
-				renderProjectChevron(c, s.collapsedProjects[m.key()], p)
-			})
 		})
-		if btn.Clicked() && !clickedConnect {
-			s.toggleProjectSection(m.key())
-		}
-		machineContextMenu(c, s, btn, m, cb)
 	})
+}
+
+// run calls an optional handler.
+func run(fn func()) {
+	if fn != nil {
+		fn()
+	}
+}
+
+// noticeCard says why a list is empty and what to do about it.
+func noticeCard[T ui.StringValue](p theme.Palette, title T, body func()) {
+	ui.Column().Style(fillBoth, style.PaddingX(5), style.PaddingY(6)).Children(func() {
+		ui.Column().Style(fillWidth, style.Padding(14), style.Radius(theme.RadiusMD+2), style.Background(p.BgSurface),
+			style.BorderWidth(1), style.BorderColor(p.BorderSubtle), style.Gap(8)).Children(func() {
+			ui.Text(title).Style(style.FontSize(theme.FontSM+0.5), weight(theme.WeightSemibold), style.TextColor(p.TextPrimary))
+			body()
+		})
+	})
+}
+
+func (l *projectList) header() {
+	st, p := l.s, l.p
+	title := track(l.view, func() string {
+		if st.WorkspaceGroup != "" {
+			return "Workspaces"
+		}
+		return "Projects"
+	})
+	count := ui.NewMemo(func() string {
+		m := l.model.Get()
+		switch {
+		case m.filtered:
+			return strconv.Itoa(m.count) + " / " + strconv.Itoa(m.total)
+		case m.count > 0:
+			return strconv.Itoa(m.count)
+		}
+		return ""
+	})
+	foldLabel := func() string {
+		if l.projectsFolded() {
+			return "Expand " + title()
+		}
+		return "Collapse " + title()
+	}
+	heading := func() {
+		ui.Text(title).Style(style.FontSize(theme.FontXS+0.5), weight(theme.WeightSemibold), style.TextColor(p.TextMuted), style.SingleLine(true))
+		ui.Show(func() bool { return count.Get() != "" }, func() {
+			ui.Text(count).Style(style.FontSize(theme.FontXS), weight(theme.WeightMedium), tabularNums, style.TextColor(p.TextMuted), style.Opacity(0.85), style.SingleLine(true))
+		})
+	}
+	// uikit's section headers have a fixed title and fold for good or not at
+	// all; this one keeps its buttons, and their popovers, as either changes.
+	ui.Row().Group().Style(fillWidth, style.Height(sectionHeaderHeight), style.Padding(0, 5, 0, 8), style.When(l.botsShown, style.PaddingLeft(4)),
+		style.Gap(6), style.Align(style.Center), style.NoShrink(true), style.Background(p.BgSidebar)).Children(func() {
+		ui.Row().Style(style.Gap(5), style.Align(style.Center), grow).Children(func() {
+			ui.Show(l.botsShown, func() {
+				ui.ButtonBase().Label(foldLabel).Tooltip(foldLabel).OnClick(func() {
+					st.ProjectsFolded = !ui.Untrack(l.projectsFolded)
+					st.Rev.Touch()
+					saveOptions(l.cb)
+				}).Style(style.Height(22), style.Padding(0, 4), style.Radius(theme.RadiusSM), style.MinWidth(0), pointer, style.Hover(style.Background(p.FillTertiary))).Children(func() {
+					ui.Row().Style(style.Gap(5), style.Align(style.Center), style.MinWidth(0)).Children(func() {
+						heading()
+						uikit.Chevron(func() bool { return !l.projectsFolded() }, 12, p.TextMuted).Style(style.Opacity(func() float32 {
+							if l.projectsFolded() {
+								return 1
+							}
+							return 0
+						}), style.GroupHover(style.Opacity(1)))
+					})
+				})
+			}, heading)
+		})
+		ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			l.options()
+			l.projectActions()
+		})
+	})
+}
+
+// projectActions folds every section, adds a project and creates a workspace.
+func (l *projectList) projectActions() {
+	st, p, cb := l.s, l.p, l.cb
+	expanded := ui.NewMemo(func() bool {
+		return slices.ContainsFunc(l.model.Get().folds, func(key string) bool { return !st.collapsedProjects[key] })
+	})
+	ui.Show(func() bool { return len(l.model.Get().folds) > 0 && !st.workspaceFilterActive() }, func() {
+		uikit.ActionIcon(nil, p, uikit.ActionIconProps{BoxSize: 20, GlyphSize: 13, TitleFunc: func() string {
+			if expanded.Get() {
+				return "Collapse all"
+			}
+			return "Expand all"
+		}, Glyph: chevronGlyph(expanded.Get)}).OnClick(func() {
+			fold := expanded.Peek()
+			for _, key := range l.model.Peek().folds {
+				if st.collapsedProjects[key] != fold {
+					st.toggleProjectSection(key)
+				}
+			}
+		})
+	})
+	uikit.ActionIcon(icons.FolderPlus, p, uikit.ActionIconProps{Title: "Add project", Tooltip: "Open project folder (⌘O)", BoxSize: 22, GlyphSize: 14}).
+		OnClick(func() { run(cb.OnBrowseProject) })
+	if cb.OnOpenMachineProject == nil && cb.OnCreateSpace == nil {
+		return
+	}
+	btn := uikit.ActionIcon(icons.Plus, p, uikit.ActionIconProps{Title: "New workspace", BoxSize: 22, GlyphSize: 14})
+	btn.OnClick(func() { st.newWorkspaceMenu.Set(!st.newWorkspaceMenu.Peek()) })
+	ui.PopoverBase(btn, st.newWorkspaceMenu, func(panel ui.Element) {
+		uikit.StyleMenuPopup(panel, 240, p)
+		ui.ScrollView().Style(fillWidth, style.Height(220)).Children(func() {
+			ui.For(l.projectChoices, func(c projectChoice) string { return c.key }, func(c projectChoice) {
+				scopeRow(c.label, c.label, icons.Folder, nil, false, p).OnClick(func() {
+					st.newWorkspaceMenu.Set(false)
+					if project, ok := l.project(c.machineID, c.projectID); ok {
+						l.openNewSpace(c.machineID, project)
+					}
+				})
+			})
+			if cb.OnBrowseProject != nil {
+				scopeRow("Add project", "Add project folder", icons.FolderPlus, nil, false, p).OnClick(func() {
+					st.newWorkspaceMenu.Set(false)
+					cb.OnBrowseProject()
+				})
+			}
+		})
+	})
+}
+
+// openNewSpace starts a workspace in project, in the shell's form where it has one.
+func (v *view) openNewSpace(machineID string, project state.Project) {
+	if v.cb.OnOpenMachineProject != nil {
+		v.cb.OnOpenMachineProject(machineID, project)
+	} else {
+		v.s.OpenNewSpace(project)
+	}
+}
+
+// projectChoice is a project in a popover that lists every machine's.
+type projectChoice struct {
+	key, label, machineID, projectID string
+	name, path, machine              string // what a search matches
+}
+
+func (v *view) projectChoices() []projectChoice {
+	machines := v.machines()
+	var out []projectChoice
+	for _, m := range machines {
+		for _, project := range m.Projects {
+			label := project.Name
+			if len(machines) > 1 {
+				label += " · " + m.Name
+			}
+			out = append(out, projectChoice{m.key() + "/project:" + project.ID, label, m.ID, project.ID, project.Name, project.Path, m.Name})
+		}
+	}
+	return out
+}
+
+// project finds a project as it is now, for a handler.
+func (v *view) project(machineID, projectID string) (state.Project, bool) {
+	for _, m := range v.now().machines {
+		if m.ID != machineID {
+			continue
+		}
+		for _, project := range m.Projects {
+			if project.ID == projectID {
+				return project, true
+			}
+		}
+	}
+	return state.Project{}, false
+}
+
+func chevronGlyph(open func() bool) func() *ui.SVG {
+	return func() *ui.SVG {
+		if open() {
+			return icons.ChevronDown
+		}
+		return icons.ChevronRight
+	}
 }

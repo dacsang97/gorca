@@ -34,19 +34,8 @@ func discordTester(t *testing.T, b Bot, status string, answer func(method string
 		OnMembers: func(_ Bot, list []Member) { saved = append(saved, list) },
 		OpenURL:   func(string) {},
 	}
-	tt := ui.NewTester(func(c *ui.Context) {
-		c.SetTheme(cb.Palette.UITheme())
-		ui.Column(c).Fill().Children(func() { renderSettings(c, s, b, cb.Palette, cb) })
-	}, 360, 1400)
-	tt.Frame()
-	click := func(label string) {
-		t.Helper()
-		if err := tt.Click(label); err != nil {
-			t.Fatal(err, tt.Texts())
-		}
-		tt.Frame()
-	}
-	return tt, &calls, &saved, click
+	tt := mountBot(t, s, cb, b.ID, (*view).settings, 360, 1400)
+	return tt, &calls, &saved, clicker(t, tt)
 }
 
 func TestDiscordTokenIsSentOnceAndNotKept(t *testing.T) {

@@ -7,10 +7,12 @@ import (
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/tabstrip"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -25,33 +27,52 @@ func (s *State) OpenGroup() Group {
 	return Group{ID: s.GroupID}
 }
 
-func renderGroupDetail(c *ui.Context, s *State, cb Callbacks) {
-	d, p, g := &s.Panel, cb.Palette, s.OpenGroup()
-	if owner := "group:" + g.ID; d.owner != owner {
+// groupDetail is the open group's page: its chat under its tab, and its right panel.
+func (v *view) groupDetail() {
+	s, d, p := v.s, &v.s.Panel, v.p
+	id := s.GroupID
+	if owner := "group:" + id; d.owner != owner {
 		d.prefs.generator.stop()
-		*d = DetailPanel{owner: owner, Hidden: d.Hidden, split: d.split}
+		*d = DetailPanel{owner: owner, Hidden: d.Hidden, split: d.split, strip: tabstrip.NewState()}
 	}
-	renderSplit(c, d, p, func() { renderGroupTabs(c, s, g, cb) }, func() {
-		if s.ActionError != "" {
-			uikit.Alert(c, s.ActionError, p, uikit.AlertProps{Tone: uikit.ToneDanger})
-		}
-		if s.Room.Group.ID != s.GroupID {
-			if s.ActionError != "" {
-				uikit.EmptyState(c, icons.Bot, "Unable to load group", "", "Retry", p, func() { cb.OnRoom(s.GroupID, s.ThreadID, 0) })
+	problem := v.read(func() string { return s.ActionError })
+	const (
+		opening = iota
+		failed
+		open
+	)
+	v.split(v.groupTabs, func() {
+		ui.Show(func() bool { return problem() != "" }, func() { uikit.Alert(problem, p, uikit.AlertProps{Tone: uikit.ToneDanger}) })
+		ui.DynamicOn(v.read(func() int {
+			switch {
+			case s.Room.Group.ID == id:
+				return open
+			case s.ActionError != "":
+				return failed
+			}
+			return opening
+		}), func(state int) {
+			switch state {
+			case failed:
+				uikit.EmptyState(icons.Bot, "Unable to load group", "", "Retry", p, func() {
+					v.change(func() { v.cb.OnRoom(s.GroupID, s.ThreadID, 0) })
+				})
+			case opening:
+				uikit.EmptyState(icons.LoaderCircle, "Opening group…", "", "", p, nil)
+			default:
+				if v.cb.RenderRoom != nil {
+					v.cb.RenderRoom(s.OpenGroup())
+				}
+			}
+		})
+	}, func() {
+		ui.DynamicOn(v.read(func() string { return d.member }), func(member string) {
+			if member != "" {
+				v.memberPanel(member)
 				return
 			}
-			uikit.EmptyState(c, icons.LoaderCircle, "Opening group…", "", "", p, nil)
-			return
-		}
-		if cb.RenderRoom != nil {
-			cb.RenderRoom(c, g)
-		}
-	}, func() {
-		if d.member != "" {
-			renderMemberPanel(c, s, cb)
-			return
-		}
-		renderGroupPanel(c, s, g, cb)
+			v.groupPanel()
+		})
 	})
 }
 
@@ -62,6 +83,7 @@ func (s *State) ShowMember(botID string) {
 	if botID != "" && !slices.ContainsFunc(s.Bots, func(b Bot) bool { return b.ID == botID }) {
 		return
 	}
+	defer s.Rev.Touch()
 	d.Hidden = false
 	if d.member == botID {
 		return
@@ -134,75 +156,82 @@ func (s *State) Responder(g Group, thread, draft string) (GroupMember, Bot, bool
 	return members[m], s.Bots[b], true
 }
 
-// renderMemberPanel is a member's own right panel, inside the group. What would open in the
-// centre goes to the bot's chat, as the group has no place for it.
-func renderMemberPanel(c *ui.Context, s *State, cb Callbacks) {
-	d, p := &s.Panel, cb.Palette
-	i := slices.IndexFunc(s.Bots, func(b Bot) bool { return b.ID == d.member })
-	if i < 0 {
-		ui.Column(c).Fill().MinWidth(0).Background(p.BgSidebar).Children(func() {
-			renderMemberCrumb(c, s, Bot{}, cb)
-			panelNote(c, "This bot is no longer here.", p)
-		})
-		return
-	}
-	b, inner := s.Bots[i], cb
-	open := func() { openBot(s, cb, b.ID) }
-	if cb.OnNewChat != nil {
-		inner.OnNewChat = func(bot Bot) { open(); cb.OnNewChat(bot) }
-	}
-	if cb.OnOpenFile != nil {
-		inner.OnOpenFile = func(bot Bot, file string) { open(); cb.OnOpenFile(bot, file) }
-	}
-	if cb.OnTab != nil {
-		inner.OnTab = func(tab int) { open(); cb.OnTab(tab) }
-	}
-	renderRightPanel(c, s, b, inner)
+// memberPanel is a member's own right panel, inside the group. What would open in the centre
+// goes to the bot's chat, as the group has no place for it.
+func (v *view) memberPanel(id string) {
+	p := v.p
+	ui.DynamicOn(v.read(func() bool { return v.s.byID(id) != nil }), func(listed bool) {
+		if !listed {
+			ui.Column().Style(fill, style.Height(style.Fill), style.MinWidth(0), style.Background(p.BgSidebar)).Children(func() {
+				v.memberCrumb("")
+				v.panelNote("This bot is no longer here.")
+			})
+			return
+		}
+		of := v.aboutID(id)
+		open := func() { v.openBot(id) }
+		cb := of.cb
+		if inner := v.cb.OnNewChat; inner != nil {
+			cb.OnNewChat = func(bot Bot) { open(); inner(bot) }
+		}
+		if inner := v.cb.OnOpenFile; inner != nil {
+			cb.OnOpenFile = func(bot Bot, file string) { open(); inner(bot, file) }
+		}
+		if inner := v.cb.OnTab; inner != nil {
+			cb.OnTab = func(tab int) { open(); inner(tab) }
+		}
+		of.cb = cb
+		of.rightPanel()
+	})
 }
 
-// renderMemberCrumb is the way back from a member's details: "Group / Bot", and to its chat.
-func renderMemberCrumb(c *ui.Context, s *State, b Bot, cb Callbacks) {
-	p, g := cb.Palette, s.OpenGroup()
-	ui.Row(c.Key("member-crumb")).FillWidth().Padding(6, 8).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-		if panelIcon(c, "Back to group", icons.ArrowLeft, p) {
-			s.ShowMember("")
-		}
-		title := g.Name
-		if b.ID != "" {
+// memberCrumb is the way back from a member's details: "Group / Bot", and to its chat.
+func (v *view) memberCrumb(botID string) {
+	s, p := v.s, v.p
+	title := v.read(func() string {
+		title := s.OpenGroup().Name
+		if b := s.byID(botID); b != nil {
 			title += " / " + b.Name
 		}
-		ui.Text(c, title).FontSize(theme.FontBase).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
-		if b.ID != "" && uikit.Button(c.Key("member-chat"), "Open chat", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM}).Shrink(0).Clicked() {
-			openBot(s, cb, b.ID)
+		return title
+	})
+	ui.Row().Key("member-crumb").Style(fill, style.Padding(6, 8), style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		v.panelIcon("Back to group", icons.ArrowLeft, func() { s.ShowMember("") })
+		ui.Text(title).Style(style.FontSize(theme.FontBase), semibold, style.TextColor(p.TextPrimary), grow, oneLine)
+		if botID != "" {
+			uikit.Button("Open chat", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM}).Key("member-chat").Style(style.NoShrink(true)).
+				OnClick(func() { v.change(func() { v.openBot(botID) }) })
 		}
 	})
-	if b.ID != "" && !slices.ContainsFunc(g.Members, func(m GroupMember) bool { return m.BotID == b.ID }) {
-		panelNote(c, "No longer in this group.", p)
-	}
+	ui.Show(v.read(func() bool {
+		return botID != "" && !slices.ContainsFunc(s.OpenGroup().Members, func(m GroupMember) bool { return m.BotID == botID })
+	}), func() { v.panelNote("No longer in this group.") })
 }
 
-func renderGroupTabs(c *ui.Context, s *State, g Group, cb Callbacks) {
-	d, p := &s.Panel, cb.Palette
-	leaf := splittree.Node{PaneID: "group-" + g.ID, Tabs: []splittree.Tab{{ID: "room-" + g.ID, Kind: splittree.TabChat, Title: g.Name}}}
-	tabstrip.Render(c, &leaf, &d.strip, tabstrip.Callbacks{
-		Palette:  p,
+func (v *view) groupTabs() {
+	s, d, cb := v.s, &v.s.Panel, v.cb
+	id := s.GroupID
+	leaf := func() splittree.Node {
+		s.Rev.Track()
+		return splittree.Node{PaneID: "group-" + id, Tabs: []splittree.Tab{{ID: "room-" + id, Kind: splittree.TabChat, Title: s.OpenGroup().Name}}}
+	}
+	tabstrip.Render(leaf, d.strip, tabstrip.Callbacks{
+		Palette:  v.p,
 		CanClose: func(splittree.Tab) bool { return false },
 		NewTab: func() tabstrip.Launcher {
 			return tabstrip.Launcher{Create: []tabstrip.LauncherAction{
 				{ID: "chat", Label: "New chat", Icon: icons.MessageSquare, Run: func() {
 					if !s.Busy["thread"] {
-						cb.OnThread(g)
+						v.change(func() { cb.OnThread(s.OpenGroup()) })
 					}
 				}},
-				{ID: "edit", Label: "Edit group", Icon: icons.Gear, Run: func() { s.editGroup(g) }},
+				{ID: "edit", Label: "Edit group", Icon: icons.Gear, Run: func() { v.change(func() { s.editGroup(s.OpenGroup()) }) }},
 				{ID: "back", Label: "Back to workspace", Icon: icons.ArrowLeft, Run: cb.OnBack},
 				{ID: "refresh", Label: "Refresh", Icon: icons.Refresh, Run: cb.OnRefresh},
 			}}
 		},
 		Trailing: func() {
-			if d.Hidden {
-				panelToggle(c, d, p)
-			}
+			ui.Show(v.read(func() bool { return d.Hidden }), v.panelToggle)
 		},
 	})
 }
@@ -216,160 +245,199 @@ func (s *State) editGroup(g Group) {
 	}
 }
 
-// renderGroupPanel is a group's right panel: who is in it, how it stands, and its chats.
-func renderGroupPanel(c *ui.Context, s *State, g Group, cb Callbacks) {
-	d, p := &s.Panel, cb.Palette
-	ui.Column(c).Fill().MinWidth(0).Background(p.BgSidebar).Clip().Children(func() {
-		ui.Row(c).FillWidth().Height(theme.HeaderH).PaddingLeft(6).PaddingRight(6 + c.TitleBar().Right).Gap(2).Shrink(0).AlignItems(ui.Center).DragWindow().Children(func() {
-			uikit.Button(c.Key("group-panel-home"), "Home", p, uikit.ButtonProps{Icon: icons.House, Variant: uikit.BtnGhost, Size: theme.SizeSM, Active: true, Label: "Group Home"})
-			ui.Box(c).Grow(1)
-			panelToggle(c, d, p)
+// groupPanel is a group's right panel: who is in it, how it stands, and its chats.
+func (v *view) groupPanel() {
+	s, p := v.s, v.p
+	titleBar := ui.Current().TitleBar()
+	ui.Column().Style(fill, style.Height(style.Fill), style.MinWidth(0), style.Background(p.BgSidebar), style.Overflow(style.Clip)).Children(func() {
+		ui.Row().Style(fill, style.Height(theme.HeaderH), style.PaddingLeft(6), style.PaddingRight(func() float32 { return 6 + titleBar.Get().Right }), style.Gap(2), style.NoShrink(true), style.Align(style.Center)).DragWindow().Children(func() {
+			uikit.Button("Home", p, uikit.ButtonProps{Icon: icons.House, Variant: uikit.BtnGhost, Size: theme.SizeSM, Active: uikit.Yes, Label: "Group Home"})
+			ui.Box().Style(style.Grow(1))
+			v.panelToggle()
 		})
-		theme.HDivider(c, p.BorderSubtle)
-		ui.Row(c).FillWidth().Padding(14, 12, 12, 16).Gap(10).AlignItems(ui.Center).Shrink(0).Children(func() {
-			s.GroupFaces(c, g, 36, p)
-			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-				ui.Text(c, g.Name).FontSize(theme.FontMD).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine().Ellipsis("…")
-				status := fmt.Sprintf("Idle · %d bots", len(g.Members))
-				if RoomWorking(s.Room.Messages) {
-					status = fmt.Sprintf("Working… · %d bots", len(g.Members))
-				}
-				ui.Text(c, status).FontSize(theme.FontSM).TextColor(p.TextMuted).SingleLine().Ellipsis("…")
+		theme.HDivider(p.BorderSubtle)
+		ui.Row().Style(fill, style.Padding(14, 12, 12, 16), style.Gap(10), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			v.groupFaces(s.GroupID, 36)
+			ui.Column().Style(grow, style.Gap(3)).Children(func() {
+				ui.Text(v.read(func() string { return s.OpenGroup().Name })).Style(style.FontSize(theme.FontMD), semibold, style.TextColor(p.TextPrimary), oneLine)
+				ui.Text(v.read(func() string {
+					g := s.OpenGroup()
+					if RoomWorking(s.Room.Messages) {
+						return fmt.Sprintf("Working… · %d bots", len(g.Members))
+					}
+					return fmt.Sprintf("Idle · %d bots", len(g.Members))
+				})).Style(v.small(p.TextMuted), oneLine)
 			})
-			if panelIcon(c, "Edit group", icons.Gear, p) {
-				s.editGroup(g)
-			}
+			v.panelIcon("Edit group", icons.Gear, func() { s.editGroup(s.OpenGroup()) })
 		})
-		ui.Scroll(c.Key("group-panel-" + g.ID)).Fill().Children(func() {
-			ui.Column(c).FillWidth().Padding(0, 8, 14, 8).Gap(2).Children(func() {
-				panelHeading(c, "Chats", p)
-				if groupPanelRow(c, "main-thread", "Main chat", s.ThreadID == "", p) {
-					cb.OnRoom(g.ID, "", 0)
+		ui.ScrollView().Key("group-panel-"+s.GroupID).Style(fill, style.Height(style.Fill)).Children(func() {
+			ui.Column().Style(fill, style.Padding(0, 8, 14, 8), style.Gap(2)).Children(func() {
+				v.panelHeading("Chats")
+				v.groupPanelRow("main-thread", rx.Const("Main chat"), v.read(func() bool { return s.ThreadID == "" }), func() { v.cb.OnRoom(s.GroupID, "", 0) })
+				type thread struct{ id, label string }
+				threads := rx.DeriveDeep(func() []thread {
+					var rows []thread
+					for i, t := range s.OpenGroup().Threads {
+						rows = append(rows, thread{t.ID, choose(t.Title == "", fmt.Sprintf("Chat %d", i+1), t.Title)})
+					}
+					return rows
+				}, &s.Rev)
+				ui.For(threads, func(t thread) string { return t.id + "\x00" + t.label }, func(t thread) {
+					v.groupPanelRow(t.id, rx.Const(t.label), v.read(func() bool { return s.ThreadID == t.id }), func() { v.cb.OnRoom(s.GroupID, t.id, 0) })
+				})
+				v.groupPanelRow("add-thread", rx.Const("+ New chat"), rx.Const(false), func() {
+					if !s.Busy["thread"] {
+						v.cb.OnThread(s.OpenGroup())
+					}
+				})
+				v.panelHeading("Members")
+				type member struct {
+					id, name string
+					face     face
+					paused   bool
 				}
-				for i, t := range g.Threads {
-					label := t.Title
-					if label == "" {
-						label = fmt.Sprintf("Chat %d", i+1)
+				members := rx.DeriveDeep(func() []member {
+					var rows []member
+					for _, m := range s.OpenGroup().Members {
+						if b := s.byID(m.BotID); b != nil {
+							rows = append(rows, member{b.ID, b.Name, faceOf(*b), b.Paused})
+						}
 					}
-					if groupPanelRow(c, t.ID, label, t.ID == s.ThreadID, p) {
-						cb.OnRoom(g.ID, t.ID, 0)
-					}
-				}
-				if groupPanelRow(c, "add-thread", "+ New chat", false, p) && !s.Busy["thread"] {
-					cb.OnThread(g)
-				}
-				panelHeading(c, "Members", p)
-				for _, m := range g.Members {
-					i := slices.IndexFunc(s.Bots, func(b Bot) bool { return b.ID == m.BotID })
-					if i < 0 {
-						continue
-					}
-					b := s.Bots[i]
-					row := ui.ButtonBase(c.Key("member-"+b.ID)).FillWidth().Padding(5, 8).Radius(theme.RadiusMD).Label("Details of " + b.Name).Cursor(ui.CursorPointer)
-					if row.Hovered() {
-						row.Background(p.FillTertiary)
-					}
-					row.Children(func() {
-						ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-							botFace(c, b, p, 20).Radius(theme.RadiusSM)
-							ui.Text(c, b.Name).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").FontSize(theme.FontBase).TextColor(p.TextPrimary)
-							if b.Paused {
-								ui.Text(c, "Paused").FontSize(theme.FontSM).TextColor(p.TextMuted)
-							}
+					return rows
+				}, &s.Rev)
+				ui.For(members, func(m member) member { return m }, func(m member) {
+					ui.ButtonBase().Key("member-"+m.id).Label("Details of "+m.name).
+						Style(fill, style.Padding(5, 8), style.Radius(theme.RadiusMD), style.Cursor(style.CursorPointer), v.hoverFill()).
+						OnClick(func() { v.change(func() { s.ShowMember(m.id) }) }).
+						Children(func() {
+							ui.Row().Style(fill, style.Gap(8), style.Align(style.Center)).Children(func() {
+								v.botFace(func() face { return m.face }, 20).Style(style.Radius(theme.RadiusSM))
+								ui.Text(m.name).Style(grow, oneLine, style.FontSize(theme.FontBase), style.TextColor(p.TextPrimary))
+								if m.paused {
+									ui.Text("Paused").Style(v.small(p.TextMuted))
+								}
+							})
 						})
-					})
-					if row.Clicked() {
-						s.ShowMember(b.ID)
-					}
-				}
+				})
 			})
 		})
 	})
 }
 
-func panelHeading(c *ui.Context, title string, p theme.Palette) {
-	ui.Text(c, title).FontSize(theme.FontSM).FontWeight(theme.WeightSemibold).TextColor(p.TextSecondary).Padding(10, 8, 4, 8)
+func (v *view) panelHeading(title string) {
+	ui.Text(title).Style(style.FontSize(theme.FontSM), semibold, style.TextColor(v.p.TextSecondary), style.Padding(10, 8, 4, 8))
 }
 
-func groupPanelRow(c *ui.Context, id, label string, current bool, p theme.Palette) bool {
-	row := ui.ButtonBase(c.Key(id)).FillWidth().Padding(6, 8).Radius(theme.RadiusMD).Label(label).Justify(ui.Start).Cursor(ui.CursorPointer)
-	if current {
-		row.Background(p.BgActive)
-	} else if row.Hovered() {
-		row.Background(p.FillTertiary)
-	}
-	row.Children(func() {
-		ui.Text(c, label).FontSize(theme.FontBase).TextColor(p.TextPrimary).SingleLine().Ellipsis("…").MinWidth(0)
-	})
-	return row.Clicked()
+func (v *view) groupPanelRow(id string, label func() string, current func() bool, run func()) {
+	p := v.p
+	lit := style.Background(p.BgActive)
+	ui.ButtonBase().Key(id).Label(label).
+		Style(fill, style.Padding(6, 8), style.Radius(theme.RadiusMD), style.Justify(style.Start), style.Cursor(style.CursorPointer), v.hoverFill(),
+			style.When(current, lit, style.Hover(lit))).
+		OnClick(func() { v.change(run) }).
+		Children(func() {
+			ui.Text(label).Style(style.FontSize(theme.FontBase), style.TextColor(p.TextPrimary), oneLine, style.MinWidth(0))
+		})
 }
 
-// Face draws a member's avatar; a bot no longer listed gets the plain agent mark.
-func (s *State) Face(c *ui.Context, botID string, size float32, p theme.Palette) {
-	b := Bot{ID: botID}
-	if i := slices.IndexFunc(s.Bots, func(b Bot) bool { return b.ID == botID }); i >= 0 {
-		b = s.Bots[i]
+func (s *State) groupByID(id string) Group {
+	if s.Room.Group.ID == id {
+		return s.Room.Group
 	}
-	botFace(c, b, p, size).Radius(theme.RadiusSM).Clip()
+	if i := slices.IndexFunc(s.Groups, func(g Group) bool { return g.ID == id }); i >= 0 {
+		return s.Groups[i]
+	}
+	return Group{ID: id}
+}
+
+// Face makes a member's avatar; a bot no longer listed gets the plain agent mark.
+func (s *State) Face(botID string, size float32, p theme.Palette) {
+	v := newView(s, Callbacks{Palette: p})
+	v.botFace(v.read(func() face {
+		if b := s.byID(botID); b != nil {
+			return faceOf(*b)
+		}
+		return face{}
+	}), size).Style(style.Radius(theme.RadiusSM), style.Overflow(style.Clip))
 }
 
 // GroupFaces is a group's avatar: its first two members stacked, and how many more there are.
-func (s *State) GroupFaces(c *ui.Context, g Group, size float32, p theme.Palette) {
+func (s *State) GroupFaces(groupID string, size float32, p theme.Palette) {
+	newView(s, Callbacks{Palette: p}).groupFaces(groupID, size)
+}
+
+func (v *view) groupFaces(groupID string, size float32) {
+	s, p := v.s, v.p
 	face := size * 0.68
-	box := ui.Box(c).Size(size, size).Shrink(0)
-	box.Children(func() {
-		for i, m := range g.Members[:min(len(g.Members), 2)] {
-			at := ui.Box(c.Key(i)).Absolute().Left(float32(i) * (size - face)).Top(float32(i) * (size - face) * 0.4)
-			at.Children(func() { s.Face(c, m.BotID, face, p) })
-		}
-		if more := len(g.Members) - 2; more > 0 {
-			ui.Row(c).Absolute().Left(size*0.12).Bottom(0).Height(size*0.36).PaddingX(3).Radius(theme.RadiusPill).
-				Background(p.BgElevated).Border(1, p.BorderSubtle).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, fmt.Sprintf("+%d", more)).FontSize(max(size*0.24, 7)).FontWeight(theme.WeightSemibold).TextColor(p.TextSecondary).SingleLine()
-			})
-		}
+	ui.Box().Style(style.Width(size), style.Height(size), style.NoShrink(true)).Children(func() {
+		v.remade(func() string { return fmt.Sprint(s.groupByID(groupID).Members) }, func() {
+			members := s.groupByID(groupID).Members
+			for i, m := range members[:min(len(members), 2)] {
+				ui.Box().Style(style.Position(style.Absolute), style.Left(float32(i)*(size-face)), style.Top(float32(i)*(size-face)*0.4)).Children(func() {
+					s.Face(m.BotID, face, p)
+				})
+			}
+			if more := len(members) - 2; more > 0 {
+				ui.Row().Style(style.Position(style.Absolute), style.Left(size*0.12), style.Bottom(0), style.Height(size*0.36), style.Padding(0, 3), style.Radius(theme.RadiusPill),
+					style.Background(p.BgElevated), style.BorderWidth(1), style.BorderColor(p.BorderSubtle), style.Align(style.Center)).Children(func() {
+					ui.Text(fmt.Sprintf("+%d", more)).Style(style.FontSize(max(size*0.24, 7)), semibold, style.TextColor(p.TextSecondary), style.SingleLine(true))
+				})
+			}
+		})
 	})
 }
 
-// renderGroupRow is a group in the sidebar, drawn as a bot's row: its faces, newest post and
-// how long ago.
-func renderGroupRow(c *ui.Context, s *State, g Group, cb Callbacks, current bool) {
-	p := cb.Palette
-	line, at := fmt.Sprintf("%d bots", len(g.Members)), int64(0)
+// groupRow is what the sidebar shows of a group: its newest post and how long ago.
+type groupRow struct {
+	id, name, line string
+	at             int64
+	current        bool
+}
+
+func (s *State) groupRow(g Group, active bool) groupRow {
+	row := groupRow{id: g.ID, name: g.Name, line: fmt.Sprintf("%d bots", len(g.Members)), current: active && s.Page == "" && s.GroupID == g.ID}
 	if l := g.Latest; l != nil {
 		author := "You"
 		if l.AuthorName != nil {
 			author = *l.AuthorName
 		}
-		line, at = author+": "+strings.Join(strings.Fields(l.Text), " "), l.At
+		row.line, row.at = author+": "+strings.Join(strings.Fields(l.Text), " "), l.At
 	}
-	card := ui.Row(c.Key("group-card-" + g.ID)).FillWidth().AlignItems(ui.Center).Radius(theme.RadiusMD).PaddingRight(4)
-	if current {
-		card.Background(p.BgActive)
-	} else if card.Hovered() {
-		card.Background(p.FillTertiary)
-	}
-	card.Children(func() {
-		row := ui.ButtonBase(c.Key("group-row-"+g.ID)).Grow(1).MinWidth(0).Padding(6, 4, 6, 8).Cursor(ui.CursorPointer).Label(g.Name)
-		row.Children(func() {
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				s.GroupFaces(c, g, 32, p)
-				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(4).Children(func() {
-						ui.Text(c, g.Name).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary)
-						renderAge(c, at, p)
+	return row
+}
+
+// renderGroupRow is a group in the sidebar, drawn as a bot's row.
+func (v *view) groupRow(row func() groupRow, ago clock) {
+	p, id := v.p, ui.Untrack(row).id
+	name := func() string { return row().name }
+	active := style.Background(p.BgActive)
+	ui.Row().Key("group-card-"+id).Style(fill, style.Align(style.Center), style.Radius(theme.RadiusMD), style.Padding(0, 4, 0, 0), v.hoverFill(),
+		style.When(func() bool { return row().current }, active, style.Hover(active))).Children(func() {
+		ui.ButtonBase().Key("group-row-"+id).Label(name).Style(grow, style.Padding(6, 4, 6, 8), style.Cursor(style.CursorPointer)).
+			OnClick(func() {
+				v.change(func() {
+					if v.cb.OnRoom == nil {
+						return
+					}
+					v.s.Page = ""
+					v.cb.OnRoom(id, "", 0)
+					if v.cb.OnOpen != nil {
+						v.cb.OnOpen()
+					}
+				})
+			}).
+			Children(func() {
+				ui.Row().Style(fill, style.Gap(8), style.Align(style.Center)).Children(func() {
+					v.groupFaces(id, 32)
+					ui.Column().Style(grow, style.Gap(2)).Children(func() {
+						ui.Row().Style(fill, style.Align(style.Center), style.Gap(4)).Children(func() {
+							ui.Text(name).Style(grow, oneLine, style.FontSize(theme.FontBase), medium, style.TextColor(p.TextPrimary))
+							v.age(ago, func() int64 { return row().at })
+						})
+						ui.Text(func() string { return row().line }).Style(v.small(p.TextMuted), oneLine, style.MinWidth(0))
 					})
-					ui.Text(c, line).FontSize(theme.FontSM).TextColor(p.TextMuted).SingleLine().MinWidth(0).Ellipsis("…")
 				})
 			})
-		})
-		if row.Clicked() && cb.OnRoom != nil {
-			s.Page = ""
-			cb.OnRoom(g.ID, "", 0)
-			if cb.OnOpen != nil {
-				cb.OnOpen()
-			}
-		}
 	})
 }
 
@@ -411,63 +479,62 @@ func (s *State) ReplyLabel(g Group) string {
 	case "all":
 		return "All bots"
 	case "bot":
-		if i := slices.IndexFunc(s.Bots, func(b Bot) bool { return b.ID == g.ReplyMode.BotID }); i >= 0 {
-			return s.Bots[i].Name
+		if b := s.byID(g.ReplyMode.BotID); b != nil {
+			return b.Name
 		}
 	}
 	return "Only when mentioned"
 }
 
-// RenderReplyPicker is the group composer's "Replies:" control, laid out as Orca's: each
-// member with its face, then All bots and Only when mentioned, the choice checked at the end.
-func (s *State) RenderReplyPicker(c *ui.Context, g Group, p theme.Palette, enabled bool, onPick func(kind, botID string)) {
-	menu := ui.MenuBase(c.Key("group-replies"), &s.ReplyMenu)
-	label := s.ReplyLabel(g)
-	trigger := menu.Trigger.Label("Replies: " + label).Tooltip("Who answers your messages").Disabled(!enabled).
-		Height(theme.ControlSM).PaddingX(8).Gap(theme.Space1).Radius(theme.RadiusMD).AlignItems(ui.Center).
-		MaxWidth(256).MinWidth(0).Shrink(1).Cursor(ui.CursorPointer)
-	if s.ReplyMenu || trigger.Hovered() || trigger.FocusVisible() {
-		trigger.Background(p.FillTertiary)
-	}
-	trigger.Children(func() {
-		ui.Text(c, "Replies:").FontSize(theme.FontSM).TextColor(p.TextMuted).SingleLine().Shrink(0)
-		ui.Text(c, label).FontSize(theme.FontSM).TextColor(p.TextPrimary).SingleLine().Shrink(1).MinWidth(0).Ellipsis("…")
-		ui.Icon(c, icons.ChevronDown).Size(12, 12).TextColor(p.TextMuted).Shrink(0)
-	})
+// RenderReplyPicker is the group composer's "Replies:" control, laid out as Orca's: each member
+// with its face, then All bots and Only when mentioned, the choice checked at the end. group is
+// followed.
+func (s *State) RenderReplyPicker(group func() Group, p theme.Palette, disabled func() bool, onPick func(kind, botID string)) {
+	open := ui.NewSignal(false)
+	menu := ui.MenuBase(open)
+	label := func() string { s.Rev.Track(); return s.ReplyLabel(group()) }
+	lit := style.Background(p.FillTertiary)
+	menu.Trigger.Label(func() string { return "Replies: " + label() }).Tooltip("Who answers your messages").Disabled(disabled).
+		Style(style.Height(theme.ControlSM), style.Padding(0, 8), style.Gap(theme.Space1), style.Radius(theme.RadiusMD), style.Align(style.Center),
+			style.MaxWidth(256), style.MinWidth(0), style.Shrink(1), style.Cursor(style.CursorPointer),
+			style.Hover(lit), style.FocusVisible(lit), style.When(open, lit)).
+		Children(func() {
+			ui.Text("Replies:").Style(style.FontSize(theme.FontSM), style.TextColor(p.TextMuted), style.SingleLine(true), style.NoShrink(true))
+			ui.Text(label).Style(style.FontSize(theme.FontSM), style.TextColor(p.TextPrimary), oneLine, style.Shrink(1), style.MinWidth(0))
+			ui.Icon(icons.ChevronDown).Style(square(12), style.TextColor(p.TextMuted))
+		})
 	menu.Popup(func(panel ui.Element) {
 		uikit.StyleMenuPopup(panel, 224, p)
-		ui.Text(c, "Who answers your messages").FontSize(theme.FontSM).FontWeight(theme.WeightSemibold).TextColor(p.TextMuted).Padding(6, 8)
-		row := func(key, name, botID string, on bool) bool {
-			item := menu.RadioItem(on).Label(name).
-				Height(theme.ControlMD).Shrink(0).PaddingX(10).Gap(6).Radius(theme.RadiusMD).
-				AlignItems(ui.Center).AlignSelf(ui.Stretch).Transition(theme.MenuItemTransition)
-			if item.Hovered() || item.Highlighted() || item.FocusVisible() {
-				item.Background(p.BgMenuHover)
-			}
-			item.Children(func() {
-				if botID != "" {
-					s.Face(c.Key(key), botID, groupFacePickerSize, p)
-				}
-				ui.Text(c, name).FontSize(theme.FontBase).TextColor(p.TextPrimary).SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
-				if on {
-					ui.Icon(c, icons.Check).Size(16, 16).TextColor(p.TextPrimary).Shrink(0)
-				}
-			})
-			return item.Clicked()
+		ui.Text("Who answers your messages").Style(style.FontSize(theme.FontSM), semibold, style.TextColor(p.TextMuted), style.Padding(6, 8))
+		g := ui.Untrack(group)
+		lit := style.Background(p.BgMenuHover)
+		current := g.ReplyMode.Kind
+		if current == "bot" {
+			current += ":" + g.ReplyMode.BotID
+		}
+		chosen := ui.NewSignal(current)
+		row := func(name, value, botID string, pick func()) {
+			item := menu.RadioItem(chosen, value).Label(name)
+			item.Style(style.Height(theme.ControlMD), style.NoShrink(true), style.Padding(0, 10), style.Gap(6), style.Radius(theme.RadiusMD),
+				style.Align(style.Center), style.AlignSelf(style.Stretch), theme.MenuItemTransition, style.Hover(lit), style.FocusVisible(lit)).
+				OnClick(pick).
+				Children(func() {
+					if botID != "" {
+						s.Face(botID, groupFacePickerSize, p)
+					}
+					ui.Text(name).Style(style.FontSize(theme.FontBase), style.TextColor(p.TextPrimary), grow, oneLine)
+					if value == current {
+						ui.Icon(icons.Check).Style(square(16), style.TextColor(p.TextPrimary))
+					}
+				})
 		}
 		for _, m := range g.Members {
-			if i := slices.IndexFunc(s.Bots, func(b Bot) bool { return b.ID == m.BotID }); i >= 0 {
-				if row(m.BotID, s.Bots[i].Name, m.BotID, g.ReplyMode.Kind == "bot" && g.ReplyMode.BotID == m.BotID) {
-					onPick("bot", m.BotID)
-				}
+			if b := s.byID(m.BotID); b != nil {
+				row(b.Name, "bot:"+m.BotID, m.BotID, func() { onPick("bot", m.BotID) })
 			}
 		}
-		if row("all", "All bots", "", g.ReplyMode.Kind == "all") {
-			onPick("all", "")
-		}
-		if row("mentions", "Only when mentioned", "", g.ReplyMode.Kind == "mentions") {
-			onPick("mentions", "")
-		}
+		row("All bots", "all", "", func() { onPick("all", "") })
+		row("Only when mentioned", "mentions", "", func() { onPick("mentions", "") })
 	})
 }
 

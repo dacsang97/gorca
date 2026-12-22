@@ -6,92 +6,89 @@ import (
 
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-// renderPanelConnectors is what the bot is connected to, from what orcad reports: Discord, GitHub
-// and webhooks. Setting one up is the Connectors page of its Settings, one click away.
-func renderPanelConnectors(c *ui.Context, s *State, b Bot, cb Callbacks) {
-	p, d := cb.Palette, &s.Panel
-	prefs := &d.prefs
-	ensureConnectors(prefs, b, cb)
-	page := prefs.connectors
-	ui.Scroll(c.Key("panel-connectors")).Fill().Children(func() {
-		ui.Column(c).FillWidth().Padding(10, 10, 14, 10).Gap(8).Children(func() {
-			switch {
-			case cb.LoadConnectors == nil:
-				panelNote(c, "Connectors need the local daemon.", p)
-				return
-			case page == nil || page.loading:
-				panelNote(c, "Checking connectors…", p)
-				return
-			case page.err != nil:
-				panelNote(c, page.err.Error(), p)
-				if action(c, "panel-connectors-retry", "Retry", p, false) {
-					readConnectors(prefs, b, cb, true)
+// panelConnectors is what the bot is connected to, from what orcad reports: Discord, GitHub and
+// webhooks. Setting one up is the Connectors page of its Settings, one click away.
+func (v *view) panelConnectors() {
+	prefs := v.prefs()
+	v.ensureConnectors()
+	ui.ScrollView().Key("panel-connectors").Style(fill, style.Height(style.Fill)).Children(func() {
+		ui.Column().Style(fill, style.Padding(10, 10, 14, 10), style.Gap(8)).Children(func() {
+			v.remade(func() string {
+				if d := prefs.connectors; d != nil {
+					return fmt.Sprint(d.loading, d.err, d.status)
 				}
-				return
-			}
-			var discord, github struct {
-				Source, Detail  string
-				SignedIn, Wakes bool
-			}
-			for _, sv := range page.status.Services {
-				switch sv.Source {
-				case "discord":
-					discord = sv
-				case "github":
-					github = sv
-				}
-			}
-			var servers []connectorSummary
-			hooks := 0
-			for _, entry := range page.status.Connectors {
-				switch entry.Kind {
-				case "discord":
-					servers = append(servers, entry)
-				case "webhooks":
-					hooks++
-				}
-			}
-			manage := func() {
-				d.tab = panelHome
-				d.openPreferences(b, "Connectors")
-			}
-			if connectorState(c, p, icons.MessageSquare, "Discord", discordPanelState(discord.SignedIn, discord.Wakes, discord.Detail), discord.Wakes) {
-				manage()
-			}
-			for _, srv := range servers {
-				panelNote(c, fmt.Sprintf("%s · %s", firstNonEmptyString(srv.Place, srv.Instance), srv.State), p)
-			}
-			if connectorState(c, p, icons.GitHub, "GitHub", githubPanelState(github.SignedIn, github.Wakes, github.Detail), github.Wakes) {
-				manage()
-			}
-			hookText := "None yet"
-			switch {
-			case hooks == 1:
-				hookText = "1 webhook"
-			case hooks > 1:
-				hookText = fmt.Sprintf("%d webhooks", hooks)
-			}
-			if connectorState(c, p, icons.Webhook, "Webhooks", hookText, hooks > 0) {
-				manage()
-			}
-			for _, entry := range page.status.Connectors {
-				if entry.Kind == "webhooks" {
-					panelNote(c, fmt.Sprintf("%s · %s", firstNonEmptyString(entry.Place, entry.Instance), entry.State), p)
-				}
-			}
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-				if action(c, "panel-connectors-manage", "Manage connectors", p, false) {
-					manage()
-				}
-				ui.Box(c).Grow(1)
-				if panelIcon(c, "Refresh connectors", icons.Refresh, p) {
-					readConnectors(prefs, b, cb, true)
-				}
-			})
+				return ""
+			}, func() { v.connectorStates(prefs.connectors) })
 		})
+	})
+}
+
+func (v *view) connectorStates(page *connectorPage) {
+	d := &v.s.Panel
+	switch {
+	case v.cb.LoadConnectors == nil:
+		v.panelNote("Connectors need the local daemon.")
+		return
+	case page == nil || page.loading:
+		v.panelNote("Checking connectors…")
+		return
+	case page.err != nil:
+		v.panelNote(page.err.Error())
+		v.action("panel-connectors-retry", "Retry", nil, func() { v.loadConnectors(page, true) })
+		return
+	}
+	var discord, github struct {
+		Source, Detail  string
+		SignedIn, Wakes bool
+	}
+	for _, sv := range page.status.Services {
+		switch sv.Source {
+		case "discord":
+			discord = sv
+		case "github":
+			github = sv
+		}
+	}
+	var servers []connectorSummary
+	hooks := 0
+	for _, entry := range page.status.Connectors {
+		switch entry.Kind {
+		case "discord":
+			servers = append(servers, entry)
+		case "webhooks":
+			hooks++
+		}
+	}
+	manage := func() {
+		d.tab = panelHome
+		d.openPreferences(ui.Untrack(v.bot), "Connectors")
+	}
+	v.connectorState(icons.MessageSquare, "Discord", discordPanelState(discord.SignedIn, discord.Wakes, discord.Detail), discord.Wakes, manage)
+	for _, srv := range servers {
+		v.panelNote(fmt.Sprintf("%s · %s", firstNonEmptyString(srv.Place, srv.Instance), srv.State))
+	}
+	v.connectorState(icons.GitHub, "GitHub", githubPanelState(github.SignedIn, github.Wakes, github.Detail), github.Wakes, manage)
+	hookText := "None yet"
+	switch {
+	case hooks == 1:
+		hookText = "1 webhook"
+	case hooks > 1:
+		hookText = fmt.Sprintf("%d webhooks", hooks)
+	}
+	v.connectorState(icons.Webhook, "Webhooks", hookText, hooks > 0, manage)
+	for _, entry := range page.status.Connectors {
+		if entry.Kind == "webhooks" {
+			v.panelNote(fmt.Sprintf("%s · %s", firstNonEmptyString(entry.Place, entry.Instance), entry.State))
+		}
+	}
+	ui.Row().Style(fill, style.Align(style.Center)).Children(func() {
+		v.action("panel-connectors-manage", "Manage connectors", nil, manage)
+		ui.Box().Style(style.Grow(1))
+		v.panelIcon("Refresh connectors", icons.Refresh, func() { v.loadConnectors(page, true) })
 	})
 }
 
@@ -121,23 +118,22 @@ func githubPanelState(signedIn, watching bool, detail string) string {
 }
 
 // connectorState is one connector's line: its name, how it is, and a dot that is lit while it is
-// listening for the bot. It reports a click, which opens the Connectors settings.
-func connectorState(c *ui.Context, p theme.Palette, icon *ui.SVG, name, state string, live bool) bool {
-	row := ui.ButtonBase(c.Key("panel-connector-"+name)).Row().Label(name).FillWidth().Padding(6, 8).Gap(8).AlignItems(ui.Center).Radius(8).Cursor(ui.CursorPointer)
-	if row.Hovered() {
-		row.Background(p.FillTertiary)
-	}
-	row.Children(func() {
-		ui.Icon(c, icon).Size(15, 15).Shrink(0).TextColor(p.TextSecondary)
-		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, name).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary)
-			ui.Text(c, state).FontSize(theme.FontSM).TextColor(p.TextMuted).Wrap()
+// listening for the bot. A click opens the Connectors settings.
+func (v *view) connectorState(icon *ui.SVG, name, state string, live bool, open func()) {
+	p := v.p
+	ui.ButtonBase().Key("panel-connector-"+name).Label(name).
+		Style(fill, style.Direction(style.Horizontal), style.Padding(6, 8), style.Gap(8), style.Align(style.Center), style.Radius(8), style.Cursor(style.CursorPointer), v.hoverFill()).
+		OnClick(func() { v.change(open) }).
+		Children(func() {
+			ui.Icon(icon).Style(square(15), style.TextColor(p.TextSecondary))
+			ui.Column().Style(grow, style.Gap(2)).Children(func() {
+				ui.Text(name).Style(style.FontSize(theme.FontBase), medium, style.TextColor(p.TextPrimary))
+				ui.Text(state).Style(v.small(p.TextMuted))
+			})
+			dot := p.TextMuted.Alpha(.4)
+			if live {
+				dot = p.Success
+			}
+			ui.Box().Style(square(7), style.Radius(4), style.Background(dot))
 		})
-		dot := p.TextMuted.Alpha(.4)
-		if live {
-			dot = p.Success
-		}
-		ui.Box(c).Size(7, 7).Radius(4).Shrink(0).Background(dot)
-	})
-	return row.Clicked()
 }
