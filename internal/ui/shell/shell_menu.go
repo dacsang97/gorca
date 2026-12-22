@@ -107,9 +107,7 @@ func (a *App) terminalShellChoicesInventory(worktreeID string) (*orcarpc.Client,
 			checked: time.Now(),
 		}
 		a.mu.Unlock()
-		if a.Invalidate != nil {
-			a.Invalidate()
-		}
+		a.InvalidateViews()
 	}()
 	return cl, inv
 }

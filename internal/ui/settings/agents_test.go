@@ -7,8 +7,8 @@ import (
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
-	"github.com/egoist/mygo/ui"
 )
 
 func agentsFixture() *State {
@@ -37,15 +37,14 @@ func TestAgentsPageListsDetectedAgentsAndInstallGuides(t *testing.T) {
 		OnCopyText:      func(what, text string) { copied = append(copied, what+"|"+text) },
 		OnOpenURL:       func(url string) { opened = append(opened, url) },
 	}
-	for _, p := range []theme.Palette{theme.Dark, theme.Light} {
-		tester := ui.NewTester(func(c *ui.Context) {
-			Render(c, st, state.RuntimeStatus{Connected: true, Owned: true}, p, cb)
+	for _, dark := range []bool{true, false} {
+		tester := newTester(t, dark, func() {
+			Render(st, rx.Const(state.RuntimeStatus{Connected: true, Owned: true}), theme.Colors, cb)
 		}, 900, 1180)
-		tester.SetDark(p.IsDark)
 		tester.SetScale(2)
-		tester.Frame()
+		refresh(st, tester)
 		name := "settings-agents-light"
-		if p.IsDark {
+		if dark {
 			name = "settings-agents-dark"
 		}
 		saveSettingsSnapshot(t, name, tester)
@@ -65,15 +64,15 @@ func TestAgentsPageListsDetectedAgentsAndInstallGuides(t *testing.T) {
 		}
 	}
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, st, state.RuntimeStatus{Connected: true, Owned: true}, theme.Dark, cb)
+	tester := newTester(t, true, func() {
+		Render(st, rx.Const(state.RuntimeStatus{Connected: true, Owned: true}), theme.Colors, cb)
 	}, 900, 1180)
-	tester.Frame()
+	refresh(st, tester)
 	for _, label := range []string{"Refresh installed agents", "Copy Codex install command", "Pi install guide", "Claude Code docs"} {
 		if err := tester.Click(label); err != nil {
 			t.Fatalf("click %q: %v", label, err)
 		}
-		tester.Frame()
+		refresh(st, tester)
 	}
 	if refreshed != 1 {
 		t.Fatalf("Refresh ran %d times", refreshed)
@@ -87,7 +86,7 @@ func TestAgentsPageListsDetectedAgentsAndInstallGuides(t *testing.T) {
 
 	// A refresh under way takes no second one.
 	st.AgentsBusy = true
-	tester.Frame()
+	refresh(st, tester)
 	_ = tester.Click("Refresh installed agents")
 	if refreshed != 1 {
 		t.Fatalf("a busy refresh started another: %d", refreshed)
@@ -98,10 +97,10 @@ func TestAgentsPageShowsTheInstallerOfItsSystem(t *testing.T) {
 	installOS = "windows"
 	t.Cleanup(func() { installOS = "darwin" })
 	st := agentsFixture()
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, st, state.RuntimeStatus{Connected: true, Owned: true}, theme.Dark, Callbacks{})
+	tester := newTester(t, true, func() {
+		Render(st, rx.Const(state.RuntimeStatus{Connected: true, Owned: true}), theme.Colors, Callbacks{})
 	}, 900, 1180)
-	tester.Frame()
+	refresh(st, tester)
 	texts := strings.Join(tester.Texts(), "\n")
 	if !strings.Contains(texts, `irm https://chatgpt.com/codex/install.ps1 | iex`) {
 		t.Fatalf("Codex has no PowerShell installer: %v", tester.Texts())
@@ -116,12 +115,12 @@ func TestAgentsPageSavesTheDefaultSurfaceAndPerAgentChoices(t *testing.T) {
 	st := agentsFixture()
 	st.Agents.Surfaces.PerAgent = map[string]bool{"omp": true}
 	var saved []orcarpc.AgentSurfaces
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, st, state.RuntimeStatus{Connected: true, Owned: true}, theme.Dark, Callbacks{
+	tester := newTester(t, true, func() {
+		Render(st, rx.Const(state.RuntimeStatus{Connected: true, Owned: true}), theme.Colors, Callbacks{
 			OnSetAgentSurfaces: func(next orcarpc.AgentSurfaces) { saved = append(saved, next) },
 		})
 	}, 900, 1180)
-	tester.Frame()
+	refresh(st, tester)
 
 	// The tile already chosen saves nothing; the other one saves the default alone.
 	click := func(label string) {
@@ -129,7 +128,7 @@ func TestAgentsPageSavesTheDefaultSurfaceAndPerAgentChoices(t *testing.T) {
 		if err := tester.Click(label); err != nil {
 			t.Fatalf("click %q: %v", label, err)
 		}
-		tester.Frame()
+		refresh(st, tester)
 	}
 	click("Open agents as Terminal")
 	if len(saved) != 0 {
@@ -170,27 +169,27 @@ func TestAgentsPageBeforeAndWithoutDetection(t *testing.T) {
 	st.ActiveTab = TabAgents
 	retried := 0
 	rt := state.RuntimeStatus{Connected: true, Owned: true}
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, st, rt, theme.Dark, Callbacks{OnRefreshAgents: func() { retried++ }})
+	tester := newTester(t, true, func() {
+		Render(st, func() state.RuntimeStatus { return rt }, theme.Colors, Callbacks{OnRefreshAgents: func() { retried++ }})
 	}, 900, 700)
-	tester.Frame()
+	refresh(st, tester)
 	if !tester.HasText("Detecting installed agents…") {
 		t.Fatalf("first read: %v", tester.Texts())
 	}
 	st.AgentsFailed = true
-	tester.Frame()
+	refresh(st, tester)
 	if err := tester.Click("Retry"); err != nil || retried != 1 {
 		t.Fatalf("Retry: %v, ran %d times: %v", err, retried, tester.Texts())
 	}
 	rt.Connected = false
-	tester.Frame()
+	refresh(st, tester)
 	if !tester.HasText("Connect to the local runtime to detect installed agents.") {
 		t.Fatalf("without a runtime: %v", tester.Texts())
 	}
 
 	st.AgentsFailed, st.Agents = false, &AgentsStatus{Surfaces: orcarpc.AgentSurfaces{Default: "terminal"}}
 	rt.Connected = true
-	tester.Frame()
+	refresh(st, tester)
 	if !tester.HasText("No agents detected") || !tester.HasText("0 detected") || !tester.HasText("11 agents") {
 		t.Fatalf("a computer without agents: %v", tester.Texts())
 	}

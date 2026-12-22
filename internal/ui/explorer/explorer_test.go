@@ -3,8 +3,10 @@ package explorer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/theme"
@@ -26,12 +28,12 @@ func TestExplorerExpandsRetriesAndRefreshesNestedFolders(t *testing.T) {
 				return nil, errors.New("permission denied")
 			}
 			return []orcarpc.DirEntry{{Name: "main.go"}}, nil
-		}, nil)
+		}, ts.Rev.Touch)
 	}
 	load("wt-1", "", false)
-	tester := ui.NewTester(func(c *ui.Context) {
-		RenderTree(c, ts, TreeCallbacks{
-			Palette: theme.Dark, OnLoadDir: load,
+	tester := ui.NewTester(func() {
+		RenderTree(ts, TreeCallbacks{
+			Palette: theme.Colors, OnLoadDir: load,
 			OnOpenFile: func(_, path string) { opened = path },
 		})
 	}, 300, 600)
@@ -61,14 +63,14 @@ func TestExplorerRelistsOnWatchWithoutCollapsingFolders(t *testing.T) {
 		"cmd": {{Name: "old.go"}},
 	}
 	var reads []string
-	tester := ui.NewTester(func(c *ui.Context) {
-		RenderTree(c, ts, TreeCallbacks{
-			Palette: theme.Dark,
+	tester := ui.NewTester(func() {
+		RenderTree(ts, TreeCallbacks{
+			Palette: theme.Colors,
 			OnLoadDir: func(wt, p string, reload bool) {
 				ts.LoadDirectory(wt, p, reload, func() ([]orcarpc.DirEntry, error) {
 					reads = append(reads, p)
 					return listings[p], nil
-				}, nil)
+				}, ts.Rev.Touch)
 			},
 		})
 	}, 300, 600)
@@ -87,6 +89,7 @@ func TestExplorerRelistsOnWatchWithoutCollapsingFolders(t *testing.T) {
 		{Kind: "delete", Path: `c:\work\cmd\old.go`},
 		{Kind: "create", Path: `c:\work\cmd\renamed.go`},
 	}})
+	ts.Rev.Touch()
 	tester.Frame()
 	tester.Frame()
 	if !tester.HasText("renamed.go") || tester.HasText("old.go") {
@@ -100,11 +103,13 @@ func TestExplorerRelistsOnWatchWithoutCollapsingFolders(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	ts.ApplyWatch(ctx, "wt", "", orcarpc.FileWatchEvent{Type: "ready"})
+	ts.Rev.Touch()
 	tester.Frame()
 	if tester.HasText("while-away.md") {
 		t.Fatal("a retired watch refreshed the current panel")
 	}
 	ts.ApplyWatch(t.Context(), "wt", "", orcarpc.FileWatchEvent{Type: "ready"})
+	ts.Rev.Touch()
 	tester.Frame()
 	tester.Frame()
 	if !tester.HasText("while-away.md") || !tester.HasText("renamed.go") || tester.HasText("readme.md") {
@@ -195,17 +200,75 @@ func TestExplorerFencesSameWorktreeAcrossClients(t *testing.T) {
 func TestExplorerCreateFolderFromToolbar(t *testing.T) {
 	ts := NewTreeState()
 	ts.ResetForWorktree("wt-1", "work", "/work")
-	tester := ui.NewTester(func(c *ui.Context) {
-		RenderTree(c, ts, TreeCallbacks{Palette: theme.Dark})
+	tester := ui.NewTester(func() {
+		RenderTree(ts, TreeCallbacks{Palette: theme.Colors})
 	}, 300, 600)
 	tester.Frame()
 	if err := tester.Click("New file or folder"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tester.ChooseMenuItem("New Folder"); err != nil {
+	tester.Advance(time.Second)
+	if err := tester.Click("New Folder"); err != nil {
 		t.Fatal(err)
 	}
+	tester.Advance(time.Second)
 	if !tester.HasText("New Folder") || !tester.HasText("Create") {
 		t.Fatal("New Folder did not open the folder creation dialog")
+	}
+}
+
+func TestExplorerFollowsMarksAndRevealsOnlyWhatChanged(t *testing.T) {
+	ts := NewTreeState()
+	ts.ConfigureWorkspaceScope(nil, "wt", "work", "/work", "")
+	many := make([]orcarpc.DirEntry, 0, 60)
+	for i := range 60 {
+		many = append(many, orcarpc.DirEntry{Name: fmt.Sprintf("dir%02d", i), IsDir: true})
+	}
+	active := ui.NewSignal("")
+	tt := ui.NewTester(func() {
+		RenderTree(ts, TreeCallbacks{Palette: theme.Colors, ActiveFile: active.Get, OnLoadDir: func(wt, p string, reload bool) {
+			ts.LoadDirectory(wt, p, reload, func() ([]orcarpc.DirEntry, error) {
+				if p == "" {
+					return many, nil
+				}
+				return []orcarpc.DirEntry{{Name: "main.go"}, {Name: "util.go"}}, nil
+			}, ts.Rev.Touch)
+		}})
+	}, 300, 400)
+	tt.Frame()
+	if !tt.HasText("dir00") || tt.HasText("dir50") {
+		t.Fatalf("root not listed, or all of it made: %v", tt.Texts())
+	}
+	made := tt.Stats().Made
+	ts.Rev.Touch()
+	tt.Frame()
+	if now := tt.Stats().Made; now != made {
+		t.Fatalf("an unrelated change made %d elements", now-made)
+	}
+	ts.RevealDirectory("wt", "dir50")
+	ts.Rev.Touch()
+	tt.Frame()
+	tt.Frame()
+	tt.Advance(time.Second)
+	if !tt.HasText("dir50") || !tt.HasText("main.go") {
+		t.Fatalf("the folder was not opened and scrolled to: %v", tt.Texts())
+	}
+	made = tt.Stats().Made
+	ts.SetGitStatus("wt", []orcarpc.GitStatusEntry{{Path: "dir50/main.go", Status: "modified"}})
+	ts.Rev.Touch()
+	active.Set("dir50/main.go")
+	tt.Frame()
+	if now := tt.Stats().Made; !tt.HasText("M") || now-made > 2 {
+		t.Fatalf("one badge made %d elements: %v", now-made, tt.Texts())
+	}
+	if u, o, st := tt.Untracked(), tt.OwnedWrites(), tt.StaticEffects(); len(u)+len(o)+len(st) > 0 {
+		t.Errorf("untracked=%v owned=%v static=%v", u, o, st)
+	}
+	ts.ConfigureWorkspaceScope(nil, "other", "other", "/other", "")
+	ts.Rev.Touch()
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("dir00") || tt.HasText("main.go") {
+		t.Fatalf("another workspace kept the folders expanded: %v", tt.Texts())
 	}
 }

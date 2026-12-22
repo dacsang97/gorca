@@ -6,7 +6,6 @@ import (
 
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/theme"
-	"github.com/egoist/mygo/ui"
 )
 
 func TestNewSpaceDialog(t *testing.T) {
@@ -32,7 +31,7 @@ func TestNewSpaceDialog(t *testing.T) {
 				got = append(got, creation{repoID, name, base, git})
 			}}
 			s.OpenNewSpace(state.Project{ID: "project", Kind: tt.kind})
-			tester := ui.NewTester(func(c *ui.Context) { renderNewSpaceDialog(c, s, cb) }, 540, 520)
+			tester := newTester(t, func() { renderNewSpaceDialog(s, cb) }, 540, 520)
 			click := func(label string) {
 				t.Helper()
 				if err := tester.Click(label); err != nil {
@@ -66,7 +65,7 @@ func TestNewSpaceDialog(t *testing.T) {
 		created := false
 		cb := Callbacks{Palette: theme.Dark, OnCreateSpace: func(_, _, _ string, _ bool, _ func(error) bool) { created = true }}
 		s.OpenNewSpace(state.Project{ID: "old-project", Kind: "git"})
-		tester := ui.NewTester(func(c *ui.Context) { renderNewSpaceDialog(c, s, cb) }, 540, 520)
+		tester := newTester(t, func() { renderNewSpaceDialog(s, cb) }, 540, 520)
 		if err := tester.Click("Workspace name"); err != nil {
 			t.Fatal(err)
 		}
@@ -89,12 +88,12 @@ func TestFailedCreationRetainsDraftAndDoesNotCloseNextForm(t *testing.T) {
 	s := NewState()
 	project := state.Project{ID: "project", Kind: "git", Name: "App"}
 	s.OpenNewSpace(project)
-	s.newSpaceName = "Review"
-	s.newSpaceMode = 1
+	s.newSpaceName.Set("Review")
+	s.newSpaceMode.Set(1)
 	s.SetBaseBranches(project.ID, []string{"release", "main"})
 	var finish func(error) bool
 	cb := Callbacks{Palette: theme.Dark, OnCreateSpace: func(_, _, _ string, _ bool, done func(error) bool) { finish = done }}
-	tester := ui.NewTester(func(c *ui.Context) { renderNewSpaceDialog(c, s, cb) }, 540, 590)
+	tester := newTester(t, func() { renderNewSpaceDialog(s, cb) }, 540, 590)
 	click := func(label string) {
 		t.Helper()
 		if err := tester.Click(label); err != nil {
@@ -109,12 +108,12 @@ func TestFailedCreationRetainsDraftAndDoesNotCloseNextForm(t *testing.T) {
 		t.Fatal("missing pending request")
 	}
 	tester.Frame()
-	if !tester.HasText("Branch is already checked out") || s.newSpaceBase != "release" || s.newSpaceName != "Review" {
+	if !tester.HasText("Branch is already checked out") || s.newSpaceBase.Peek() != "release" || s.newSpaceName.Peek() != "Review" {
 		t.Fatalf("draft lost: %v", tester.Texts())
 	}
 	click("Create workspace")
 	s.OpenNewSpace(project)
-	if finish(nil) || !s.newSpaceOpen {
+	if finish(nil) || !s.newSpaceOpen.Peek() {
 		t.Fatal("late success closed a different form")
 	}
 }

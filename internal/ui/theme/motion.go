@@ -3,6 +3,7 @@ package theme
 import (
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -26,60 +27,27 @@ var (
 
 // Shared element transitions for interactive controls and overlays.
 var (
-	ButtonTransition = ui.ElementTransition{
-		Duration: 150 * time.Millisecond,
-		Ease:     SoftEase,
-		Colors:   true,
-	}
-
-	FieldTransition = ui.ElementTransition{
-		Duration: 150 * time.Millisecond,
-		Ease:     EaseOut,
-		Colors:   true,
-		Shadows:  true,
-	}
-
-	MenuItemTransition = ui.ElementTransition{
-		Duration: 120 * time.Millisecond,
-		Ease:     EaseOut,
-		Colors:   true,
-	}
-
-	PopupTransition = ui.ElementTransition{
-		Duration:     150 * time.Millisecond,
-		Ease:         EaseOut,
-		ExitDuration: 80 * time.Millisecond,
-		ExitEase:     ExitEase,
-		Enter:        &ui.Motion{Scale: 0.97, Y: -4, Flip: true},
-		Exit:         &ui.Motion{Scale: 0.97, Y: -4, Flip: true},
-	}
-
-	TooltipTransition = ui.ElementTransition{
-		Duration:     140 * time.Millisecond,
-		Ease:         EaseOut,
-		ExitDuration: 80 * time.Millisecond,
-		ExitEase:     ExitEase,
-		Colors:       true,
-		Enter:        &ui.Motion{Scale: 0.97, Y: -3, Flip: true},
-		Exit:         &ui.Motion{Scale: 0.97, Y: -3, Flip: true},
-	}
-
-	ModalEnterAnim = ui.Animation{Duration: 200 * time.Millisecond, Ease: SoftEase}
-	ModalExitAnim  = ui.Animation{Duration: 120 * time.Millisecond, Ease: ExitEase}
-	BackdropAnim   = ui.Animation{Duration: 160 * time.Millisecond, Ease: SoftEase}
+	ButtonTransition = ui.Animate(&ui.Transition{
+		Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: SoftEase}, Colors: true,
+	})
+	FieldTransition = ui.Animate(&ui.Transition{
+		Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: EaseOut}, Colors: true, Shadow: true,
+	})
+	MenuItemTransition = ui.Animate(&ui.Transition{
+		Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: EaseOut}, Colors: true,
+	})
+	// PopupTransition scales a popup from its anchor as it opens and closes.
+	PopupTransition = style.Of(ui.Animate(&ui.Transition{
+		Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: EaseOut}, Pose: true, Opacity: true,
+		ExitDuration: 80 * time.Millisecond, ExitEase: ExitEase, Flip: true,
+	}), style.Enter(style.Opacity(0), style.Scale(0.97), style.Y(-4)), style.Exit(style.Opacity(0), style.Scale(0.97), style.Y(-4)))
+	// DialogTransition is a modal's.
+	DialogTransition = style.Of(ui.Animate(&ui.Transition{
+		Animation: ui.Animation{Duration: DurMid, Ease: SoftEase}, Pose: true, Opacity: true,
+		ExitDuration: DurFast, ExitEase: ExitEase,
+	}), style.Enter(style.Opacity(0), style.Scale(0.97)), style.Exit(style.Opacity(0), style.Scale(0.98), style.Y(-4)))
 )
 
-// PressFeedback animates only the visual scale and follows the latest press state.
-func PressFeedback(c *ui.Context, e ui.Element, pressed, static bool) {
-	if static || c.Preferences().ReduceMotion {
-		return
-	}
-	target := float32(1)
-	if pressed {
-		target = 0.96
-	}
-	scale := e.AnimateTo("press-scale", target, PressAnim)
-	if scale != 1 {
-		e.Scale(scale, scale)
-	}
-}
+// PressFeedback scales an element down a little while it is pressed.
+var PressFeedback = style.Of(style.Pressed(style.Scale(0.96)),
+	ui.Animate(&ui.Transition{Animation: PressAnim, Pose: true, Colors: true}))

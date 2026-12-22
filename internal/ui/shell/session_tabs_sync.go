@@ -118,8 +118,8 @@ func (a *App) setLocalHookTitles(titles map[string]string) {
 		}
 	}
 	a.Layout.Unlock()
-	if changed && a.Invalidate != nil {
-		a.Invalidate()
+	if changed {
+		a.InvalidateViews()
 	}
 }
 
@@ -514,9 +514,7 @@ func (a *App) applySessionTabsLocked(wtID, storeKey string, snap *orcarpc.Sessio
 	}
 	a.tryFulfillPendingAutomationFocus(wtID)
 	a.persistLayoutAsync()
-	if a.Invalidate != nil {
-		a.Invalidate()
-	}
+	a.InvalidateViews()
 }
 
 func collectLeaves(n *splittree.Node, out *[]*splittree.Node) {

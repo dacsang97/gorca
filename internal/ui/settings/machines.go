@@ -1,312 +1,309 @@
 package settings
 
 import (
-	"strings"
-
 	"github.com/dacsang97/gorca/internal/orcarpc"
-	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 func (s *State) BeginAddMachine() {
-	s.addMachineOpen, s.addMachineSSH, s.focusMachineInput = true, false, true
+	s.addMachineOpen.Set(true)
+	s.addMachineSSH.Set(false)
+	s.focusMachineInput.Set(true)
 }
 
 func (s *State) RemoteMachineAdded() {
-	s.RemoteLinkDraft = ""
-	s.addMachineOpen = false
+	s.RemoteLinkDraft.Set("")
+	s.addMachineOpen.Set(false)
 }
 
 // ResetMachineHostSettings drops SSH and WSL data owned by the previous runtime.
 func (s *State) ResetMachineHostSettings() {
 	s.SSHTargets, s.WSLDistros = nil, nil
-	s.NewSSHLabel, s.NewSSHHost, s.NewSSHUser = "", "", ""
-	s.removeSSHID, s.removeSSHName = "", ""
+	s.clearSSHDraft()
+	s.removeSSH.open.Set(false)
+	s.Rev.Touch()
 }
 
-func machinesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb Callbacks) {
-	probeStatus := func(id string) string {
-		if cb.MachineProbeStatus != nil {
-			return cb.MachineProbeStatus(id)
-		}
-		return "Loading…"
-	}
-	uikit.SectionGroup(c.Key("local-machine"), "", "", p, func() {
-		runtimeMachineRow(c.Key("local"), s, rt.Connected, "", "This computer", "Local", probeStatus(""), icons.Desktop, p, cb)
-	})
-	if s.shareMachineOpen && cb.OnCopyRemoteLink != nil {
-		shareLocalRuntime(c.Key("machine-sharing"), s, rt, p, cb)
-	}
-	ui.Column(c).FillWidth().Gap(12).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, "Remote machines").FontSize(theme.FontMD).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).Grow(1)
-			if !s.addMachineOpen && (cb.OnAddRemoteLink != nil || cb.OnAddSSH != nil) {
-				if uikit.Button(c, "Add machine", p, uikit.ButtonProps{
-					Variant: uikit.BtnPrimary, Size: theme.SizeForm, Icon: icons.Plus,
-				}).Clicked() {
-					s.BeginAddMachine()
-				}
-			}
-		})
-		if s.addMachineOpen {
-			addMachineForm(c.Key("add-machine"), s, rt.Connected, p, cb)
-		}
-		uikit.SectionGroup(c.Key("machine-list"), "", "", p, func() {
-			if len(s.SavedRemotes)+len(s.SSHTargets)+len(s.WSLDistros) == 0 {
-				uikit.SettingRow(c, "No remote machines", "Add an Orca access link or save an SSH configuration.", nil, p, nil)
-			}
-			first := true
-			divider := func() {
-				if !first {
-					theme.HDivider(c, p.BorderSubtle)
-				}
-				first = false
-			}
-			for _, remote := range s.SavedRemotes {
-				divider()
-				saved := savedRemoteName(remote)
-				name := saved
-				if custom := s.MachineNames[remote.ID]; custom != "" {
-					name = custom
-				}
-				detail := "Orca link"
-				if remote.Host != "" && saved != remote.Host {
-					detail += " · " + remote.Host
-				}
-				if name != saved {
-					detail += " · Saved as " + saved
-				}
-				probe := probeStatus(remote.ID)
-				if remote.Unavailable != "" {
-					probe, detail = "Unavailable", remote.Unavailable
-				}
-				runtimeMachineRow(c.Key("remote-"+remote.ID), s, rt.Connected, remote.ID, name, detail, probe, icons.Server, p, cb)
-			}
-			for _, target := range s.SSHTargets {
-				divider()
-				name := target.Label
-				if name == "" {
-					name = target.Host
-				}
-				detail := target.Host
-				if target.Username != "" {
-					detail = target.Username + "@" + detail
-				}
-				machineRow(c.Key("ssh-"+target.ID), name, "SSH configuration · "+detail, "", icons.Terminal, p.TextSecondary, p, func() {
-					if cb.OnRemoveSSH != nil && uikit.Button(c, "Remove…", p, uikit.ButtonProps{
-						Variant: uikit.BtnDefault, Size: theme.SizeSM, Label: "Remove SSH configuration for " + name,
-						Disabled: !rt.Connected || s.SwitchingMachine,
-					}).Clicked() {
-						s.removeSSHID, s.removeSSHName = target.ID, name
-					}
-				})
-			}
-			for _, distro := range s.WSLDistros {
-				divider()
-				machineRow(c.Key("wsl-"+distro.Name), distro.Name, "WSL distro", "", icons.Layers, p.TextSecondary, p, nil)
-			}
-		})
-		uikit.MachineRenameDialog(c.Key("rename-machine"), &s.machineRename, p, cb.OnRenameMachine)
-		if s.removeRemoteID != "" {
-			open := true
-			detail := "This removes the saved link from GOrca only. Access on the remote machine is not revoked."
-			if s.ActiveRemoteID == s.removeRemoteID {
-				detail = "GOrca switches to this computer first. " + detail
-			}
-			if cb.SharedRemoteCatalog {
-				detail = "This removes the saved link from both GOrca and Orca Desktop for this shared profile. If it is the default host in Orca Desktop, change that setting first. Access on the remote machine is not revoked."
-			}
-			if uikit.Modal(c.Key("remove-remote"), &open, p, uikit.ModalProps{
-				Title: "Remove " + s.removeRemoteName + "?", OkText: "Remove machine", DangerOk: true,
-				OkDisabled: s.RemoteBusy || s.SwitchingMachine || cb.OnRemoveRemote == nil,
-			}, func() {
-				ui.Text(c, detail).FontSize(theme.FontSM).TextColor(p.TextSecondary).Wrap()
-			}) {
-				cb.OnRemoveRemote(s.removeRemoteID)
-				open = false // Modal reports OK but leaves closing to the caller
-			}
-			if !open {
-				s.removeRemoteID, s.removeRemoteName = "", ""
-			}
-		}
-		if s.removeSSHID != "" {
-			open := true
-			if uikit.Modal(c.Key("remove-ssh"), &open, p, uikit.ModalProps{
-				Title:  "Remove SSH configuration?",
-				OkText: "Remove", DangerOk: true, OkDisabled: !rt.Connected || s.SwitchingMachine || cb.OnRemoveSSH == nil,
-			}, func() {
-				ui.Text(c, s.removeSSHName+" will be removed from this runtime.").FontSize(theme.FontSM).TextColor(p.TextSecondary).Wrap()
-			}) {
-				cb.OnRemoveSSH(s.removeSSHID)
-				open = false
-			}
-			if !open {
-				s.removeSSHID, s.removeSSHName = "", ""
-			}
-		}
-	})
+func (s *State) clearSSHDraft() {
+	s.NewSSHLabel.Set("")
+	s.NewSSHHost.Set("")
+	s.NewSSHUser.Set("")
 }
 
-func runtimeMachineRow(c *ui.Context, s *State, connected bool, id, name, detail, probe string, icon *ui.SVG, p theme.Palette, cb Callbacks) {
-	active := s.ActiveRemoteID == id
+type machineKind int
+
+const (
+	machineRuntime machineKind = iota // this computer, or a saved Orca link
+	machineSSH
+	machineWSL
+)
+
+// machine is what a row of the machine list shows.
+type machine struct {
+	kind         machineKind
+	id           string // "" is this computer
+	name, detail string
+	status       string
+	tone         uikit.Tone
+	unavailable  bool
+}
+
+func (m machine) key() string { return string(rune('0'+m.kind)) + m.id }
+
+// statusOf tells how the machine id is reached, given its last probe.
+func (v *view) statusOf(id, probe string) (status string, tone uikit.Tone) {
+	s := v.s
+	connected, active := v.connected(), s.ActiveRemoteID == id
 	if active && id != "" {
 		// A remote in use shows its own connection, not this computer's
 		// runtime that the rest of Settings manages.
 		connected = s.ActiveConnected
 	}
-	status, statusColor := "Checking…", p.TextSecondary
 	switch {
 	case s.SwitchingMachine && s.SwitchTargetID == id:
-		status = "Switching…"
+		return "Switching…", uikit.ToneNeutral
 	case active && connected:
-		status, statusColor = "In use", p.Success
+		return "In use", uikit.ToneSuccess
 	case probe == "Unavailable":
-		status, statusColor = "Unavailable", p.Danger
+		return "Unavailable", uikit.ToneDanger
 	case active || probe == "Offline":
-		status = "Offline"
+		return "Offline", uikit.ToneNeutral
 	case probe == "":
-		status = "Available"
+		return "Available", uikit.ToneNeutral
 	}
-	canRetry := status == "Offline" && cb.OnRetryMachine != nil
-	machineRow(c, name, detail, status, icon, statusColor, p, func() {
-		ui.Row(c).Gap(6).Shrink(0).AlignItems(ui.Center).Children(func() {
-			if canRetry && uikit.Button(c, "Retry connection", p, uikit.ButtonProps{
-				Variant: uikit.BtnDefault, Size: theme.SizeSM, Disabled: s.SwitchingMachine,
-				Label: "Retry connection — " + name,
-			}).Clicked() {
-				cb.OnRetryMachine(id)
+	return "Checking…", uikit.ToneNeutral
+}
+
+func (v *view) probe(id string) string {
+	if v.cb.MachineProbeStatus != nil {
+		return v.cb.MachineProbeStatus(id)
+	}
+	return "Loading…"
+}
+
+func (v *view) localMachine() machine {
+	probe := v.probe("")
+	m := machine{name: "This computer", detail: "Local", unavailable: probe == "Unavailable"}
+	m.status, m.tone = v.statusOf("", probe)
+	return m
+}
+
+// remoteMachines lists the saved links, then the SSH and WSL hosts.
+func (v *view) remoteMachines() []machine {
+	s := v.s
+	var out []machine
+	for _, remote := range s.SavedRemotes {
+		saved := savedRemoteName(remote)
+		m := machine{id: remote.ID, name: saved, detail: "Orca link"}
+		if custom := s.MachineNames[remote.ID]; custom != "" {
+			m.name = custom
+		}
+		if remote.Host != "" && saved != remote.Host {
+			m.detail += " · " + remote.Host
+		}
+		if m.name != saved {
+			m.detail += " · Saved as " + saved
+		}
+		probe := v.probe(remote.ID)
+		if remote.Unavailable != "" {
+			probe, m.detail = "Unavailable", remote.Unavailable
+		}
+		m.unavailable = probe == "Unavailable"
+		m.status, m.tone = v.statusOf(remote.ID, probe)
+		out = append(out, m)
+	}
+	for _, target := range s.SSHTargets {
+		m := machine{kind: machineSSH, id: target.ID, name: target.Label, detail: target.Host}
+		if m.name == "" {
+			m.name = target.Host
+		}
+		if target.Username != "" {
+			m.detail = target.Username + "@" + m.detail
+		}
+		m.detail = "SSH configuration · " + m.detail
+		out = append(out, m)
+	}
+	for _, distro := range s.WSLDistros {
+		out = append(out, machine{kind: machineWSL, id: distro.Name, name: distro.Name, detail: "WSL distro"})
+	}
+	return out
+}
+
+func (v *view) machinesPage() {
+	s, p, cb := v.s, v.p, v.cb
+	uikit.SectionGroup("", "", p, func() {
+		v.runtimeMachineRow("", rx.Derive(v.localMachine, &s.Rev).Get, icons.Desktop)
+	})
+	if cb.OnCopyRemoteLink != nil {
+		ui.Show(s.shareMachineOpen, v.shareLocalRuntime)
+	}
+	machines := rx.DeriveDeep(v.remoteMachines, &s.Rev)
+	ui.Column().Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+			ui.Text("Remote machines").Style(style.FontSize(theme.FontMD), style.FontWeight(style.Weight(theme.WeightSemibold)), style.TextColor(p.TextPrimary), style.Grow(1))
+			if cb.OnAddRemoteLink != nil || cb.OnAddSSH != nil {
+				ui.Show(rx.Not(s.addMachineOpen.Get), func() {
+					uikit.Button("Add machine", p, uikit.ButtonProps{
+						Variant: uikit.BtnPrimary, Size: theme.SizeForm, Icon: icons.Plus,
+					}).OnClick(s.BeginAddMachine)
+				})
 			}
-			if id == "" && cb.OnOpenMobilePairing != nil {
-				if uikit.Button(c, "Mobile QR", p, uikit.ButtonProps{
-					Variant: uikit.BtnDefault,
-					Size:    theme.SizeSM,
-					Icon:    icons.QrCode,
-					Tooltip: "Pair Orca Mobile via QR code",
-				}).Clicked() {
-					cb.OnOpenMobilePairing()
+		})
+		ui.Show(s.addMachineOpen, v.addMachineForm)
+		uikit.SectionGroup("", "", p, func() {
+			ui.Show(func() bool { return len(machines.Get()) == 0 }, func() {
+				uikit.SettingRow("No remote machines", "Add an Orca access link or save an SSH configuration.", nil, p, nil)
+			})
+			eachRow(machines, machine.key, p.BorderSubtle, false, func(item func() machine) {
+				switch m := ui.Untrack(item); m.kind {
+				case machineRuntime:
+					v.runtimeMachineRow(m.id, item, icons.Server)
+				case machineSSH:
+					v.sshMachineRow(m.id, item)
+				default:
+					machineRow(p, item, icons.Layers, nil)
 				}
+			})
+		})
+		uikit.MachineRenameDialog(s.machineRename, p, cb.OnRenameMachine)
+		v.removeMachineDialogs()
+	})
+}
+
+func (v *view) removeMachineDialogs() {
+	s, p, cb := v.s, v.p, v.cb
+	line := style.Of(style.FontSize(theme.FontSM), style.TextColor(p.TextSecondary))
+	remote, ssh := s.removeRemote, s.removeSSH
+	uikit.Modal(remote.open, p, uikit.ModalProps{
+		TitleFunc: func() string { return "Remove " + remote.name.Get() + "?" }, OkText: "Remove machine", DangerOk: true,
+		OkDisabled: follow(v, func() bool { return s.RemoteBusy || s.SwitchingMachine || cb.OnRemoveRemote == nil }),
+		OnOk: v.do(func() {
+			cb.OnRemoveRemote(remote.id.Peek())
+			remote.open.Set(false)
+		}),
+	}, func() {
+		ui.Text(follow(v, func() string {
+			switch {
+			case rx.On(cb.SharedRemoteCatalog):
+				return "This removes the saved link from both GOrca and Orca Desktop for this shared profile. If it is the default host in Orca Desktop, change that setting first. Access on the remote machine is not revoked."
+			case s.ActiveRemoteID == remote.id.Get():
+				return "GOrca switches to this computer first. This removes the saved link from GOrca only. Access on the remote machine is not revoked."
 			}
-			if id == "" && cb.OnCopyRemoteLink != nil {
-				if uikit.Button(c, "Share this machine", p, uikit.ButtonProps{
-					Size: theme.SizeSM, Active: s.shareMachineOpen,
-				}).Clicked() {
-					s.shareMachineOpen = !s.shareMachineOpen
-					if !s.shareMachineOpen {
-						s.RemoteShareError = ""
-					}
-					c.Invalidate()
+			return "This removes the saved link from GOrca only. Access on the remote machine is not revoked."
+		})).Style(line)
+	})
+	uikit.Modal(ssh.open, p, uikit.ModalProps{
+		Title: "Remove SSH configuration?", OkText: "Remove", DangerOk: true,
+		OkDisabled: follow(v, func() bool { return !v.connected() || s.SwitchingMachine || cb.OnRemoveSSH == nil }),
+		OnOk: v.do(func() {
+			cb.OnRemoveSSH(ssh.id.Peek())
+			ssh.open.Set(false)
+		}),
+	}, func() {
+		ui.Text(func() string { return ssh.name.Get() + " will be removed from this runtime." }).Style(line)
+	})
+}
+
+// runtimeMachineRow is the row of an Orca runtime; id "" is this computer.
+func (v *view) runtimeMachineRow(id string, item func() machine, icon *ui.SVG) {
+	s, p, cb := v.s, v.p, v.cb
+	switching := follow(v, func() bool { return s.SwitchingMachine })
+	named := func(prefix string) func() string { return func() string { return prefix + item().name } }
+	machineRow(p, item, icon, func() {
+		ui.Row().Style(style.Gap(6), style.NoShrink(true), style.Align(style.Center)).Children(func() {
+			if cb.OnRetryMachine != nil {
+				ui.Show(func() bool { return item().status == "Offline" }, func() {
+					uikit.Button("Retry connection", p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeSM, Disabled: switching}).
+						Label(named("Retry connection — ")).OnClick(func() { cb.OnRetryMachine(id) })
+				})
+			}
+			if id == "" {
+				if cb.OnOpenMobilePairing != nil {
+					uikit.Button("Mobile QR", p, uikit.ButtonProps{
+						Variant: uikit.BtnDefault,
+						Size:    theme.SizeSM,
+						Icon:    icons.QrCode,
+						Tooltip: "Pair Orca Mobile via QR code",
+					}).OnClick(cb.OnOpenMobilePairing)
 				}
+				if cb.OnCopyRemoteLink != nil {
+					uikit.Button("Share this machine", p, uikit.ButtonProps{Size: theme.SizeSM, Active: s.shareMachineOpen.Get}).
+						OnClick(v.do(func() {
+							s.shareMachineOpen.Set(!s.shareMachineOpen.Peek())
+							if !s.shareMachineOpen.Peek() {
+								s.RemoteShareError = ""
+							}
+						}))
+				}
+				return
 			}
-			if id != "" && cb.OnRenameMachine != nil &&
-				uikit.Button(c, "Rename…", p, uikit.ButtonProps{
-					Size: theme.SizeSM, Label: "Rename machine " + name, Disabled: s.SwitchingMachine,
-					Tooltip: "Change the name GOrca shows for this machine.",
-				}).Clicked() {
-				s.beginMachineRename(id)
+			if cb.OnRenameMachine != nil {
+				uikit.Button("Rename…", p, uikit.ButtonProps{
+					Size: theme.SizeSM, Disabled: switching, Tooltip: "Change the name GOrca shows for this machine.",
+				}).Label(named("Rename machine ")).OnClick(func() { s.beginMachineRename(id) })
 			}
-			if id != "" && probe != "Unavailable" && cb.OnRemoveRemote != nil &&
-				uikit.Button(c, "Remove…", p, uikit.ButtonProps{
-					Size: theme.SizeSM, Label: "Remove machine " + name, Disabled: s.RemoteBusy || s.SwitchingMachine,
-					Tooltip: "Remove the saved link.",
-				}).Clicked() {
-				s.removeRemoteID, s.removeRemoteName = id, name
+			if cb.OnRemoveRemote != nil {
+				ui.Show(func() bool { return !item().unavailable }, func() {
+					uikit.Button("Remove…", p, uikit.ButtonProps{
+						Size: theme.SizeSM, Disabled: follow(v, func() bool { return s.RemoteBusy || s.SwitchingMachine }),
+						Tooltip: "Remove the saved link.",
+					}).Label(named("Remove machine ")).OnClick(func() { s.removeRemote.ask(id, ui.Untrack(item).name) })
+				})
 			}
 		})
 	})
 }
 
-func machineRow(c *ui.Context, name, detail, status string, icon *ui.SVG, statusColor ui.Color, p theme.Palette, actions func()) {
-	ui.Row(c).FillWidth().MinHeight(theme.ControlLG).Padding(8, 12).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Icon(c, icon).Size(15, 15).TextColor(p.TextMuted).Shrink(0)
-		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, name).FontSize(theme.FontSM).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary).
-				SingleLine().Ellipsis("…").Tooltip(name)
-			ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
-				if status != "" {
-					ui.Text(c, status).FontSize(theme.FontXS).TextColor(statusColor).SingleLine().Shrink(0)
-					detail = "· " + detail
-				}
-				ui.Text(c, detail).FontSize(theme.FontXS).TextColor(p.TextSecondary).MinWidth(0).
-					SingleLine().Ellipsis("…").Tooltip(detail)
+func (v *view) sshMachineRow(id string, item func() machine) {
+	machineRow(v.p, item, icons.Terminal, func() {
+		if v.cb.OnRemoveSSH == nil {
+			return
+		}
+		uikit.Button("Remove…", v.p, uikit.ButtonProps{
+			Variant: uikit.BtnDefault, Size: theme.SizeSM,
+			Disabled: follow(v, func() bool { return !v.connected() || v.s.SwitchingMachine }),
+		}).Label(func() string { return "Remove SSH configuration for " + item().name }).
+			OnClick(func() { v.s.removeSSH.ask(id, ui.Untrack(item).name) })
+	})
+}
+
+func machineRow(p theme.Palette, item func() machine, icon *ui.SVG, actions func()) {
+	name := func() string { return item().name }
+	detail := func() string {
+		m := item()
+		if m.status != "" {
+			return "· " + m.detail
+		}
+		return m.detail
+	}
+	ui.Row().Style(style.Width(style.Fill), style.MinHeight(theme.ControlLG), style.Padding(8, 12), style.Gap(8), style.Align(style.Center)).Children(func() {
+		ui.Icon(icon).Style(style.Width(15), style.Height(15), style.TextColor(p.TextMuted), style.NoShrink(true))
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+			ui.Text(name).Style(style.FontSize(theme.FontSM), style.FontWeight(style.Weight(theme.WeightMedium)), style.TextColor(p.TextPrimary), style.SingleLine(true), style.Ellipsis("…")).Tooltip(name)
+			ui.Row().Style(style.Width(style.Fill), style.Gap(4), style.Align(style.Center)).Children(func() {
+				ui.Show(func() bool { return item().status != "" }, func() {
+					ui.Text(func() string { return item().status }).Style(style.FontSize(theme.FontXS), style.SingleLine(true), style.NoShrink(true), style.TextColor(func() style.Color {
+						switch item().tone {
+						case uikit.ToneSuccess:
+							return p.Success
+						case uikit.ToneDanger:
+							return p.Danger
+						}
+						return p.TextSecondary
+					}))
+				})
+				ui.Text(detail).Style(style.FontSize(theme.FontXS), style.TextColor(p.TextSecondary), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…")).Tooltip(detail)
 			})
 		})
 		if actions != nil {
 			actions()
 		}
 	})
-}
-
-func addMachineForm(c *ui.Context, s *State, connected bool, p theme.Palette, cb Callbacks) {
-	uikit.SectionGroup(c, "Add machine", "", p, func() {
-		ui.Column(c).FillWidth().Padding(16).Gap(12).Children(func() {
-			if cb.OnAddSSH != nil && cb.OnAddRemoteLink != nil {
-				method := "Orca link"
-				if s.addMachineSSH {
-					method = "SSH configuration"
-				}
-				if uikit.Select(c, &s.addMachineSSH, method, []uikit.Option[bool]{{Value: false, Label: "Orca link"}, {Value: true, Label: "SSH configuration"}}, p, uikit.SelectProps{
-					Label: "Connection method: " + method, Disabled: s.RemoteBusy, Block: true, Size: theme.SizeForm,
-				}).Changed() {
-					s.focusMachineInput = true
-				}
-			}
-			ssh := s.addMachineSSH || cb.OnAddRemoteLink == nil
-			if ssh {
-				ui.Text(c, "Save host details on the current runtime. This does not start an SSH session.").FontSize(theme.FontSettingsDetail).TextColor(p.TextMuted).Wrap()
-				input := machineField(c.Key("ssh-host"), &s.NewSSHHost, "Hostname", "", p)
-				if s.focusMachineInput && !s.SwitchingMachine {
-					s.focusMachineInput = false
-					input.Focus()
-				}
-				machineField(c.Key("ssh-user"), &s.NewSSHUser, "User", "Default: root", p)
-				machineField(c.Key("ssh-label"), &s.NewSSHLabel, "Display name", "Optional", p)
-			} else {
-				ui.Text(c, "Paste the access link from the other computer.").FontSize(theme.FontSettingsDetail).TextColor(p.TextMuted).Wrap()
-				input := machineField(c.Key("remote-link"), &s.RemoteLinkDraft, "Remote access link", "", p)
-				if s.focusMachineInput {
-					s.focusMachineInput = false
-					input.Focus()
-				}
-			}
-			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-				if uikit.Button(c, "Cancel", p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeForm, Disabled: s.RemoteBusy}).Clicked() {
-					s.addMachineOpen = false
-					s.RemoteLinkDraft = ""
-					s.NewSSHLabel, s.NewSSHHost, s.NewSSHUser = "", "", ""
-				}
-				if ssh {
-					host := strings.TrimSpace(s.NewSSHHost)
-					if uikit.Button(c, "Save SSH configuration", p, uikit.ButtonProps{
-						Variant: uikit.BtnPrimary, Size: theme.SizeForm,
-						Disabled: host == "" || !connected || s.SwitchingMachine || cb.OnAddSSH == nil,
-					}).Clicked() {
-						user := strings.TrimSpace(s.NewSSHUser)
-						if user == "" {
-							user = "root"
-						}
-						cb.OnAddSSH(orcarpc.SSHTarget{Label: strings.TrimSpace(s.NewSSHLabel), Host: host, Username: user, Port: 22})
-						s.NewSSHLabel, s.NewSSHHost, s.NewSSHUser = "", "", ""
-						s.addMachineOpen = false
-					}
-				} else if link := strings.TrimSpace(s.RemoteLinkDraft); uikit.Button(c, "Add to list", p, uikit.ButtonProps{
-					Variant: uikit.BtnPrimary, Size: theme.SizeForm, Disabled: link == "" || cb.OnAddRemoteLink == nil, Loading: s.RemoteBusy,
-				}).Clicked() {
-					cb.OnAddRemoteLink(link)
-				}
-			})
-		})
-	})
-}
-
-func machineField(c *ui.Context, value *string, label, placeholder string, p theme.Palette) ui.Element {
-	var input ui.Element
-	uikit.Field(c, label, "", "", p, func() {
-		input = uikit.Input(c, value, p, uikit.InputProps{Label: label, Placeholder: placeholder})
-	})
-	return input
 }
 
 // savedRemoteName is the name a saved link carries, or its host when the link

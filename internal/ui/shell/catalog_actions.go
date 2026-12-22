@@ -31,6 +31,7 @@ func (a *App) dispatchCommand(id string, snap state.Snapshot) {
 		a.splitFocusedPane(splittree.AxisVertical, snap.ActiveWorktreeID)
 	case id == "pane.zoom":
 		a.Layout.ToggleZoom(a.Layout.FocusedPaneID)
+		a.layoutChanged()
 	case id == "file.quickopen":
 		a.Search.OpenQuickOpen()
 	case id == "file.search":
@@ -38,8 +39,7 @@ func (a *App) dispatchCommand(id string, snap state.Snapshot) {
 	case id == "sidebar.search":
 		a.focusSidebarSearch()
 	case id == "sidebar.toggle":
-		a.Layout.SidebarCollapsed = !a.Layout.SidebarCollapsed
-		a.persistLayoutAsync()
+		a.setSidebarCollapsed(!a.Layout.SidebarCollapsed)
 	case id == "rightpanel.toggle" && a.currentSection() == apprail.SectionBots && a.Bots.HasDetail():
 		a.Bots.Panel.Hidden = !a.Bots.Panel.Hidden
 		a.InvalidateViews()
@@ -75,7 +75,7 @@ func (a *App) triggerBrowseProjectFolder() {
 	}
 	cl := a.Client()
 	if a.BrowseFolder == nil || (cl != nil && cl.Local == nil) {
-		a.AddPathModalOpen = true
+		a.AddPathModalOpen.Set(true)
 		return
 	}
 	go func() {
@@ -416,9 +416,7 @@ func (a *App) activateWorktreeContent(wt state.Worktree, agent *state.AgentItem,
 	}
 
 	a.persistLayoutAsync()
-	if a.Invalidate != nil {
-		a.Invalidate()
-	}
+	a.InvalidateViews()
 	if !activate || cl == nil {
 		return selected.Kind != ""
 	}
@@ -539,9 +537,7 @@ func (a *App) reconcileRestoredTerminals(ctx context.Context, cl *orcarpc.Client
 
 	if changed {
 		a.persistLayoutAsync()
-		if a.Invalidate != nil {
-			a.Invalidate()
-		}
+		a.InvalidateViews()
 	}
 }
 
@@ -614,9 +610,7 @@ func (a *App) hydrateWorktreeTerminals(ctx context.Context, cl *orcarpc.Client, 
 		})
 	}
 	a.persistLayoutAsync()
-	if a.Invalidate != nil {
-		a.Invalidate()
-	}
+	a.InvalidateViews()
 }
 
 func (a *App) createSpace(cl *orcarpc.Client, repoID, name, baseBranch string, gitWorktree bool, finish func(error) bool) {
@@ -754,9 +748,7 @@ func (a *App) createTerminalTabWithShellAsync(paneID, wtID, groupID, shell strin
 			}
 			a.Layout.Unlock()
 			a.persistLayoutAsync()
-			if a.Invalidate != nil {
-				a.Invalidate()
-			}
+			a.InvalidateViews()
 		})
 	}()
 }

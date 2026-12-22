@@ -1,203 +1,69 @@
 package sidebar
 
 import (
-	"fmt"
-	"sort"
-	"strings"
+	"slices"
+	"strconv"
 
-	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-type flatAgentRow struct {
-	isHeader    bool
-	header      string
-	headerKey   string
-	headerUrg   state.Urgency
-	count       int
-	unreadCount int
-	colorIdx    int
-	agent       *state.AgentItem
-	depth       int
-	hasKids     bool
-	expanded    bool
+// agentRowKind is the shape of an Activity row.
+type agentRowKind uint8
+
+const (
+	agentRow agentRowKind = iota
+	statusHeader
+	groupHeader
+)
+
+type agentRef struct {
+	key  string
+	kind agentRowKind
 }
 
-func urgencySectionTitle(u state.Urgency) string {
-	switch u {
-	case state.UrgencyBlocked:
-		return "Needs you"
-	case state.UrgencyDone:
-		return "Done"
-	case state.UrgencyWorking:
-		return "Working"
-	default:
-		return "Idle"
-	}
+// agentsModel is one reading of Activity.
+type agentsModel struct {
+	order []agentRef
+	rows  map[string]flatAgentRow
+	// targets are the agents the filter field's arrows and Enter move through.
+	targets []string
+	total   int
+	machine string // the active one
 }
 
-func agentMachineKey(machineID, id string) string {
-	if machineID == "" {
-		return id
-	}
-	return machineID + "\x00" + id
+// agentList is the mounted Activity section.
+type agentList struct {
+	*view
+	model  *ui.Memo[agentsModel]
+	cursor *ui.Selector[string]
 }
 
-func buildAgentRows(roots []*state.AgentItem, collapsed, pinnedAgents map[string]bool, hostFilter string, showIdle bool, sortMode string) (rows []flatAgentRow, blockedCount, idleCount int) {
-	return groupAgentRows(roots, collapsed, pinnedAgents, hostFilter, showIdle, sortMode, nil)
+// newAgentList makes the section's memos over the agents that shown returns.
+// searching reports whether the filter field has the focus.
+func (v *view) newAgentList(searching func() bool, shown func() state.Snapshot) *agentList {
+	l := &agentList{view: v}
+	l.model = ui.NewMemoFunc(func() agentsModel { return v.agentsModel(shown()) }, never)
+	l.cursor = ui.NewSelector(ui.NewMemo(func() string {
+		targets := l.model.Get().targets
+		if len(targets) == 0 || !searching() {
+			return ""
+		}
+		return targets[clampCursor(v.s.filterCursor.Get(), len(targets))]
+	}))
+	return l
 }
 
-func groupAgentRows(roots []*state.AgentItem, collapsed, pinnedAgents map[string]bool, hostFilter string, showIdle bool, sortMode string, projects map[string]state.Worktree) (rows []flatAgentRow, blockedCount, idleCount int) {
-	var filtered, pinned []*state.AgentItem
-	for _, a := range roots {
-		if hostFilter != "" && a.HostKind != "" && a.HostKind != hostFilter {
-			continue
-		}
-		if a.RolledUrgency == state.UrgencyBlocked {
-			blockedCount++
-		}
-		if a.RolledUrgency == state.UrgencyIdle {
-			idleCount++
-			if !showIdle {
-				continue
-			}
-		}
-		if pinnedAgents[agentMachineKey(a.MachineID, a.ID)] {
-			pinned = append(pinned, a)
-			continue
-		}
-		filtered = append(filtered, a)
-	}
-
-	var appendTree func(items []*state.AgentItem, depth int)
-	appendTree = func(items []*state.AgentItem, depth int) {
-		for _, a := range items {
-			if depth > 0 && hostFilter != "" && a.HostKind != "" && a.HostKind != hostFilter {
-				continue
-			}
-			hasKids := len(a.Children) > 0
-			expanded := !collapsed[agentMachineKey(a.MachineID, a.ID)]
-			rows = append(rows, flatAgentRow{
-				agent:    a,
-				depth:    depth,
-				hasKids:  hasKids,
-				expanded: expanded,
-			})
-			if hasKids && expanded {
-				appendTree(a.Children, depth+1)
-			}
-		}
-	}
-	if len(pinned) > 0 {
-		rows = append(rows, flatAgentRow{isHeader: true, header: "Pinned", headerKey: "\x00pinned"})
-		appendTree(pinned, 0)
-	}
-
-	if sortMode == "none" {
-		appendTree(filtered, 0)
-		return
-	}
-	if sortMode == "grouped" || sortMode == "agent" || sortMode == "project" {
-		type spaceGroup struct {
-			key    string
-			label  string
-			maxUrg state.Urgency
-			items  []*state.AgentItem
-		}
-		bySpace := make(map[string]*spaceGroup)
-		var order []*spaceGroup
-		for _, a := range filtered {
-			k, label := activityGroup(a, sortMode, projects)
-			g, ok := bySpace[k]
-			if !ok {
-				lbl := label
-				if lbl == "" {
-					lbl = "Other"
-				}
-				g = &spaceGroup{key: k, label: lbl, maxUrg: a.RolledUrgency}
-				bySpace[k] = g
-				order = append(order, g)
-			}
-			if a.RolledUrgency > g.maxUrg {
-				g.maxUrg = a.RolledUrgency
-			}
-			g.items = append(g.items, a)
-		}
-		// Spaces with the same urgency keep a stable, alphabetical place:
-		// ordering by last activity made busy spaces swap on every refresh.
-		sort.SliceStable(order, func(i, j int) bool {
-			if order[i].maxUrg != order[j].maxUrg {
-				return order[i].maxUrg > order[j].maxUrg
-			}
-			if li, lj := strings.ToLower(order[i].label), strings.ToLower(order[j].label); li != lj {
-				return li < lj
-			}
-			return order[i].key < order[j].key
-		})
-		for idx, g := range order {
-			rows = append(rows, flatAgentRow{
-				isHeader:  true,
-				header:    fmt.Sprintf("%s · %d", g.label, len(g.items)),
-				headerKey: g.key,
-				headerUrg: g.maxUrg,
-				colorIdx:  idx,
-			})
-			appendTree(g.items, 0)
-		}
-		return rows, blockedCount, idleCount
-	}
-
-	// Priority mode: group into calm section headers (Needs you, Working, Done, Idle)
-	var lastUrg state.Urgency = -1
-	headerIndex := 0
-	for _, a := range filtered {
-		if a.RolledUrgency != lastUrg {
-			lastUrg = a.RolledUrgency
-			rows = append(rows, flatAgentRow{
-				isHeader:  true,
-				header:    urgencySectionTitle(a.RolledUrgency),
-				headerUrg: a.RolledUrgency,
-			})
-			headerIndex = len(rows) - 1
-		}
-		rows[headerIndex].count++
-		if a.Unread || a.RolledUnread {
-			rows[headerIndex].unreadCount++
-		}
-		appendTree([]*state.AgentItem{a}, 0)
-	}
-	return rows, blockedCount, idleCount
-}
-
-// flattenAgents is kept for backwards compatibility with unit tests.
-func flattenAgents(roots []*state.AgentItem, collapsed map[string]bool, hostFilter string, showIdle bool) (rows []flatAgentRow, blockedCount, idleCount int) {
-	all, blocked, idle := buildAgentRows(roots, collapsed, nil, hostFilter, showIdle, "priority")
-	for _, r := range all {
-		if !r.isHeader {
-			rows = append(rows, r)
-		}
-	}
-	return rows, blocked, idle
-}
-
-func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callbacks) {
-	p := cb.Palette
-	var activeMachineID string
-	for _, machine := range cb.Machines {
-		if machine.Active {
-			activeMachineID = machine.ID
-			break
-		}
-	}
-	byPriority := s.AgentSortMode == "priority" || s.AgentSortMode == ""
+func (v *view) agentsModel(snap state.Snapshot) agentsModel {
+	st, machines := v.s, v.machines()
 	var projects map[string]state.Worktree
-	if s.AgentSortMode == "project" {
+	if st.AgentSortMode == "project" {
 		projects = make(map[string]state.Worktree)
-		for _, m := range cb.Machines {
+		for _, m := range machines {
 			names := map[string]string{}
 			for _, p := range m.Projects {
 				names[p.ID] = p.Name
@@ -210,383 +76,179 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 			}
 		}
 	}
-	rows, _, _ := groupAgentRows(snap.Agents, s.CollapsedParents, s.pinnedAgents, snap.HostFilter, s.ShowIdleAgents, s.AgentSortMode, projects)
-	totalAgents := 0
-	for _, r := range rows {
-		if !r.isHeader {
-			totalAgents++
+	rows, _, _ := groupAgentRows(snap.Agents, st.CollapsedParents, st.pinnedAgents, snap.HostFilter, st.ShowIdleAgents, st.AgentSortMode, projects)
+	model := agentsModel{rows: make(map[string]flatAgentRow, len(rows)), machine: activeMachineID(machines)}
+	byPriority := st.AgentSortMode == "priority" || st.AgentSortMode == ""
+	folded := false
+	for _, row := range rows {
+		if !row.isHeader {
+			model.total++
+		} else if byPriority {
+			folded = row.headerKey == "" && st.collapsedStatuses[row.headerUrg]
 		}
-	}
-	if byPriority {
-		visible := rows[:0]
-		folded := false
-		for _, row := range rows {
-			if row.isHeader {
-				folded = row.headerKey == "" && s.collapsedStatuses[row.headerUrg]
+		if folded && !row.isHeader {
+			continue
+		}
+		ref := agentRef{kind: agentRow}
+		switch {
+		case !row.isHeader:
+			ref.key = agentMachineKey(row.agent.MachineID, row.agent.ID)
+		case row.headerKey != "":
+			ref = agentRef{"space-agents:" + row.headerKey, groupHeader}
+		case byPriority:
+			ref = agentRef{"hdr:" + row.header, statusHeader}
+		default:
+			ref = agentRef{"hdr:" + row.header, groupHeader}
+		}
+		for n, base := 2, ref.key; ; n++ {
+			if _, taken := model.rows[ref.key]; !taken {
+				break
 			}
-			if row.isHeader || !folded {
-				visible = append(visible, row)
-			}
+			ref.key = base + "#" + strconv.Itoa(n)
 		}
-		rows = visible
+		if !row.isHeader {
+			model.targets = append(model.targets, ref.key)
+		}
+		model.rows[ref.key] = row
+		model.order = append(model.order, ref)
 	}
+	return model
+}
 
-	s.activityTargets = s.activityTargets[:0]
-	for _, r := range rows {
-		if !r.isHeader {
-			s.activityTargets = append(s.activityTargets, r.agent)
-		}
+// agent is a row's agent as it is now, for a handler; nil once it went.
+func (l *agentList) agent(key string) *state.AgentItem { return l.model.Peek().rows[key].agent }
+
+// openTarget opens the agent the filter's cursor is on.
+func (l *agentList) openTarget() {
+	targets := l.model.Peek().targets
+	if len(targets) == 0 || l.cb.OnJumpToAgent == nil {
+		return
 	}
-	s.filterCursor = min(s.filterCursor, max(0, len(s.activityTargets)-1))
-	ui.Column(c).Fill().MinWidth(0).MinHeight(0).Clip().Background(p.BgSidebar).Children(func() {
-		uikit.SectionHeader(c, "Activity", totalAgents, p, func() { renderOptions(c, s, snap, cb) })
-		if s.Activity && cb.RailVisible {
-			s.activityToolbar(c, cb)
-		}
-		if totalAgents == 0 && s.FilterActive() {
-			ui.Column(c).FillWidth().Padding(10).Gap(8).Children(func() {
-				ui.Text(c, "No activity matches the filters").FontSize(theme.FontSM).TextColor(p.TextMuted)
-				if uikit.Button(c, "Clear filter", p, uikit.ButtonProps{Size: theme.SizeSM}).Clicked() {
-					s.resetFilters(cb)
-				}
-			})
-			return
-		}
-		if totalAgents == 0 {
-			ui.Column(c).Fill().PaddingX(8).PaddingY(10).Gap(4).Children(func() {
-				ui.Text(c, "No active agents").FontSize(theme.FontSM).FontWeight(theme.WeightMedium).TextColor(p.TextSecondary)
-				ui.Text(c, "Claude, Codex & ACP sessions appear here by urgency once running.").
-					FontSize(theme.FontXS).TextColor(p.TextMuted).Wrap().Pretty()
-			})
-			return
-		}
+	if a := l.agent(targets[clampCursor(l.s.filterCursor.Peek(), len(targets))]); a != nil {
+		l.cb.OnJumpToAgent(a)
+	}
+}
 
-		s.AgentsList.Key = func(i int) any {
-			if rows[i].isHeader {
-				if rows[i].headerKey != "" {
-					return "space-agents:" + rows[i].headerKey
-				}
-				return "hdr:" + rows[i].header
+type agentsState uint8
+
+const (
+	agentsShown agentsState = iota
+	agentsNoMatch
+	agentsNone
+)
+
+func (l *agentList) render() {
+	st, p := l.s, l.p
+	body := ui.NewMemo(func() agentsState {
+		switch {
+		case l.model.Get().total > 0:
+			return agentsShown
+		case st.FilterActive():
+			return agentsNoMatch
+		}
+		return agentsNone
+	})
+	order := ui.NewMemoFunc(func() []agentRef { return l.model.Get().order }, slices.Equal)
+	ui.Column().Style(fillBoth, style.MinWidth(0), style.MinHeight(0), style.Overflow(style.Clip), style.Background(p.BgSidebar)).Children(func() {
+		uikit.SectionHeader("Activity", func() string {
+			if n := l.model.Get().total; n > 0 {
+				return strconv.Itoa(n)
 			}
-			return agentMachineKey(rows[i].agent.MachineID, rows[i].agent.ID)
-		}
-		s.AgentsList.KeepOffset = true
-
-		ui.List(c, &s.AgentsList, len(rows), func(i int) {
-			row := rows[i]
-			if row.isHeader {
-				hdrCol := p.TextMuted
-				if s.AgentSortMode != "grouped" && row.headerUrg == state.UrgencyBlocked {
-					hdrCol = p.UrgencyBlocked
-				}
-				if byPriority && row.headerKey == "" {
-					folded := s.collapsedStatuses[row.headerUrg]
-					chevron := icons.ChevronDown
-					if folded {
-						chevron = icons.ChevronRight
-					}
-					ui.Row(c).FillWidth().PaddingX(5).Children(func() {
-						btn := ui.ButtonBase(c).FillWidth().PaddingLeft(4).PaddingRight(6).Height(theme.ControlSM).
-							Radius(theme.RadiusSM).Label(row.header).Cursor(ui.CursorPointer)
-						if btn.Hovered() || btn.Focused() {
-							btn.Background(p.BgHover)
-						}
-						btn.Children(func() {
-							ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-								ui.Text(c, row.header).FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).TextColor(hdrCol)
-								ui.Text(c, fmt.Sprint(row.count)).FontSize(theme.FontXS).FontFeatures("tnum").TextColor(p.TextMuted)
-								if row.headerUrg == state.UrgencyDone && row.unreadCount > 0 {
-									ui.Row(c).Height(16).PaddingX(5).Gap(3).Radius(theme.RadiusPill).Shrink(0).
-										Background(p.WarningSoft).AlignItems(ui.Center).Children(func() {
-										ui.Icon(c, icons.BellFilled).Size(9, 9).TextColor(p.Warning).Shrink(0)
-										ui.Text(c, fmt.Sprint(row.unreadCount)).FontSize(10).FontWeight(theme.WeightSemibold).
-											FontFeatures("tnum").TextColor(p.Warning).SingleLine()
-									})
-								}
-								ui.Box(c).Grow(1)
-								ui.Row(c).Size(16, 16).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-									ui.Icon(c, chevron).Size(11, 11).TextColor(p.TextMuted)
-								})
-							})
-						})
-						if btn.Clicked() {
-							if s.collapsedStatuses == nil {
-								s.collapsedStatuses = make(map[state.Urgency]bool)
-							}
-							s.collapsedStatuses[row.headerUrg] = !folded
-						}
-					})
-					return
-				}
-				ui.Row(c).FillWidth().PaddingLeft(9).PaddingRight(6).PaddingTop(7).PaddingBottom(3).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, row.header).FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).
-						FontFeatures("tnum").TextColor(hdrCol).SingleLine()
+			return ""
+		}, p, l.options)
+		ui.Show(func() bool { return l.railVisible() && st.Activity }, l.activityToolbar)
+		ui.DynamicOn(body.Get, func(shown agentsState) {
+			switch shown {
+			case agentsNoMatch:
+				ui.Column().Style(fillWidth, style.Padding(10), style.Gap(8)).Children(func() {
+					ui.Text("No activity matches the filters").Style(style.FontSize(theme.FontSM), style.TextColor(p.TextMuted))
+					uikit.Button("Clear filter", p, uikit.ButtonProps{Size: theme.SizeSM}).OnClick(func() { st.resetFilters(l.cb) })
 				})
-				return
-			}
-
-			a := row.agent
-			indent := float32(5 + row.depth*14)
-			title := cleanAgentTitle(a.Name)
-			if a.TerminalHandle != "" {
-				if cb.MachineTerminalTitle != nil {
-					if paneTitle := cleanAgentTitle(cb.MachineTerminalTitle(a.MachineID, a.TerminalHandle, a.Provider)); paneTitle != "" {
-						title = paneTitle
-					}
-				} else if a.MachineID == activeMachineID && cb.TerminalTitle != nil {
-					if paneTitle := cleanAgentTitle(cb.TerminalTitle(a.TerminalHandle)); paneTitle != "" {
-						title = paneTitle
-					}
-				}
-			}
-			if title == "" {
-				title = cleanAgentTitle(a.Provider)
-			}
-			if title == "" {
-				title = a.ID
-			}
-
-			key := agentMachineKey(a.MachineID, a.ID)
-			pinAllowed := row.depth == 0
-			pinned := s.pinnedAgents[key]
-			active := isAgentActive(a, activeMachineID, cb)
-			closable := cb.OnCloseAgent != nil && agentClosable(row)
-			isUnread := a.Unread || (row.hasKids && !row.expanded && a.RolledUnread)
-			actionClicked := false
-			sub := a.WorktreeName
-			summary := cleanAgentTitle(a.Summary)
-			// Like Orca's agent rows, the last assistant reply describes the agent better than its prompt.
-			if a.TerminalHandle != "" && cb.TerminalSummary != nil {
-				if reply := cleanAgentTitle(cb.TerminalSummary(a.MachineID, a.TerminalHandle)); reply != "" {
-					summary = reply
-				}
-			}
-			if summary != "" {
-				if sub != "" {
-					sub += " · "
-				}
-				sub += summary
-			}
-			description := urgencySectionTitle(a.RolledUrgency)
-			if a.Status == "failed" || a.Status == "error" {
-				description = "Failed"
-			}
-			if a.Status == "monitoring" && a.RolledUrgency == state.UrgencyWorking {
-				// Orca's label for an agent kept open only by background tasks.
-				description = "Monitoring background tasks"
-			}
-			if isUnread {
-				description += " · Unread"
-			} else if a.RolledUrgency == state.UrgencyDone {
-				description += " · Read"
-			}
-			if active {
-				description += " · Active"
-			}
-			if sub != "" {
-				description += " · " + sub
-			}
-			rowHeight := float32(theme.ControlMD)
-			if s.Detailed && sub != "" {
-				rowHeight = 46
-			}
-			if row.depth > 0 && !s.Detailed {
-				rowHeight = 26
-			}
-			ui.Row(c).FillWidth().PaddingLeft(indent).PaddingRight(5).PaddingY(1).Children(func() {
-				btn := ui.ButtonBase(c).FillWidth().Height(rowHeight).PaddingX(7).Radius(theme.RadiusMD).
-					Label(title).Description(description).Selected(active).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
-				hovered := btn.Hovered() || btn.Focused()
-				switch {
-				case active:
-					btn.Background(p.BgSidebarActive)
-				case isUnread:
-					if hovered {
-						btn.Background(p.Warning.Alpha(0.20))
-					} else {
-						btn.Background(p.WarningSoft)
-					}
-				case hovered || s.filterFocused && len(s.activityTargets) > 0 && a == s.activityTargets[s.filterCursor]:
-					btn.Background(p.BgHover)
-				}
-
-				btn.Children(func() {
-					ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Center).Children(func() {
-						if row.hasKids {
-							chev := icons.ChevronDown
-							if !row.expanded {
-								chev = icons.ChevronRight
-							}
-							if uikit.ActionIcon(c, chev, p, uikit.ActionIconProps{
-								BoxSize:   18,
-								GlyphSize: 11,
-								Title:     "Toggle sub-agents",
-							}).Clicked() {
-								actionClicked = true
-								s.CollapsedParents[key] = !s.CollapsedParents[key]
-							}
-						} else if row.depth > 0 {
-							// Crisp Herdr tree connector elbow instead of raw Unicode box-drawing glyph
-							ui.Box(c).Size(9, 12).Shrink(0).Margin(0, -2, 0, 2).
-								Border(1.5, p.Border).Radius(3)
-						}
-
-						iconCol := p.TextSecondary
-						if active || isUnread {
-							iconCol = p.TextPrimary
-						} else if a.RolledUrgency == state.UrgencyIdle {
-							iconCol = p.TextMuted
-						}
-						iconSize := float32(15)
-						if row.depth > 0 {
-							iconSize = 14
-						}
-						icons.RenderAgent(c, a.Provider, iconSize, iconCol)
-
-						layout := ui.Row
-						if s.Detailed {
-							layout = ui.Column
-						}
-						textBlock := layout(c).Grow(1).MinWidth(0).Gap(4).AlignItems(ui.Center).Clip()
-						if s.Detailed {
-							textBlock.AlignItems(ui.Start)
-						}
-						textBlock.Children(func() {
-							nameCol := p.TextPrimary
-							if !active && !isUnread && (a.RolledUrgency == state.UrgencyIdle || a.RolledUrgency == state.UrgencyDone) {
-								nameCol = p.TextSecondary
-							}
-							name := ui.Text(c, title).FontSize(theme.FontSM).TextColor(nameCol).
-								MinWidth(0).SingleLine().Ellipsis("…")
-							if active || isUnread {
-								name.FontWeight(theme.WeightMedium)
-							}
-							if sub != "" {
-								if !s.Detailed {
-									name.MaxWidthPercent(72)
-								} else {
-									ui.Text(c, sub).FontSize(theme.FontXS).TextColor(p.TextMuted).SingleLine().FillWidth().Ellipsis("…")
-									return
-								}
-								ui.Text(c, "· "+sub).FontSize(theme.FontXS).TextColor(p.TextMuted).
-									Grow(1).Basis(0).MinWidth(0).SingleLine().Ellipsis("…")
-							}
-						})
-
-						ui.Row(c).Size(24, 24).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-							if pinAllowed && (pinned || hovered) {
-								action := "Pin " + title
-								if pinned {
-									action = "Unpin " + title
-								}
-								if uikit.ActionIcon(c, icons.Pin, p, uikit.ActionIconProps{
-									BoxSize: 24, GlyphSize: 12, Title: action, Active: pinned,
-								}).Clicked() {
-									actionClicked = true
-									if pinned {
-										delete(s.pinnedAgents, key)
-									} else {
-										if s.pinnedAgents == nil {
-											s.pinnedAgents = make(map[string]bool)
-										}
-										s.pinnedAgents[key] = true
-									}
-								}
-							} else {
-								ts := a.StateSince
-								if ts.IsZero() {
-									ts = a.UpdatedAt
-								}
-								if age := uikit.FormatElapsed(ts); age != "" {
-									ui.Text(c, age).FontSize(theme.FontXS).FontFeatures("tnum").TextColor(p.TextMuted).SingleLine()
-								}
-							}
-						})
-						ui.Row(c).Size(18, 18).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-							switch {
-							case a.Status == "failed" || a.Status == "error":
-								ui.Icon(c, icons.Close).Size(13, 13).TextColor(p.Danger).Tooltip("Failed")
-							case isUnread:
-								bellBtn := ui.ButtonBase(c).Size(18, 18).Radius(theme.RadiusXS).
-									AlignItems(ui.Center).Justify(ui.Center).
-									Label("Mark " + title + " as read").Tooltip("Mark as read").
-									Cursor(ui.CursorPointer)
-								if bellBtn.Hovered() || bellBtn.Focused() {
-									bellBtn.Background(p.Warning.Alpha(0.22))
-								}
-								bellBtn.Children(func() {
-									ui.Icon(c, icons.BellFilled).Size(12, 12).TextColor(p.Warning)
-								})
-								if bellBtn.Clicked() {
-									actionClicked = true
-									if cb.OnSetAgentUnread != nil {
-										cb.OnSetAgentUnread(a, false)
-									}
-								}
-							case a.RolledUrgency == state.UrgencyDone:
-								if hovered && cb.OnSetAgentUnread != nil {
-									bellBtn := ui.ButtonBase(c).Size(18, 18).Radius(theme.RadiusXS).
-										AlignItems(ui.Center).Justify(ui.Center).
-										Label("Mark " + title + " as unread").Tooltip("Mark as unread").
-										Cursor(ui.CursorPointer)
-									if bellBtn.Hovered() || bellBtn.Focused() {
-										bellBtn.Background(p.BgHover)
-									}
-									bellBtn.Children(func() {
-										ui.Icon(c, icons.Bell).Size(12, 12).TextColor(p.TextMuted)
-									})
-									if bellBtn.Clicked() {
-										actionClicked = true
-										cb.OnSetAgentUnread(a, true)
-									}
-								} else {
-									ui.Icon(c, icons.Check).Size(12, 12).TextColor(p.TextMuted)
-								}
-							default:
-								uikit.AgentStatus(c, a.RolledUrgency, true, p)
-							}
-						})
-						if closable && hovered && uikit.ActionIcon(c, icons.Close, p, uikit.ActionIconProps{
-							BoxSize: 20, GlyphSize: 11, Title: "Close " + title, Tooltip: "Close agent",
-						}).Clicked() {
-							actionClicked = true
-							cb.OnCloseAgent(a)
-						}
-					})
+			case agentsNone:
+				ui.Column().Style(fillBoth, style.PaddingX(8), style.PaddingY(10), style.Gap(4)).Children(func() {
+					ui.Text("No active agents").Style(style.FontSize(theme.FontSM), weight(theme.WeightMedium), style.TextColor(p.TextSecondary))
+					ui.Text("Claude, Codex & ACP sessions appear here by urgency once running.").
+						Style(style.FontSize(theme.FontXS), style.TextColor(p.TextMuted), style.Pretty(true))
 				})
-
-				if btn.Clicked() && !actionClicked && cb.OnJumpToAgent != nil {
-					cb.OnJumpToAgent(a)
-				}
-			})
-		}).FillWidth().Grow(1).MinHeight(0)
+			default:
+				ui.List(order, func(r agentRef) string { return r.key }, func(r agentRef, _ ui.ListRow) {
+					switch r.kind {
+					case statusHeader:
+						l.statusRow(r.key)
+					case groupHeader:
+						l.groupRow(r.key)
+					default:
+						l.agentRow(r.key)
+					}
+				}).KeepOffset(true).Style(listFill)
+			}
+		})
 	})
 }
 
-func isAgentActive(a *state.AgentItem, activeMachineID string, cb Callbacks) bool {
-	if a == nil || a.MachineID != activeMachineID {
-		return false
-	}
-	if cb.ActiveTerminalHandle != "" && a.TerminalHandle == cb.ActiveTerminalHandle {
-		return true
-	}
-	if cb.ActiveSessionID != "" && a.SessionID == cb.ActiveSessionID {
-		return true
-	}
-	if cb.ActiveAgentID != "" && a.ID == cb.ActiveAgentID {
-		return true
-	}
-	return false
+// agentHeader is what a header row of Activity shows.
+type agentHeader struct {
+	title         string
+	count, unread int
+	urgency       state.Urgency
+	blocked       bool // in the color of what waits for the user
+	folded        bool
 }
 
-// agentClosable reports whether a row's close button has a tab to close: the
-// agent's terminal, or its chat in a known Space. Sub-agents run inside their
-// parent's terminal, so closing one would close the parent.
-func agentClosable(row flatAgentRow) bool {
-	a := row.agent
-	return row.depth == 0 && (a.TerminalHandle != "" || a.SessionID != "" && a.WorktreeID != "")
+func (l *agentList) headerView(key string) agentHeader {
+	row, ok := l.model.Get().rows[key]
+	if !ok {
+		return agentHeader{}
+	}
+	h := agentHeader{
+		title: row.header, count: row.count, urgency: row.headerUrg,
+		blocked: l.s.AgentSortMode != "grouped" && row.headerUrg == state.UrgencyBlocked, folded: l.s.collapsedStatuses[row.headerUrg],
+	}
+	if row.headerUrg == state.UrgencyDone {
+		h.unread = row.unreadCount
+	}
+	return h
 }
 
-func cleanAgentTitle(s string) string {
-	return orcarpc.NormalizeAgentTitle(s)
+func (l *agentList) groupRow(key string) {
+	now := ui.NewMemo(func() agentHeader { return l.headerView(key) })
+	ui.Row().Style(fillWidth, style.PaddingLeft(9), style.PaddingRight(6), style.PaddingTop(7), style.PaddingBottom(3), style.Align(style.Center)).Children(func() {
+		ui.Text(func() string { return now.Get().title }).Style(style.FontSize(theme.FontXS), weight(theme.WeightSemibold), tabularNums, style.SingleLine(true),
+			style.TextColor(l.p.TextMuted), style.When(func() bool { return now.Get().blocked }, style.TextColor(l.p.UrgencyBlocked)))
+	})
+}
+
+func (l *agentList) statusRow(key string) {
+	st, p := l.s, l.p
+	now := ui.NewMemo(func() agentHeader { return l.headerView(key) })
+	title := func() string { return now.Get().title }
+	ui.Row().Style(fillWidth, style.PaddingX(5)).Children(func() {
+		ui.ButtonBase().Label(title).Style(fillWidth, style.PaddingLeft(4), style.PaddingRight(6), style.Height(theme.ControlSM),
+			style.Radius(theme.RadiusSM), pointer, hoverFill(p.BgHover)).OnClick(func() {
+			if st.collapsedStatuses == nil {
+				st.collapsedStatuses = make(map[state.Urgency]bool)
+			}
+			h := now.Peek()
+			st.collapsedStatuses[h.urgency] = !h.folded
+			st.Rev.Touch()
+		}).Children(func() {
+			ui.Row().Style(fillWidth, style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.Text(title).Style(style.FontSize(theme.FontXS), weight(theme.WeightSemibold), style.TextColor(p.TextMuted),
+					style.When(func() bool { return now.Get().blocked }, style.TextColor(p.UrgencyBlocked)))
+				ui.Text(func() string { return strconv.Itoa(now.Get().count) }).Style(style.FontSize(theme.FontXS), tabularNums, style.TextColor(p.TextMuted))
+				ui.Show(func() bool { return now.Get().unread > 0 }, func() {
+					ui.Row().Style(style.Height(16), style.PaddingX(5), style.Gap(3), style.Radius(theme.RadiusPill), style.NoShrink(true),
+						style.Background(p.WarningSoft), style.Align(style.Center)).Children(func() {
+						ui.Icon(icons.BellFilled).Style(size(9, 9), style.TextColor(p.Warning), style.NoShrink(true))
+						ui.Text(func() string { return strconv.Itoa(now.Get().unread) }).Style(style.FontSize(10), weight(theme.WeightSemibold),
+							tabularNums, style.TextColor(p.Warning), style.SingleLine(true))
+					})
+				})
+				ui.Box().Style(style.Grow(1))
+				ui.Row().Style(size(16, 16), style.NoShrink(true), centered).Children(func() {
+					ui.Icon(chevronGlyph(func() bool { return !now.Get().folded })).Style(size(11, 11), style.TextColor(p.TextMuted))
+				})
+			})
+		})
+	})
 }

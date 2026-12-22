@@ -14,6 +14,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -297,10 +298,10 @@ func TestWorkspaceTabActivationTargetsHost(t *testing.T) {
 			{ID: "ready", Type: "terminal", LeafID: "ready-pane", Terminal: "ready-pty", Status: "ready", Title: "Ready shell"},
 		},
 	}, nil)
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			app.renderWorkspaceTabs(c, state.Snapshot{}, theme.Dark)
-			app.renderWorkbench(c, state.Snapshot{}, theme.Dark)
+	tester := newAppTester(app, func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			app.renderWorkspaceTabs(theme.Dark)
+			app.renderWorkbench(theme.Dark)
 		})
 	}, 800, 500)
 

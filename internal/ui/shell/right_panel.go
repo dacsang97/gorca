@@ -14,18 +14,26 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/explorer"
 	"github.com/dacsang97/gorca/internal/ui/gitpane"
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-func (a *App) renderRightActivity(c *ui.Context, snap state.Snapshot, p theme.Palette) {
-	git := a.gitPanelData()
+func (a *App) renderRightActivity(p theme.Palette) {
+	changes := rx.Derive(func() int {
+		git := a.gitPanelData()
+		if git.WorktreeID != a.activeWorktree() || git.Status == nil {
+			return 0
+		}
+		return len(git.Status.Entries)
+	}, &a.rev)
 	for i, item := range rightActivities {
 		tab := RightPanelTab(i)
-		active := a.RightTab == tab
+		active := func() bool { a.rev.Track(); return a.RightTab == tab }
 		props := uikit.ActionIconProps{
 			BoxSize:   theme.ControlSM,
 			GlyphSize: 15,
@@ -33,47 +41,53 @@ func (a *App) renderRightActivity(c *ui.Context, snap state.Snapshot, p theme.Pa
 			Tooltip:   item.label,
 			Active:    active,
 		}
-		if tab == RightTabGit && git.WorktreeID == snap.ActiveWorktreeID && git.Status != nil {
-			if count := len(git.Status.Entries); count > 0 {
-				props.Dot = p.Accent
-				props.Tooltip = fmt.Sprintf("Changes (%d)", count)
+		if tab == RightTabGit {
+			props.Dot = func() s.Color {
+				if changes.Get() > 0 {
+					return p.Accent
+				}
+				return s.Color{}
 			}
 		}
-		button := ui.ButtonBase(c.Key(item.control)).Selected(active).FocusRing(true).FocusRingOffset(-2)
-		uikit.StyleActionIcon(c, button, item.glyph, p, props)
-		if active {
-			button.Background(p.BgTabActive)
+		button := ui.ButtonBase().Key(item.control).Selected(active).FocusRing(true).FocusRingOffset(-2)
+		uikit.StyleActionIcon(button, item.glyph, p, props)
+		button.Style(s.When(active, s.Background(p.BgTabActive)))
+		if tab == RightTabGit {
+			button.Tooltip(func() string {
+				if count := changes.Get(); count > 0 {
+					return fmt.Sprintf("Changes (%d)", count)
+				}
+				return item.label
+			})
 		}
-		if button.Clicked() {
-			a.selectRightPanel(tab, snap.ActiveWorktreeID)
-		}
+		button.OnClick(func() { a.selectRightPanel(tab, a.activeWorktree()) })
 	}
 }
 
-func (a *App) renderRightSidebar(c *ui.Context, snap state.Snapshot, p theme.Palette) {
-	ui.Column(c).Fill().MinWidth(0).MinHeight(0).Background(p.BgBase).Children(func() {
-		ui.Row(c).FillWidth().Height(theme.HeaderH).Shrink(0).PaddingLeft(theme.Space2).
-			PaddingRight(theme.Space2 + c.TitleBar().Right).Gap(theme.Space1).AlignItems(ui.Center).DragWindow().Children(func() {
-			a.renderRightActivity(c, snap, p)
-			ui.Box(c).Grow(1).MinWidth(0)
-			a.renderRightSidebarToggle(c, snap, p)
+func (a *App) renderRightSidebar(p theme.Palette) {
+	bar := ui.Current().TitleBar()
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinWidth(0), s.MinHeight(0), s.Background(p.BgBase)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(theme.HeaderH), s.NoShrink(true), s.Gap(theme.Space1), s.Align(s.Center),
+			s.Dynamic(func() s.Attr { return s.Padding(0, theme.Space2+bar.Get().Right, 0, theme.Space2) })).DragWindow().Children(func() {
+			a.renderRightActivity(p)
+			ui.Box().Style(s.Grow(1), s.MinWidth(0))
+			a.renderRightSidebarToggle(p)
 		})
-		ui.Column(c).Fill().MinWidth(0).MinHeight(0).Background(p.BgBase).
-			Clip().Children(func() { a.renderRightPanel(c, snap, p) })
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinWidth(0), s.MinHeight(0), s.Background(p.BgBase), s.Overflow(s.Clip)).Children(func() { a.renderRightPanel(p) })
 	})
 }
 
-func (a *App) renderRightSidebarToggle(c *ui.Context, snap state.Snapshot, p theme.Palette) {
-	visible := a.Layout.RightPanelVisible
-	tooltip := "Show right sidebar"
-	if visible {
-		tooltip = "Hide right sidebar"
-	}
-	if uikit.ActionIcon(c.Key("toggle-right-sidebar"), icons.SidebarRight, p, uikit.ActionIconProps{
-		BoxSize: theme.ControlSM, GlyphSize: 16, Title: "Toggle right sidebar", Tooltip: tooltip,
-	}).Clicked() {
-		a.setRightPanelVisible(!visible, snap.ActiveWorktreeID)
-	}
+func (a *App) renderRightSidebarToggle(p theme.Palette) {
+	uikit.ActionIcon(icons.SidebarRight, p, uikit.ActionIconProps{
+		BoxSize: theme.ControlSM, GlyphSize: 16, Title: "Toggle right sidebar",
+	}).Key("toggle-right-sidebar").
+		Tooltip(func() string {
+			if a.rev.Track(); a.Layout.RightPanelVisible {
+				return "Hide right sidebar"
+			}
+			return "Show right sidebar"
+		}).
+		OnClick(func() { a.setRightPanelVisible(!a.Layout.RightPanelVisible, a.activeWorktree()) })
 }
 
 func (a *App) selectRightPanel(tab RightPanelTab, worktreeID string) {
@@ -85,6 +99,7 @@ func (a *App) selectRightPanel(tab RightPanelTab, worktreeID string) {
 		if tab == RightTabGit {
 			go a.refreshGitStatus(worktreeID)
 		}
+		a.touch()
 		return
 	}
 	a.setRightPanelVisible(true, worktreeID)
@@ -95,169 +110,189 @@ func (a *App) setRightPanelVisible(visible bool, worktreeID string) {
 	if visible && a.RightTab == RightTabGit {
 		go a.refreshGitStatus(worktreeID)
 	}
-	a.persistLayoutAsync()
+	a.layoutChanged()
 }
 
-func (a *App) renderRightPanel(c *ui.Context, snap state.Snapshot, p theme.Palette) {
-	panel := ui.Column(c).Fill().Background(p.BgBase)
-	watch := ui.Local(panel, "files-watch", func() explorerWatch { return explorerWatch{} })
-	panel.OnUnmount(watch.stop)
-	var client *orcarpc.Client
-	var worktreeID string
-	if a.RightTab == RightTabFiles {
-		client = a.Client()
-		scopeWT, _ := a.explorerScopeFor(snap)
-		worktreeID = scopeWT.ID
+// explorerWorktreeID is the workspace the files panel shows: the open one, or the project folder around it.
+func (a *App) explorerWorktreeID() string {
+	scope, _ := a.explorerScopeFor(a.snapshot())
+	return scope.ID
+}
+
+func (a *App) renderRightPanel(p theme.Palette) {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.BgBase)).Children(func() {
+		ui.DynamicOn(func() RightPanelTab { a.rev.Track(); return a.RightTab }, func(tab RightPanelTab) {
+			switch tab {
+			case RightTabFiles:
+				a.renderFilesPanel(p)
+			case RightTabGit:
+				a.renderGitPanel(p)
+			case RightTabSearch:
+				explorer.RenderContentSearchPanel(a.Search, a.searchCallbacks(p))
+			}
+		})
+	})
+}
+
+// searchCallbacks serve both searches of the workspace, by file name and by content.
+func (a *App) searchCallbacks(p theme.Palette) explorer.SearchCallbacks {
+	worktreeID := rx.Derive(a.explorerWorktreeID)
+	return explorer.SearchCallbacks{
+		Palette:         p,
+		WorktreeID:      worktreeID.Get,
+		CanToggleScope:  rx.Derive(func() bool { return a.explorerCanToggleScope(a.snapshot()) }).Get,
+		ScopeIsActive:   func() bool { a.rev.Track(); return a.Explorer.ActiveWorkspaceScope() },
+		OnToggleScope:   func() { a.toggleExplorerWorkspaceScope(a.Store.Snapshot()) },
+		OnSearchPaths:   a.searchPathsAsync,
+		OnSearchContent: a.searchContentAsync,
+		OnOpenFileAtLine: func(relPath string, line, col int) {
+			a.openSearchResult(worktreeID.Peek(), relPath, line, col)
+		},
 	}
-	watch.sync(a, client, worktreeID)
-	panel.Children(func() {
-		switch a.RightTab {
-		case RightTabFiles:
-			scopeWT, activeFolder := a.explorerScopeFor(snap)
-			activeFile := a.explorerActiveFile(snap, scopeWT.ID)
-			wt, _ := explorerWorktree(snap, worktreeID)
-			var renamePath func(string, string, string)
-			if client != nil && (client.Local != nil || slices.Contains(client.Capabilities, orcarpc.FilesRenameNoClobberCapability)) {
-				renamePath = func(wtID, oldPath, newPath string) {
-					go a.mutateExplorerPath(client, wtID, oldPath, newPath)
-				}
-			}
-			explorer.RenderTree(c, a.Explorer, explorer.TreeCallbacks{
-				Palette:        p,
-				CanReveal:      client != nil && client.Local != nil && wt.HostKind == "local",
-				OnRevealPath:   mygo.Shell.ShowItemInFolder,
-				OnBrowseFolder: a.triggerBrowseProjectFolder,
-				ActiveFile:     activeFile,
-				ActiveFolder:   activeFolder,
-				CanToggleScope: a.explorerCanToggleScope(snap),
-				OnToggleScope:  func() { a.toggleExplorerWorkspaceScope(snap) },
-				CanAddAsWorkspace: func(wtID, relPath string) bool {
-					return a.explorerCanAddAsWorkspace(snap, wtID, relPath)
-				},
-				OnAddAsWorkspace: func(wtID, relPath string) {
-					a.addExplorerWorkspaceFromTree(snap, wtID, relPath)
-				},
-				OnLoadDir: func(wtID, dirPath string, reload bool) {
-					go a.loadExplorerDir(wtID, dirPath, reload)
-				},
-				OnOpenFile: func(wtID, relPath string) {
-					a.openExplorerScopeFile(client, wtID, relPath, 0, 0)
-				},
-				OnCreateFile: func(wtID, relPath string) {
-					go a.createExplorerPath(client, wtID, relPath, false)
-				},
-				OnCreateDir: func(wtID, relPath string) {
-					go a.createExplorerPath(client, wtID, relPath, true)
-				},
-				OnRenamePath: renamePath,
-				OnDeletePath: func(wtID, relPath string) {
-					go a.mutateExplorerPath(client, wtID, relPath, "")
-				},
-			})
+}
 
-		case RightTabGit:
-			git := a.gitPanelData()
-			if git.WorktreeID != snap.ActiveWorktreeID {
-				git = gitpane.PanelData{WorktreeID: snap.ActiveWorktreeID}
-			}
-			gitpane.RenderPanel(c, a.GitPanel, git, gitpane.PanelCallbacks{
-				Palette:   p,
-				OnRefresh: func(wtID string) { go a.refreshGitStatus(wtID) },
-				OnOpenDiff: func(wtID, relPath string, staged bool) {
-					go a.openDiffTab(wtID, relPath, staged)
-				},
-				OnStage:   func(wtID, fp string) { go a.gitStage(wtID, fp) },
-				OnUnstage: func(wtID, fp string) { go a.gitUnstage(wtID, fp) },
-				OnDiscard: func(wtID, fp string) { go a.gitDiscard(wtID, fp) },
-				OnCommit:  func(wtID, msg string) { go a.gitCommit(wtID, msg) },
-				OnGenerateCommit: func(wtID string) {
-					go func() {
-						if cl := a.Client(); cl != nil {
-							msg, err := cl.GitGenerateCommitMessage(context.Background(), wtID)
-							if err != nil {
-								a.PostToast("Generate commit message failed: " + err.Error())
-								return
-							}
-							if msg != "" {
-								a.GitPanel.CommitMsg.Set(msg)
-								if a.Invalidate != nil {
-									a.Invalidate()
-								}
-							}
-						}
-					}()
-				},
-				OnPush: func(wtID string) {
-					go func() {
-						if cl := a.Client(); cl != nil {
-							if err := cl.GitPush(context.Background(), wtID); err != nil {
-								a.PostToast("Push failed: " + err.Error())
-							} else {
-								a.PostToast("Pushed successfully")
-								a.refreshGitStatus(wtID)
-							}
-						}
-					}()
-				},
-				OnPull: func(wtID string) {
-					go func() {
-						if cl := a.Client(); cl != nil {
-							conflict, err := cl.GitPull(context.Background(), wtID)
-							if err != nil {
-								a.PostToast("Pull failed: " + err.Error())
-								return
-							}
-							if conflict {
-								a.PostToast("Pulled, but local edits conflicted and are saved in the stash")
-							} else {
-								a.PostToast("Pulled successfully")
-							}
-							a.refreshGitStatus(wtID)
-						}
-					}()
-				},
-				OnSwitchBranch: func(wtID, br string) {
-					go func() {
-						if cl := a.Client(); cl != nil {
-							if err := cl.GitSwitchBranch(context.Background(), wtID, br); err != nil {
-								a.PostToast("Switch branch failed: " + err.Error())
-								return
-							}
-							a.PostToast("Switched to " + br)
-							a.refreshGitStatus(wtID)
-							a.RefreshInitialData(context.Background())
-						}
-					}()
-				},
-				OnCreateBranch: func(wtID, br string) {
-					go func() {
-						if cl := a.Client(); cl != nil {
-							if err := cl.GitCreateBranch(context.Background(), wtID, br); err != nil {
-								a.PostToast("Create branch failed: " + err.Error())
-								return
-							}
-							a.PostToast("Created & switched to " + br)
-							a.refreshGitStatus(wtID)
-							a.RefreshInitialData(context.Background())
-						}
-					}()
-				},
-			})
+func (a *App) renderFilesPanel(p theme.Palette) {
+	type target struct {
+		client     *orcarpc.Client
+		worktreeID string
+	}
+	var watch explorerWatch
+	ui.OnCleanup(func() { watch.stop() })
+	ui.Watch(func() target { return target{a.trackedClient(), a.explorerWorktreeID()} }, func(t, _ target) {
+		watch.sync(a, t.client, t.worktreeID)
+	})
+	explorer.RenderTree(a.Explorer, explorer.TreeCallbacks{
+		Palette: p,
+		CanReveal: rx.Derive(func() bool {
+			cl, snap := a.trackedClient(), a.snapshot()
+			scope, _ := a.explorerScopeFor(snap)
+			wt, _ := explorerWorktree(snap, scope.ID)
+			return cl != nil && cl.Local != nil && wt.HostKind == "local"
+		}).Get,
+		OnRevealPath:   mygo.Shell.ShowItemInFolder,
+		OnBrowseFolder: a.triggerBrowseProjectFolder,
+		ActiveFile: rx.Derive(func() string {
+			snap := a.snapshot()
+			scope, _ := a.explorerScopeFor(snap)
+			return a.explorerActiveFile(snap, scope.ID)
+		}).Get,
+		ActiveFolder: rx.Derive(func() string {
+			_, folder := a.explorerScopeFor(a.snapshot())
+			return folder
+		}).Get,
+		CanToggleScope: rx.Derive(func() bool { return a.explorerCanToggleScope(a.snapshot()) }).Get,
+		OnToggleScope:  func() { a.toggleExplorerWorkspaceScope(a.Store.Snapshot()) },
+		CanAddAsWorkspace: func(wtID, relPath string) bool {
+			return a.explorerCanAddAsWorkspace(a.Store.Snapshot(), wtID, relPath)
+		},
+		OnAddAsWorkspace: func(wtID, relPath string) {
+			a.addExplorerWorkspaceFromTree(a.Store.Snapshot(), wtID, relPath)
+		},
+		OnLoadDir:    func(wtID, dirPath string, reload bool) { go a.loadExplorerDir(wtID, dirPath, reload) },
+		OnOpenFile:   func(wtID, relPath string) { a.openExplorerScopeFile(a.Client(), wtID, relPath, 0, 0) },
+		OnCreateFile: func(wtID, relPath string) { go a.createExplorerPath(a.Client(), wtID, relPath, false) },
+		OnCreateDir:  func(wtID, relPath string) { go a.createExplorerPath(a.Client(), wtID, relPath, true) },
+		CanRename: func() bool {
+			cl := a.trackedClient()
+			return cl != nil && (cl.Local != nil || slices.Contains(cl.Capabilities, orcarpc.FilesRenameNoClobberCapability))
+		},
+		OnRenamePath: func(wtID, oldPath, newPath string) { go a.mutateExplorerPath(a.Client(), wtID, oldPath, newPath) },
+		OnDeletePath: func(wtID, relPath string) { go a.mutateExplorerPath(a.Client(), wtID, relPath, "") },
+	})
+}
 
-		case RightTabSearch:
-			scopeWT, _ := a.explorerScopeFor(snap)
-			explorer.RenderContentSearchPanel(c, a.Search, explorer.SearchCallbacks{
-				Palette:         p,
-				WorktreeID:      scopeWT.ID,
-				CanToggleScope:  a.explorerCanToggleScope(snap),
-				ScopeIsActive:   a.Explorer != nil && a.Explorer.ActiveWorkspaceScope(),
-				OnToggleScope:   func() { a.toggleExplorerWorkspaceScope(snap) },
-				OnSearchContent: a.searchContentAsync,
-				OnOpenFileAtLine: func(relPath string, line, col int) {
-					a.openSearchResult(scopeWT.ID, relPath, line, col)
-				},
-			})
+// trackedClient is Client for what follows the App.
+func (a *App) trackedClient() *orcarpc.Client {
+	a.rev.Track()
+	return a.Client()
+}
+
+func (a *App) renderGitPanel(p theme.Palette) {
+	gitpane.RenderPanel(a.GitPanel, func() gitpane.PanelData {
+		git, active := a.gitPanelData(), a.snapshot().ActiveWorktreeID
+		if git.WorktreeID != active {
+			return gitpane.PanelData{WorktreeID: active}
 		}
+		return git
+	}, gitpane.PanelCallbacks{
+		Palette:   p,
+		OnRefresh: func(wtID string) { go a.refreshGitStatus(wtID) },
+		OnOpenDiff: func(wtID, relPath string, staged bool) {
+			go a.openDiffTab(wtID, relPath, staged)
+		},
+		OnStage:   func(wtID, fp string) { go a.gitStage(wtID, fp) },
+		OnUnstage: func(wtID, fp string) { go a.gitUnstage(wtID, fp) },
+		OnDiscard: func(wtID, fp string) { go a.gitDiscard(wtID, fp) },
+		OnCommit:  func(wtID, msg string) { go a.gitCommit(wtID, msg) },
+		OnGenerateCommit: func(wtID string) {
+			go func() {
+				if cl := a.Client(); cl != nil {
+					msg, err := cl.GitGenerateCommitMessage(context.Background(), wtID)
+					if err != nil {
+						a.PostToast("Generate commit message failed: " + err.Error())
+						return
+					}
+					if msg != "" {
+						a.postUI(func() { a.GitPanel.CommitMsg.Set(msg) })
+					}
+				}
+			}()
+		},
+		OnPush: func(wtID string) {
+			go func() {
+				if cl := a.Client(); cl != nil {
+					if err := cl.GitPush(context.Background(), wtID); err != nil {
+						a.PostToast("Push failed: " + err.Error())
+					} else {
+						a.PostToast("Pushed successfully")
+						a.refreshGitStatus(wtID)
+					}
+				}
+			}()
+		},
+		OnPull: func(wtID string) {
+			go func() {
+				if cl := a.Client(); cl != nil {
+					conflict, err := cl.GitPull(context.Background(), wtID)
+					if err != nil {
+						a.PostToast("Pull failed: " + err.Error())
+						return
+					}
+					if conflict {
+						a.PostToast("Pulled, but local edits conflicted and are saved in the stash")
+					} else {
+						a.PostToast("Pulled successfully")
+					}
+					a.refreshGitStatus(wtID)
+				}
+			}()
+		},
+		OnSwitchBranch: func(wtID, br string) {
+			go func() {
+				if cl := a.Client(); cl != nil {
+					if err := cl.GitSwitchBranch(context.Background(), wtID, br); err != nil {
+						a.PostToast("Switch branch failed: " + err.Error())
+						return
+					}
+					a.PostToast("Switched to " + br)
+					a.refreshGitStatus(wtID)
+					a.RefreshInitialData(context.Background())
+				}
+			}()
+		},
+		OnCreateBranch: func(wtID, br string) {
+			go func() {
+				if cl := a.Client(); cl != nil {
+					if err := cl.GitCreateBranch(context.Background(), wtID, br); err != nil {
+						a.PostToast("Create branch failed: " + err.Error())
+						return
+					}
+					a.PostToast("Created & switched to " + br)
+					a.refreshGitStatus(wtID)
+					a.RefreshInitialData(context.Background())
+				}
+			}()
+		},
 	})
 }
 
@@ -293,8 +328,8 @@ func (w *explorerWatch) sync(a *App, client *orcarpc.Client, worktreeID string) 
 			if event.Type == "ready" {
 				root = event.WorktreePath
 			}
-			if a.Client() == client && a.Explorer.ApplyWatch(ctx, worktreeID, root, event) && a.Invalidate != nil {
-				a.Invalidate()
+			if a.Client() == client && a.Explorer.ApplyWatch(ctx, worktreeID, root, event) {
+				a.InvalidateViews()
 			}
 		})
 	}()
@@ -317,7 +352,7 @@ func (a *App) loadTreeDir(tree *explorer.TreeState, wtID, dirPath string, reload
 			return nil, context.Canceled
 		}
 		return entries, err
-	}, a.Invalidate)
+	}, a.InvalidateViews)
 }
 
 func (a *App) explorerActiveFile(snap state.Snapshot, scopeWorktreeID string) string {
@@ -396,9 +431,7 @@ func (a *App) hydrateEditorTab(tab splittree.Tab) {
 		delete(a.docLoads, key)
 		a.Docs[key] = doc
 		a.mu.Unlock()
-		if a.Invalidate != nil {
-			a.Invalidate()
-		}
+		a.InvalidateViews()
 	}()
 }
 
@@ -440,9 +473,7 @@ func (a *App) openFileAsyncOn(cl *orcarpc.Client, wtID, relPath string, line, co
 		a.Layout.OpenOrFocusTab(tab, func(t splittree.Tab) bool {
 			return t.Kind == splittree.TabEditor && t.WorktreeID == wtID && t.FilePath == relPath
 		})
-		if a.Invalidate != nil {
-			a.Invalidate()
-		}
+		a.InvalidateViews()
 	}()
 }
 
@@ -461,13 +492,16 @@ func (a *App) saveEditorDoc(doc *editorpane.DocState, force bool) {
 		return
 	}
 	if res.Conflict {
-		doc.ConflictOpen = true
-		if a.Invalidate != nil {
-			a.Invalidate()
-		}
+		a.postUI(func() {
+			doc.ConflictOpen = true
+			doc.Rev.Touch()
+		})
 		return
 	}
-	doc.MarkSaved(res.Signature, 0)
+	a.postUI(func() {
+		doc.MarkSaved(res.Signature, 0)
+		doc.Rev.Touch()
+	})
 	a.PostToast("Saved " + path.Base(doc.FilePath))
 	a.refreshGitStatus(doc.WorktreeID)
 }
@@ -508,8 +542,8 @@ func (a *App) searchPathsAsync(request explorer.SearchRequest) {
 	go func() {
 		paths, err := cl.FilesSearchPaths(context.Background(), request.WorktreeID, request.Query, 32)
 		mygo.RunOnMain(func() {
-			if a.searchScopeCurrent(cl, request.WorktreeID) && a.Search.CompletePaths(request, paths, err) && a.Invalidate != nil {
-				a.Invalidate()
+			if a.searchScopeCurrent(cl, request.WorktreeID) && a.Search.CompletePaths(request, paths, err) {
+				a.InvalidateViews()
 			}
 		})
 	}()
@@ -527,8 +561,8 @@ func (a *App) searchContentAsync(request explorer.SearchRequest) {
 	go func() {
 		matches, err := cl.FilesSearch(context.Background(), request.WorktreeID, request.Query, 100)
 		mygo.RunOnMain(func() {
-			if a.searchScopeCurrent(cl, request.WorktreeID) && a.Search.CompleteContent(request, matches, err) && a.Invalidate != nil {
-				a.Invalidate()
+			if a.searchScopeCurrent(cl, request.WorktreeID) && a.Search.CompleteContent(request, matches, err) {
+				a.InvalidateViews()
 			}
 		})
 	}()
@@ -636,19 +670,22 @@ func (a *App) openDiffTab(wtID, relPath string, staged bool) {
 		hostKind = wt.HostKind
 	}
 	key := fmt.Sprintf("%s:%s:%v", wtID, relPath, staged)
-	a.Diffs[key] = gitpane.NewDiffReviewState(wtID, hostKind, relPath, staged, res, a.Comments[wtID])
-	a.Layout.OpenOrFocusTab(splittree.Tab{
-		Kind:       splittree.TabDiff,
-		Title:      "± " + path.Base(relPath),
-		WorktreeID: wtID,
-		FilePath:   relPath,
-		DiffStaged: staged,
-	}, func(t splittree.Tab) bool {
-		return t.Kind == splittree.TabDiff && t.WorktreeID == wtID && t.FilePath == relPath && t.DiffStaged == staged
+	a.postUI(func() {
+		if a.Client() != cl {
+			return
+		}
+		a.Diffs[key] = gitpane.NewDiffReviewState(wtID, hostKind, relPath, staged, res, a.Comments[wtID])
+		a.Layout.OpenOrFocusTab(splittree.Tab{
+			Kind:       splittree.TabDiff,
+			Title:      "± " + path.Base(relPath),
+			WorktreeID: wtID,
+			FilePath:   relPath,
+			DiffStaged: staged,
+		}, func(t splittree.Tab) bool {
+			return t.Kind == splittree.TabDiff && t.WorktreeID == wtID && t.FilePath == relPath && t.DiffStaged == staged
+		})
+		a.layoutChanged()
 	})
-	if a.Invalidate != nil {
-		a.Invalidate()
-	}
 }
 
 func (a *App) gitStage(wtID, fp string) {

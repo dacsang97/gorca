@@ -3,253 +3,251 @@ package sidebar
 import (
 	"slices"
 
-	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-// renderSearchRow draws the sidebar's search field, which filters projects,
-// spaces and agents as the user types, and beside it the Command Palette
-// button.
-func renderSearchRow(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
-	query := s.query()
-	label := "Search projects and workspaces"
-	if s.ThreadsSelected {
-		label = "Search threads"
-	} else if s.Activity {
-		label = "Search activity"
+// searchKind is the list the filter field narrows.
+type searchKind uint8
+
+const (
+	searchProjects searchKind = iota
+	searchActivity
+	searchThreads
+)
+
+func (k searchKind) label() string {
+	switch k {
+	case searchActivity:
+		return "Search activity"
+	case searchThreads:
+		return "Search threads"
 	}
-	c.Key(label)
-	ui.Row(c).FillWidth().PaddingX(5).PaddingBottom(6).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-		props := uikit.InputProps{Size: theme.SizeSM, Grow: true, Label: label, Placeholder: "Search", Prefix: icons.Search, Clearable: true, ClearLabel: "Clear search", Hotkey: "mod+alt+f"}
-		input := uikit.Input(c, query, p, props).Bind(&s.filterField)
-		if s.focusPending {
-			input.Focus()
-			s.focusPending = false
+	return "Search projects and workspaces"
+}
+
+func (s *State) searches() searchKind {
+	switch {
+	case s.ThreadsSelected:
+		return searchThreads
+	case s.Activity:
+		return searchActivity
+	}
+	return searchProjects
+}
+
+// searchRow draws the filter field, which narrows the list under it as the
+// user types, and beside it the Command Palette button. targets counts the
+// rows its arrows move through, and open opens the one they are on.
+func (v *view) searchRow(kind searchKind, focused *ui.Signal[bool], targets func() int, open func()) {
+	st, p, cb := v.s, v.p, v.cb
+	query := st.query()
+	setQuery := func(q string) {
+		if *query != q {
+			*query = q
+			st.filterCursor.Set(0)
+			st.Rev.Touch()
 		}
-		s.filterFocused = input.Focused()
-		if *query != s.lastQuery {
-			s.lastQuery = *query
-			s.filterCursor = 0
+	}
+	ui.Row().Style(fillWidth, style.PaddingX(5), style.PaddingBottom(6), style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		text := rx.Mirror(track(v, func() string { return *query }))
+		input := uikit.Input(text, p, uikit.InputProps{
+			Size: theme.SizeSM, Grow: true, Label: kind.label(), Placeholder: "Search", Prefix: icons.Search,
+			Clearable: true, ClearLabel: "Clear search", Hotkey: "mod+alt+f",
+		})
+		ui.Watch(text.Get, func(q, _ string) { setQuery(q) })
+		input.OnSubmit(open)
+		input.OnFocus(focused.Set)
+		ui.OnCleanup(func() { focused.Set(false) })
+		if st.focusGiven != st.focusWanted.Peek() {
+			st.focusGiven = st.focusWanted.Peek()
+			input.AutoFocus()
 		}
-		input.OnShortcut(0, ui.KeyDown, func() {
-			n := len(s.filterTargets)
-			if s.ThreadsSelected {
-				n = len(s.threadTargets)
-			} else if s.Activity {
-				n = len(s.activityTargets)
+		ui.Watch(st.focusWanted.Get, func(n, _ int) {
+			// A field on its way out leaves the request to the one that replaces it.
+			if n != st.focusGiven && st.searches() == kind {
+				st.focusGiven = n
+				input.Focus()
 			}
-			if s.filterCursor < n-1 {
-				s.filterCursor++
+		})
+		input.OnShortcut(0, ui.KeyDown, func() {
+			if n := targets(); n > 0 {
+				st.filterCursor.Set(clampCursor(clampCursor(st.filterCursor.Peek(), n)+1, n))
 			}
 		})
 		input.OnShortcut(0, ui.KeyUp, func() {
-			if s.filterCursor > 0 {
-				s.filterCursor--
+			if n := targets(); n > 0 {
+				st.filterCursor.Set(clampCursor(clampCursor(st.filterCursor.Peek(), n)-1, n))
 			}
 		})
 		input.OnShortcut(0, ui.KeyEscape, func() {
 			if *query != "" {
-				*query = ""
+				setQuery("")
 				return
 			}
-			if cb.OnFilterDismissed != nil {
-				cb.OnFilterDismissed()
-			}
+			run(cb.OnFilterDismissed)
 		})
-		if input.Submitted() {
-			switch {
-			case s.ThreadsSelected:
-				if len(s.threadTargets) > 0 && cb.OnOpenThread != nil {
-					cb.OnOpenThread(s.threadTargets[min(s.filterCursor, len(s.threadTargets)-1)])
-				}
-			case s.Activity:
-				if len(s.activityTargets) > 0 && cb.OnJumpToAgent != nil {
-					cb.OnJumpToAgent(s.activityTargets[min(s.filterCursor, len(s.activityTargets)-1)])
-				}
-			case len(s.filterTargets) > 0:
-				selectProjectRow(cb, s.filterTargets[min(s.filterCursor, len(s.filterTargets)-1)])
-			}
-		}
-
-		if uikit.ActionIcon(c, icons.Command, p, uikit.ActionIconProps{
-			BoxSize:   theme.ControlMD,
-			GlyphSize: 14,
-			Title:     "Command Palette",
-			Tooltip:   "Command Palette (⌘K)",
-		}).Clicked() && cb.OnOpenPalette != nil {
-			cb.OnOpenPalette()
-		}
+		uikit.ActionIcon(icons.Command, p, uikit.ActionIconProps{BoxSize: theme.ControlMD, GlyphSize: 14, Title: "Command Palette", Tooltip: "Command Palette (⌘K)"}).
+			OnClick(func() { run(cb.OnOpenPalette) })
 	})
 }
 
-// renderScopeButton draws the footer's machine filter, which opens the scope
+// scopeButton draws the footer's machine filter, which opens the scope
 // popover, and the button that clears every filter while one is on.
-func renderScopeButton(c *ui.Context, s *State, snap state.Snapshot, p theme.Palette, cb Callbacks) {
-	scope := s.scope()
-	label := scopeLabel(*scope, cb.Machines)
-	if label == "" {
-		label = "All machines"
+func (v *view) scopeButton() {
+	st, p := v.s, v.p
+	label := func() string {
+		if label := scopeLabel(*st.scope(), v.machines()); label != "" {
+			return label
+		}
+		return "All machines"
 	}
-	narrowed := s.filterCount() > 0
-
-	btn := ui.ButtonBase(c).Height(28).PaddingX(8).Radius(theme.RadiusSM).
-		Grow(1).Shrink(1).MinWidth(0).AlignItems(ui.Center).
-		Label("Filter by machine: " + label).Tooltip("Filter by machine and status").
-		Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
-	if s.scopeOpen {
-		btn.Background(p.BgSidebarActive)
-	} else if btn.Hovered() || btn.Focused() {
-		btn.Background(p.BgHover)
-	}
+	btn := ui.ButtonBase().Style(style.Height(28), style.PaddingX(8), style.Radius(theme.RadiusSM), grow, style.Shrink(1), style.Align(style.Center),
+		pointer, theme.ButtonTransition, hoverFill(p.BgHover), style.When(st.scopeOpen, fill(p.BgSidebarActive))).
+		Label(func() string { return "Filter by machine: " + label() }).Tooltip("Filter by machine and status")
 	btn.Children(func() {
-		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-			dot := p.Danger
-			if snap.Runtime.Connected || len(cb.Machines) > 0 {
-				dot = p.Success
-			}
-			ui.Box(c).Size(6, 6).Radius(theme.RadiusPill).Shrink(0).Background(dot)
-			iconCol := p.TextMuted
-			if narrowed {
-				iconCol = p.Accent
-			}
-			ui.Icon(c, icons.ListFilter).Size(13, 13).TextColor(iconCol).Shrink(0)
-			ui.Text(c, label).FontSize(theme.FontSM).FontWeight(theme.WeightMedium).
-				TextColor(p.TextSecondary).SingleLine().Grow(1).Shrink(1).MinWidth(0).Ellipsis("…")
-			ui.Icon(c, icons.ChevronDown).Size(12, 12).TextColor(p.TextMuted).Shrink(0)
+		ui.Row().Style(fillWidth, style.Gap(6), style.Align(style.Center)).Children(func() {
+			ui.Box().Style(dot, style.Background(p.Danger), style.When(func() bool {
+				d := v.data.Get()
+				return d.snap.Runtime.Connected || len(d.machines) > 0
+			}, style.Background(p.Success)))
+			ui.Icon(icons.ListFilter).Style(size(13, 13), style.NoShrink(true), style.TextColor(p.TextMuted),
+				style.When(track(v, func() bool { return st.filterCount() > 0 }), style.TextColor(p.Accent)))
+			ui.Text(label).Style(style.FontSize(theme.FontSM), weight(theme.WeightMedium), style.TextColor(p.TextSecondary), grow, style.Shrink(1), oneLine)
+			ui.Icon(icons.ChevronDown).Style(size(12, 12), style.TextColor(p.TextMuted), style.NoShrink(true))
 		})
 	})
-	if btn.Clicked() {
-		s.scopeOpen = !s.scopeOpen
-		s.resources.open = false
-	}
-	ui.PopoverBase(c, btn, &s.scopeOpen, func(panel ui.Element) {
-		uikit.StyleMenuPopup(panel, 232, p)
-		panel.Children(func() { renderScopePopover(c, s, p, cb) })
+	btn.OnClick(func() {
+		st.scopeOpen.Set(!st.scopeOpen.Peek())
+		st.resources.open.Set(false)
 	})
-
-	if s.FilterActive() && uikit.ActionIcon(c, icons.Close, p, uikit.ActionIconProps{
-		BoxSize:   28,
-		GlyphSize: 13,
-		Title:     "Clear all filters",
-	}).Clicked() {
-		s.resetFilters(cb)
-	}
+	ui.PopoverBase(btn, st.scopeOpen, func(panel ui.Element) {
+		uikit.StyleMenuPopup(panel, 232, p)
+		v.scopePopover()
+	})
+	ui.Show(track(v, st.FilterActive), func() {
+		uikit.ActionIcon(icons.Close, p, uikit.ActionIconProps{BoxSize: 28, GlyphSize: 13, Title: "Clear all filters"}).
+			OnClick(func() { st.resetFilters(v.cb) })
+	})
 }
 
-// renderScopePopover lists the machine scope: pressing a machine shows only
-// that machine and closes the popover; its checkbox adds or removes it and
-// keeps the popover open for more.
-func renderScopePopover(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
-	renderMachineChoices(c, s, p, cb, func() { s.scopeOpen = false })
-	if !s.Activity {
-		popoverDivider(c, p)
-		renderStatusOptions(c, s, cb)
+// scopePopover lists the machine scope: pressing a machine shows only that
+// machine and closes the popover; its checkbox adds or removes it and keeps
+// the popover open for more.
+func (v *view) scopePopover() {
+	st, p, cb := v.s, v.p, v.cb
+	v.machineChoices(func() { st.scopeOpen.Set(false) })
+	if !st.Activity {
+		popoverDivider(p)
+		v.statusOptions()
 	}
 	if cb.OnOpenMachines != nil {
-		popoverDivider(c, p)
-		if scopeRow(c, "Add machine", "Add machine", icons.Plus, false, false, p) {
-			s.scopeOpen = false
+		popoverDivider(p)
+		scopeRow("Add machine", "Add machine", icons.Plus, nil, false, p).OnClick(func() {
+			st.scopeOpen.Set(false)
 			cb.OnOpenMachines(true)
-		}
-		if scopeRow(c, "Manage machines", "Manage machines", icons.Gear, false, false, p) {
-			s.scopeOpen = false
+		})
+		scopeRow("Manage machines", "Manage machines", icons.Gear, nil, false, p).OnClick(func() {
+			st.scopeOpen.Set(false)
 			cb.OnOpenMachines(false)
-		}
+		})
 	}
 }
 
-// scopeRow draws one pressable popover row with a trailing check when on;
-// dim marks a machine that cannot be reached now; a11y is its accessible
-// label.
-func scopeRow(c *ui.Context, label, a11y string, icon *ui.SVG, on, dim bool, p theme.Palette) bool {
-	btn := ui.ButtonBase(c).Grow(1).MinWidth(0).Height(theme.ControlSM + 2).PaddingX(8).
-		Radius(theme.RadiusSM).Label(a11y).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
-	if btn.Hovered() || btn.Focused() {
-		btn.Background(p.BgHover)
+// scopeRow draws one pressable popover row with a trailing check when on; dim
+// marks a machine that cannot be reached now; a11y is its accessible label.
+func scopeRow(label, a11y string, icon *ui.SVG, on func() bool, dim bool, p theme.Palette) ui.Element {
+	ink := p.TextPrimary
+	if dim {
+		ink = p.TextMuted
 	}
-	btn.Children(func() {
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			col := p.TextPrimary
-			if dim {
-				col = p.TextMuted
-			}
-			ui.Icon(c, icon).Size(14, 14).TextColor(p.TextMuted).Shrink(0)
-			ui.Text(c, label).FontSize(theme.FontSM).TextColor(col).SingleLine().
-				Grow(1).Shrink(1).MinWidth(0).Ellipsis("…")
-			if on {
-				ui.Icon(c, icons.Check).Size(14, 14).TextColor(p.TextPrimary).Shrink(0)
+	return ui.ButtonBase().Style(grow, style.Height(theme.ControlSM+2), style.PaddingX(8), style.Radius(theme.RadiusSM), pointer,
+		theme.ButtonTransition, hoverFill(p.BgHover)).Label(a11y).Children(func() {
+		ui.Row().Style(fillWidth, style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Icon(icon).Style(size(14, 14), style.TextColor(p.TextMuted), style.NoShrink(true))
+			ui.Text(label).Style(style.FontSize(theme.FontSM), style.TextColor(ink), grow, style.Shrink(1), oneLine)
+			if on != nil {
+				ui.Show(on, func() { ui.Icon(icons.Check).Style(size(14, 14), style.TextColor(p.TextPrimary), style.NoShrink(true)) })
 			}
 		})
 	})
-	return btn.Clicked()
 }
 
-// scopeCheckbox draws a bare 16px checkbox and reports a press.
-func scopeCheckbox(c *ui.Context, label string, checked bool, p theme.Palette) bool {
-	b := ui.ButtonBase(c).Size(26, 26).Radius(theme.RadiusSM).Shrink(0).
-		Role(ui.RoleCheckBox).Label(label).Checked(checked).
-		AlignItems(ui.Center).Justify(ui.Center).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
-	if b.Hovered() || b.Focused() {
-		b.Background(p.BgHover)
-	}
-	b.Children(func() {
-		box := ui.Row(c).Size(16, 16).Radius(theme.RadiusXS).AlignItems(ui.Center).Justify(ui.Center)
-		if checked {
-			box.Background(p.Solid).Border(1, p.Solid).Children(func() {
-				ui.Icon(c, icons.Check).Size(11, 11).TextColor(p.SolidText)
-			})
-		} else {
-			box.Background(p.BgSurface).Border(1, p.BorderStrong)
-		}
+// scopeCheckbox draws a bare 16px checkbox.
+func scopeCheckbox(label string, checked func() bool, p theme.Palette) ui.Element {
+	return ui.ButtonBase().Style(size(26, 26), style.Radius(theme.RadiusSM), style.NoShrink(true), centered, pointer, theme.ButtonTransition, hoverFill(p.BgHover)).
+		Role(ui.RoleCheckBox).Label(label).Checked(checked).Children(func() {
+		ui.Row().Style(size(16, 16), style.Radius(theme.RadiusXS), centered, style.Background(p.BgSurface), style.BorderWidth(1), style.BorderColor(p.BorderStrong),
+			style.When(checked, style.Background(p.Solid), style.BorderColor(p.Solid))).Children(func() {
+			ui.Show(checked, func() { ui.Icon(icons.Check).Style(size(11, 11), style.TextColor(p.SolidText)) })
+		})
 	})
-	return b.Clicked()
 }
 
-func popoverDivider(c *ui.Context, p theme.Palette) {
-	ui.Box(c).FillWidth().Height(1).Margin(4, 0).Background(p.BorderSubtle)
+func popoverDivider(p theme.Palette) {
+	ui.Box().Style(fillWidth, style.Height(1), style.Margin(4, 0), style.Background(p.BorderSubtle))
 }
 
-func renderMachineChoices(c *ui.Context, s *State, p theme.Palette, cb Callbacks, dismiss func()) {
-	scope := s.scope()
-	setScope := func(next []string, close bool) {
+// machineChoice is a machine in the scope popover.
+type machineChoice struct {
+	key, name     string
+	local, online bool
+}
+
+func (v *view) machineChoices(dismiss func()) {
+	st, p := v.s, v.p
+	scope := st.scope()
+	setScope := func(next []string, dismissed bool) {
 		*scope = next
-		if close {
+		st.Rev.Touch()
+		if dismissed {
 			dismiss()
 		}
-		if s.Activity {
-			saveOptions(cb)
-		} else if cb.OnMachineScopeChanged != nil {
-			cb.OnMachineScopeChanged(slices.Clone(next))
+		if st.Activity {
+			saveOptions(v.cb)
+		} else if v.cb.OnMachineScopeChanged != nil {
+			v.cb.OnMachineScopeChanged(slices.Clone(next))
 		}
 	}
-	onlineOnly := len(*scope) == 1 && (*scope)[0] == scopeOnline
-
-	if scopeRow(c, "All machines", "All machines", icons.Layers, len(*scope) == 0, false, p) {
-		setScope(nil, true)
-	}
-	if len(cb.Machines) > 0 && scopeRow(c, "Online machines", "Online machines", icons.Activity, onlineOnly, false, p) {
-		setScope([]string{scopeOnline}, true)
-	}
-	if len(cb.Machines) > 0 {
-		popoverDivider(c, p)
-	}
-	for _, m := range cb.Machines {
-		icon := icons.Desktop
-		if m.ID != "" {
-			icon = icons.Server
+	scopeRow("All machines", "All machines", icons.Layers, track(v, func() bool { return len(*scope) == 0 }), false, p).OnClick(func() { setScope(nil, true) })
+	ui.Show(func() bool { return len(v.machines()) > 0 }, func() {
+		scopeRow("Online machines", "Online machines", icons.Activity, track(v, func() bool { return len(*scope) == 1 && (*scope)[0] == scopeOnline }), false, p).
+			OnClick(func() { setScope([]string{scopeOnline}, true) })
+		popoverDivider(p)
+	})
+	ui.For(func() []machineChoice {
+		var out []machineChoice
+		for _, m := range v.machines() {
+			out = append(out, machineChoice{m.key(), m.Name, m.ID == "", machineOnline(m)})
 		}
-		c.Key("scope:" + m.key())
-		ui.Row(c).FillWidth().Gap(2).AlignItems(ui.Center).Children(func() {
-			if scopeRow(c, m.Name, "Show only "+m.Name, icon, false, !machineOnline(m), p) {
-				setScope([]string{m.key()}, true)
+		return out
+	}, func(m machineChoice) string { return m.key }, func(m machineChoice) {
+		icon := icons.Server
+		if m.local {
+			icon = icons.Desktop
+		}
+		find := func(machines []MachineCatalog) (MachineCatalog, bool) {
+			at := slices.IndexFunc(machines, func(x MachineCatalog) bool { return x.key() == m.key })
+			if at < 0 {
+				return MachineCatalog{}, false
 			}
-			checked := len(*scope) > 0 && inScope(*scope, m)
-			if scopeCheckbox(c, "Include "+m.Name, checked, p) {
-				setScope(toggleScope(*scope, cb.Machines, m), false)
-			}
+			return machines[at], true
+		}
+		ui.Row().Style(fillWidth, style.Gap(2), style.Align(style.Center)).Children(func() {
+			scopeRow(m.name, "Show only "+m.name, icon, nil, !m.online, p).OnClick(func() { setScope([]string{m.key}, true) })
+			scopeCheckbox("Include "+m.name, func() bool {
+				at, ok := find(v.machines())
+				return ok && len(*scope) > 0 && inScope(*scope, at)
+			}, p).OnClick(func() {
+				machines := v.now().machines
+				if at, ok := find(machines); ok {
+					setScope(toggleScope(*scope, machines, at), false)
+				}
+			})
 		})
-	}
+	})
 }

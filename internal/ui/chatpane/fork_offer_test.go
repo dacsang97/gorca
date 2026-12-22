@@ -10,6 +10,7 @@ func TestForkOfferFollowsTheHost(t *testing.T) {
 	s := newChat(t, snapshot(t, false, nil, turnDone("turn-1", 1)))
 	s.journal.Agent = "claude"
 	s.SetAgents(nil)
+	s.Rev.Touch()
 	if got := s.ForkSupport(); got != ForkUnknown {
 		t.Fatalf("before the host listed its agents: %v", got)
 	}
@@ -17,10 +18,12 @@ func TestForkOfferFollowsTheHost(t *testing.T) {
 	plain.ID, forking.ID = "claude", "claude"
 	forking.Capabilities.Fork = "portable"
 	s.SetAgents([]orcarpc.RegisteredAgent{plain})
+	s.Rev.Touch()
 	if got := s.ForkSupport(); got != ForkNone {
 		t.Fatalf("an older host: %v", got)
 	}
 	s.SetAgents([]orcarpc.RegisteredAgent{forking})
+	s.Rev.Touch()
 	if got := s.ForkSupport(); got != ForkKnown {
 		t.Fatalf("a host that forks: %v", got)
 	}

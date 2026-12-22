@@ -8,6 +8,7 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/bots"
 	"github.com/dacsang97/gorca/internal/ui/chatpane"
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
@@ -27,26 +28,39 @@ func botForkKey(sessionID, itemID string) string {
 
 // renderBotFork draws Fork under a bot's finished reply when its host offers it: hidden where the
 // host can't fork the chat's agent, disabled until the host has said, and while a fork runs.
-func (a *App) renderBotFork(b bots.Bot) func(c *ui.Context, sessionID string, it *orcarpc.ChatItem, p theme.Palette) {
-	return func(c *ui.Context, sessionID string, it *orcarpc.ChatItem, p theme.Palette) {
-		sess := a.chatSession(sessionID)
-		if sess == nil || !chatpane.ForkableReply(it) {
-			return
-		}
-		support := sess.ForkSupport()
-		if support == chatpane.ForkNone {
-			return
-		}
-		key := botForkKey(sessionID, it.ItemID)
-		intent := a.botsMeta.forks[key]
-		running := intent != nil && intent.running
-		title := "Fork from this response"
-		if running {
-			title = "Forking…"
-		}
-		if uikit.ActionIcon(c.Key("fork"), icons.GitFork, p, uikit.ActionIconProps{Size: theme.SizeSM, Title: title, Tooltip: "Fork", Disabled: support != chatpane.ForkKnown || running}).Clicked() {
-			a.forkBotReply(b, sess, it)
-		}
+func (a *App) renderBotFork(b bots.Bot) func(sessionID string, it func() *orcarpc.ChatItem, p theme.Palette) {
+	type offer struct {
+		support chatpane.ForkSupport
+		running bool
+	}
+	return func(sessionID string, it func() *orcarpc.ChatItem, p theme.Palette) {
+		offered := rx.Derive(func() offer {
+			a.rev.Track()
+			sess, item := a.chatSession(sessionID), it()
+			if sess == nil || !chatpane.ForkableReply(item) {
+				return offer{support: chatpane.ForkNone}
+			}
+			sess.Rev.Track()
+			intent := a.botsMeta.forks[botForkKey(sessionID, item.ItemID)]
+			return offer{sess.ForkSupport(), intent != nil && intent.running}
+		})
+		ui.Show(func() bool { return offered.Get().support != chatpane.ForkNone }, func() {
+			uikit.ActionIcon(icons.GitFork, p, uikit.ActionIconProps{
+				Size: theme.SizeSM,
+				TitleFunc: func() string {
+					if offered.Get().running {
+						return "Forking…"
+					}
+					return "Fork from this response"
+				},
+				Tooltip:  "Fork",
+				Disabled: func() bool { o := offered.Get(); return o.support != chatpane.ForkKnown || o.running },
+			}).Key("fork").OnClick(func() {
+				if sess := a.chatSession(sessionID); sess != nil {
+					a.forkBotReply(b, sess, it())
+				}
+			})
+		})
 	}
 }
 

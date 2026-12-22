@@ -11,9 +11,11 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/linkguard"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -130,7 +132,7 @@ func (a *App) OpenAgentURL(worktreeID, rawURL string) {
 	}
 	// A click is the gesture that retries a forward that failed before.
 	fwds.Retry(target.host, target.port)
-	fwds.Ensure(target.host, target.port, a.Invalidate)
+	fwds.Ensure(target.host, target.port, a.InvalidateViews)
 	if worktreeID == "" {
 		worktreeID = a.Store.Snapshot().ActiveWorktreeID
 	}
@@ -156,7 +158,7 @@ func (a *App) OpenExternalURL(rawURL string) {
 }
 
 func (a *App) openForwardedURL(fwds *orcarpc.LoopbackForwards, u *url.URL, target serverPort, open func(string)) {
-	fw := fwds.Ensure(target.host, target.port, a.Invalidate)
+	fw := fwds.Ensure(target.host, target.port, a.InvalidateViews)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -196,8 +198,7 @@ func (a *App) openURLInBrowserTab(worktreeID, rawURL string) {
 		a.createBrowserTabAsync("", worktreeID, rawURL)
 		return
 	}
-	a.persistLayoutAsync()
-	a.InvalidateViews()
+	a.layoutChanged()
 }
 
 // openChatLink opens a link in an agent chat's Markdown: web links as
@@ -223,7 +224,7 @@ func (a *App) browserViewURL(rawURL string) (viewURL string, fw *orcarpc.Loopbac
 	if !remote {
 		return rawURL, nil, serverPort{}, true
 	}
-	fw = fwds.Ensure(target.host, target.port, a.Invalidate)
+	fw = fwds.Ensure(target.host, target.port, a.InvalidateViews)
 	localPort, err, ready := fw.State()
 	if !ready || err != nil {
 		return "", fw, target, false
@@ -231,32 +232,57 @@ func (a *App) browserViewURL(rawURL string) (viewURL string, fw *orcarpc.Loopbac
 	return forwardedURL(u, localPort), fw, target, true
 }
 
-// renderBrowserWebView shows a Browser tab's page, or the forward it waits on.
-func (a *App) renderBrowserWebView(c *ui.Context, key, rawURL string, p theme.Palette) bool {
+// renderBrowserWebView shows a Browser tab's page, or the forward it waits on,
+// and follows rawURL. It reports false when it has no page to show.
+func (a *App) renderBrowserWebView(key string, rawURL func() string, p theme.Palette) bool {
 	if a.BrowserManager == nil || a.BrowserManager.Render == nil {
 		return false
 	}
-	viewURL, fw, target, ok := a.browserViewURL(rawURL)
-	if ok {
-		return a.BrowserManager.Render(c, key, viewURL)
+	// forward is what a page waits on; the zero value is a page that can load.
+	type forward struct {
+		port, err string
 	}
-	port := strconv.Itoa(target.port)
-	if _, err, ready := fw.State(); ready {
-		uikit.EmptyState(c, icons.Globe, "Couldn't forward port "+port+" from the server", err.Error(), "Retry", p, func() {
-			if fwds, _, t, remote := a.serverLoopback(rawURL); remote {
-				fwds.Retry(t.host, t.port)
-				a.InvalidateViews()
-			}
-		})
-		return true
+	last := ""
+	view := func() string {
+		a.rev.Track()
+		if viewURL, _, _, ok := a.browserViewURL(rawURL()); ok {
+			last = viewURL
+		}
+		return last
 	}
-	ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Background(p.BgPanel).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			uikit.Spinner(c, 14, p.TextMuted)
-			ui.Text(c, "Forwarding port "+port+" from the server…").FontSize(theme.FontSM).TextColor(p.TextMuted)
-		})
+	waits := rx.Derive(func() forward {
+		_, fw, target, ok := a.browserViewURL(rawURL())
+		if ok {
+			return forward{}
+		}
+		out := forward{port: strconv.Itoa(target.port)}
+		if _, err, ready := fw.State(); ready {
+			out.err = err.Error()
+		}
+		return out
+	}, &a.rev)
+	shown := true
+	ui.DynamicOn(waits.Get, func(fw forward) {
+		switch {
+		case fw.port == "":
+			shown = a.BrowserManager.Render(key, view)
+		case fw.err != "":
+			uikit.EmptyState(icons.Globe, "Couldn't forward port "+fw.port+" from the server", fw.err, "Retry", p, func() {
+				if fwds, _, t, remote := a.serverLoopback(rawURL()); remote {
+					fwds.Retry(t.host, t.port)
+					a.touch()
+				}
+			})
+		default:
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Background(p.BgPanel)).Children(func() {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+					uikit.Spinner(14, p.TextMuted)
+					ui.Text("Forwarding port "+fw.port+" from the server…").Style(style.FontSize(theme.FontSM), style.TextColor(p.TextMuted))
+				})
+			})
+		}
 	})
-	return true
+	return shown
 }
 
 // routeBrowserNavigation loads a link to a paired server's localhost that a
@@ -284,7 +310,7 @@ func (a *App) routeBrowserNavigation(key, rawURL string) bool {
 }
 
 // navigateBrowser loads rawURL in a Browser tab's WebView. A forward still
-// pending loads on a later frame, once renderBrowserWebView has its port.
+// pending loads later, once renderBrowserWebView has its port.
 func (a *App) navigateBrowser(key, rawURL string) {
 	if a.BrowserManager == nil || a.BrowserManager.Navigate == nil {
 		return

@@ -10,7 +10,6 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/sidebar"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/theme"
-	"github.com/egoist/mygo/ui"
 )
 
 func TestRemoteAgentSidebarTitleConsistentBeforeAndAfterClick(t *testing.T) {
@@ -84,9 +83,11 @@ func TestRemoteAgentSidebarTitleConsistentBeforeAndAfterClick(t *testing.T) {
 	app.mu.Unlock()
 
 	app.Sidebar.SetActivity(true)
-	renderSidebar := func(snap state.Snapshot) *ui.Tester {
-		return ui.NewTester(func(c *ui.Context) {
-			sidebar.Render(c, app.Sidebar, snap, &app.Layout.SidebarSplitY, false, app.sidebarCallbacks(snap, theme.Dark))
+	renderSidebar := func(snap state.Snapshot) *appTester {
+		return newAppTester(app, func() {
+			cb := app.sidebarCallbacks(theme.Dark)
+			cb.Snap = func() state.Snapshot { return snap }
+			sidebar.RenderFull(app.Sidebar, cb)
 		}, 300, 700)
 	}
 
@@ -237,7 +238,8 @@ func TestTerminalSnapshotReplacesPreviousAgentTitle(t *testing.T) {
 		if tab := app.Layout.Root.Tabs[0]; tab.Agent != agent || tab.Title != title {
 			t.Fatalf("terminal displays %q / %q, want %q / %q", tab.Agent, tab.Title, agent, title)
 		}
-		sb := app.sidebarCallbacks(state.Snapshot{}, theme.Dark)
+		app.touch()
+		sb := app.sidebarCallbacks(theme.Dark)
 		if got := sb.TerminalTitle(handle); got != title {
 			t.Fatalf("Agent sidebar title = %q, want %q", got, title)
 		}

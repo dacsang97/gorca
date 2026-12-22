@@ -49,7 +49,7 @@ func TestCopyPutsTheMessageOnTheClipboardAndSaysSo(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newChat(t, snapshot(t, false, nil, tc.rows...))
-			tester := pane(s, &Callbacks{Palette: theme.Dark}, 720, 520)
+			tester := pane(t, s, &Callbacks{Palette: theme.Dark}, 720, 520)
 			tester.Frame()
 			if err := tester.Click("Copy message"); err != nil {
 				t.Fatal(err)
@@ -80,7 +80,7 @@ func TestMessageActionsShowOnHoverWithoutMovingRows(t *testing.T) {
 		turnDone("turn-2", 4),
 		row("a2", 5, assistantMsg("Second answer.", false), inTurn("turn-2")),
 	))
-	tester := pane(s, &Callbacks{Palette: theme.Dark}, 720, 520)
+	tester := pane(t, s, &Callbacks{Palette: theme.Dark}, 720, 520)
 	tester.Frame()
 	labels := []string{"First answer.", "Copy message", "Scroll this message to top", "Second question", "Second answer.", "Message"}
 	place := func() []ui.Rect {
@@ -107,7 +107,7 @@ func TestMessageActionsShowOnHoverWithoutMovingRows(t *testing.T) {
 		t.Fatal("the latest reply does not show its actions")
 	}
 
-	tester.Move(hidden[0].X+10, hidden[0].Y+hidden[0].H/2)
+	tester.MoveTo(ui.Point{X: hidden[0].X + 10, Y: hidden[0].Y + hidden[0].H/2})
 	tester.Advance(400 * time.Millisecond)
 	tester.Frame()
 	if shown := place(); !slices.Equal(hidden, shown) {
@@ -118,7 +118,7 @@ func TestMessageActionsShowOnHoverWithoutMovingRows(t *testing.T) {
 	}
 	savePNG(t, "chat-actions-hover-dark", tester)
 
-	tester.Move(hidden[5].X+10, hidden[5].Y+hidden[5].H/2)
+	tester.MoveTo(ui.Point{X: hidden[5].X + 10, Y: hidden[5].Y + hidden[5].H/2})
 	tester.Advance(400 * time.Millisecond)
 	tester.Frame()
 	if drawn(t, tester, older) {
@@ -133,10 +133,10 @@ func TestScrollToTopBringsTheReplyToTheTopOfTheChat(t *testing.T) {
 		turnDone("turn-1", 2),
 		row("a1", 3, assistantMsg("The answer starts here.\n\n"+long, false), inTurn("turn-1")),
 	))
-	tester := pane(s, &Callbacks{Palette: theme.Dark}, 720, 520)
+	tester := pane(t, s, &Callbacks{Palette: theme.Dark}, 720, 520)
 	tester.Frame()
 	tester.Frame()
-	if top, _ := tester.Find("The answer starts here."); top.H > 0 {
+	if top, _ := tester.Find("The answer starts here."); top.Y+top.H > 0 {
 		t.Fatalf("the reply's start is in view before scrolling: %+v", top)
 	}
 	if err := tester.Click("Scroll this message to top"); err != nil {
@@ -163,7 +163,7 @@ func TestDoubleClickOnSendDoesNotStopTheTurn(t *testing.T) {
 		OnStop:  func(string) { stops++ },
 		OnSend:  func(_, _, text string, _ []PendingAttachment) { sent = append(sent, text) },
 	}
-	tester := pane(s, cb, 720, 520)
+	tester := pane(t, s, cb, 720, 520)
 	tester.Frame()
 	if err := tester.Click("Message"); err != nil {
 		t.Fatal(err)
@@ -175,8 +175,8 @@ func TestDoubleClickOnSendDoesNotStopTheTurn(t *testing.T) {
 		t.Fatalf("no Send over a message: %v", tester.Texts())
 	}
 	x, y := send.X+send.W/2, send.Y+send.H/2
-	tester.ClickAt(x, y)
-	tester.ClickAt(x, y)
+	tester.ClickAt(ui.Point{X: x, Y: y})
+	tester.ClickCount(ui.Point{X: x, Y: y}, 2)
 	tester.Frame()
 	if !slices.Equal(sent, []string{"and then lint"}) || stops != 0 {
 		t.Fatalf("double click: sent %v, %d stops", sent, stops)
@@ -190,7 +190,7 @@ func TestDoubleClickOnSendDoesNotStopTheTurn(t *testing.T) {
 
 	// A press of its own, later, stops.
 	tester.Advance(2 * time.Second)
-	tester.ClickAt(x, y)
+	tester.ClickAt(ui.Point{X: x, Y: y})
 	tester.Frame()
 	if stops != 1 {
 		t.Fatalf("a later click on Stop: %d stops", stops)
@@ -213,7 +213,7 @@ func TestSettledTurnSaysHowItEnded(t *testing.T) {
 			row("u1", 1, userMsg("Go"), inTurn("turn-1")),
 			row("turn-1", 2, tc.body),
 		))
-		tester := pane(s, &Callbacks{Palette: theme.Dark}, 720, 520)
+		tester := pane(t, s, &Callbacks{Palette: theme.Dark}, 720, 520)
 		tester.Frame()
 		if !shows(tester, tc.want) {
 			t.Errorf("turn %v: no %q in %v", tc.body, tc.want, tester.Texts())
@@ -233,7 +233,7 @@ func TestApprovalAnswersToEnterAndEscape(t *testing.T) {
 			OnApprove:       func(_, itemID string, _ int, optionID string) { *answers = append(*answers, answer{itemID, optionID}) },
 			OnDismissPrompt: func(_, itemID string, _ int) { *dismissed = append(*dismissed, itemID) },
 		}
-		tester = pane(s, cb, 720, 520)
+		tester = pane(t, s, cb, 720, 520)
 		tester.Frame()
 		return s, tester, answers, dismissed, stops
 	}
@@ -297,7 +297,7 @@ func TestApprovalAnswersToEnterAndEscape(t *testing.T) {
 		))
 		var answers []string
 		cb := &Callbacks{Palette: theme.Dark, OnApprove: func(_, _ string, _ int, optionID string) { answers = append(answers, optionID) }}
-		tester := pane(s, cb, 720, 520)
+		tester := pane(t, s, cb, 720, 520)
 		tester.Frame()
 		if err := tester.Click("Message"); err != nil {
 			t.Fatal(err)
@@ -328,7 +328,7 @@ func TestLongUserMessageFoldsAndUnfolds(t *testing.T) {
 		row("u0", 1, userMsg("A short one"), inTurn("turn-1")),
 		row("u1", 2, userMsg(text), inTurn("turn-1")),
 	))
-	tester := pane(s, &Callbacks{Palette: theme.Dark}, 720, 900)
+	tester := pane(t, s, &Callbacks{Palette: theme.Dark}, 720, 900)
 	tester.Frame()
 	tester.Frame()
 	// shownHeight is how far the fold's button is below the message's start.
@@ -368,7 +368,7 @@ func TestLongUserMessageFoldsAndUnfolds(t *testing.T) {
 
 	// Long by its letters alone, a message that fits is left whole.
 	fits := newChat(t, snapshot(t, false, nil, row("u1", 1, userMsg(strings.Repeat("word ", 122)), inTurn("turn-1"))))
-	tester = pane(fits, &Callbacks{Palette: theme.Dark}, 1200, 900)
+	tester = pane(t, fits, &Callbacks{Palette: theme.Dark}, 1200, 900)
 	tester.Frame()
 	tester.Frame()
 	if shows(tester, "Show full message") || shows(tester, "Show less") {
@@ -382,7 +382,7 @@ func TestJumpToLatestShowsOnlyFarFromTheEnd(t *testing.T) {
 		rows = append(rows, row("m"+string(rune('A'+i)), 100+i, assistantMsg(strings.Repeat("line of the reply\n\n", 3), false)))
 	}
 	s := newChat(t, snapshot(t, false, nil, rows...))
-	tester := pane(s, &Callbacks{Palette: theme.Dark}, 720, 520)
+	tester := pane(t, s, &Callbacks{Palette: theme.Dark}, 720, 520)
 	tester.Frame()
 	tester.Frame()
 	settle := func() {
@@ -393,12 +393,12 @@ func TestJumpToLatestShowsOnlyFarFromTheEnd(t *testing.T) {
 	if shows(tester, "Jump to latest") {
 		t.Fatal("the jump button shows at the end of the chat")
 	}
-	tester.Scroll(300, 200, 0, -(jumpAfter - 8))
+	tester.Scroll(ui.Point{X: 300, Y: 200}, 0, -(jumpAfter - 8))
 	settle()
 	if shows(tester, "Jump to latest") {
 		t.Fatalf("the jump button shows %d from the end, within %d", jumpAfter-8, jumpAfter)
 	}
-	tester.Scroll(300, 200, 0, -16)
+	tester.Scroll(ui.Point{X: 300, Y: 200}, 0, -16)
 	settle()
 	if !shows(tester, "Jump to latest") {
 		t.Fatalf("no jump button %d from the end, past %d", jumpAfter+8, jumpAfter)
@@ -416,14 +416,15 @@ func TestJumpToLatestShowsOnlyFarFromTheEnd(t *testing.T) {
 func TestFilesDroppedAnywhereOnThePaneAttach(t *testing.T) {
 	s := newChat(t, snapshot(t, false, nil, row("u1", 1, userMsg("Go"), inTurn("turn-1"))))
 	s.SetOptions(chatOptions())
-	tester := pane(s, &Callbacks{Palette: theme.Light}, 720, 520)
+	s.Rev.Touch()
+	tester := pane(t, s, &Callbacks{Palette: theme.Light}, 720, 520)
 	tester.Frame()
 	const title = "Drop to attach to this chat"
 	if shows(tester, title) {
 		t.Fatal("the drop target shows with nothing dragged")
 	}
 	// Over the timeline, far from the composer.
-	if !tester.DragFiles(360, 120) {
+	if !tester.DragFiles(ui.Point{X: 360, Y: 120}) {
 		t.Fatal("the pane does not take files dragged over its timeline")
 	}
 	tester.Frame()
@@ -433,7 +434,7 @@ func TestFilesDroppedAnywhereOnThePaneAttach(t *testing.T) {
 	tester.Advance(400 * time.Millisecond)
 	tester.Frame()
 	savePNG(t, "chat-drop-light", tester)
-	if !tester.DropFiles(360, 120, "/tmp/shots/before.png") {
+	if !tester.DropFiles(ui.Point{X: 360, Y: 120}, "/tmp/shots/before.png") {
 		t.Fatal("the pane did not take a file dropped on its timeline")
 	}
 	tester.Advance(400 * time.Millisecond)

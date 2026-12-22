@@ -186,15 +186,15 @@ func TestPaneReorderSurvivesTerminalSnapshot(t *testing.T) {
 		},
 	}
 	app.applySessionTabsSnapshot("wt", snap, nil)
-	tt := ui.NewTester(func(c *ui.Context) { app.renderWorkbench(c, state.Snapshot{}, theme.Dark) }, 800, 500)
-	tt.Move(80, 14)
+	tt := newAppTester(app, func() { app.renderWorkbench(theme.Dark) }, 800, 500)
+	tt.MoveTo(ui.Point{X: 80, Y: 14})
 	grip, ok := tt.Find("Move pane")
 	if !ok {
 		t.Fatal("missing grip on a split terminal")
 	}
-	tt.Press(grip.X+grip.W/2, grip.Y+grip.H/2)
-	tt.Move(600, 480)
-	tt.Release(600, 480)
+	tt.Press(ui.Point{X: grip.X + grip.W/2, Y: grip.Y + grip.H/2}, 0)
+	tt.MoveTo(ui.Point{X: 600, Y: 480})
+	tt.Release(ui.Point{X: 600, Y: 480})
 
 	path := t.TempDir() + "/layout.json"
 	if err := app.Layout.SaveAtomic(path); err != nil {
@@ -351,7 +351,7 @@ func TestSplitTerminalHeaderKeepsOneEntryPerTab(t *testing.T) {
 	}
 	app := NewApp(state.NewStore(nil), nil, "")
 	app.Layout.Root, app.Layout.FocusedPaneID = buildSplitTreeFromSessionTabs("wt", snap, nil)
-	tester := ui.NewTester(app.View, 1000, 620)
+	tester := newAppTester(app, app.View, 1000, 620)
 	assertHeader := func(title string) ui.Rect {
 		t.Helper()
 		tester.Frame()
@@ -371,10 +371,11 @@ func TestSplitTerminalHeaderKeepsOneEntryPerTab(t *testing.T) {
 	snap.ActiveTabID = "terminal::right"
 	snap.TabGroups[0].ActiveTabID = "terminal"
 	app.Layout.Root, app.Layout.FocusedPaneID = buildSplitTreeFromSessionTabs("wt", snap, nil)
+	app.InvalidateViews()
 	assertHeader("Right shell")
 	app.focusWorkspacePane(app.Layout.Root.First.PaneID)
 	tab := assertHeader("Left shell")
-	tester.ClickAt(tab.X+tab.W/2, tab.Y+tab.H/2)
+	tester.ClickAt(ui.Point{X: tab.X + tab.W/2, Y: tab.Y + tab.H/2})
 	if handle, _ := app.activeTabIdentity(); handle != "pty-left" {
 		t.Fatalf("clicking the projected header switched back to the old pane: %s", handle)
 	}

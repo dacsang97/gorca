@@ -2,12 +2,15 @@ package browserpane
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -15,65 +18,54 @@ func zoomLabel(z float64) string {
 	return strconv.Itoa(int(z*100+0.5)) + "%"
 }
 
-func renderFindBar(c *ui.Context, st *State, live Live, command func(Command), p theme.Palette) {
-	ui.Row(c).FillWidth().Height(theme.ToolbarH).PaddingX(10).Gap(5).AlignItems(ui.Center).Background(p.BgPanel).Children(func() {
-		inp := uikit.Input(c, &st.findQuery, p, uikit.InputProps{
+func (v *paneView) findBar() {
+	st, p := v.st, v.p
+	result := ui.NewMemo(func() FindResult { return v.live.Get().Find })
+	next := func(backward bool) {
+		if query := st.findQuery.Peek(); query != "" {
+			v.command(Command{Kind: CmdFind, Text: query, Next: true, Backward: backward})
+		}
+	}
+	closeFind := func() {
+		st.findOpen.Set(false)
+		v.command(Command{Kind: CmdStopFind})
+		v.command(Command{Kind: CmdFocusPage})
+	}
+	ui.Row().Style(barStyle).Children(func() {
+		v.find = uikit.Input(st.findQuery, p, uikit.InputProps{
 			Variant:     uikit.FieldFilled,
 			Size:        theme.SizeSM,
 			Prefix:      icons.Search,
 			Placeholder: "Find in page",
 			Label:       "Find in page",
 			Grow:        true,
+			AutoFocus:   v.focusFind,
 		})
-		if st.focusFind {
-			st.focusFind = false
-			inp.Focus()
-		}
-		if inp.Changed() {
-			if st.findQuery == "" {
-				command(Command{Kind: CmdStopFind})
+		v.focusFind = false
+		ui.OnCleanup(func() { v.find = nil })
+		v.find.OnChange(func() {
+			if query := st.findQuery.Peek(); query == "" {
+				v.command(Command{Kind: CmdStopFind})
 			} else {
-				command(Command{Kind: CmdFind, Text: st.findQuery})
+				v.command(Command{Kind: CmdFind, Text: query})
 			}
-		}
-		next := func(backward bool) {
-			if st.findQuery != "" {
-				command(Command{Kind: CmdFind, Text: st.findQuery, Next: true, Backward: backward})
-			}
-		}
-		if inp.Submitted() {
-			next(false)
-		}
-		if inp.Shortcut(ui.Shift, ui.KeyEnter) {
-			next(true)
-		}
-		if st.findQuery != "" {
-			label := "No results"
-			if live.Find.Matches > 0 {
-				label = fmt.Sprintf("%d of %d", live.Find.Active, live.Find.Matches)
-			}
-			ui.Text(c, label).FontSize(theme.FontSM).TextColor(p.TextMuted).Shrink(0)
-		}
-		if uikit.ActionIcon(c, icons.ChevronUp, p, uikit.ActionIconProps{
-			BoxSize: theme.ControlXS, GlyphSize: 13.5, Title: "Previous Match", Disabled: live.Find.Matches == 0,
-		}).Clicked() {
-			next(true)
-		}
-		if uikit.ActionIcon(c, icons.ChevronDown, p, uikit.ActionIconProps{
-			BoxSize: theme.ControlXS, GlyphSize: 13.5, Title: "Next Match", Disabled: live.Find.Matches == 0,
-		}).Clicked() {
-			next(false)
-		}
-		closeFind := uikit.ActionIcon(c, icons.Close, p, uikit.ActionIconProps{
-			BoxSize: theme.ControlXS, GlyphSize: 13.5, Title: "Close Find",
-		}).Clicked()
-		if closeFind || inp.Shortcut(0, ui.KeyEscape) {
-			st.findOpen = false
-			command(Command{Kind: CmdStopFind})
-			command(Command{Kind: CmdFocusPage})
-		}
+		}).OnSubmit(func() { next(false) })
+		v.find.OnShortcut(ui.Shift, ui.KeyEnter, func() { next(true) }).
+			OnShortcut(0, ui.KeyEscape, closeFind)
+		ui.Show(func() bool { return st.findQuery.Get() != "" }, func() {
+			ui.Text(func() string {
+				if r := result.Get(); r.Matches > 0 {
+					return fmt.Sprintf("%d of %d", r.Active, r.Matches)
+				}
+				return "No results"
+			}).Style(s.FontSize(theme.FontSM), s.TextColor(p.TextMuted), s.NoShrink(true))
+		})
+		none := func() bool { return result.Get().Matches == 0 }
+		v.icon(icons.ChevronUp, "Previous Match", none, func() { next(true) })
+		v.icon(icons.ChevronDown, "Next Match", none, func() { next(false) })
+		v.icon(icons.Close, "Close Find", nil, closeFind)
 	})
-	theme.HDivider(c, p.BorderSubtle)
+	theme.HDivider(p.BorderSubtle)
 }
 
 var permissionNames = map[string]string{
@@ -83,49 +75,44 @@ var permissionNames = map[string]string{
 	"notifications": "show notifications",
 }
 
-func renderPrompt(c *ui.Context, st *State, key string, pr Prompt, cb Callbacks) {
-	p := cb.Palette
-	if st.promptID != pr.ID {
-		st.promptID = pr.ID
-		st.authUser, st.authPass = "", ""
+// prompt draws a question the page of key waits on.
+func (v *paneView) prompt(key string, pr Prompt) {
+	st, cb, p := v.st, v.cb, v.p
+	clear := func() {
+		st.authUser.Set("")
+		st.authPass.Set("")
 	}
 	answer := func(allow bool) {
 		if cb.OnAnswer != nil {
-			cb.OnAnswer(key, PromptAnswer{ID: pr.ID, Allow: allow, Username: st.authUser, Password: st.authPass})
+			cb.OnAnswer(key, PromptAnswer{ID: pr.ID, Allow: allow, Username: st.authUser.Peek(), Password: st.authPass.Peek()})
 		}
-		st.authUser, st.authPass = "", ""
+		clear()
+		st.Rev.Touch()
 	}
 	buttons := func(allowLabel, denyLabel string, danger bool) func() {
 		return func() {
-			if uikit.Button(c, denyLabel, p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeSM}).Clicked() {
-				answer(false)
-			}
+			uikit.Button(denyLabel, p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeSM}).OnClick(func() { answer(false) })
 			variant := uikit.BtnPrimary
 			if danger {
 				variant = uikit.BtnDanger
 			}
-			if uikit.Button(c, allowLabel, p, uikit.ButtonProps{Variant: variant, Size: theme.SizeSM}).Clicked() {
-				answer(true)
-			}
+			uikit.Button(allowLabel, p, uikit.ButtonProps{Variant: variant, Size: theme.SizeSM}).OnClick(func() { answer(true) })
 		}
 	}
-	ui.Column(c).FillWidth().Padding(8, 10, 8, 10).Shrink(0).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Padding(8, 10, 8, 10), s.NoShrink(true)).Children(func() {
 		switch pr.Kind {
 		case PromptAuth:
 			title := pr.Host + " asks you to sign in"
 			if pr.Proxy {
 				title = "The proxy " + pr.Host + " asks you to sign in"
 			}
-			uikit.Alert(c, title, p, uikit.AlertProps{
+			uikit.Alert(title, p, uikit.AlertProps{
 				Tone:        uikit.ToneInfo,
-				Description: realmText(pr.Realm),
+				Description: rx.Const(realmText(pr.Realm)),
 				Actions: func() {
-					uikit.Input(c.Key("auth-user"), &st.authUser, p, uikit.InputProps{Variant: uikit.FieldFilled, Size: theme.SizeSM, Placeholder: "User name", Label: "User name", Width: 150})
-					pass := uikit.Input(c.Key("auth-pass"), &st.authPass, p, uikit.InputProps{Variant: uikit.FieldFilled, Size: theme.SizeSM, Placeholder: "Password", Label: "Password", Width: 150}).Password()
-					if pass.Submitted() {
-						answer(true)
-						return
-					}
+					uikit.Input(st.authUser, p, uikit.InputProps{Variant: uikit.FieldFilled, Size: theme.SizeSM, Placeholder: "User name", Label: "User name", Width: 150})
+					uikit.Input(st.authPass, p, uikit.InputProps{Variant: uikit.FieldFilled, Size: theme.SizeSM, Placeholder: "Password", Label: "Password", Width: 150}).
+						Password(true).OnSubmit(func() { answer(true) })
 					buttons("Sign In", "Cancel", false)()
 				},
 			})
@@ -134,20 +121,20 @@ func renderPrompt(c *ui.Context, st *State, key string, pr Prompt, cb Callbacks)
 			for _, perm := range pr.Permissions {
 				wants = append(wants, cmpOr(permissionNames[perm], perm))
 			}
-			uikit.Alert(c, siteName(pr.Origin)+" wants to "+strings.Join(wants, " and "), p, uikit.AlertProps{
+			uikit.Alert(siteName(pr.Origin)+" wants to "+strings.Join(wants, " and "), p, uikit.AlertProps{
 				Tone:    uikit.ToneInfo,
 				Actions: buttons("Allow", "Block", false),
 			})
 		case PromptCertificate:
-			uikit.Alert(c, "The certificate of "+pr.Host+" is not trusted", p, uikit.AlertProps{
+			uikit.Alert("The certificate of "+pr.Host+" is not trusted", p, uikit.AlertProps{
 				Tone:        uikit.ToneDanger,
-				Description: cmpOr(pr.Detail, "Someone may be impersonating the site.") + " Continue only for a server you run yourself.",
+				Description: rx.Const(cmpOr(pr.Detail, "Someone may be impersonating the site.") + " Continue only for a server you run yourself."),
 				Actions:     buttons("Continue Anyway", "Go Back", true),
 			})
 		case PromptExternalApp:
-			uikit.Alert(c, "Open this link in another app?", p, uikit.AlertProps{
+			uikit.Alert("Open this link in another app?", p, uikit.AlertProps{
 				Tone:        uikit.ToneWarning,
-				Description: pr.URL,
+				Description: rx.Const(pr.URL),
 				Actions:     buttons("Open", "Cancel", false),
 			})
 		}
@@ -175,33 +162,50 @@ func cmpOr(a, b string) string {
 	return b
 }
 
-func renderDownloads(c *ui.Context, downloads []Download, command func(Command), p theme.Palette) {
-	theme.HDivider(c, p.BorderSubtle)
-	ui.Row(c).FillWidth().PaddingX(10).PaddingY(6).Gap(8).AlignItems(ui.Center).Background(p.BgPanel).Shrink(0).Children(func() {
-		ui.Icon(c, icons.Download).Size(14, 14).TextColor(p.TextMuted).Shrink(0)
-		ui.Row(c).Grow(1).MinWidth(0).Gap(8).AlignItems(ui.Center).Clip().Children(func() {
-			for i := len(downloads) - 1; i >= 0; i-- {
-				d := downloads[i]
-				ui.Row(c.Key(d.ID)).Gap(4).AlignItems(ui.Center).PaddingX(8).PaddingY(4).Radius(theme.RadiusSM).Background(p.BgSurface).MaxWidth(280).Children(func() {
-					ui.Column(c).MinWidth(0).Gap(1).Children(func() {
-						ui.Text(c, d.Name).FontSize(theme.FontSM).TextColor(p.TextPrimary).SingleLine().Ellipsis("…")
-						ui.Text(c, downloadStatus(d)).FontSize(theme.FontXS).TextColor(p.TextMuted).SingleLine()
-					})
-					if !d.Done {
-						if uikit.ActionIcon(c, icons.Close, p, uikit.ActionIconProps{BoxSize: 20, GlyphSize: 11, Title: "Cancel Download"}).Clicked() {
-							command(Command{Kind: CmdCancelDownload, Download: d.ID})
-						}
-						return
-					}
-					if d.Err == "" && uikit.ActionIcon(c, icons.Folder, p, uikit.ActionIconProps{BoxSize: 20, GlyphSize: 11, Title: "Show in Folder"}).Clicked() {
-						command(Command{Kind: CmdShowDownload, Download: d.ID})
-					}
-					if uikit.ActionIcon(c, icons.Close, p, uikit.ActionIconProps{BoxSize: 20, GlyphSize: 11, Title: "Remove from List"}).Clicked() {
-						command(Command{Kind: CmdDismissDownload, Download: d.ID})
-					}
-				})
-			}
+func (v *paneView) downloads() {
+	p := v.p
+	// Newest first.
+	ids := ui.NewMemoFunc(func() []uint64 {
+		list := v.live.Get().Downloads
+		ids := make([]uint64, len(list))
+		for i, d := range list {
+			ids[len(list)-1-i] = d.ID
+		}
+		return ids
+	}, slices.Equal)
+	theme.HDivider(p.BorderSubtle)
+	ui.Row().Style(s.Width(s.Fill), s.Padding(6, 10, 6, 10), s.Gap(8), s.Align(s.Center), s.Background(p.BgPanel), s.NoShrink(true)).Children(func() {
+		ui.Icon(icons.Download).Style(s.Width(14), s.Height(14), s.TextColor(p.TextMuted), s.NoShrink(true))
+		ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(8), s.Align(s.Center), s.Overflow(s.Clip)).Children(func() {
+			ui.For(ids, func(id uint64) uint64 { return id }, v.download)
 		})
+	})
+}
+
+func (v *paneView) download(id uint64) {
+	p := v.p
+	var last Download
+	d := ui.NewMemo(func() Download {
+		for _, d := range v.live.Get().Downloads {
+			if d.ID == id {
+				last = d
+			}
+		}
+		return last
+	})
+	button := func(icon *ui.SVG, title string, kind CommandKind) {
+		uikit.ActionIcon(icon, p, uikit.ActionIconProps{BoxSize: 20, GlyphSize: 11, Title: title}).
+			OnClick(func() { v.command(Command{Kind: kind, Download: id}) })
+	}
+	ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Padding(4, 8, 4, 8), s.Radius(theme.RadiusSM), s.Background(p.BgSurface), s.MaxWidth(280)).Children(func() {
+		ui.Column().Style(s.MinWidth(0), s.Gap(1)).Children(func() {
+			ui.Text(func() string { return d.Get().Name }).Style(s.FontSize(theme.FontSM), s.TextColor(p.TextPrimary), s.SingleLine(true), s.Ellipsis("…"))
+			ui.Text(func() string { return downloadStatus(d.Get()) }).Style(s.FontSize(theme.FontXS), s.TextColor(p.TextMuted), s.SingleLine(true))
+		})
+		ui.Show(func() bool { return d.Get().Done }, func() {
+			ui.Show(func() bool { return d.Get().Err == "" }, func() { button(icons.Folder, "Show in Folder", CmdShowDownload) })
+			button(icons.Close, "Remove from List", CmdDismissDownload)
+		}, func() { button(icons.Close, "Cancel Download", CmdCancelDownload) })
 	})
 }
 

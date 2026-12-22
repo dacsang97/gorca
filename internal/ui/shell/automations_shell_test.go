@@ -59,9 +59,11 @@ func TestShellRailSwitchPreservesBackgroundWebViewPausesPTYAndRestoresSidebarCol
 	var lastBrowserVisible map[string]bool
 	browserRenderCalls := 0
 	app.BrowserManager = &BrowserAdapter{
-		RenderBackground: func(_ *ui.Context, visible map[string]bool) {
-			browserRenderCalls++
-			lastBrowserVisible = visible
+		RenderBackground: func(visibleKeys func() map[string]bool) {
+			ui.WatchFunc(visibleKeys, func(visible, _ map[string]bool) {
+				browserRenderCalls++
+				lastBrowserVisible = visible
+			}, nil)
 		},
 	}
 
@@ -72,8 +74,8 @@ func TestShellRailSwitchPreservesBackgroundWebViewPausesPTYAndRestoresSidebarCol
 		},
 	})
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		app.View(c)
+	tester := newAppTester(app, func() {
+		app.View()
 	}, 1200, 760)
 	tester.Frame()
 
@@ -224,8 +226,8 @@ func TestShellPreferencesRoundTripAndDarwinRailHeaderClearance(t *testing.T) {
 	defer appRailOn.stopRemoteAutomationsPoller()
 	appRailOn.SetActiveSection(apprail.SectionAutomations)
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		appRailOn.View(c)
+	tester := newAppTester(appRailOn, func() {
+		appRailOn.View()
 	}, 1100, 720)
 	tester.SetTitleBar(ui.TitleBar{Height: 46, Left: 72})
 	tester.Frame()
@@ -264,7 +266,7 @@ func TestShellPreferencesRoundTripAndDarwinRailHeaderClearance(t *testing.T) {
 
 	// Hide App Rail: fallback Pair Orca Mobile & Open Settings appear in sidebar footer.
 	appRailOn.settings.ShowAppRail = false
-	tester.Frame()
+	tester.changed()
 	if _, ok := tester.Find("Pair Orca Mobile"); !ok {
 		t.Fatal("expected fallback Pair Orca Mobile in sidebar footer when ShowAppRail=false")
 	}
@@ -278,7 +280,7 @@ func TestActivityRailAndIndependentPreferences(t *testing.T) {
 	app := NewApp(state.NewStore(nil), nil, filepath.Join(dir, "layout.json"))
 	app.PreferencesPath = filepath.Join(dir, "preferences.json")
 	app.Layout.SidebarCollapsed = true
-	tester := ui.NewTester(app.View, 1100, 720)
+	tester := newAppTester(app, app.View, 1100, 720)
 	for _, label := range []string{"Activity", "Unreads", "Workspaces", "Workspace options", "Hide detached HEAD"} {
 		if err := tester.Click(label); err != nil {
 			t.Fatalf("%v: %v", err, tester.Texts())

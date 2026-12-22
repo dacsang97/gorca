@@ -131,9 +131,7 @@ func (a *App) openOutsideFile(cl *orcarpc.Client, wtID, absPath, grantID string,
 	}, func(t splittree.Tab) bool {
 		return t.Kind == splittree.TabEditor && t.WorktreeID == wtID && t.FilePath == absPath
 	})
-	if a.Invalidate != nil {
-		a.Invalidate()
-	}
+	a.InvalidateViews()
 }
 
 // Restores need a fresh grant but must not reopen or refocus a tab.

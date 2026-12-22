@@ -12,6 +12,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcadserver/workspace"
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 )
 
 type Axis string
@@ -129,6 +130,9 @@ type WorkspaceLayout struct {
 
 // Layout holds the persisted Gorca workbench geometry (saved to <mygo.PathUserData>/gorca-layout.json).
 type Layout struct {
+	// Rev tells the views that the layout changed. Views lock the layout to
+	// read it, so touch Rev on the UI thread after unlocking.
+	Rev               rx.Rev `json:"-"`
 	mu                sync.Mutex
 	saveMu            sync.Mutex
 	Root              *Node                       `json:"root"`
@@ -481,7 +485,8 @@ type paneDrop struct {
 type paneZone uint8
 
 const (
-	paneCenter paneZone = iota
+	noZone paneZone = iota
+	paneCenter
 	paneLeft
 	paneRight
 	paneTop

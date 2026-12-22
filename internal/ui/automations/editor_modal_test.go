@@ -22,7 +22,7 @@ func TestAutomationEditorEditTimezonePatch(t *testing.T) {
 			Timezone:    savedZone,
 		},
 	}
-	var s State
+	s := NewState()
 	s.OpenEditModal(row)
 	mach := MachineInfo{ID: row.MachineID}
 	payload := func() map[string]any {
@@ -42,28 +42,28 @@ func TestAutomationEditorEditTimezonePatch(t *testing.T) {
 		}
 	}
 
-	s.Editor.Name = "Daily status"
+	s.Editor.Name.Set("Daily status")
 	assertNoTimezone(payload())
 
-	s.Editor.Preset = "weekly"
-	s.Editor.Weekday = "FR"
+	s.Editor.Preset.Set("weekly")
+	s.Editor.Weekday.Set("FR")
 	fields := payload()
 	assertNoTimezone(fields)
 	if fields["rrule"] != "FREQ=WEEKLY;BYDAY=FR;BYHOUR=9;BYMINUTE=0" {
 		t.Fatalf("repeat change lost its weekly rule: %v", fields["rrule"])
 	}
 
-	s.Editor.Timezone = " Europe/Paris "
+	s.Editor.Timezone.Set(" Europe/Paris ")
 	fields = payload()
 	if fields["timezone"] != "Europe/Paris" || fields["timezoneExplicit"] != true {
 		t.Fatalf("changed zone must be sent as explicit, got timezone=%v timezoneExplicit=%v", fields["timezone"], fields["timezoneExplicit"])
 	}
 
-	s.Editor.Timezone = savedZone
+	s.Editor.Timezone.Set(savedZone)
 	assertNoTimezone(payload())
 
 	for _, tz := range []string{"", "Local", "Mars/Olympus"} {
-		s.Editor.Timezone = tz
+		s.Editor.Timezone.Set(tz)
 		if _, msg := BuildEditorSubmission(&s.Editor, mach); !strings.Contains(msg, "Unknown time zone") {
 			t.Errorf("expected invalid zone %q to be rejected, got %q", tz, msg)
 		}
@@ -71,18 +71,18 @@ func TestAutomationEditorEditTimezonePatch(t *testing.T) {
 
 	row.Automation.Timezone = ""
 	s.OpenEditModal(row)
-	s.Editor.Name = "Legacy automation"
+	s.Editor.Name.Set("Legacy automation")
 	assertNoTimezone(payload())
 }
 
 func TestAutomationEditorCreateTimezonePayload(t *testing.T) {
-	var s State
+	s := NewState()
 	s.OpenCreateModal("upstream", nil)
-	s.Editor.Name = "Daily"
-	s.Editor.PromptBuf = ui.NewTextBuffer("Check status")
-	s.Editor.WorkspaceID = "repo-1::workspace-1"
+	s.Editor.Name.Set("Daily")
+	s.Editor.PromptBuf.Set(ui.NewTextBuffer("Check status"))
+	s.Editor.WorkspaceID.Set("repo-1::workspace-1")
 	mach := MachineInfo{ID: "upstream"}
-	defaultZone := s.Editor.Timezone
+	defaultZone := s.Editor.Timezone.Peek()
 	customZone := "Europe/Paris"
 	if customZone == defaultZone {
 		customZone = "America/New_York"
@@ -97,7 +97,7 @@ func TestAutomationEditorCreateTimezonePayload(t *testing.T) {
 		{name: "custom", input: customZone, wantZone: customZone, explicit: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s.Editor.Timezone = tc.input
+			s.Editor.Timezone.Set(tc.input)
 			sub, msg := BuildEditorSubmission(&s.Editor, mach)
 			if msg != "" {
 				t.Fatal(msg)

@@ -23,13 +23,9 @@ func TestProjectMembersDialogPickerSearchesLargeScansAndSelectsRepos(t *testing.
 	repos = append(repos, orcarpc.RepoInfo{
 		ID: "grouped", DisplayName: "Already grouped", Path: "/repos/grouped", ProjectGroupID: "another-parent",
 	})
-	d := &projectMembersDialog{
-		open:     true,
-		mode:     "initial",
-		parent:   state.Project{Name: "Parent", Path: "/repos/parent"},
-		repos:    repos,
-		selected: map[string]bool{},
-	}
+	d := newProjectMembersDialog("initial", state.Project{Name: "Parent", Path: "/repos/parent"})
+	d.repos = repos
+	d.selected = map[string]bool{}
 	tester := projectMembersDialogTester(d, nil)
 	tester.Frame()
 	if !tester.HasText("Choose Git repositories under Parent") {
@@ -62,21 +58,17 @@ func TestProjectMembersDialogPickerSearchesLargeScansAndSelectsRepos(t *testing.
 }
 
 func TestProjectMembersDialogManageReordersDetachesAndAdds(t *testing.T) {
-	d := &projectMembersDialog{
-		open:   true,
-		mode:   "manage",
-		parent: state.Project{ID: "parent", Name: "Parent"},
-		members: []state.Project{
-			{ID: "child-a", Name: "Child A", Path: "/repos/a"},
-			{ID: "child-b", Name: "Child B", Path: "/repos/b"},
-		},
-		repos: []orcarpc.RepoInfo{
-			{ID: "child-c", DisplayName: "Child C", Path: "/repos/c"},
-			{ID: "grouped", DisplayName: "Grouped", Path: "/repos/grouped", ProjectGroupID: "other"},
-		},
-		selected: map[string]bool{},
-		detached: map[string]bool{},
+	d := newProjectMembersDialog("manage", state.Project{ID: "parent", Name: "Parent"})
+	d.members = []state.Project{
+		{ID: "child-a", Name: "Child A", Path: "/repos/a"},
+		{ID: "child-b", Name: "Child B", Path: "/repos/b"},
 	}
+	d.repos = []orcarpc.RepoInfo{
+		{ID: "child-c", DisplayName: "Child C", Path: "/repos/c"},
+		{ID: "grouped", DisplayName: "Grouped", Path: "/repos/grouped", ProjectGroupID: "other"},
+	}
+	d.selected = map[string]bool{}
+	d.detached = map[string]bool{}
 	tester := projectMembersDialogTester(d, nil)
 	tester.Frame()
 	if err := tester.Click("Move Child B up"); err != nil {
@@ -118,45 +110,45 @@ func TestProjectMembersDialogManageReordersDetachesAndAdds(t *testing.T) {
 }
 
 func TestProjectMembersDialogFormRequirementsAndDetachCopy(t *testing.T) {
-	create := &projectMembersDialog{open: true, mode: "create", parent: state.Project{Name: "Parent", Path: "/repos/parent"}}
+	create := newProjectMembersDialog("create", state.Project{Name: "Parent", Path: "/repos/parent"})
 	tester := projectMembersDialogTester(create, nil)
 	tester.Frame()
 	if !tester.HasText("Create a workspace folder inside Parent") {
 		t.Fatalf("create mode missing parent context: %v", tester.Texts())
 	}
-	if action, ok := tester.Access("Create"); !ok || !action.Disabled {
+	if action, ok := tester.AccessNamed("Create"); !ok || !action.Disabled {
 		t.Fatalf("create should require a folder name: %+v, found=%v", action, ok)
 	}
 	typeIntoProjectMembersField(t, tester, "Folder name", "child")
-	if create.name != "child" {
-		t.Fatalf("folder name input did not update: %q", create.name)
+	if create.name.Peek() != "child" {
+		t.Fatalf("folder name input did not update: %q", create.name.Peek())
 	}
-	if action, ok := tester.Access("Create"); !ok || action.Disabled {
+	if action, ok := tester.AccessNamed("Create"); !ok || action.Disabled {
 		t.Fatalf("a folder name should enable create: %+v, found=%v", action, ok)
 	}
 
-	clone := &projectMembersDialog{open: true, mode: "clone", parent: state.Project{Name: "Parent", Path: "/repos/parent"}}
+	clone := newProjectMembersDialog("clone", state.Project{Name: "Parent", Path: "/repos/parent"})
 	tester = projectMembersDialogTester(clone, nil)
 	tester.Frame()
-	if action, ok := tester.Access("Clone"); !ok || !action.Disabled {
+	if action, ok := tester.AccessNamed("Clone"); !ok || !action.Disabled {
 		t.Fatalf("clone should require a URL and folder name: %+v, found=%v", action, ok)
 	}
 	typeIntoProjectMembersField(t, tester, "Repository URL", "https://example.test/repository.git")
-	if clone.url != "https://example.test/repository.git" {
-		t.Fatalf("repository URL input did not update: %q", clone.url)
+	if clone.url.Peek() != "https://example.test/repository.git" {
+		t.Fatalf("repository URL input did not update: %q", clone.url.Peek())
 	}
-	if action, ok := tester.Access("Clone"); !ok || !action.Disabled {
+	if action, ok := tester.AccessNamed("Clone"); !ok || !action.Disabled {
 		t.Fatal("clone should still require the destination folder name")
 	}
 	typeIntoProjectMembersField(t, tester, "Folder name", "repository")
-	if clone.name != "repository" {
-		t.Fatalf("clone folder name input did not update: %q", clone.name)
+	if clone.name.Peek() != "repository" {
+		t.Fatalf("clone folder name input did not update: %q", clone.name.Peek())
 	}
-	if action, ok := tester.Access("Clone"); !ok || action.Disabled {
+	if action, ok := tester.AccessNamed("Clone"); !ok || action.Disabled {
 		t.Fatalf("valid clone fields should enable clone: %+v, found=%v", action, ok)
 	}
 
-	detach := &projectMembersDialog{open: true, mode: "detach", parent: state.Project{Name: "Child", Path: "/repos/parent/child"}}
+	detach := newProjectMembersDialog("detach", state.Project{Name: "Child", Path: "/repos/parent/child"})
 	tester = projectMembersDialogTester(detach, nil)
 	tester.Frame()
 	if !tester.HasText("This removes the workspace from its parent project. Its files stay on disk.") {
@@ -165,16 +157,12 @@ func TestProjectMembersDialogFormRequirementsAndDetachCopy(t *testing.T) {
 }
 
 func TestProjectMembersDialogBrowseRescanAndCancel(t *testing.T) {
-	d := &projectMembersDialog{
-		open:      true,
-		mode:      "add",
-		parent:    state.Project{Name: "Parent", Path: "/repos/parent"},
-		canBrowse: true,
-		selected:  map[string]bool{},
-	}
+	d := newProjectMembersDialog("add", state.Project{Name: "Parent", Path: "/repos/parent"})
+	d.canBrowse = true
+	d.selected = map[string]bool{}
 	var browses, rescans, submits int
-	tester := ui.NewTester(func(c *ui.Context) {
-		d.render(c, theme.Light, func() { submits++ }, func() { browses++ }, func() { rescans++ })
+	tester := ui.NewTester(func() {
+		d.render(theme.Light, func() { submits++ }, func() { browses++ }, func() { rescans++ })
 	}, 720, 560)
 	tester.Frame()
 	if err := tester.Click("Rescan"); err != nil {
@@ -192,14 +180,14 @@ func TestProjectMembersDialogBrowseRescanAndCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	tester.Frame()
-	if d.open || submits != 0 {
-		t.Fatalf("cancel should close without submitting: open=%v submits=%d", d.open, submits)
+	if d.open.Peek() || submits != 0 {
+		t.Fatalf("cancel should close without submitting: open=%v submits=%d", d.open.Peek(), submits)
 	}
 }
 
 func projectMembersDialogTester(d *projectMembersDialog, submit func()) *ui.Tester {
-	return ui.NewTester(func(c *ui.Context) {
-		d.render(c, theme.Light, submit, func() {}, func() {})
+	return ui.NewTester(func() {
+		d.render(theme.Light, submit, func() {}, func() {})
 	}, 720, 560)
 }
 
@@ -209,7 +197,7 @@ func typeIntoProjectMembersField(t *testing.T, tester *ui.Tester, label, value s
 	if !ok || field.Bounds.W <= 0 || field.Bounds.H <= 0 {
 		t.Fatalf("text field %q is missing or offscreen: %+v, found=%v", label, field, ok)
 	}
-	tester.ClickAt(field.Bounds.X+field.Bounds.W/2, field.Bounds.Y+field.Bounds.H/2)
+	tester.ClickAt(ui.Point{X: field.Bounds.X + field.Bounds.W/2, Y: field.Bounds.Y + field.Bounds.H/2})
 	tester.Type(value)
 	tester.Frame()
 }

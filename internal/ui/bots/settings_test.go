@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -23,21 +24,16 @@ func TestBotSettingsPanel(t *testing.T) {
 		SettingsAgents: func() map[string]bool { return map[string]bool{"claude": true, "omp": true} },
 		OnSetAgent:     func(_ Bot, v string) { agent = v },
 	}
-	tt := ui.NewTester(func(c *ui.Context) {
-		c.SetTheme(cb.Palette.UITheme())
-		ui.Column(c).Fill().Background(cb.Palette.BgSidebar).Children(func() { renderSettings(c, s, b, cb.Palette, cb) })
+	tt := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			newView(s, cb).about(func() Bot { return b }).settings()
+		})
 	}, 280, 1100)
 	tt.Frame()
-	click := func(label string) {
-		t.Helper()
-		if err := tt.Click(label); err != nil {
-			t.Fatal(err, tt.Texts())
-		}
-		tt.Frame()
-	}
+	click := clicker(t, tt)
 	click("Open Connectors")
 	tt.Key(0, ui.KeyEscape)
-	tt.Frame()
+	settle(tt)
 	click("Toggle Active")
 	if !paused {
 		t.Fatal("turning off Active should pause the bot")
@@ -52,7 +48,7 @@ func TestBotSettingsPanel(t *testing.T) {
 		t.Fatal(enabled, every, at)
 	}
 	tt.Key(0, ui.KeyEscape)
-	tt.Frame()
+	settle(tt)
 	click("Permissions")
 	click("Plan")
 	if mode != "plan" || s.Panel.prefs.page != "" {
@@ -67,10 +63,12 @@ func TestBotSettingsPanel(t *testing.T) {
 		t.Fatal(agent)
 	}
 	b = BotFromRecord(map[string]any{"id": "b", "agent": "codex"})
+	s.Rev.Touch()
 	tt.Frame()
 	if tt.HasText("Memory upkeep") || tt.HasText("Look around") {
 		t.Fatal(tt.Texts())
 	}
+	checkReactive(t, tt)
 }
 
 func TestBotScheduleDefaults(t *testing.T) {
@@ -105,17 +103,12 @@ func TestBotConnectorSettings(t *testing.T) {
 		},
 		OnTab: func(tab int) { s.Tab = tab },
 	}
-	tt := ui.NewTester(func(c *ui.Context) {
-		c.SetTheme(cb.Palette.UITheme())
-		ui.Column(c).Fill().Children(func() { renderSettings(c, s, b, cb.Palette, cb) })
+	tt := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			newView(s, cb).about(func() Bot { return b }).settings()
+		})
 	}, 280, 900)
-	click := func(label string) {
-		t.Helper()
-		if err := tt.Click(label); err != nil {
-			t.Fatal(err, tt.Texts())
-		}
-		tt.Frame()
-	}
+	click := clicker(t, tt)
 	tt.Frame()
 	if !tt.HasText("Checking connectors…") || refreshed {
 		t.Fatal(tt.Texts())
@@ -165,6 +158,7 @@ func TestBotConnectorSettings(t *testing.T) {
 			}
 			d.repo = "owner/repo"
 		}
+		s.Rev.Touch()
 		tt.Frame()
 		click("Create")
 		if created != tc.trigger || !d.loading {
@@ -180,4 +174,5 @@ func TestBotConnectorSettings(t *testing.T) {
 	if !refreshed || tt.HasText("Watch pull requests") || !tt.HasText("Add webhook") {
 		t.Fatal(tt.Texts())
 	}
+	checkReactive(t, tt)
 }

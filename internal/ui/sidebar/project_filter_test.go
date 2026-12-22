@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
 )
@@ -89,7 +90,7 @@ func TestFilterAgentsKeepsMatchingTrees(t *testing.T) {
 	s.FilterAttention, s.FilterRunning = true, true
 	filtered := func(query string) []*state.AgentItem {
 		s.activityQuery = query
-		return s.activitySnapshot(state.Snapshot{}, Callbacks{Machines: []MachineCatalog{{Agents: roots}}}).Agents
+		return s.activitySnapshot(state.Snapshot{}, Callbacks{Machines: rx.Const([]MachineCatalog{{Agents: roots}})}).Agents
 	}
 	if got := filtered("web"); len(got) != 1 || got[0].ID != "c" || len(got[0].Children) != 1 {
 		t.Fatalf("a matching helper must keep its coordinator tree: %+v", got)
@@ -141,15 +142,14 @@ func TestSidebarSearchFiltersProjectsAndAgentsAndOpensMatch(t *testing.T) {
 		{ID: "a2", Name: "Web agent", WorktreeName: "web-ui", RolledUrgency: state.UrgencyWorking},
 	}
 	s := NewState()
-	split := float32(300)
 	selected := ""
 	dismissed := 0
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, s, snap, &split, false, Callbacks{
+	tester := newTester(t, func() {
+		Render(s, nil, withSnap(snap, Callbacks{
 			Palette:           theme.Dark,
 			OnSelectWorktree:  func(id string) { selected = id },
 			OnFilterDismissed: func() { dismissed++ },
-		})
+		}))
 	}, 320, 720)
 	tester.Frame()
 	if err := tester.Click("Search projects and workspaces"); err != nil {

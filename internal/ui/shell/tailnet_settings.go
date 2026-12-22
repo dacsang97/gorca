@@ -129,7 +129,7 @@ func (a *App) updateTailnet(action func(*orcarpc.LocalClient, context.Context) (
 				a.PostToast("Embedded Tailscale: " + err.Error())
 			} else {
 				if a.settings.Tailnet != nil && a.settings.Tailnet.PreferredHostname != st.PreferredHostname {
-					a.settings.EditingTailnetHostname = false
+					a.settings.EditingTailnetHostname.Set(false)
 				}
 				a.settings.Tailnet = &st
 			}

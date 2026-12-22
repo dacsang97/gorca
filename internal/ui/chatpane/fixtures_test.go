@@ -116,11 +116,13 @@ func queuedMsg(id string, position int, s string) obj {
 	return obj{"messageId": id, "position": position, "body": userMsg(s)}
 }
 
-// feed applies a frame as the chat's current follower would.
+// feed applies a frame as the chat's current follower would, and has the
+// pane told of it.
 func (s *SessionState) feed(frame json.RawMessage) applied {
 	s.mu.Lock()
 	me := s.follower
 	s.mu.Unlock()
+	defer s.Rev.Touch()
 	return s.applyFrame(me, frame)
 }
 
@@ -224,12 +226,22 @@ func chatOptions() *orcarpc.ChatSessionOptions {
 	return o
 }
 
-// pane is a headless window showing s.
-func pane(s *SessionState, cb *Callbacks, w, h int) *ui.Tester {
-	return ui.NewTester(func(c *ui.Context) {
+// clock is the time in the last window made by pane; every window starts at
+// the same one.
+var clock = func() time.Time { return time.Unix(1_000_000, 0) }
+
+// pane is a headless window showing s, whose view is checked for reading and
+// writing state as views may once the test is over.
+func pane(t *testing.T, s *SessionState, cb *Callbacks, w, h float32) *ui.Tester {
+	t.Helper()
+	tester := ui.NewTester(func() {
+		c := ui.Current()
+		clock = c.Now
 		c.SetTheme(cb.Palette.UITheme())
-		Render(c, s, *cb)
+		Render(s, *cb)
 	}, w, h)
+	t.Cleanup(func() { checkReactive(t, tester) })
+	return tester
 }
 
 // savePNG writes the tester's frame where GORCA_RENDER_SNAPSHOT_DIR says.

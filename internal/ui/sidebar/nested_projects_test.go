@@ -4,8 +4,8 @@ import (
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
-	"github.com/egoist/mygo/ui"
 )
 
 func nestedProjectFixture() MachineCatalog {
@@ -97,13 +97,13 @@ func TestNestedProjectHeadersAndWorkspaceActions(t *testing.T) {
 	var selectedMachine, selectedSpace, openedProject, actionProject, actionName string
 	var actionWorktree, actionWorkspace string
 	cb := Callbacks{
-		Palette: theme.Dark, Machines: []MachineCatalog{m}, ProjectDiscoveries: map[string]int{"root": 3, "gorca": 2},
+		Palette: theme.Dark, Machines: rx.Const([]MachineCatalog{m}), ProjectDiscoveries: rx.Const(map[string]int{"root": 3, "gorca": 2}),
 		OnSelectMachineSpace: func(machine string, wt state.Worktree) { selectedMachine, selectedSpace = machine, wt.ID },
 		OnOpenMachineProject: func(_ string, project state.Project) { openedProject = project.ID },
 		OnProjectAction:      func(_ string, project state.Project, action string) { actionProject, actionName = project.ID, action },
 		OnWorkspaceAction:    func(_ string, wt state.Worktree, action string) { actionWorktree, actionWorkspace = wt.ID, action },
 	}
-	tester := ui.NewTester(func(c *ui.Context) { renderProjectsSection(c, s, state.Snapshot{}, cb, false) }, 360, 700)
+	tester := newTester(t, func() { renderProjectsSection(s, state.Snapshot{}, cb) }, 360, 700)
 	tester.Frame()
 	if !tester.HasText("3") || !tester.HasText("2") {
 		t.Fatalf("unseen repository badges missing: %v", tester.Texts())
@@ -146,7 +146,7 @@ func TestNestedProjectHeadersAndWorkspaceActions(t *testing.T) {
 	if !ok {
 		t.Fatal("missing nested worktree")
 	}
-	tester.Move(box.X+box.W/2, box.Y+box.H/2)
+	tester.MoveTo(center(box))
 	tester.Frame()
 	if err := tester.Click("Workspace actions for new-worktree"); err != nil {
 		t.Fatalf("workspace menu: %v %v", err, tester.Texts())
@@ -160,10 +160,10 @@ func TestNestedProjectHeadersAndWorkspaceActions(t *testing.T) {
 func TestProjectDiscoveriesOnlyShowForActiveMachine(t *testing.T) {
 	s := NewState()
 	m := MachineCatalog{ID: "remote", Name: "Studio", Active: false, Projects: []state.Project{{ID: "remote-project", Name: "Remote"}}}
-	tester := ui.NewTester(func(c *ui.Context) {
-		renderProjectsSection(c, s, state.Snapshot{}, Callbacks{
-			Palette: theme.Dark, Machines: []MachineCatalog{m}, ProjectDiscoveries: map[string]int{"remote-project": 9},
-		}, false)
+	tester := newTester(t, func() {
+		renderProjectsSection(s, state.Snapshot{}, Callbacks{
+			Palette: theme.Dark, Machines: rx.Const([]MachineCatalog{m}), ProjectDiscoveries: rx.Const(map[string]int{"remote-project": 9}),
+		})
 	}, 340, 520)
 	tester.Frame()
 	if tester.HasText("9") {

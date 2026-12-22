@@ -3,6 +3,7 @@ package shell
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
@@ -68,17 +69,17 @@ func TestFullShellCompositeWorkstationRender(t *testing.T) {
 	app.Layout.OpenOrFocusTab(splittree.Tab{Kind: splittree.TabEditor, Title: "main.go", WorktreeID: "wt1", FilePath: "main.go"}, nil)
 	app.Layout.OpenOrFocusTab(splittree.Tab{Kind: splittree.TabDiff, Title: "± main.go", WorktreeID: "wt1", FilePath: "main.go"}, nil)
 
-	tester := ui.NewTester(app.View, 1440, 900)
+	tester := newAppTester(app, app.View, 1440, 900)
 	tester.Frame()
 
 	// Exercise Right Panel (Files / Git / Search), New Menu, Command Palette, and Pairing.
 	app.Layout.RightPanelVisible = true
 	app.RightTab = RightTabFiles
-	tester.Frame()
+	tester.changed()
 	app.RightTab = RightTabGit
-	tester.Frame()
+	tester.changed()
 	app.RightTab = RightTabSearch
-	tester.Frame()
+	tester.changed()
 
 	if err := tester.Click("New tab"); err != nil {
 		t.Fatal(err)
@@ -87,14 +88,15 @@ func TestFullShellCompositeWorkstationRender(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	app.Palette.Open = true
+	app.Palette.Open.Set(true)
 	tester.Frame()
-	app.Palette.Open = false
+	app.Palette.Open.Set(false)
 
 	app.Pairing.Open = true
-	tester.Frame()
+	tester.changed()
 	app.Pairing.Open = false
-	tester.Frame()
+	tester.changed()
+	tester.checkRetained(t)
 }
 
 func TestSharedWorkspaceHeaderFollowsSplitPaneSelection(t *testing.T) {
@@ -102,7 +104,7 @@ func TestSharedWorkspaceHeaderFollowsSplitPaneSelection(t *testing.T) {
 	left := app.Layout.FocusedPaneID
 	app.Layout.OpenOrFocusTab(splittree.Tab{Kind: splittree.TabEditor, Title: "left-only.go", FilePath: "left-only.go"}, nil)
 	app.Layout.SplitPane(left, splittree.AxisHorizontal, splittree.Tab{Kind: splittree.TabEditor, Title: "right-only.go", FilePath: "right-only.go"})
-	tester := ui.NewTester(app.View, 1000, 620)
+	tester := newAppTester(app, app.View, 1000, 620)
 	tester.Frame()
 	if !tester.HasText("Close right-only.go") || tester.HasText("Close left-only.go") || !tester.HasText("left-only.go") {
 		t.Fatal("pane headers should show both titles, while the shared header shows the focused pane’s tabs")
@@ -110,7 +112,8 @@ func TestSharedWorkspaceHeaderFollowsSplitPaneSelection(t *testing.T) {
 	if err := tester.Click("Switch pane"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tester.ChooseMenuItem("Pane 1"); err != nil {
+	tester.Advance(time.Second)
+	if err := tester.Click("Pane 1"); err != nil {
 		t.Fatal(err)
 	}
 	tester.Frame()
@@ -121,7 +124,7 @@ func TestSharedWorkspaceHeaderFollowsSplitPaneSelection(t *testing.T) {
 	if !ok {
 		t.Fatal("right pane title disappeared after switching focus")
 	}
-	tester.ClickAt(title.X+title.W/2, title.Y+title.H/2)
+	tester.ClickAt(ui.Point{X: title.X + title.W/2, Y: title.Y + title.H/2})
 	if app.Layout.FocusedPaneID == left || !tester.HasText("Close right-only.go") {
 		t.Fatal("clicking the pane title did not focus its pane")
 	}
@@ -141,7 +144,7 @@ func TestWorkspaceTabCloseIncludesZoomHiddenPanes(t *testing.T) {
 	var detached []string
 	app.SetTerminalAdapter(TerminalAdapter{Detach: func(handle string) { detached = append(detached, handle) }})
 
-	tester := ui.NewTester(app.View, 1000, 620)
+	tester := newAppTester(app, app.View, 1000, 620)
 	if err := tester.Click("Close Bottom"); err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +168,7 @@ func TestWorkspaceCloseInactiveTabKeepsActiveTab(t *testing.T) {
 	app.Layout.OpenOrFocusTab(splittree.Tab{ID: "inactive", Kind: splittree.TabEditor, Title: "Inactive"}, nil)
 	app.Layout.OpenOrFocusTab(splittree.Tab{ID: "active", Kind: splittree.TabEditor, Title: "Active"}, nil)
 	before := len(app.Layout.Root.Tabs)
-	tester := ui.NewTester(app.View, 1000, 620)
+	tester := newAppTester(app, app.View, 1000, 620)
 	if err := tester.Click("Close Inactive"); err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +189,7 @@ func TestClosePaneControlAndTerminalCloseTabShortcut(t *testing.T) {
 	app.Layout.SplitPane(left, splittree.AxisHorizontal, splittree.Tab{Kind: splittree.TabEditor, Title: "Right"})
 	bottom, _ := app.Layout.SplitPane(left, splittree.AxisVertical, splittree.Tab{Kind: splittree.TabEditor, Title: "Bottom"})
 	app.Layout.ToggleZoom(bottom)
-	tester := ui.NewTester(app.View, 1000, 620)
+	tester := newAppTester(app, app.View, 1000, 620)
 	if err := tester.Click("Close active tab in pane"); err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +210,7 @@ func TestWorkspaceActionsRemainReachableWithOverflowingTabs(t *testing.T) {
 	for _, name := range []string{"architecture-overview.md", "workspace-configuration.md", "integration-checklist.md", "release-notes.md", "contributing-guide.md"} {
 		app.Layout.OpenOrFocusTab(splittree.Tab{Kind: splittree.TabEditor, Title: name, FilePath: name}, nil)
 	}
-	tester := ui.NewTester(app.View, MinWorkspaceWidth, 500)
+	tester := newAppTester(app, app.View, MinWorkspaceWidth, 500)
 	tester.Frame()
 	if err := tester.Click("Close contributing-guide.md"); err != nil {
 		t.Fatalf("active tab should be scrolled into view: %v", err)
@@ -238,7 +241,7 @@ func TestRightSidebarActionsStayInSidebarHeader(t *testing.T) {
 	const captionWidth = 138 // Three 46-DIP Windows caption buttons.
 	app := NewApp(state.NewStore(nil), nil, "")
 	activePane := app.Layout.FocusedPaneID
-	tester := ui.NewTester(app.View, MinWorkspaceWidth, 500)
+	tester := newAppTester(app, app.View, MinWorkspaceWidth, 500)
 	tester.SetTitleBar(ui.TitleBar{Height: theme.HeaderH, Right: captionWidth})
 	tester.Frame()
 	newTab, newTabFound := tester.Find("New tab")
@@ -296,7 +299,7 @@ func TestRightSidebarActionsStayInSidebarHeader(t *testing.T) {
 
 func TestRightSidebarResizeMovesItsHeaderActions(t *testing.T) {
 	app := NewApp(state.NewStore(nil), nil, "")
-	tester := ui.NewTester(app.View, 1440, 640)
+	tester := newAppTester(app, app.View, 1440, 640)
 	tester.Frame()
 	if err := tester.Click("Toggle right sidebar"); err != nil {
 		t.Fatal(err)
@@ -307,9 +310,9 @@ func TestRightSidebarResizeMovesItsHeaderActions(t *testing.T) {
 		t.Fatal("Search sidebar or its activity button is missing")
 	}
 	divider := title.X - theme.Space2 - 0.5
-	tester.Press(divider, 240)
-	tester.Move(divider-96, 240)
-	tester.Release(divider-96, 240)
+	tester.Press(ui.Point{X: divider, Y: 240}, 0)
+	tester.MoveTo(ui.Point{X: divider - 96, Y: 240})
+	tester.Release(ui.Point{X: divider - 96, Y: 240})
 	resized, panelFound := tester.Find("Files sidebar")
 	action, actionFound := tester.Find("Search sidebar")
 	if !panelFound || !actionFound || resized.X >= title.X || action.Y != rail.Y || action.X-rail.X != resized.X-title.X {
@@ -321,7 +324,7 @@ func TestActiveProfileAppearsInSettings(t *testing.T) {
 	app := NewApp(state.NewStore(nil), nil, "")
 	app.Migration.ActiveProfileID = "local-default"
 	app.Migration.Profiles = []orcarpc.ProfileSummaryItem{{ID: "local-default", Name: "Local default"}}
-	workspace := ui.NewTester(app.View, 1000, 620)
+	workspace := newAppTester(app, app.View, 1000, 620)
 	workspace.Frame()
 	if workspace.HasText("local-default") {
 		t.Fatal("profile leaked into the workspace header")
@@ -342,7 +345,7 @@ func TestSettingsPageShowsLiveRuntime(t *testing.T) {
 	store := state.NewStore(nil)
 	app := NewApp(store, nil, "")
 	app.openSettings()
-	tester := ui.NewTester(app.View, 700, 450)
+	tester := newAppTester(app, app.View, 700, 450)
 	tester.Frame()
 	if err := tester.Click("Runtime"); err != nil {
 		t.Fatal(err)
@@ -372,7 +375,7 @@ func TestSettingsPageShowsLiveRuntime(t *testing.T) {
 	if err := tester.Click("Shortcuts"); err != nil {
 		t.Fatal(err)
 	}
-	tester.Scroll(460, 320, 0, 800)
+	tester.Scroll(ui.Point{X: 460, Y: 320}, 0, 800)
 	shortcut, ok := tester.Find("Find in terminal")
 	if !ok || shortcut.W == 0 || shortcut.H == 0 || shortcut.Y+shortcut.H > 450 {
 		t.Fatalf("last keyboard shortcut is not visible after scrolling: %+v", shortcut)
@@ -431,8 +434,8 @@ func TestWorkbenchRendersSleepingTerminalsInsteadOfSeparateShells(t *testing.T) 
 		Worktree: "wt", ActiveTabID: "saved",
 		Tabs: []orcarpc.SessionTabItem{{Type: "terminal", ID: "saved", SavedOnly: true}},
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		app.renderWorkbench(c, state.Snapshot{}, theme.Dark)
+	tester := newAppTester(app, func() {
+		app.renderWorkbench(theme.Dark)
 	}, 800, 500)
 	app.applySessionTabsSnapshot("wt", &snap, nil)
 	tester.Frame()
@@ -448,8 +451,8 @@ func TestWorkbenchRendersSleepingTerminalsInsteadOfSeparateShells(t *testing.T) 
 	snap.TerminalsSleeping = false
 	snap.Tabs[0].SavedOnly = false
 	snap.Tabs[0].Terminal, snap.Tabs[0].PtyID = "term_restored", "term_restored"
-	app.TermManager = &TerminalAdapter{Render: func(c *ui.Context, handle string, _ theme.Palette, _, _ func(), _ func(string), _ bool, _ func() bool) {
-		ui.Text(c, handle)
+	app.TermManager = &TerminalAdapter{Render: func(handle string, _ TerminalViewProps) {
+		ui.Text(handle)
 	}}
 	app.applySessionTabsSnapshot("wt", &snap, nil)
 	tester.Frame()
@@ -465,12 +468,12 @@ func TestWorkbenchShowsPendingTerminalAndAttachesReadyHandle(t *testing.T) {
 	var attached []string
 	app.SetTerminalAdapter(TerminalAdapter{
 		Attach: func(_ context.Context, handle, _ string) { attached = append(attached, handle) },
-		Render: func(c *ui.Context, handle string, _ theme.Palette, _, _ func(), _ func(string), _ bool, _ func() bool) {
-			ui.Text(c, handle)
+		Render: func(handle string, _ TerminalViewProps) {
+			ui.Text(handle)
 		},
 	})
-	tester := ui.NewTester(func(c *ui.Context) {
-		app.renderWorkbench(c, state.Snapshot{}, theme.Dark)
+	tester := newAppTester(app, func() {
+		app.renderWorkbench(theme.Dark)
 	}, 800, 500)
 	snap := orcarpc.SessionTabsSnapshot{Worktree: "wt", ActiveTabID: "pending", Tabs: []orcarpc.SessionTabItem{{
 		ID: "pending", Type: "terminal", LeafID: "left", ParentTabID: "split",
@@ -527,8 +530,8 @@ func TestSplitSnapshotDoesNotStealPaneFocusOrResetDivider(t *testing.T) {
 	app.applySessionTabsSnapshot("wt", snapshot, nil)
 	snapshot.Tabs[0].AgentStatus.Prompt = "Follow-up"
 	app.applySessionTabsSnapshot("wt", snapshot, nil)
-	tabsView := ui.NewTester(func(c *ui.Context) {
-		app.renderWorkspaceTabs(c, state.Snapshot{}, theme.Dark)
+	tabsView := newAppTester(app, func() {
+		app.renderWorkspaceTabs(theme.Dark)
 	}, 900, 50)
 	if !tabsView.HasText("Sửa sidebar Agents") || tabsView.HasText("Kiểm tra terminal") {
 		t.Fatalf("tab strip did not keep the focused pane's first prompt title: %v", tabsView.Texts())
@@ -575,7 +578,7 @@ func TestTerminalMenuRenamesAndClosesClickedTab(t *testing.T) {
 	app.applySessionTabsSnapshot("wt1", snapshot, terms)
 	paneID := app.Layout.Root.PaneID
 	app.terminalMenuAction(paneID, "orca-t1", "Rename")
-	tt := ui.NewTester(func(c *ui.Context) { app.renderTerminalRename(c, theme.Dark) }, 500, 400)
+	tt := newAppTester(app, func() { app.renderTerminalRename(theme.Dark) }, 500, 400)
 	if err := tt.Click("Terminal name"); err != nil {
 		t.Fatal(err)
 	}
@@ -595,8 +598,10 @@ func TestTerminalMenuRenamesAndClosesClickedTab(t *testing.T) {
 		{ID: "second", Provider: "omp", Name: "Stale second", TerminalHandle: "term_2"},
 	}}
 	app.Sidebar.SetActivity(true)
-	agentsView := ui.NewTester(func(c *ui.Context) {
-		sidebar.Render(c, app.Sidebar, snap, &app.Layout.SidebarSplitY, false, app.sidebarCallbacks(snap, theme.Dark))
+	agentsView := newAppTester(app, func() {
+		cb := app.sidebarCallbacks(theme.Dark)
+		cb.Snap = func() state.Snapshot { return snap }
+		sidebar.RenderFull(app.Sidebar, cb)
 	}, 260, 600)
 	if !agentsView.HasText("Build shell") || !agentsView.HasText("Live agent title") {
 		t.Fatalf("sidebar did not show the two current pane titles: %v", agentsView.Texts())
@@ -707,8 +712,8 @@ func TestSplitSnapshotOwnerLocalHookTitlesAndSidebar(t *testing.T) {
 	}
 	app.applySessionTabsSnapshot("wt_hooks", snap, terms)
 
-	tabsView := ui.NewTester(func(c *ui.Context) {
-		app.renderWorkspaceTabs(c, state.Snapshot{}, theme.Dark)
+	tabsView := newAppTester(app, func() {
+		app.renderWorkspaceTabs(theme.Dark)
 	}, 900, 50)
 	if !tabsView.HasText("Audit daemon hook receiver") || tabsView.HasText("Validate Codex trust slots") {
 		t.Fatalf("focused left pane did not show owner-local hook title: %v", tabsView.Texts())
@@ -721,7 +726,7 @@ func TestSplitSnapshotOwnerLocalHookTitlesAndSidebar(t *testing.T) {
 	}
 
 	// Sidebar TerminalTitle callback resolves both handles identically.
-	sb := app.sidebarCallbacks(state.Snapshot{}, theme.Dark)
+	sb := app.sidebarCallbacks(theme.Dark)
 	if got := sb.TerminalTitle("term_left"); got != "Audit daemon hook receiver" {
 		t.Fatalf("sidebar left title=%q", got)
 	}
@@ -736,11 +741,12 @@ func TestSplitSnapshotOwnerLocalHookTitlesAndSidebar(t *testing.T) {
 	}
 	app.setLocalHookTitles(map[string]string{}) // Simulate hook disable clearing live map.
 	app.applySessionTabsSnapshot("wt_hooks", snap, terms)
+	app.touch()
 
-	if sb2 := app.sidebarCallbacks(state.Snapshot{}, theme.Dark); sb2.TerminalTitle("term_right") != "Pinned Manual Name" {
+	if sb2 := app.sidebarCallbacks(theme.Dark); sb2.TerminalTitle("term_right") != "Pinned Manual Name" {
 		t.Fatalf("manual rename did not win: %q", sb2.TerminalTitle("term_right"))
 	}
-	if sb2 := app.sidebarCallbacks(state.Snapshot{}, theme.Dark); sb2.TerminalTitle("term_left") != "Audit daemon hook receiver" {
+	if sb2 := app.sidebarCallbacks(theme.Dark); sb2.TerminalTitle("term_left") != "Audit daemon hook receiver" {
 		t.Fatalf("left tab's first derived title did not survive disable: %q", sb2.TerminalTitle("term_left"))
 	}
 }
@@ -768,13 +774,13 @@ func TestDesignSystemThemeToggleCollapsedRailAndLiveFontSize(t *testing.T) {
 	})
 
 	app.openSettings()
-	settingsTester := ui.NewTester(app.View, 840, 640)
+	settingsTester := newAppTester(app, app.View, 840, 640)
 	settingsTester.Frame()
 
 	if err := settingsTester.Click("Light"); err != nil {
 		t.Fatalf("switch to Light: %v", err)
 	}
-	if app.palette().IsDark {
+	if app.settings.ThemeMode != theme.ModeLight {
 		t.Fatal("expected Light palette after clicking Light")
 	}
 
@@ -794,7 +800,7 @@ func TestDesignSystemThemeToggleCollapsedRailAndLiveFontSize(t *testing.T) {
 	if err := settingsTester.Click("Back to app"); err != nil {
 		t.Fatal(err)
 	}
-	wsTester := ui.NewTester(app.View, 1280, 800)
+	wsTester := newAppTester(app, app.View, 1280, 800)
 	wsTester.Frame()
 
 	// Toggle sidebar into Herdr's collapsed Space Rail and back.
@@ -815,7 +821,7 @@ func TestDesignSystemThemeToggleCollapsedRailAndLiveFontSize(t *testing.T) {
 
 	// The right sidebar actions stay available after toggling the left sidebar.
 	app.Layout.RightPanelVisible = true
-	wsTester.Frame()
+	wsTester.changed()
 	for _, activity := range []string{"Changes sidebar", "Search sidebar", "Files sidebar"} {
 		if err := wsTester.Click(activity); err != nil {
 			t.Fatalf("right sidebar activity %q: %v", activity, err)

@@ -5,7 +5,9 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -20,15 +22,16 @@ func TestSelectKeyboardAndLongList(t *testing.T) {
 			{Value: "SA", Label: "Saturday"},
 			{Value: "SU", Label: "Sunday"},
 		}
-		value := "MO"
-		disabled := false
+		value := ui.NewSignal("MO")
+		disabled := ui.NewSignal(false)
 		changed := 0
-		tt := ui.NewTester(func(c *ui.Context) {
+		tt := ui.NewTester(func() {
+			c := ui.Current()
 			c.SetTheme(p.UITheme())
-			ui.Column(c).Fill().Padding(12).Children(func() {
-				if Select(c, &value, value, options, p, SelectProps{Label: "Weekday", Block: true, Size: theme.SizeSM, Disabled: disabled}).Changed() {
-					changed++
-				}
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(12)).Children(func() {
+				Select(value, rx.Const(options), theme.Colors, SelectProps[string]{
+					Label: "Weekday", Block: true, Size: theme.SizeSM, Disabled: disabled.Get, Text: value.Get, OnChange: func(string) { changed++ },
+				})
 			})
 		}, 220, 174)
 		tt.Frame()
@@ -46,8 +49,8 @@ func TestSelectKeyboardAndLongList(t *testing.T) {
 			t.Fatalf("last option outside visible popup: %+v", row)
 		}
 		tt.Key(0, ui.KeyEnter)
-		if value != "SU" || changed != 1 || tt.HasText("Sunday") {
-			t.Fatalf("selection=%s changed=%d", value, changed)
+		if value.Peek() != "SU" || changed != 1 || tt.HasText("Sunday") {
+			t.Fatalf("selection=%s changed=%d", value.Peek(), changed)
 		}
 		tt.Key(0, ui.KeyDown)
 		if !tt.HasText("Sunday") {
@@ -55,24 +58,26 @@ func TestSelectKeyboardAndLongList(t *testing.T) {
 		}
 		tt.Key(0, ui.KeyHome)
 		tt.Key(0, ui.KeyEscape)
-		if value != "SU" || changed != 1 || tt.HasText("Monday") {
+		if value.Peek() != "SU" || changed != 1 || tt.HasText("Monday") {
 			t.Fatal("Escape should cancel")
 		}
 		tt.Key(0, ui.KeyDown)
-		tt.Type("th")
+		tt.Key(0, ui.KeyT)
+		tt.Key(0, ui.KeyH)
 		tt.Key(0, ui.KeyEnter)
-		if value != "TH" {
-			t.Fatalf("typeahead selected %q", value)
+		if value.Peek() != "TH" {
+			t.Fatalf("typeahead selected %q", value.Peek())
 		}
 		tt.Key(0, ui.KeyDown)
-		tt.Type("mo")
+		tt.Key(0, ui.KeyM)
+		tt.Key(0, ui.KeyO)
 		tt.Key(0, ui.KeyEnter)
-		if value != "MO" {
-			t.Fatalf("typeahead persisted from prior popup: %q", value)
+		if value.Peek() != "MO" {
+			t.Fatalf("typeahead persisted from prior popup: %q", value.Peek())
 		}
-		disabled = true
+		disabled.Set(true)
 		tt.Frame()
-		tt.ClickAt(trigger.X+4, trigger.Y+4)
+		tt.ClickAt(ui.Point{X: trigger.X + 4, Y: trigger.Y + 4})
 		if tt.HasText("Monday") {
 			t.Fatal("disabled select opened")
 		}
@@ -80,46 +85,48 @@ func TestSelectKeyboardAndLongList(t *testing.T) {
 }
 
 func TestInputAdornmentFocusAndClear(t *testing.T) {
-	var value string
-	disabled := false
-	tt := ui.NewTester(func(c *ui.Context) {
+	value := ui.NewSignal("")
+	disabled := ui.NewSignal(false)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(theme.Dark.UITheme())
-		ui.Column(c).Fill().Padding(12).Children(func() {
-			Input(c, &value, theme.Dark, InputProps{Label: "Query", Prefix: icons.Search, Clearable: true, Disabled: disabled})
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(12)).Children(func() {
+			Input(value, theme.Colors, InputProps{Label: "Query", Prefix: icons.Search, Clearable: true, Disabled: disabled.Get})
 		})
 	}, 260, 100)
 	tt.Frame()
-	tt.ClickAt(30, 30)
+	tt.ClickAt(ui.Point{X: 30, Y: 30})
 	tt.Type("search")
-	if value != "search" {
-		t.Fatalf("click on prefix did not focus field, got %q", value)
+	if value.Peek() != "search" {
+		t.Fatalf("click on prefix did not focus field, got %q", value.Peek())
 	}
 	if err := tt.Click("Clear"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Type("again")
-	if value != "again" {
-		t.Fatalf("clearing lost focus, got %q", value)
+	if value.Peek() != "again" {
+		t.Fatalf("clearing lost focus, got %q", value.Peek())
 	}
-	disabled = true
+	disabled.Set(true)
 	tt.Frame()
-	tt.ClickAt(30, 30)
+	tt.ClickAt(ui.Point{X: 30, Y: 30})
 	tt.Type("disabled")
-	if value != "again" || tt.HasText("Clear") {
+	if value.Peek() != "again" || tt.HasText("Clear") {
 		t.Fatal("disabled field accepted edits")
 	}
 }
 
 func TestButtonDensityAndDisabledOpacity(t *testing.T) {
 	for _, p := range []theme.Palette{theme.Light, theme.Dark} {
-		tt := ui.NewTester(func(c *ui.Context) {
+		tt := ui.NewTester(func() {
+			c := ui.Current()
 			c.SetTheme(p.UITheme())
-			ui.Column(c).Fill().Padding(12).Gap(6).Background(p.BgPanel).Children(func() {
-				Button(c, "Compact", p, ButtonProps{Size: theme.SizeSM})
-				Button(c, "Small", p, ButtonProps{Size: theme.SizeForm})
-				Button(c, "Default", p, ButtonProps{})
-				Button(c, "Large", p, ButtonProps{Size: theme.SizeLG})
-				Button(c, "Save", p, ButtonProps{Variant: BtnPrimary, Disabled: true, Block: true})
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(12), s.Gap(6), s.Background(p.BgPanel)).Children(func() {
+				Button("Compact", p, ButtonProps{Size: theme.SizeSM})
+				Button("Small", p, ButtonProps{Size: theme.SizeForm})
+				Button("Default", p, ButtonProps{})
+				Button("Large", p, ButtonProps{Size: theme.SizeLG})
+				Button("Save", p, ButtonProps{Variant: BtnPrimary, Disabled: Yes, Block: true})
 			})
 		}, 280, 260)
 		tt.Frame()

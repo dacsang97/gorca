@@ -10,7 +10,7 @@ require (
 	github.com/coder/websocket v1.8.16
 	github.com/creack/pty v1.1.25-0.20260601142114-9246436fffe8
 	github.com/ebitengine/purego v0.11.3
-	github.com/egoist/mygo v0.11.2-0.20261202094545-1812c2aed2e2
+	github.com/egoist/mygo v1.0.0-beta.14
 	github.com/grafana/sobek v0.0.0-20261214135830-32fe722227d3
 	github.com/pierrec/lz4/v4 v4.1.35
 	github.com/zalando/go-keyring v0.2.9

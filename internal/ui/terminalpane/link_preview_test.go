@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/ui/linkguard"
-	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 )
@@ -92,18 +91,18 @@ func TestTerminalPreviewKeyboard(t *testing.T) {
 	})
 	// An OSC 8 label need not disclose the underlying URL.
 	sess.Term.Feed([]byte("\x1b]8;;" + raw + "\x1b\\Documentation\x1b]8;;\x1b\\"))
-	tt.ClickAt(375, 100)
+	tt.ClickAt(ui.Point{X: 375, Y: 100})
 	tt.Key(0, ui.KeyTab)
 	if tabs != 1 || tt.HasText(origin) {
 		t.Fatal("Tab without a preview did not stay with the terminal")
 	}
 
 	hoverPreviewLink(tt)
-	tt.Advance(terminalLinkHoverDelay - time.Millisecond)
+	tt.Advance(terminalLinkHoverDelay - 50*time.Millisecond)
 	if tt.HasText(origin) {
 		t.Fatal("preview appeared before the hover dwell")
 	}
-	tt.Advance(time.Millisecond)
+	tt.Advance(50 * time.Millisecond)
 	if !tt.HasText(origin) || len(opened) != 0 {
 		t.Fatalf("hover should show the origin without opening it: texts=%v opened=%v", tt.Texts(), opened)
 	}
@@ -130,7 +129,7 @@ func TestTerminalPreviewKeyboard(t *testing.T) {
 	tt.Advance(terminalLinkHoverDelay)
 	tt.HoldModifiers(0)
 	// Input can invalidate the card before a new frame unregisters it.
-	sess.linkPreview.observe(ui.InputEvent{Kind: ui.InputText})
+	sess.observePreviewInput(ui.InputEvent{Kind: ui.InputText})
 	tt.Key(0, ui.KeyTab)
 	if tabs != 3 || !tt.Focused("Terminal") || tt.HasText(origin) {
 		t.Fatal("a stale card stole Tab from the terminal")
@@ -160,35 +159,36 @@ func TestTerminalPreviewKeyboard(t *testing.T) {
 func TestTerminalPreviewDismissesWithoutReopening(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
-		close func(*ui.Tester, *terminal.Terminal, *bool)
+		close func(*ui.Tester, *PaneSession, *ui.Signal[bool])
 	}{
-		{"pointer leaves", func(tt *ui.Tester, _ *terminal.Terminal, _ *bool) { tt.Move(340, 70) }},
-		{"window blur", func(tt *ui.Tester, _ *terminal.Terminal, _ *bool) { tt.SetWindowActive(false) }},
-		{"resize", func(tt *ui.Tester, _ *terminal.Terminal, _ *bool) { tt.SetSize(450, 210) }},
-		{"remote grid resize", func(tt *ui.Tester, term *terminal.Terminal, _ *bool) {
+		{"pointer leaves", func(tt *ui.Tester, _ *PaneSession, _ *ui.Signal[bool]) { tt.MoveTo(ui.Point{X: 340, Y: 70}) }},
+		{"window blur", func(tt *ui.Tester, _ *PaneSession, _ *ui.Signal[bool]) { tt.SetWindowActive(false) }},
+		{"resize", func(tt *ui.Tester, _ *PaneSession, _ *ui.Signal[bool]) { tt.Resize(450, 210) }},
+		{"remote grid resize", func(tt *ui.Tester, sess *PaneSession, _ *ui.Signal[bool]) {
 			tt.HoldModifiers(0)
-			cols, rows := term.Size()
-			term.Resize(cols-1, rows)
+			cols, rows := sess.Term.Size()
+			applyTerminalSize(sess.Term, cols-1, rows)
+			sess.gridChanged()
 			tt.Frame()
 		}},
-		{"scroll", func(tt *ui.Tester, _ *terminal.Terminal, _ *bool) {
+		{"scroll", func(tt *ui.Tester, _ *PaneSession, _ *ui.Signal[bool]) {
 			tt.HoldModifiers(0)
-			tt.Scroll(25, 7, 0, -60)
+			tt.Scroll(ui.Point{X: 25, Y: 7}, 0, -60)
 		}},
-		{"drag", func(tt *ui.Tester, _ *terminal.Terminal, _ *bool) {
+		{"drag", func(tt *ui.Tester, _ *PaneSession, _ *ui.Signal[bool]) {
 			tt.HoldModifiers(0)
-			tt.Press(18, 7)
-			tt.Move(36, 7)
-			tt.Release(36, 7)
+			tt.Press(ui.Point{X: 18, Y: 7}, 0)
+			tt.MoveTo(ui.Point{X: 36, Y: 7})
+			tt.Release(ui.Point{X: 36, Y: 7})
 		}},
-		{"link changes under stationary pointer", func(tt *ui.Tester, term *terminal.Terminal, _ *bool) {
-			term.Feed([]byte("\r\x1b[2Khttps://another.org"))
+		{"link changes under stationary pointer", func(tt *ui.Tester, sess *PaneSession, _ *ui.Signal[bool]) {
+			sess.Term.Feed([]byte("\r\x1b[2Khttps://another.org"))
 			tt.Frame()
 		}},
-		{"terminal unmounts and remounts", func(tt *ui.Tester, _ *terminal.Terminal, visible *bool) {
-			*visible = false
+		{"terminal unmounts and remounts", func(tt *ui.Tester, _ *PaneSession, visible *ui.Signal[bool]) {
+			visible.Set(false)
 			tt.Frame()
-			*visible = true
+			visible.Set(true)
 			tt.Frame()
 		}},
 	} {
@@ -200,7 +200,7 @@ func TestTerminalPreviewDismissesWithoutReopening(t *testing.T) {
 			if !tt.HasText("https://example.org") {
 				t.Fatal("preview did not appear")
 			}
-			tc.close(tt, sess.Term, visible)
+			tc.close(tt, sess, visible)
 			tt.Advance(2 * terminalLinkHoverDelay)
 			if tt.HasText("https://example.org") || tt.HasText("https://another.org") {
 				t.Fatalf("stale or replacement preview appeared without a new hover: %v", tt.Texts())
@@ -209,7 +209,7 @@ func TestTerminalPreviewDismissesWithoutReopening(t *testing.T) {
 	}
 }
 
-func newTerminalPreviewTester(t *testing.T, opts terminal.Options) (*PaneSession, *ui.Tester, *bool) {
+func newTerminalPreviewTester(t *testing.T, opts terminal.Options) (*PaneSession, *ui.Tester, *ui.Signal[bool]) {
 	t.Helper()
 	if testing.Short() && os.Getenv("MYGO_GHOSTTY_VT") == "" {
 		t.Skip("requires libghostty-vt")
@@ -218,7 +218,8 @@ func newTerminalPreviewTester(t *testing.T, opts terminal.Options) (*PaneSession
 	t.Cleanup(func() { _ = peer.Close() })
 	opts.Conn = conn
 	sess := &PaneSession{openLink: opts.OpenLink}
-	opts.OnScroll = func(int) bool { sess.linkPreview.invalidate(); return false }
+	opts.OnScroll = func(int) bool { sess.dismissLinkPreview(); return false }
+	opts.OnHoverLink = sess.hoverLink
 	onKey := opts.OnKey
 	opts.OnKey = func(mods ui.Modifiers, key ui.Key) bool {
 		return sess.takeLinkPreviewKey(mods, key) || onKey != nil && onKey(mods, key)
@@ -230,18 +231,17 @@ func newTerminalPreviewTester(t *testing.T, opts terminal.Options) (*PaneSession
 	}
 	t.Cleanup(func() { _ = term.Close() })
 	sess.Term = term
-	visible := true
-	tt := ui.NewTester(func(c *ui.Context) {
-		if visible {
-			Render(c, sess, theme.Dark)
-		}
+	visible := ui.NewSignal(true)
+	tt := ui.NewTester(func() {
+		ui.Show(visible, func() { showSession(sess) })
 	}, 400, 200)
 	tt.Frame()
-	return sess, tt, &visible
+	return sess, tt, visible
 }
 
 func hoverPreviewLink(tt *ui.Tester) {
+	tt.Advance(terminalLinkSettle)
 	tt.HoldModifiers(ui.Cmd)
-	tt.Move(18, 7)
-	tt.Move(25, 7)
+	tt.MoveTo(ui.Point{X: 18, Y: 7})
+	tt.MoveTo(ui.Point{X: 25, Y: 7})
 }

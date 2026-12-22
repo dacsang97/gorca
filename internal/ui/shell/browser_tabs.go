@@ -9,28 +9,33 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/browserpane"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/theme"
-	"github.com/egoist/mygo/ui"
 )
 
-// renderBrowserTab shows the Browser tab at leaf's active index.
-func (a *App) renderBrowserTab(c *ui.Context, leaf *splittree.Node, tab splittree.Tab, p theme.Palette) {
+// updateTab changes the tab of id where it is now, and shows and saves the layout.
+func (a *App) updateTab(id string, fn func(t *splittree.Tab)) {
+	a.Layout.Lock()
+	a.Layout.ForEachPane(func(pane *splittree.Node) {
+		for i := range pane.Tabs {
+			if pane.Tabs[i].ID == id {
+				fn(&pane.Tabs[i])
+			}
+		}
+	})
+	a.Layout.Unlock()
+	a.layoutChanged()
+}
+
+// renderBrowserTab shows a Browser tab.
+func (a *App) renderBrowserTab(tab splittree.Tab, p theme.Palette) {
 	st := a.ensureBrowserTabState(tab)
 	stateKey := browserStateKey(tab)
-	idx := leaf.ActiveTab
-	update := func(fn func(t *splittree.Tab)) {
-		if idx >= 0 && idx < len(leaf.Tabs) && leaf.Tabs[idx].ID == tab.ID {
-			fn(&leaf.Tabs[idx])
-		}
-	}
-	a.followBrowserPage(st, tab, update)
+	update := func(fn func(t *splittree.Tab)) { a.updateTab(tab.ID, fn) }
+	a.follow(func() {
+		a.ensureBrowserTabState(tab) // Loads the document of a page once there is a client.
+		a.followBrowserPage(st, tab, update)
+	})
 
-	var live func(string) (browserpane.Live, bool)
-	var command func(string, browserpane.Command)
-	var answer func(string, browserpane.PromptAnswer)
-	if bm := a.BrowserManager; bm != nil {
-		live, command, answer = bm.Live, bm.Command, bm.Answer
-	}
-	browserpane.Render(c, st, browserpane.Callbacks{
+	cb := browserpane.Callbacks{
 		Palette: p,
 		OnNavigate: func(nextURL string) {
 			update(func(t *splittree.Tab) {
@@ -40,11 +45,8 @@ func (a *App) renderBrowserTab(c *ui.Context, leaf *splittree.Node, tab splittre
 			})
 			a.navigateBrowser(st.PageKey(), nextURL)
 			a.saveBrowserTab(tab, nextURL, "", st.ActivePageID)
-			a.persistLayoutAsync()
 		},
-		OnRetryDocument: func() {
-			a.loadBrowserDocument(a.Client(), stateKey, st, true)
-		},
+		OnRetryDocument: func() { a.loadBrowserDocument(a.Client(), stateKey, st, true) },
 		OnSelectPage: func(pg splittree.BrowserPage) {
 			// Each page keeps its own WebView, which shows where the page was.
 			update(func(t *splittree.Tab) {
@@ -56,13 +58,13 @@ func (a *App) renderBrowserTab(c *ui.Context, leaf *splittree.Node, tab splittre
 				a.loadBrowserDocument(a.Client(), stateKey, st, false)
 			}
 			a.saveBrowserTab(tab, pg.URL, "", pg.ID)
-			a.persistLayoutAsync()
 		},
 		OnClosePage: func(pg splittree.BrowserPage) {
 			next, ok := st.RemovePage(pg.ID)
 			if !ok {
 				return
 			}
+			st.Rev.Touch()
 			if a.BrowserManager != nil && a.BrowserManager.Close != nil {
 				a.BrowserManager.Close(browserpane.PageKey(stateKey, pg.ID))
 			}
@@ -73,16 +75,14 @@ func (a *App) renderBrowserTab(c *ui.Context, leaf *splittree.Node, tab splittre
 				t.DocFilePath = next.DocFilePath
 			})
 			a.saveBrowserPages(tab, st)
-			a.persistLayoutAsync()
 		},
 		OnOpenExternal: a.OpenExternalURL,
-		RenderWebView: func(c *ui.Context, key, url string) bool {
-			return a.renderBrowserWebView(c, key, url, p)
-		},
-		Live:      live,
-		OnCommand: command,
-		OnAnswer:  answer,
-	})
+		RenderWebView:  func(key string, url func() string) bool { return a.renderBrowserWebView(key, url, p) },
+	}
+	if bm := a.BrowserManager; bm != nil {
+		cb.Live, cb.OnCommand, cb.OnAnswer = bm.Live, bm.Command, bm.Answer
+	}
+	browserpane.Render(st, cb)
 }
 
 // followBrowserPage takes what the tab's page did on its own (a link, a
@@ -99,6 +99,7 @@ func (a *App) followBrowserPage(st *browserpane.State, tab splittree.Tab, update
 	if !urlChanged && !titleChanged {
 		return
 	}
+	st.Rev.Touch()
 	update(func(t *splittree.Tab) {
 		t.URL = st.CurrentURL
 		t.BrowserPages = slices.Clone(st.Pages)
@@ -111,7 +112,6 @@ func (a *App) followBrowserPage(st *browserpane.State, tab splittree.Tab, update
 		title = st.Title
 	}
 	a.saveBrowserTab(tab, st.CurrentURL, title, st.ActivePageID)
-	a.persistLayoutAsync()
 }
 
 // saveBrowserTab saves a Browser tab's active page on its host.
@@ -181,6 +181,7 @@ func (a *App) openBrowserPopup(key, rawURL string) bool {
 			}
 			page := splittree.BrowserPage{ID: newBrowserPageID(), URL: safe, Title: safe}
 			st.AddPage(page)
+			st.Rev.Touch()
 			t.BrowserPages = slices.Clone(st.Pages)
 			t.ActivePageID = page.ID
 			t.URL = safe
@@ -199,8 +200,7 @@ func (a *App) openBrowserPopup(key, rawURL string) bool {
 		return false
 	}
 	a.saveBrowserPages(tab, st)
-	a.persistLayoutAsync()
-	a.InvalidateViews()
+	a.layoutChanged()
 	return true
 }
 

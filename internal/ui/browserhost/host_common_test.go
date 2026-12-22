@@ -10,33 +10,32 @@ import (
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
-	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 func TestBackgroundWebViewDoesNotCoverDesktopProjectSwitcher(t *testing.T) {
 	// Tester models the native hit region without opening a native window.
-	wv := &mygo.WebView{}
-	renderPage := func(c *ui.Context) { renderBackgroundWebView(c, "mobile-page", wv, 390, 680) }
+	wv := &ui.TestWebView{}
+	pages := ui.NewSignalFunc([]backgroundPage{{id: "mobile-page", view: wv, width: 390, height: 680}}, nil)
+	renderPage := func() { renderBackgroundPages(pages.Get) }
 	// Without a foreground hit covering the corner (e.g. during a window
 	// transition), the capture-only page must still stay out of the project area.
 	bare := ui.NewTester(renderPage, 800, 720)
-	if bare.WebViewAt(120, 100) != nil {
+	if bare.WebViewAt(ui.Point{X: 120, Y: 100}) != nil {
 		t.Error("background WebView takes native clicks in the project sidebar area")
 	}
 
-	var changedProject bool
-	tt := ui.NewTester(func(c *ui.Context) {
-		renderPage(c)
-		ui.Row(c).Fill().Background(ui.RGB(15, 23, 42)).Children(func() {
-			ui.Column(c).Width(250).Children(func() {
-				if ui.Button(c, "Project B").Clicked() {
-					changedProject = true
-				}
+	changedProject := ui.NewSignal(false)
+	tt := ui.NewTester(func() {
+		renderPage()
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.RGB(15, 23, 42))).Children(func() {
+			ui.Column().Style(s.Width(250)).Children(func() {
+				ui.Button("Project B").OnClick(func() {
+					changedProject.Set(true)
+				})
 			})
-			if changedProject {
-				ui.Text(c, "Project B workspace")
-			}
+			ui.Show(changedProject, func() { ui.Text("Project B workspace") })
 		})
 	}, 800, 720)
 	project, ok := tt.Find("Project B")
@@ -47,7 +46,7 @@ func TestBackgroundWebViewDoesNotCoverDesktopProjectSwitcher(t *testing.T) {
 	if _, _, _, a := tt.Image().At(int(x), int(y)).RGBA(); a != 0xffff {
 		t.Error("background WebView punched a visible hole over the desktop project button")
 	}
-	if tt.WebViewAt(x, y) != nil {
+	if tt.WebViewAt(ui.Point{X: x, Y: y}) != nil {
 		t.Error("background WebView takes native clicks over the desktop project button")
 	}
 	if err := tt.Click("Project B"); err != nil {
@@ -55,6 +54,15 @@ func TestBackgroundWebViewDoesNotCoverDesktopProjectSwitcher(t *testing.T) {
 	}
 	if !tt.HasText("Project B workspace") {
 		t.Fatal("clicking the project button did not switch the workspace")
+	}
+	made := tt.Stats().Made
+	pages.Set([]backgroundPage{{id: "mobile-page", view: wv, width: 800, height: 600}})
+	tt.Frame()
+	if n := tt.Stats().Made; n != made {
+		t.Errorf("a new capture size remade the page's view: %d elements", n-made)
+	}
+	if u, o, st := tt.Untracked(), tt.OwnedWrites(), tt.StaticEffects(); len(u)+len(o)+len(st) > 0 {
+		t.Errorf("untracked=%v owned=%v static=%v", u, o, st)
 	}
 }
 

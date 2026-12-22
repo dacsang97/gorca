@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
 )
@@ -37,8 +38,8 @@ func TestReplyFormat(t *testing.T) {
 func TestReplyComposerRecovery(t *testing.T) {
 	s := newChat(t, snapshot(t, false, nil, row("a", 1, assistantMsg("Try again", false))))
 	var sent, id string
-	cb := Callbacks{Palette: theme.Light, BotName: "Scout", OnSend: func(_, mid, text string, _ []PendingAttachment) { sent, id = text, mid }}
-	tt := pane(s, &cb, 375, 620)
+	cb := Callbacks{Palette: theme.Light, BotName: rx.Const("Scout"), OnSend: func(_, mid, text string, _ []PendingAttachment) { sent, id = text, mid }}
+	tt := pane(t, s, &cb, 375, 620)
 	tt.Frame()
 	if err := tt.Click("Reply to message"); err != nil {
 		t.Fatal(err, tt.Texts())
@@ -52,6 +53,7 @@ func TestReplyComposerRecovery(t *testing.T) {
 		t.Fatal(sent, s.reply)
 	}
 	s.SendReplied(context.DeadlineExceeded)
+	s.Rev.Touch()
 	tt.Frame()
 	if s.reply == nil || s.composer.String() != "please" {
 		t.Fatal(tt.Texts())
@@ -74,11 +76,11 @@ func TestReplyComposerRecovery(t *testing.T) {
 }
 
 func TestPromptNavigation(t *testing.T) {
-	for _, w := range []int{375, 768, 1440} {
-		s := conversation(t, time.Now().Add(-12*time.Second).UnixMilli())
+	for _, w := range []float32{375, 768, 1440} {
+		s := conversation(t, clock().Add(-12*time.Second).UnixMilli())
 		stopped := false
 		cb := Callbacks{Palette: theme.Dark, OnStop: func(string) { stopped = true }}
-		tt := pane(s, &cb, w, 812)
+		tt := pane(t, s, &cb, w, 812)
 		tt.Frame()
 		s.startReply(0, true)
 		tt.Frame()
@@ -87,29 +89,29 @@ func TestPromptNavigation(t *testing.T) {
 		}
 		tt.Frame()
 		tt.Frame()
-		savePNG(t, fmt.Sprintf("prompt-list-%d", w), tt)
+		savePNG(t, fmt.Sprintf("prompt-list-%.0f", w), tt)
 		tt.Type("BACKOFF")
 		tt.Frame()
 		if !tt.HasText("1 of 2 prompts") {
-			t.Fatal(tt.Texts(), s.outline.query)
+			t.Fatal(tt.Texts(), s.outline.query.Peek())
 		}
 		tt.Key(0, ui.KeyEnter)
 		tt.Frame()
 		tt.Frame()
-		if first, _ := s.list.Visible(); s.outline.open || first != 0 {
-			t.Fatal(first, s.outline.open)
+		if first, _ := s.list.Visible(); s.outline.open.Peek() || first != 0 {
+			t.Fatal(first, s.outline.open.Peek())
 		}
 		if err := tt.Click("Message"); err != nil {
 			t.Fatal(err)
 		}
 		tt.Key(ui.Cmd, ui.KeyF)
 		tt.Frame()
-		if !s.outline.open {
+		if !s.outline.open.Peek() {
 			t.Fatal("shortcut failed")
 		}
 		tt.Key(0, ui.KeyEscape)
 		tt.Frame()
-		if stopped || s.outline.open || s.reply == nil {
+		if stopped || s.outline.open.Peek() || s.reply == nil {
 			t.Fatal("Esc stopped the turn or lost the reply")
 		}
 	}

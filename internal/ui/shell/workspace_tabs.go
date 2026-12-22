@@ -3,6 +3,7 @@ package shell
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
@@ -175,8 +176,8 @@ func (a *App) releaseTabContent(tab splittree.Tab) {
 	}
 }
 
-// agentTabIndex caches per-snapshot agent lookups used by renderWorkspaceTabs
-// in a single tree walk instead of allocating five maps on every UI frame.
+// agentTabIndex holds the agent lookups of the tabs, made in a single walk of
+// the tree for each snapshot.
 type agentTabIndex struct {
 	urgencyByHandle   map[string]state.Urgency
 	unreadByHandle    map[string]bool
@@ -291,16 +292,26 @@ func (a *App) setAgentUnread(ag *state.AgentItem, unread bool) {
 	a.Store.Enqueue(state.Event{Kind: state.EventAgentUnreadSet, AgentKey: key, Unread: unread})
 }
 
-func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Palette) {
+// tabHeader is the pane whose tabs the window's header lists.
+type tabHeader struct {
+	// leaf is a copy of the pane, with the focused split of its terminal in the active tab's place.
+	leaf splittree.Node
+	// focusedID is the pane in use, which may be another split of the active tab.
+	focusedID, focusedTabID string
+}
+
+func (a *App) tabHeader() (tabHeader, bool) {
+	a.rev.Track()
+	a.Layout.Rev.Track()
+	a.Layout.Lock()
+	defer a.Layout.Unlock()
 	leaf := a.Layout.FindPane(a.Layout.FocusedPaneID)
 	if a.Layout.ZoomedPaneID != "" {
 		leaf = a.Layout.FindPane(a.Layout.ZoomedPaneID)
 	}
 	if leaf == nil {
-		return
+		return tabHeader{}, false
 	}
-	zoomed := a.Layout.ZoomedPaneID == leaf.PaneID
-	multiPane := a.Layout.Root.IsSplit && !zoomed
 	focused := leaf
 	// Before the host confirms a split focus change, the outer tab list
 	// still lives on the previously selected leaf of that same terminal.
@@ -317,111 +328,104 @@ func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Pa
 			}
 		}
 	}
-	c.Key("workspace-tabs:" + leaf.PaneID)
-	agentIdx := a.agentTabIndex(snap)
-	urgencyByHandle := agentIdx.urgencyByHandle
-	unreadByHandle, unreadBySession := agentIdx.unreadByHandle, agentIdx.unreadBySession
-	agent, shell := a.tabIconResolvers(snap)
-	var trailing func()
-	if multiPane || !a.Layout.RightPanelVisible {
-		trailing = func() {
-			if multiPane {
-				uikit.StyleActionIcon(c,
-					ui.ButtonBase(c.Key("switch-pane")),
-					icons.SplitRight, p, uikit.ActionIconProps{
-						BoxSize:   theme.ControlSM,
-						GlyphSize: 14,
-						Title:     "Switch pane",
-					},
-				).PopoverMenuButton(func(m *ui.Menu) {
-					for i, pane := range a.Layout.AllPanes() {
-						item := m.Item(fmt.Sprintf("Pane %d", i+1)).ID(pane.PaneID)
-						if pane.PaneID == a.Layout.FocusedPaneID {
-							item.Disabled(true)
-						}
-						if item.Chosen() {
-							a.focusWorkspacePane(pane.PaneID)
-						}
-					}
-				})
-			}
-			if !a.Layout.RightPanelVisible {
-				a.renderRightSidebarToggle(c, snap, p)
-			}
-		}
-	}
-	header := leaf
+	h := tabHeader{leaf: *leaf, focusedID: focused.PaneID}
+	h.leaf.Tabs = slices.Clone(leaf.Tabs)
 	if focused != leaf {
-		projected := *leaf
-		projected.Tabs = append([]splittree.Tab(nil), leaf.Tabs...)
-		projected.Tabs[leaf.ActiveTab] = focused.Tabs[0]
-		header = &projected
+		h.focusedTabID = focused.Tabs[0].ID
+		h.leaf.Tabs[leaf.ActiveTab] = focused.Tabs[0]
 	}
-	tabstrip.Render(c, header, &a.workspaceTabs, tabstrip.Callbacks{
-		Palette: p,
-		Zoomed:  zoomed,
-		Urgency: func(tab splittree.Tab) state.Urgency {
-			if tab.Kind == splittree.TabTerminal && tab.TerminalHandle != "" {
-				if u, ok := urgencyByHandle[tab.TerminalHandle]; ok {
-					return u
-				}
-				return state.UrgencyIdle // No agent reports for this terminal now.
-			}
-			return tab.Urgency
-		},
-		Unread: func(tab splittree.Tab) bool {
-			if tab.Kind == splittree.TabTerminal && tab.TerminalHandle != "" {
-				return unreadByHandle[tab.TerminalHandle]
-			}
-			if tab.Kind == splittree.TabChat && tab.SessionID != "" {
-				return unreadBySession[tab.SessionID]
-			}
-			return false
-		},
-		Agent:          agent,
-		Shell:          shell,
-		ContinueInChat: a.continueInChatOffer(agent),
-		NewTab: func() tabstrip.Launcher {
-			return a.newTabLauncher(focused, snap.ActiveWorktreeID, zoomed, multiPane)
-		},
-		Trailing: trailing,
-		OnSelect: func(paneID string, idx int) {
-			if idx < 0 || idx >= len(leaf.Tabs) {
-				return
-			}
-			// A refresh can replace the rendered leaf between pointer down
-			// and click. Resolve the clicked tab by ID, not a stale index.
-			if focused != leaf && idx == leaf.ActiveTab {
-				a.selectWorkspaceTab(focused.PaneID, focused.Tabs[0].ID)
-				return
-			}
-			a.selectWorkspaceTab(paneID, leaf.Tabs[idx].ID)
-		},
-		OnClose: func(paneID string, idx int) {
-			if idx < 0 || idx >= len(leaf.Tabs) {
-				return
-			}
-			id := leaf.Tabs[idx].ID
-			pane := a.Layout.FindPane(paneID)
-			if pane == nil {
-				return
-			}
-			for i, tab := range pane.Tabs {
-				if tab.ID == id {
-					if i == pane.ActiveTab {
-						a.closeActiveTab()
-					} else {
-						a.closePaneTab(paneID, i)
+	return h, true
+}
+
+func (a *App) renderWorkspaceTabs(p theme.Palette) {
+	header := func() tabHeader { h, _ := a.tabHeader(); return h }
+	shown := func() string { return header().leaf.PaneID }
+	zoomed := func() bool { h := header(); return h.focusedID != "" && a.Layout.ZoomedPaneID == h.focusedID }
+	multiPane := func() bool { return a.Layout.Root.IsSplit && !zoomed() }
+	index := func(read func(*agentTabIndex) bool) bool { return read(a.agentTabIndex(a.snapshot())) }
+	ui.Show(func() bool { return shown() != "" }, func() {
+		tabstrip.Render(func() splittree.Node { return header().leaf }, a.workspaceTabs, tabstrip.Callbacks{
+			Palette: p,
+			Zoomed:  zoomed,
+			Urgency: func(tab splittree.Tab) state.Urgency {
+				if tab.Kind == splittree.TabTerminal && tab.TerminalHandle != "" {
+					if u, ok := a.agentTabIndex(a.snapshot()).urgencyByHandle[tab.TerminalHandle]; ok {
+						return u
 					}
+					return state.UrgencyIdle // No agent reports for this terminal now.
+				}
+				return tab.Urgency
+			},
+			Unread: func(tab splittree.Tab) bool {
+				return index(func(idx *agentTabIndex) bool {
+					if tab.Kind == splittree.TabTerminal && tab.TerminalHandle != "" {
+						return idx.unreadByHandle[tab.TerminalHandle]
+					}
+					return tab.Kind == splittree.TabChat && tab.SessionID != "" && idx.unreadBySession[tab.SessionID]
+				})
+			},
+			Agent:          a.agentOfTab,
+			Shell:          a.shellOfTab,
+			ContinueInChat: a.continueInChatOffer(a.agentOfTab),
+			NewTab: func() tabstrip.Launcher {
+				h, isZoomed, several := header(), zoomed(), multiPane()
+				a.Layout.Lock()
+				pane := a.Layout.FindPane(h.focusedID)
+				a.Layout.Unlock()
+				if pane == nil {
+					return tabstrip.Launcher{}
+				}
+				return a.newTabLauncher(pane, a.snapshot().ActiveWorktreeID, isZoomed, several)
+			},
+			Trailing: func() {
+				ui.Show(multiPane, func() { a.renderPaneSwitcher(p) })
+				ui.Show(func() bool { a.rev.Track(); return !a.Layout.RightPanelVisible }, func() { a.renderRightSidebarToggle(p) })
+			},
+			OnSelect: func(paneID string, idx int) {
+				h := header()
+				if idx < 0 || idx >= len(h.leaf.Tabs) {
 					return
 				}
+				if h.focusedTabID != "" && idx == h.leaf.ActiveTab {
+					a.selectWorkspaceTab(h.focusedID, h.focusedTabID)
+					return
+				}
+				a.selectWorkspaceTab(paneID, h.leaf.Tabs[idx].ID)
+			},
+			OnClose: func(paneID string, idx int) {
+				a.Layout.Lock()
+				pane := a.Layout.FindPane(paneID)
+				ok := pane != nil && idx >= 0 && idx < len(pane.Tabs)
+				active := ok && idx == pane.ActiveTab
+				a.Layout.Unlock()
+				if active {
+					a.closeActiveTab()
+				} else if ok {
+					a.closePaneTab(paneID, idx)
+				}
+			},
+			OnReorder: func(paneID string, from, to int) {
+				a.Layout.MoveTab(paneID, from, paneID, to)
+				a.layoutChanged()
+				a.publishCurrentSessionLayoutAsync()
+			},
+		})
+	})
+}
+
+func (a *App) renderPaneSwitcher(p theme.Palette) {
+	uikit.StyleActionIcon(ui.ButtonBase().Key("switch-pane"), icons.SplitRight, p, uikit.ActionIconProps{
+		BoxSize:   theme.ControlSM,
+		GlyphSize: 14,
+		Title:     "Switch pane",
+	}).PopoverMenuButton(func(m *ui.Menu) {
+		for i, pane := range a.Layout.AllPanes() {
+			id := pane.PaneID
+			item := m.Item(fmt.Sprintf("Pane %d", i+1)).ID(id).OnClick(func() { a.focusWorkspacePane(id) })
+			if id == a.Layout.FocusedPaneID {
+				item.Disabled(true)
 			}
-		},
-		OnReorder: func(paneID string, from, to int) {
-			a.Layout.MoveTab(paneID, from, paneID, to)
-			a.persistLayoutAsync()
-			a.publishCurrentSessionLayoutAsync()
-		},
+		}
 	})
 }
 
@@ -452,6 +456,7 @@ func (a *App) selectWorkspaceTab(paneID, tabID string) {
 		if !wake && !shown {
 			a.activateTabContentAsync(tab)
 		}
+		a.layoutChanged()
 		return
 	}
 	a.Layout.Unlock()
@@ -460,10 +465,7 @@ func (a *App) selectWorkspaceTab(paneID, tabID string) {
 // focusSidebarSearch opens the sidebar if it is folded and puts the cursor
 // in its search field.
 func (a *App) focusSidebarSearch() {
-	if a.Layout.SidebarCollapsed {
-		a.Layout.SidebarCollapsed = false
-		a.persistLayoutAsync()
-	}
+	a.setSidebarCollapsed(false)
 	a.Sidebar.FocusFilter()
 }
 
@@ -474,36 +476,36 @@ func (a *App) focusPaneLocked(paneID string) {
 	}
 }
 
-func (a *App) tabIconResolvers(snap state.Snapshot) (agent, shell func(splittree.Tab) string) {
-	idx := a.agentTabIndex(snap)
-	agent = func(tab splittree.Tab) string {
-		switch tab.Kind {
-		case splittree.TabTerminal:
-			return idx.providerByHandle[tab.TerminalHandle]
-		case splittree.TabChat:
-			if tab.SessionID != "" {
-				// The chat's own stream tells of a switch of agents before
-				// the host's tab inventory is read again.
-				if sess := a.chatSession(tab.SessionID); sess != nil {
-					if agent := sess.Agent(); agent != "" {
-						return agent
-					}
+// agentOfTab is the coding agent running in a tab, "" for none.
+func (a *App) agentOfTab(tab splittree.Tab) string {
+	idx := a.agentTabIndex(a.snapshot())
+	switch tab.Kind {
+	case splittree.TabTerminal:
+		return idx.providerByHandle[tab.TerminalHandle]
+	case splittree.TabChat:
+		if tab.SessionID != "" {
+			// The chat's own stream tells of a switch of agents before
+			// the host's tab inventory is read again.
+			if sess := a.chatSession(tab.SessionID); sess != nil {
+				if agent := sess.Agent(); agent != "" {
+					return agent
 				}
-				return idx.providerBySession[tab.SessionID]
 			}
+			return idx.providerBySession[tab.SessionID]
 		}
-		return ""
 	}
-	shell = func(tab splittree.Tab) string {
-		if tab.Shell != "" {
-			return tab.Shell
-		}
-		if wt, ok := snap.WorktreeByID[tab.WorktreeID]; ok && wt.HostKind == "wsl" {
-			return "wsl"
-		}
-		return ""
+	return ""
+}
+
+// shellOfTab is the shell of a terminal tab, where it is known.
+func (a *App) shellOfTab(tab splittree.Tab) string {
+	if tab.Shell != "" {
+		return tab.Shell
 	}
-	return agent, shell
+	if wt, ok := a.snapshot().WorktreeByID[tab.WorktreeID]; ok && wt.HostKind == "wsl" {
+		return "wsl"
+	}
+	return ""
 }
 
 func (a *App) focusWorkspacePane(paneID string) {

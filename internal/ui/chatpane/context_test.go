@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
 )
@@ -13,6 +14,7 @@ func idleChat(t *testing.T) *SessionState {
 	t.Helper()
 	s := newChat(t, snapshot(t, false, nil))
 	s.SetOptions(chatOptions())
+	s.Rev.Touch()
 	return s
 }
 
@@ -28,7 +30,7 @@ func TestContextLineShowsWhatTheHostKnows(t *testing.T) {
 		{"branch alone", Context{Branch: "main"}, []string{"main"}, []string{"Copy path"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tester := pane(idleChat(t), &Callbacks{Palette: theme.Dark, Context: tc.ctx}, 900, 640)
+			tester := pane(t, idleChat(t), &Callbacks{Palette: theme.Dark, Context: rx.Const(tc.ctx)}, 900, 640)
 			tester.Frame()
 			tester.Frame()
 			for _, want := range tc.shown {
@@ -47,7 +49,7 @@ func TestContextLineShowsWhatTheHostKnows(t *testing.T) {
 
 func TestContextLineWithNothingToSayTakesNoRoom(t *testing.T) {
 	height := func(ctx Context) float32 {
-		tester := pane(idleChat(t), &Callbacks{Palette: theme.Dark, Context: ctx}, 900, 640)
+		tester := pane(t, idleChat(t), &Callbacks{Palette: theme.Dark, Context: rx.Const(ctx)}, 900, 640)
 		tester.Frame()
 		tester.Frame()
 		send, ok := tester.Find("Send")
@@ -63,8 +65,8 @@ func TestContextLineWithNothingToSayTakesNoRoom(t *testing.T) {
 
 func TestContextLineCopiesTheFolderPathAndTheBranch(t *testing.T) {
 	s := idleChat(t)
-	cb := &Callbacks{Palette: theme.Dark, Context: Context{Folder: "gorca / main", FolderPath: "/code/gorca", Branch: "feat/retry"}}
-	tester := pane(s, cb, 900, 640)
+	cb := &Callbacks{Palette: theme.Dark, Context: rx.Const(Context{Folder: "gorca / main", FolderPath: "/code/gorca", Branch: "feat/retry"})}
+	tester := pane(t, s, cb, 900, 640)
 	tester.Frame()
 	if err := tester.Click("Copy path"); err != nil {
 		t.Fatal(err)
@@ -92,15 +94,15 @@ func TestContextLineCopiesTheFolderPathAndTheBranch(t *testing.T) {
 
 func TestLongContextNeverMovesTheComposer(t *testing.T) {
 	long := strings.Repeat("feature/a-very-long-branch-name-", 12)
-	for _, width := range []int{900, 520, 380, 260} {
+	for _, width := range []float32{900, 520, 380, 260} {
 		layout := func(ctx Context) (field, send ui.Rect) {
-			tester := pane(idleChat(t), &Callbacks{Palette: theme.Dark, Context: ctx}, width, 640)
+			tester := pane(t, idleChat(t), &Callbacks{Palette: theme.Dark, Context: rx.Const(ctx)}, width, 640)
 			tester.Frame()
 			tester.Frame()
 			field, okField := tester.Find("Message")
 			send, okSend := tester.Find("Send")
 			if !okField || !okSend {
-				t.Fatalf("composer incomplete at %d: %v", width, tester.Texts())
+				t.Fatalf("composer incomplete at %v: %v", width, tester.Texts())
 			}
 			return field, send
 		}
@@ -109,10 +111,10 @@ func TestLongContextNeverMovesTheComposer(t *testing.T) {
 		fieldA, sendA := layout(short)
 		fieldB, sendB := layout(wide)
 		if fieldA != fieldB || sendA != sendB {
-			t.Errorf("at %d wide the long names moved the composer: field %+v -> %+v, send %+v -> %+v", width, fieldA, fieldB, sendA, sendB)
+			t.Errorf("at %v wide the long names moved the composer: field %+v -> %+v, send %+v -> %+v", width, fieldA, fieldB, sendA, sendB)
 		}
-		if fieldA.X < 0 || fieldA.X+fieldA.W > float32(width) || sendA.X+sendA.W > float32(width) {
-			t.Errorf("at %d wide the composer leaves the pane: field %+v send %+v", width, fieldA, sendA)
+		if fieldA.X < 0 || fieldA.X+fieldA.W > width || sendA.X+sendA.W > width {
+			t.Errorf("at %v wide the composer leaves the pane: field %+v send %+v", width, fieldA, sendA)
 		}
 	}
 }
@@ -120,16 +122,16 @@ func TestLongContextNeverMovesTheComposer(t *testing.T) {
 func TestNarrowPaneDropsTheMachineThenTheBranch(t *testing.T) {
 	ctx := Context{Machine: "Build box", Folder: "gorca", FolderPath: "/code/gorca", Branch: "main"}
 	for _, tc := range []struct {
-		width           int
+		width           float32
 		machine, branch bool
 	}{{900, true, true}, {420, false, true}, {300, false, false}} {
-		tester := pane(idleChat(t), &Callbacks{Palette: theme.Dark, Context: ctx}, tc.width, 640)
+		tester := pane(t, idleChat(t), &Callbacks{Palette: theme.Dark, Context: rx.Const(ctx)}, tc.width, 640)
 		tester.Frame()
 		tester.Frame()
 		_, machine := tester.Find("Build box")
 		_, branch := tester.Find("Copy branch name")
 		if _, folder := tester.Find("Copy path"); !folder || machine != tc.machine || branch != tc.branch {
-			t.Errorf("at %d wide: folder=%v machine=%v branch=%v, want machine=%v branch=%v", tc.width, folder, machine, branch, tc.machine, tc.branch)
+			t.Errorf("at %v wide: folder=%v machine=%v branch=%v, want machine=%v branch=%v", tc.width, folder, machine, branch, tc.machine, tc.branch)
 		}
 	}
 }

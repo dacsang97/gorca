@@ -13,8 +13,9 @@ import (
 )
 
 type terminalRenameState struct {
-	paneID, tabID, name string
-	open                bool
+	paneID, tabID string
+	name          *ui.Signal[string]
+	open          *ui.Signal[bool]
 }
 
 func (a *App) terminalMenuAction(paneID, tabID, action string) {
@@ -28,7 +29,10 @@ func (a *App) terminalMenuAction(paneID, tabID, action string) {
 		}
 		switch action {
 		case "Rename":
-			a.terminalRename = &terminalRenameState{paneID: paneID, tabID: tabID, name: tab.Title, open: true}
+			r := &a.terminalRename
+			r.paneID, r.tabID = paneID, tabID
+			r.name.Set(tab.Title)
+			r.open.Set(true)
 		case "Split Right", "Split Down":
 			axis := splittree.AxisHorizontal
 			if action == "Split Down" {
@@ -71,55 +75,53 @@ func (a *App) splitTerminalPane(tab splittree.Tab, axis splittree.Axis) {
 	}()
 }
 
-func (a *App) renderTerminalRename(c *ui.Context, p theme.Palette) {
-	s := a.terminalRename
-	if s == nil {
-		return
-	}
-	if !s.open {
-		a.terminalRename = nil
-		return
-	}
-	name := strings.TrimSpace(s.name)
-	var submitted bool
-	confirmed := uikit.Modal(c, &s.open, p, uikit.ModalProps{
+func (a *App) renderTerminalRename(p theme.Palette) {
+	r := &a.terminalRename
+	uikit.Modal(r.open, p, uikit.ModalProps{
 		Title:      "Rename terminal",
 		Width:      380,
 		OkText:     "Rename",
-		OkDisabled: name == "",
+		OkDisabled: func() bool { return strings.TrimSpace(r.name.Get()) == "" },
+		OnOk:       a.renameTerminal,
 	}, func() {
-		input := uikit.Input(c, &s.name, p, uikit.InputProps{
+		uikit.Input(r.name, p, uikit.InputProps{
 			Label:       "Terminal name",
 			Placeholder: "Enter tab title…",
-		})
-		submitted = input.Submitted()
+		}).OnSubmit(a.renameTerminal)
 	})
-	if (confirmed || submitted) && name != "" {
-		var renamedHandle string
-		a.Layout.Lock()
-		if pane := a.Layout.FindPane(s.paneID); pane != nil {
-			for i := range pane.Tabs {
-				tab := &pane.Tabs[i]
-				if tab.ID == s.tabID {
-					tab.Title, tab.CustomTitle = name, name
-					renamedHandle = tab.TerminalHandle
-					break
-				}
-			}
-		}
-		a.Layout.Unlock()
-		a.persistLayoutAsync()
-		if renamedHandle != "" {
-			if cl := a.Client(); cl != nil {
-				go func(cl *orcarpc.Client, handle, title string) {
-					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-					defer cancel()
-					_ = cl.TerminalRename(ctx, handle, title)
-				}(cl, renamedHandle, name)
-			}
-		}
-		s.open = false
+}
+
+// renameTerminal gives the terminal of the open dialog the name typed.
+func (a *App) renameTerminal() {
+	r := &a.terminalRename
+	name := strings.TrimSpace(r.name.Peek())
+	if name == "" {
+		return
 	}
+	var handle string
+	a.Layout.Lock()
+	if pane := a.Layout.FindPane(r.paneID); pane != nil {
+		for i := range pane.Tabs {
+			tab := &pane.Tabs[i]
+			if tab.ID == r.tabID {
+				tab.Title, tab.CustomTitle = name, name
+				handle = tab.TerminalHandle
+				break
+			}
+		}
+	}
+	a.Layout.Unlock()
+	a.layoutChanged()
+	if handle != "" {
+		if cl := a.Client(); cl != nil {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = cl.TerminalRename(ctx, handle, name)
+			}()
+		}
+	}
+	r.open.Set(false)
 }
 
 func titleFromAgentPrompt(prompt string) string {

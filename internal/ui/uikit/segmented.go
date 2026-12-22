@@ -4,73 +4,58 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-// SegmentedProps configures a Segmented sliding pill control.
+// SegmentedProps configures a segmented mode switcher.
 type SegmentedProps struct {
 	Size  theme.Size
 	Block bool
 	// LabelPrefix comes before each option in its accessible name, so like
 	// controls in a list tell apart.
 	LabelPrefix string
+	OnChange    func(selected int) // Runs after the user picks a segment
 }
 
-type segmentedMatch struct {
-	selected *int
-}
+type segmentedMatch struct{ selected *ui.Signal[int] }
 
-// Segmented renders Orca tabs with a sliding selection.
-func Segmented(c *ui.Context, selected *int, options []string, p theme.Palette, props SegmentedProps) ui.Element {
+var (
+	pillFill   = s.LightDark(theme.Light.BgPanel, theme.Dark.BgInput)
+	pillBorder = s.LightDark(s.Transparent, theme.Dark.InputBorder)
+)
+
+// Segmented renders tabs with a sliding selection.
+func Segmented(selected *ui.Signal[int], options []string, p theme.Palette, props SegmentedProps) ui.Element {
 	itemH, fontSz := theme.ControlMD, theme.FontMD
 	if props.Size == theme.SizeSM {
 		itemH, fontSz = 22, theme.FontSM
 	}
-	parts := ui.SegmentedBase(c, selected, len(options))
-	track := parts.Track.Padding(3).Radius(theme.RadiusLG).
-		Background(p.BgSurfaceAlt)
+	parts := ui.SegmentedBase(selected)
+	track := parts.Group.Style(s.Padding(3), s.Radius(theme.RadiusLG), s.Background(p.BgSurfaceAlt))
+	item := s.Of(s.Height(itemH), s.PaddingX(theme.Space2), s.Radius(theme.RadiusMD), s.Align(s.Center), s.Justify(s.Center),
+		s.Cursor(s.CursorPointer), s.TextColor(p.TextPrimary.Alpha(.6)),
+		s.Hover(s.TextColor(p.TextPrimary)), s.FocusVisible(s.TextColor(p.TextPrimary)), s.Checked(s.TextColor(p.TextPrimary)))
 	if props.Block {
-		track.FillWidth()
+		track.Style(s.Width(s.Fill))
+		item = s.Of(item, s.Grow(1), s.Basis(0))
 	}
-
-	slide := ui.ElementTransition{
-		Duration: 200 * time.Millisecond,
-		Ease:     theme.EaseOut,
-		Match:    segmentedMatch{selected},
+	if props.OnChange != nil {
+		track.OnChange(func() { props.OnChange(selected.Peek()) })
 	}
-
-	pillBg := p.BgInput
-	if !p.IsDark {
-		pillBg = p.BgPanel
-	}
-
-	track.Children(func() {
+	slide := ui.Animate(&ui.Transition{
+		Animation: ui.Animation{Duration: 200 * time.Millisecond, Ease: theme.EaseOut},
+		Position:  true, Size: true, Match: segmentedMatch{selected},
+	})
+	return track.Children(func() {
 		for i, opt := range options {
-			isActive := i == *selected
-			seg := parts.Segment(i).
-				Height(itemH).PaddingX(theme.Space2).Radius(theme.RadiusMD).
-				AlignItems(ui.Center).Justify(ui.Center).
-				Label(props.LabelPrefix + opt).Cursor(ui.CursorPointer)
-			if props.Block {
-				seg.Grow(1).Basis(0)
-			}
-
-			fg := p.TextPrimary.Alpha(.6)
-			if isActive || seg.Hovered() || seg.FocusVisible() {
-				fg = p.TextPrimary
-			}
-			seg.Children(func() {
-				if isActive {
-					ind := ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).
-						Radius(theme.RadiusMD).Background(pillBg).ZIndex(-1).Transition(slide)
-					if p.IsDark {
-						ind.Border(1, p.InputBorder)
-					}
-					controlShadow(ind)
-				}
-				ui.Text(c, opt).FontSize(fontSz).FontWeight(theme.WeightMedium).TextColor(fg).SingleLine()
+			parts.Segment().Label(props.LabelPrefix + opt).Style(item).Children(func() {
+				ui.Show(func() bool { return selected.Get() == i }, func() {
+					ui.Box().Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0), s.Radius(theme.RadiusMD),
+						s.Background(pillFill), s.BorderWidth(1), s.BorderColor(pillBorder), s.ZIndex(-1), controlShadow, slide)
+				})
+				ui.Text(opt).Style(s.FontSize(fontSz), s.FontWeight(s.Weight(theme.WeightMedium)), s.SingleLine(true))
 			})
 		}
 	})
-	return track
 }

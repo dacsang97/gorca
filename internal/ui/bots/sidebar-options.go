@@ -7,50 +7,45 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 type sidebarView struct {
-	open, hidePaused, hideSleeping bool
-	order                          string
+	hidePaused, hideSleeping bool
+	order                    string
 }
 
-func (s *State) renderOptions(c *ui.Context, p theme.Palette) {
-	v := &s.view
-	menu := ui.MenuBase(c.Key("bot-options"), &v.open)
-	changed := v.order != "" || v.hidePaused || v.hideSleeping
-	uikit.StyleActionIcon(c, menu.Trigger, icons.Sliders, p, uikit.ActionIconProps{Title: "Bot options", Tooltip: "Bot options", Active: v.open || changed, BoxSize: theme.ControlSM, GlyphSize: 14})
+func (o sidebarView) changed() bool { return o != sidebarView{} }
+
+func (v *view) options() {
+	p, o := v.p, &v.s.view
+	open := ui.NewSignal(false)
+	changed := v.read(func() bool { return o.changed() })
+	menu := ui.MenuBase(open)
+	uikit.StyleActionIcon(menu.Trigger.Key("bot-options"), icons.Sliders, p, uikit.ActionIconProps{
+		Title: "Bot options", Tooltip: "Bot options", Active: func() bool { return open.Get() || changed() }, BoxSize: theme.ControlSM, GlyphSize: 14,
+	})
+	// A choice closes the menu, which shows the options as they are when it opens.
 	menu.Popup(func(panel ui.Element) {
 		uikit.StyleMenuPopup(panel, 210, p)
-		option := func(label string, on bool) bool {
+		option := func(label string, on bool, run func()) {
 			var glyph *ui.SVG
 			if on {
 				glyph = icons.Check
 			}
-			return uikit.MenuRow(c, menu, glyph, label, "", false, false, p).Clicked()
+			uikit.MenuRow(menu, glyph, label, "", false, nil, p).OnClick(func() { v.change(run) })
 		}
-		ui.Text(c, "Sort by").Padding(theme.Space2).FontSize(theme.FontXS).TextColor(p.TextMuted)
+		ui.Text("Sort by").Style(style.Padding(theme.Space2), style.FontSize(theme.FontXS), style.TextColor(p.TextMuted))
 		for _, order := range []string{"", "Agent Activity", "Recent"} {
-			label := order
-			if label == "" {
-				label = "Name"
-			}
-			if option(label, v.order == order) {
-				v.order = order
-			}
+			option(choose(order == "", "Name", order), o.order == order, func() { o.order = order })
 		}
-		theme.HDivider(c, p.BorderSubtle)
-		if option("Hide paused bots", v.hidePaused) {
-			v.hidePaused = !v.hidePaused
-		}
-		if option("Hide sleeping bots", v.hideSleeping) {
-			v.hideSleeping = !v.hideSleeping
-		}
-		if changed {
-			theme.HDivider(c, p.BorderSubtle)
-			if option("Reset bot options", false) {
-				*v = sidebarView{}
-			}
+		theme.HDivider(p.BorderSubtle)
+		option("Hide paused bots", o.hidePaused, func() { o.hidePaused = !o.hidePaused })
+		option("Hide sleeping bots", o.hideSleeping, func() { o.hideSleeping = !o.hideSleeping })
+		if o.changed() {
+			theme.HDivider(p.BorderSubtle)
+			option("Reset bot options", false, func() { *o = sidebarView{} })
 		}
 	})
 }

@@ -6,9 +6,11 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcacloud"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/settings"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -60,6 +62,7 @@ func (a *App) runCloudAction(d *cloudProfile, label string, action cloudAction) 
 	ctx, cancel := context.WithCancel(context.Background())
 	d.checked = true
 	d.cancel, d.pending, d.err = cancel, label, nil
+	a.touch()
 	go func() {
 		defer cancel()
 		account, err := action(ctx)
@@ -112,15 +115,19 @@ func (a *App) cloudLogin(ctx context.Context, d *cloudProfile) (orcacloud.Accoun
 
 const waitingForBrowser = "Continue in your browser."
 
-func (a *App) renderCloudAccount(c *ui.Context) {
-	id := a.localCloudProfileID()
-	if id == "" || a.CloudRoot == "" || a.OpenCloudURL == nil {
+// cloudAccountOffered reports whether this machine and profile may sign in.
+func (a *App) cloudAccountOffered() bool {
+	return a.CloudRoot != "" && a.OpenCloudURL != nil && a.localCloudProfileID() != ""
+}
+
+// ensureCloudAccount checks the account on screen, again once its session is about to expire.
+func (a *App) ensureCloudAccount() {
+	if !a.cloudAccountOffered() {
 		return
 	}
-	if a.cloud == nil || a.cloud.id != id {
+	if id := a.localCloudProfileID(); a.cloud == nil || a.cloud.id != id {
 		a.resetCloudProfile()
 		a.cloud = &cloudProfile{id: id, client: orcacloud.New(a.CloudRoot, id)}
-		a.runCloudAction(a.cloud, "Checking account…", a.cloud.client.Restore)
 	}
 	d := a.cloud
 	if !d.checked {
@@ -129,49 +136,91 @@ func (a *App) renderCloudAccount(c *ui.Context) {
 	if d.account.Email != "" && d.cancel == nil && d.err == nil && time.Now().After(d.refreshAfter) && time.Until(d.account.ExpiresAt) < time.Minute {
 		a.runCloudAction(d, "Refreshing session…", d.client.Restore)
 	}
-	p := a.palette()
-	button := func(label string) bool {
-		return uikit.Button(c.Key("cloud-"+label), label, p, uikit.ButtonProps{Size: theme.SizeSM}).Clicked()
+}
+
+// cloudAccountView is what the account section shows.
+type cloudAccountView struct {
+	pending, hookErr, err, email, relayStatus string
+	relay                                     bool
+}
+
+func (a *App) cloudAccountView() cloudAccountView {
+	d := a.cloud
+	if d == nil {
+		return cloudAccountView{}
 	}
-	ui.Column(c.Key("orca-cloud")).FillWidth().Gap(6).Children(func() {
-		ui.Text(c, "Orca Cloud").PaddingLeft(12).FontSize(theme.FontSM).FontWeight(theme.WeightMedium).TextColor(p.TextMuted)
-		ui.Column(c).FillWidth().Padding(12).Gap(8).Radius(10).Background(p.TextPrimary.Alpha(.04)).Children(func() {
-			note := func(text string) { ui.Text(c, text).FontSize(theme.FontSM).TextColor(p.TextSecondary).Wrap() }
-			note("Your GOrca account connects Cloud webhooks and Orca Mobile for this profile.")
-			if d.pending != "" {
-				note(d.pending)
-				if d.pending == waitingForBrowser && button("Cancel") {
-					d.cancel()
-				}
-				return
-			}
-			if d.hooks.Err != nil {
-				note(d.hooks.Err.Error())
-			}
-			if d.err != nil {
-				note(d.err.Error())
-			}
-			if d.account.Email != "" {
-				note(d.account.Email)
-				if d.relayStatus != "" {
-					note(d.relayStatus)
-				} else if !d.account.Relay {
-					note("Orca Relay is unavailable for this account.")
-				}
-				if d.err != nil && button("Retry") {
-					a.runCloudAction(d, "Checking account…", d.client.Restore)
-				}
-				if button("Sign out") {
-					d.stopRelay()
-					d.stopWebhooks()
-					a.runCloudAction(d, "Signing out…", d.client.SignOut)
-				}
-				return
-			}
-			if button("Sign in to Orca Cloud") {
-				a.runCloudAction(d, waitingForBrowser, func(ctx context.Context) (orcacloud.Account, error) { return a.cloudLogin(ctx, d) })
+	v := cloudAccountView{pending: d.pending, email: d.account.Email, relayStatus: d.relayStatus, relay: d.account.Relay}
+	if d.hooks.Err != nil {
+		v.hookErr = d.hooks.Err.Error()
+	}
+	if d.err != nil {
+		v.err = d.err.Error()
+	}
+	return v
+}
+
+func (a *App) renderCloudAccount() {
+	a.follow(a.ensureCloudAccount)
+	offered := rx.Derive(a.cloudAccountOffered, &a.rev)
+	view := rx.Derive(a.cloudAccountView, &a.rev)
+	p := a.palette()
+	ui.Show(offered, func() {
+		ui.Column().Key("orca-cloud").Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+			ui.Text("Orca Cloud").Style(s.Padding(0, 0, 0, 12), s.FontSize(theme.FontSM), s.FontWeight(s.Weight(theme.WeightMedium)), s.TextColor(p.TextMuted))
+			ui.Column().Style(s.Width(s.Fill), s.Padding(12), s.Gap(8), s.Radius(10), s.Background(p.TextPrimary.Alpha(.04))).Children(func() {
+				cloudNote("Your GOrca account connects Cloud webhooks and Orca Mobile for this profile.", p)
+				ui.DynamicOn(view.Get, func(v cloudAccountView) { a.renderCloudAccountState(v, p) })
+			})
+		})
+	})
+}
+
+func cloudNote(text string, p theme.Palette) {
+	if text != "" {
+		ui.Text(text).Style(s.FontSize(theme.FontSM), s.TextColor(p.TextSecondary))
+	}
+}
+
+func (a *App) renderCloudAccountState(v cloudAccountView, p theme.Palette) {
+	button := func(label string, run func(d *cloudProfile)) {
+		uikit.Button(label, p, uikit.ButtonProps{Size: theme.SizeSM}).Key("cloud-" + label).OnClick(func() {
+			if a.cloud != nil {
+				run(a.cloud)
 			}
 		})
+	}
+	if v.pending != "" {
+		cloudNote(v.pending, p)
+		if v.pending == waitingForBrowser {
+			button("Cancel", func(d *cloudProfile) {
+				if d.cancel != nil {
+					d.cancel()
+				}
+			})
+		}
+		return
+	}
+	cloudNote(v.hookErr, p)
+	cloudNote(v.err, p)
+	if v.email == "" {
+		button("Sign in to Orca Cloud", func(d *cloudProfile) {
+			a.runCloudAction(d, waitingForBrowser, func(ctx context.Context) (orcacloud.Account, error) { return a.cloudLogin(ctx, d) })
+		})
+		return
+	}
+	cloudNote(v.email, p)
+	if v.relayStatus != "" {
+		cloudNote(v.relayStatus, p)
+	} else if !v.relay {
+		cloudNote("Orca Relay is unavailable for this account.", p)
+	}
+	if v.err != "" {
+		button("Retry", func(d *cloudProfile) { a.runCloudAction(d, "Checking account…", d.client.Restore) })
+	}
+	button("Sign out", func(d *cloudProfile) {
+		d.stopRelay()
+		d.stopWebhooks()
+		a.runCloudAction(d, "Signing out…", d.client.SignOut)
 	})
 }
 

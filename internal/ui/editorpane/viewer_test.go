@@ -10,6 +10,7 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+	"golang.org/x/image/bmp"
 )
 
 func TestStarlarkDocumentsUsePythonHighlighting(t *testing.T) {
@@ -65,8 +66,8 @@ func testPNG(t *testing.T, w, h int) []byte {
 }
 
 func renderDoc(doc *DocState) *ui.Tester {
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, doc, Callbacks{Palette: theme.Dark})
+	tester := ui.NewTester(func() {
+		Render(doc, Callbacks{Palette: theme.Colors})
 	}, 800, 600)
 	tester.Frame()
 	return tester
@@ -91,7 +92,7 @@ func TestImageDocDecodesAndShowsViewer(t *testing.T) {
 		t.Fatal(err)
 	}
 	tester.Frame()
-	if !doc.ImageActualSize || !tester.HasText("Fit") {
+	if !doc.ImageActualSize.Peek() || !tester.HasText("Fit") {
 		t.Fatalf("Actual Size toggle did not switch: %v", tester.Texts())
 	}
 }
@@ -109,7 +110,7 @@ func TestImageDocSVGAndUndecodableBytes(t *testing.T) {
 
 func TestMarkdownOpensInPreviewAndTogglesSource(t *testing.T) {
 	doc := NewDocState("wt-1", "README.md", "# Title\n\nSome **bold** text.\n", "h", 0, false, 30)
-	if !doc.MarkdownPreview {
+	if !doc.MarkdownPreview.Peek() {
 		t.Fatalf("markdown should open rendered, as in Orca")
 	}
 	tester := renderDoc(doc)
@@ -120,10 +121,10 @@ func TestMarkdownOpensInPreviewAndTogglesSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	tester.Frame()
-	if doc.MarkdownPreview || !tester.HasText("Preview") {
+	if doc.MarkdownPreview.Peek() || !tester.HasText("Preview") {
 		t.Fatalf("Source toggle did not switch: %v", tester.Texts())
 	}
-	if plain := NewDocState("wt-1", "main.go", "package main\n", "h", 0, false, 13); plain.MarkdownPreview {
+	if plain := NewDocState("wt-1", "main.go", "package main\n", "h", 0, false, 13); plain.MarkdownPreview.Peek() {
 		t.Fatalf("non-markdown files must open as source")
 	}
 }
@@ -138,5 +139,73 @@ func TestReadOnlyDocHasNoSaveAndNeverDirty(t *testing.T) {
 	tester := renderDoc(doc)
 	if tester.HasText("Save") || !tester.HasText("Read-only") {
 		t.Fatalf("read-only toolbar wrong: %v", tester.Texts())
+	}
+}
+
+func TestImageDocReadsBMP(t *testing.T) {
+	var buf bytes.Buffer
+	if err := bmp.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 8, 6))); err != nil {
+		t.Fatal(err)
+	}
+	if doc := NewImageDocState("wt-1", "scan.bmp", buf.Bytes()); doc.Image == nil || doc.ImageW != 8 || doc.ImageH != 6 {
+		t.Fatalf("bmp not decoded: %q %vx%v", doc.LoadError, doc.ImageW, doc.ImageH)
+	}
+}
+
+// A 1×1 lossless WebP.
+const webpPixel = "RIFF\x1a\x00\x00\x00WEBPVP8L\x0d\x00\x00\x00\x2f\x00\x00\x00\x10\x07\x10\x11\x11\x88\x88\xfe\x07\x00"
+
+func TestImageDocReadsWebP(t *testing.T) {
+	if doc := NewImageDocState("wt-1", "shot.webp", []byte(webpPixel)); doc.Image == nil || doc.ImageW != 1 || doc.ImageH != 1 {
+		t.Fatalf("webp not decoded: %q %vx%v", doc.LoadError, doc.ImageW, doc.ImageH)
+	}
+}
+
+func TestToolbarFollowsEditsSavesAndConflicts(t *testing.T) {
+	doc := NewDocState("wt-1", "main.go", "package main\n", "h", 0, false, 13)
+	var saves []bool
+	tester := ui.NewTester(func() {
+		Render(doc, Callbacks{Palette: theme.Colors, OnSave: func(_ *DocState, force bool) { saves = append(saves, force) }})
+	}, 800, 600)
+	tester.Frame()
+	if tester.HasText("Modified") {
+		t.Fatal("a fresh file shows as modified")
+	}
+	doc.State.Insert("// ")
+	tester.Frame()
+	if !tester.HasText("Modified") {
+		t.Fatal("an edit did not mark the file as modified")
+	}
+	made := tester.Stats().Made
+	doc.State.Insert("x")
+	doc.Rev.Touch()
+	tester.Frame()
+	if now := tester.Stats().Made; now != made {
+		t.Fatalf("typing in a modified file made %d elements", now-made)
+	}
+	tester.Key(ui.Cmd, ui.KeyS)
+	doc.MarkSaved("h2", 1)
+	doc.Rev.Touch()
+	tester.Frame()
+	if tester.HasText("Modified") {
+		t.Fatal("saving left the file marked as modified")
+	}
+	doc.ConflictOpen = true
+	doc.Rev.Touch()
+	tester.Frame()
+	if err := tester.Click("Overwrite"); err != nil {
+		t.Fatal(err)
+	}
+	if len(saves) != 2 || saves[0] || !saves[1] {
+		t.Fatalf("saves = %v, want a plain one and a forced one", saves)
+	}
+	doc.LoadError = "gone"
+	doc.Rev.Touch()
+	tester.Frame()
+	if !tester.HasText("gone") {
+		t.Fatalf("a load error did not show: %v", tester.Texts())
+	}
+	if u, o, st := tester.Untracked(), tester.OwnedWrites(), tester.StaticEffects(); len(u)+len(o)+len(st) > 0 {
+		t.Fatalf("untracked=%v owned=%v static=%v", u, o, st)
 	}
 }

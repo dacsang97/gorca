@@ -13,7 +13,7 @@ import (
 
 func TestCopyRemoteLinkConfirmsSuccessInlineOnly(t *testing.T) {
 	const fixtureLink = "https://example.invalid/access"
-	app := &App{settings: &settings.State{}}
+	app := &App{settings: settings.NewState()}
 	app.CreateRemoteLink = func(context.Context, string, string, bool) (string, error) {
 		return fixtureLink, nil
 	}

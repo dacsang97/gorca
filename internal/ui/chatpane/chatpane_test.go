@@ -40,7 +40,7 @@ func TestStreamedReplyShowsItsWholeText(t *testing.T) {
 	grow(3, 19, "… done ✅")
 
 	cb := &Callbacks{Palette: theme.Dark}
-	tester := pane(s, cb, 720, 520)
+	tester := pane(t, s, cb, 720, 520)
 	tester.Frame()
 	tester.Advance(3 * time.Second)
 	tester.Frame()
@@ -73,7 +73,7 @@ func TestSendFailurePutsTheMessageBack(t *testing.T) {
 	cb := &Callbacks{Palette: theme.Dark, OnSend: func(_, id, text string, _ []PendingAttachment) {
 		sent, ids = append(sent, text), append(ids, id)
 	}}
-	tester := pane(s, cb, 720, 520)
+	tester := pane(t, s, cb, 720, 520)
 	tester.Frame()
 	if err := tester.Click("Message"); err != nil {
 		t.Fatal(err)
@@ -101,6 +101,7 @@ func TestSendFailurePutsTheMessageBack(t *testing.T) {
 
 	const reason = "Message not sent: the chat is restarting"
 	s.SendReplied(&orcarpc.RPCError{Code: "agent_session_conflict", Message: "the chat is restarting"})
+	s.Rev.Touch()
 	tester.Frame()
 	if got := s.composer.String(); got != "fix the\ntests\nnext" {
 		t.Fatalf("composer after the failure = %q", got)
@@ -122,6 +123,7 @@ func TestSendFailurePutsTheMessageBack(t *testing.T) {
 		t.Fatalf("each send needs an id of its own: %v", ids)
 	}
 	s.SendReplied(nil)
+	s.Rev.Touch()
 	tester.Frame()
 	if s.composer.String() != "" || tester.HasText("Sending") {
 		t.Fatalf("after the host took the message: composer %q, %v", s.composer.String(), tester.Texts())
@@ -137,7 +139,7 @@ func sendFromComposer(t *testing.T, text string) (s *SessionState, tester *ui.Te
 		row("turn-1", 2, obj{"kind": "turn", "turnId": "turn-1", "state": "running"}),
 	))
 	cb := &Callbacks{Palette: theme.Dark, OnSend: func(_, messageID, _ string, _ []PendingAttachment) { id = messageID }}
-	tester = pane(s, cb, 720, 520)
+	tester = pane(t, s, cb, 720, 520)
 	tester.Frame()
 	if err := tester.Click("Message"); err != nil {
 		t.Fatal(err)
@@ -168,6 +170,7 @@ func TestSendWithoutAnAnswerIsPutBackUnconfirmedUntilTheChatShowsIt(t *testing.T
 		t.Run("taken back when the chat shows it as a "+name, func(t *testing.T) {
 			s, tester, id := sendFromComposer(t, "ship it")
 			s.SendReplied(context.DeadlineExceeded)
+			s.Rev.Touch()
 			tester.Frame()
 			if s.composer.String() != "ship it" || !tester.HasText(sendUnconfirmed) {
 				t.Fatalf("unanswered send: composer %q, %v", s.composer.String(), tester.Texts())
@@ -186,6 +189,7 @@ func TestSendWithoutAnAnswerIsPutBackUnconfirmedUntilTheChatShowsIt(t *testing.T
 	t.Run("an edited draft stays", func(t *testing.T) {
 		s, tester, id := sendFromComposer(t, "ship it")
 		s.SendReplied(context.DeadlineExceeded)
+		s.Rev.Touch()
 		tester.Frame()
 		tester.Type(" today")
 		tester.Frame()
@@ -201,6 +205,7 @@ func TestSendWithoutAnAnswerIsPutBackUnconfirmedUntilTheChatShowsIt(t *testing.T
 		tester.Type("and tag it")
 		tester.Frame()
 		s.SendReplied(context.DeadlineExceeded)
+		s.Rev.Touch()
 		tester.Frame()
 		if got := s.composer.String(); got != "ship it\nand tag it" {
 			t.Fatalf("composer after the put back = %q", got)
@@ -216,6 +221,7 @@ func TestSendWithoutAnAnswerIsPutBackUnconfirmedUntilTheChatShowsIt(t *testing.T
 		s, tester, id := sendFromComposer(t, "ship it")
 		landsAsRow(s, id)
 		s.SendReplied(context.DeadlineExceeded)
+		s.Rev.Touch()
 		tester.Frame()
 		if s.composer.String() != "" || tester.HasText(sendUnconfirmed) {
 			t.Fatalf("composer %q, %v", s.composer.String(), tester.Texts())
@@ -225,6 +231,7 @@ func TestSendWithoutAnAnswerIsPutBackUnconfirmedUntilTheChatShowsIt(t *testing.T
 	t.Run("a refusal stays not sent whatever the chat shows", func(t *testing.T) {
 		s, tester, id := sendFromComposer(t, "ship it")
 		s.SendReplied(&orcarpc.RPCError{Code: "agent_session_conflict", Message: "the chat is restarting"})
+		s.Rev.Touch()
 		tester.Frame()
 		landsAsRow(s, id)
 		tester.Frame()
@@ -242,7 +249,7 @@ func TestQueuedMessagesShowAsRemovableChips(t *testing.T) {
 	))
 	var removed []string
 	cb := &Callbacks{Palette: theme.Dark, OnDeleteQueued: func(_, id string) { removed = append(removed, id) }}
-	tester := pane(s, cb, 720, 520)
+	tester := pane(t, s, cb, 720, 520)
 	tester.Frame()
 	for _, text := range []string{"Also update the changelog", "Then run the linter"} {
 		if !tester.HasText(text) {
@@ -302,7 +309,7 @@ func TestApprovalButtonAnswersWithItsOption(t *testing.T) {
 		},
 		OnDismissPrompt: func(_, itemID string, _ int) { dismissed = append(dismissed, itemID) },
 	}
-	tester := pane(s, cb, 720, 520)
+	tester := pane(t, s, cb, 720, 520)
 	tester.Frame()
 	if !tester.HasText("rm -rf ./build") || !tester.HasText("Waiting for your answer") {
 		t.Fatalf("approval is not shown as waiting: %v", tester.Texts())
@@ -317,6 +324,7 @@ func TestApprovalButtonAnswersWithItsOption(t *testing.T) {
 
 	// The host refuses: the card says why and can be answered again.
 	s.PromptAnswered("ap1", "Could not send your answer: the prompt changed")
+	s.Rev.Touch()
 	tester.Frame()
 	if !tester.HasText("Could not send your answer: the prompt changed") {
 		t.Fatalf("refusal is not shown: %v", tester.Texts())
@@ -345,7 +353,8 @@ func TestApprovalButtonAnswersWithItsOption(t *testing.T) {
 func TestComposerFocusKeepsTheLayout(t *testing.T) {
 	s := newChat(t, snapshot(t, false, nil, row("u1", 1, userMsg("Go"))))
 	s.SetOptions(chatOptions())
-	tester := pane(s, &Callbacks{Palette: theme.Dark}, 720, 520)
+	s.Rev.Touch()
+	tester := pane(t, s, &Callbacks{Palette: theme.Dark}, 720, 520)
 	tester.Frame()
 	labels := []string{"Message", "Go", "Send", "Model: Sonnet 4.5"}
 	place := func() []ui.Rect {
@@ -383,7 +392,7 @@ func TestStopShowsOnlyWhileWorking(t *testing.T) {
 		OnStop:  func(string) { stops++ },
 		OnSend:  func(_, _, text string, _ []PendingAttachment) { sent = append(sent, text) },
 	}
-	tester := pane(s, cb, 720, 520)
+	tester := pane(t, s, cb, 720, 520)
 	tester.Frame()
 	if _, ok := tester.Find("Stop"); !ok {
 		t.Fatalf("no Stop while the agent works: %v", tester.Texts())
@@ -421,6 +430,7 @@ func TestStopShowsOnlyWhileWorking(t *testing.T) {
 		t.Fatalf("sent while working = %v", sent)
 	}
 	s.SendReplied(nil)
+	s.Rev.Touch()
 
 	done := row("turn-1", 2, obj{"kind": "turn", "turnId": "turn-1", "state": "interrupted", "outcome": "cancellation", "durationMs": 4000}, revision(2))
 	s.feed(batch(t, testEpoch, false, done))
@@ -453,7 +463,7 @@ func TestQuestionSubmitsOnceEveryQuestionIsAnswered(t *testing.T) {
 	))
 	var got []orcarpc.QuestionAnswer
 	cb := &Callbacks{Palette: theme.Dark, OnAnswer: func(_, _ string, _ int, answers []orcarpc.QuestionAnswer) { got = answers }}
-	tester := pane(s, cb, 720, 900)
+	tester := pane(t, s, cb, 720, 900)
 	tester.Frame()
 
 	click := func(label string) {
@@ -528,7 +538,7 @@ func TestTimelineNestsToolRowsAndEndsATurnWithItsLine(t *testing.T) {
 	}
 
 	cb := &Callbacks{Palette: theme.Dark}
-	tester := pane(s, cb, 720, 700)
+	tester := pane(t, s, cb, 720, 700)
 	tester.Frame()
 	if tester.HasText("Searched") {
 		t.Fatalf("a sub-agent's row shows outside its tool: %v", tester.Texts())
@@ -610,7 +620,7 @@ func TestShortenedRowIsReadWholeWhenOpened(t *testing.T) {
 	s := newChat(t, snapshot(t, false, nil, row("t1", 1, short, func(it obj) { it["shortened"] = true })))
 	var asked []string
 	cb := &Callbacks{Palette: theme.Dark, OnLoadRow: func(_, itemID string) { asked = append(asked, itemID) }}
-	tester := pane(s, cb, 720, 520)
+	tester := pane(t, s, cb, 720, 520)
 	tester.Frame()
 	if len(asked) != 0 {
 		t.Fatalf("a folded row was read whole: %v", asked)
@@ -629,6 +639,7 @@ func TestShortenedRowIsReadWholeWhenOpened(t *testing.T) {
 		Output: &orcarpc.ChatBounded{Head: "first lines\nand all the rest", ByteLength: 27},
 	}
 	s.RowLoaded("t1", whole, "")
+	s.Rev.Touch()
 	tester.Frame()
 	if !tester.HasText("first lines\nand all the rest") {
 		t.Fatalf("whole output is not shown: %v", tester.Texts())
@@ -642,10 +653,11 @@ func TestShortenedRowIsReadWholeWhenOpened(t *testing.T) {
 func TestOptionsBarPicksAndShowsWhatIsInForce(t *testing.T) {
 	s := newChat(t, snapshot(t, false, nil))
 	s.SetOptions(chatOptions())
+	s.Rev.Touch()
 	type pick struct{ key, value string }
 	var picks []pick
 	cb := &Callbacks{Palette: theme.Dark, OnSetOption: func(_, key, value string) { picks = append(picks, pick{key, value}) }}
-	tester := pane(s, cb, 900, 600)
+	tester := pane(t, s, cb, 900, 600)
 	tester.Frame()
 	effort := func() string {
 		t.Helper()
@@ -701,9 +713,11 @@ func TestChatThatCannotTakeAMessageSaysWhy(t *testing.T) {
 
 	s := newChat(t, snapshot(t, false, nil))
 	s.SetAgents([]orcarpc.RegisteredAgent{agent})
+	s.Rev.Touch()
 	var sent []string
-	cb := &Callbacks{Palette: theme.Dark, OnSend: func(_, _, text string, _ []PendingAttachment) { sent = append(sent, text) }}
-	tester := pane(s, cb, 720, 520)
+	offline := false
+	cb := &Callbacks{Palette: theme.Dark, Offline: func() bool { return offline }, OnSend: func(_, _, text string, _ []PendingAttachment) { sent = append(sent, text) }}
+	tester := pane(t, s, cb, 720, 520)
 	tester.Frame()
 	if !tester.HasText("Claude wasn't found on this computer.") {
 		t.Fatalf("an agent that cannot run does not say why: %v", tester.Texts())
@@ -719,6 +733,7 @@ func TestChatThatCannotTakeAMessageSaysWhy(t *testing.T) {
 
 	// The host reports the agent installed: the chat opens up.
 	s.ApplyAvailabilityEvent(json.RawMessage(`{"type":"availability","agents":[{"agent":"claude","name":"Claude","available":true}]}`))
+	s.Rev.Touch()
 	tester.Frame()
 	if err := tester.Click("Send"); err != nil {
 		t.Fatal(err)
@@ -728,13 +743,15 @@ func TestChatThatCannotTakeAMessageSaysWhy(t *testing.T) {
 		t.Fatalf("sent = %v", sent)
 	}
 	s.SendReplied(nil)
+	s.Rev.Touch()
 
-	cb.Offline = true
+	offline = true
+	s.Rev.Touch()
 	tester.Frame()
 	if !tester.HasText("Not connected to the host. You can send again once it is back.") {
 		t.Fatalf("a lost host is not shown: %v", tester.Texts())
 	}
-	cb.Offline = false
+	offline = false
 	s.feed(json.RawMessage(`{"type":"end"}`))
 	tester.Frame()
 	if !tester.HasText("This chat is no longer on the host") || !tester.HasText("Start a new chat to continue.") {
@@ -757,13 +774,13 @@ func TestOlderRowsLoadAtTheTopAndKeepThePlace(t *testing.T) {
 
 	asked := 0
 	cb := &Callbacks{Palette: theme.Dark, OnLoadOlder: func(string) { asked++ }}
-	tester := pane(s, cb, 720, 520)
+	tester := pane(t, s, cb, 720, 520)
 	tester.Frame()
 	tester.Frame()
 	if asked != 0 {
 		t.Fatal("older rows were asked for while the list shows its end")
 	}
-	tester.Scroll(300, 200, 0, -100000)
+	tester.Scroll(ui.Point{X: 300, Y: 200}, 0, -100000)
 	tester.Frame()
 	if asked != 1 {
 		t.Fatalf("at the top: asked %d times, want 1", asked)
@@ -791,6 +808,7 @@ func TestOlderRowsLoadAtTheTopAndKeepThePlace(t *testing.T) {
 		older = append(older, it)
 	}
 	s.OlderLoaded(&orcarpc.ChatPage{Epoch: testEpoch, Items: older, HasOlder: false}, "")
+	s.Rev.Touch()
 	tester.Frame()
 	tester.Frame()
 	if got := len(s.tl.rows); got != 50 {
@@ -815,14 +833,14 @@ func TestAttachmentsRideTheNextMessage(t *testing.T) {
 	cb := &Callbacks{Palette: theme.Dark, OnSend: func(_, _, text string, files []PendingAttachment) {
 		sent = append(sent, message{text, files})
 	}}
-	tester := pane(s, cb, 720, 520)
+	tester := pane(t, s, cb, 720, 520)
 	tester.Frame()
 	box, ok := tester.Find("Message")
 	if !ok {
 		t.Fatal("no composer")
 	}
 	x, y := box.X+box.W/2, box.Y+box.H/2
-	if !tester.DropFiles(x, y, "/tmp/shots/before.png") {
+	if !tester.DropFiles(ui.Point{X: x, Y: y}, "/tmp/shots/before.png") {
 		t.Fatal("the composer did not take a dropped file")
 	}
 	tester.Frame()
@@ -847,6 +865,7 @@ func TestAttachmentsRideTheNextMessage(t *testing.T) {
 
 	// The host refuses: the files come back with the message.
 	s.SendFailed("Message not sent: upload failed")
+	s.Rev.Touch()
 	tester.Frame()
 	if !tester.HasText("before.png") || !tester.HasText("pasted-2.png") {
 		t.Fatalf("attachments were not put back: %v", tester.Texts())
@@ -856,10 +875,11 @@ func TestAttachmentsRideTheNextMessage(t *testing.T) {
 	plain := NewSessionState("sess-2", "wt-1", "pi")
 	runnable := true
 	plain.SetAgents([]orcarpc.RegisteredAgent{{Agent: "pi", Available: &runnable}})
+	plain.Rev.Touch()
 	plain.feed(snapshot(t, false, nil))
-	tester = pane(plain, cb, 720, 520)
+	tester = pane(t, plain, cb, 720, 520)
 	tester.Frame()
-	if tester.DropFiles(x, y, "/tmp/shots/before.png") {
+	if tester.DropFiles(ui.Point{X: x, Y: y}, "/tmp/shots/before.png") {
 		t.Fatal("a chat whose agent takes no attachments took a dropped file")
 	}
 }
@@ -870,9 +890,10 @@ func TestEscapeClosesAnOpenMenuBeforeItStopsTheAgent(t *testing.T) {
 		row("turn-1", 2, obj{"kind": "turn", "turnId": "turn-1", "state": "running"}),
 	))
 	s.SetOptions(chatOptions())
+	s.Rev.Touch()
 	stops := 0
 	cb := &Callbacks{Palette: theme.Dark, OnStop: func(string) { stops++ }}
-	tester := pane(s, cb, 900, 600)
+	tester := pane(t, s, cb, 900, 600)
 	tester.Frame()
 	if err := tester.Click("Model: Sonnet 4.5"); err != nil {
 		t.Fatal(err)

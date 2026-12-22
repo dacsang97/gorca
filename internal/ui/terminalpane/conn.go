@@ -95,6 +95,8 @@ type OrcadTermConn struct {
 	onResize            func(cols, rows int)
 	onTitle             func(title string)
 	onMobileState       func()
+	viewChanged         func() // the pane on screen, which shows the mobile state
+	nextOutput          func() // runs once, as the next bytes reach the terminal
 	inputSeq            uint64
 	pendingInputs       []pendingInput
 	lastCols            int
@@ -150,6 +152,32 @@ func (c *OrcadTermConn) SetOnMobileStateChanged(fn func()) {
 	c.mu.Lock()
 	c.onMobileState = fn
 	c.mu.Unlock()
+}
+
+func (c *OrcadTermConn) setViewChanged(fn func()) {
+	c.mu.Lock()
+	c.viewChanged = fn
+	c.mu.Unlock()
+}
+
+// onNextOutput runs fn once more bytes reach the terminal; nil forgets the last one asked for. fn must not block.
+func (c *OrcadTermConn) onNextOutput(fn func()) {
+	c.mu.Lock()
+	c.nextOutput = fn
+	c.mu.Unlock()
+}
+
+// mobileStateNotifyLocked returns what tells the owner and the view of a change of the mobile state.
+func (c *OrcadTermConn) mobileStateNotifyLocked() func() {
+	owner, view := c.onMobileState, c.viewChanged
+	return func() {
+		if owner != nil {
+			owner()
+		}
+		if view != nil {
+			view()
+		}
+	}
 }
 
 // MobileOverlayState reflects the live mobile-fit hold and active mobile driver status for this PTY.
@@ -261,7 +289,7 @@ func (c *OrcadTermConn) HandleMultiplexEvent(ev orcarpc.MultiplexStreamEvent) {
 		}
 	}
 	if changed {
-		notify = c.onMobileState
+		notify = c.mobileStateNotifyLocked()
 	}
 	syncViewport := c.remoteViewport && !ownershipKnown && c.canResizePairedViewport() && c.desktopWindowActive
 	c.mu.Unlock()
@@ -401,10 +429,10 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 			if c.mobileFit || c.mobileDriverID != "" {
 				c.mobileCols, c.mobileRows = r.Cols, r.Rows
 			}
-			notify := c.onMobileState
+			notify := c.mobileStateNotifyLocked()
 			shouldNotify := c.mobileFit || c.mobileDriverID != "" || c.remoteViewport || c.desktopFitMode == "remote-desktop-fit"
 			c.mu.Unlock()
-			if shouldNotify && notify != nil {
+			if shouldNotify {
 				notify()
 			}
 		}
@@ -784,6 +812,10 @@ func (c *OrcadTermConn) Read(p []byte) (int, error) {
 		}
 		c.replayBytes = 0
 		c.outputRevision++
+		if fn := c.nextOutput; fn != nil {
+			c.nextOutput = nil
+			fn()
+		}
 		if c.rpos >= len(c.buf) {
 			c.buf = c.buf[:0]
 			c.rpos = 0
@@ -900,9 +932,9 @@ func (c *OrcadTermConn) resizeLocalViewport(cols, rows int) {
 		cols, rows = c.desktopCols, c.desktopRows
 	}
 	if c.desktopFitMode == "remote-desktop-fit" {
-		notify := c.onMobileState
+		notify := c.mobileStateNotifyLocked()
 		c.mu.Unlock()
-		if measuredChanged && notify != nil {
+		if measuredChanged {
 			notify()
 		}
 		return

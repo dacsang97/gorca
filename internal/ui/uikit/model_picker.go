@@ -6,7 +6,9 @@ import (
 
 	"github.com/dacsang97/gorca/internal/modelgroup"
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -65,22 +67,23 @@ func (s ModelSearch) Matches(label, id string) bool {
 }
 
 // ProviderHeading heads the models of one provider in a model list.
-func ProviderHeading(c *ui.Context, provider string, p theme.Palette) {
-	ui.Row(c).Padding(6, 9, 2, 9).Gap(6).AlignItems(ui.Center).Children(func() {
-		icons.RenderProvider(c, provider, 12, p.TextMuted)
-		ui.Text(c, modelgroup.Label(provider)).FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).TextColor(p.TextMuted).SingleLine()
+func ProviderHeading(provider string, p theme.Palette) {
+	ui.Row().Style(style.Padding(6, 9, 2, 9), style.Gap(6), style.Align(style.Center)).Children(func() {
+		icons.RenderProvider(provider, 12, p.TextMuted)
+		ui.Text(modelgroup.Label(provider)).Style(style.FontSize(theme.FontXS), style.FontWeight(style.Weight(theme.WeightSemibold)), style.TextColor(p.TextMuted), style.SingleLine(true))
 	})
 }
 
 // ModelRowFlushH is the height of a flush model row.
 const ModelRowFlushH float32 = 36
 
-// ModelRowProps configures a row of a model list.
+// ModelRowProps configures a row of a model list. Function fields are followed; nil is false.
 type ModelRowProps struct {
-	Label, Detail string
+	Label  string
+	Detail func() string
 	// Checked marks the choice in force. Highlighted marks the row the arrow
 	// keys are on, which Reveal scrolls into view.
-	Checked, Highlighted, Reveal bool
+	Checked, Highlighted, Reveal func() bool
 	// Flush draws the row from edge to edge of its list, ModelRowFlushH
 	// tall, with a label that gives way where the list is narrow.
 	Flush bool
@@ -90,43 +93,46 @@ type ModelRowProps struct {
 
 // ModelRow draws a row of a model list: its label, a faint detail, and a
 // check on the choice in force.
-func ModelRow(c *ui.Context, p theme.Palette, props ModelRowProps) ui.Element {
-	item := ui.ButtonBase(c).Label(props.Label).Role(ui.RoleMenuItemRadio).Gap(8).
-		AlignItems(ui.Center).AlignSelf(ui.Stretch).FocusRing(false).
-		Cursor(ui.CursorPointer).Transition(theme.MenuItemTransition).Checked(props.Checked)
+func ModelRow(p theme.Palette, props ModelRowProps) ui.Element {
+	checked := func() bool { return rx.On(props.Checked) }
+	tint := style.Background(p.FillTertiary)
+	item := ui.ButtonBase().Label(props.Label).Role(ui.RoleMenuItemRadio).FocusRing(false).Checked(checked).
+		Style(style.Gap(8), style.Align(style.Center), style.AlignSelf(style.Stretch), style.Cursor(style.CursorPointer), theme.MenuItemTransition,
+			style.Hover(tint), style.Pressed(style.Background(p.FillSecondary)))
 	if props.Flush {
-		item.Height(ModelRowFlushH).PaddingX(10)
+		item.Style(style.Height(ModelRowFlushH), style.PaddingX(10))
 	} else {
-		item.Height(theme.ControlMD).PaddingX(9).Radius(theme.RadiusXS)
+		item.Style(style.Height(theme.ControlMD), style.PaddingX(9), style.Radius(theme.RadiusXS))
 	}
-	switch {
-	case item.Pressed():
-		item.Background(p.FillSecondary)
-	case item.Hovered() || props.Highlighted:
-		item.Background(p.FillTertiary)
+	if props.Highlighted != nil {
+		item.Style(style.When(props.Highlighted, tint))
+		ui.Watch(func() bool { return props.Highlighted() && rx.On(props.Reveal) }, func(reveal, _ bool) {
+			if reveal {
+				item.ScrollIntoView(ui.ScrollIntoViewOptions{})
+			}
+		})
 	}
-	if props.Highlighted && props.Reveal {
-		item.ScrollIntoView()
-	}
-	item.Children(func() {
+	return item.Children(func() {
 		if props.Lead != nil {
 			props.Lead()
 		}
-		label := ui.Text(c, props.Label).FontSize(theme.FontSM + 0.5).TextColor(p.TextPrimary).SingleLine()
-		detail := ui.Text(c, props.Detail).FontSize(theme.FontXS + 0.5).TextColor(p.TextMuted).
-			SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
+		label := ui.Text(props.Label).Style(style.FontSize(theme.FontSM+0.5), style.TextColor(p.TextPrimary), style.SingleLine(true))
+		detailText := props.Detail
+		if detailText == nil {
+			detailText = rx.Const("")
+		}
+		detail := ui.Text(detailText).Style(style.FontSize(theme.FontXS+0.5), style.TextColor(p.TextMuted), style.SingleLine(true), style.Grow(1), style.MinWidth(0), style.Ellipsis("…"))
 		if props.Flush {
 			// The detail gives way first.
-			label.Shrink(1).MinWidth(0).Ellipsis("…")
-			detail.Shrink(4)
+			label.Style(style.Shrink(1), style.MinWidth(0), style.Ellipsis("…"))
+			detail.Style(style.Shrink(4))
 		} else {
-			label.Shrink(0)
+			label.Style(style.NoShrink(true))
 		}
-		if props.Checked {
-			ui.Icon(c, icons.Check).Size(13, 13).TextColor(p.TextSecondary).Shrink(0)
-		}
+		ui.Show(checked, func() {
+			ui.Icon(icons.Check).Style(style.Width(13), style.Height(13), style.TextColor(p.TextSecondary), style.NoShrink(true))
+		})
 	})
-	return item
 }
 
 const (
@@ -136,71 +142,87 @@ const (
 	stopSliderH     float32 = 22
 )
 
-// StopSliderProps configures a StopSlider.
+// StopSliderProps configures a StopSlider. Its functions are followed.
 type StopSliderProps struct {
 	// Label names the slider for assistive technology.
 	Label string
 	// Stops is how many stops there are, and Name what each is called.
 	// Without stops the slider is the bare track of a choice not on offer.
-	Stops int
+	Stops func() int
 	Name  func(stop int) string
 	// At is the stop in force, -1 when none is.
-	At int
+	At func() int
+	// OnMove runs with the stop the user moved the slider to.
+	OnMove func(stop int)
 }
 
-// StopSlider draws a slider with a dot at each of its stops. pos keeps its
-// place between frames. It returns the stop the user moved it to, -1 when
-// they did not move it.
-func StopSlider(c *ui.Context, pos *float64, p theme.Palette, props StopSliderProps) (slider ui.Element, moved int) {
-	last := props.Stops - 1
-	slider = ui.SliderBase(c, pos, 0, float64(max(last, 0))).Step(1).Label(props.Label).FocusRing(false).
-		Grow(1).MinWidth(0).Height(stopSliderH).PaddingX(StopSliderThumb / 2)
-	track := func(painter *ui.Painter, r ui.Rect) (x0, span, mid float32) {
-		x0, span, mid = r.X+StopSliderThumb/2, r.W-StopSliderThumb, r.Y+r.H/2
-		painter.Fill(ui.Rect{X: x0, Y: mid - 1.5, W: span, H: 3}, p.FillSecondary, 1.5)
-		return x0, span, mid
-	}
-	if props.Stops == 0 {
-		slider.Disabled(true).Draw(func(painter *ui.Painter, r ui.Rect) { track(painter, r) })
-		return slider, -1
-	}
-	slider.Cursor(ui.CursorPointer)
-	at, moved := props.At, -1
-	set := func(stop int) {
-		at = max(0, min(stop, last))
-		moved = at
-	}
-	if slider.Changed() {
-		set(int(math.Round(*pos)))
-	}
-	// A menu around the slider closes on the arrow keys, so the slider takes them here.
-	if slider.Shortcut(0, ui.KeyLeft) {
-		set(at - 1)
-	}
-	if slider.Shortcut(0, ui.KeyRight) {
-		set(at + 1)
-	}
+// StopSlider draws a slider with a dot at each of its stops.
+func StopSlider(p theme.Palette, props StopSliderProps) ui.Element {
+	last := func() float64 { return float64(max(props.Stops()-1, 0)) }
+	pos := ui.NewSignal(float64(ui.Untrack(props.At)))
 	// With no stop in force the place is off the track, so that a press on
 	// any stop moves it.
-	*pos = float64(at)
-	if at >= 0 {
-		slider.Value(props.Name(at))
+	ui.Watch(props.At, func(at, _ int) { pos.Set(float64(at)) })
+	move := func(stop int) {
+		stop = max(0, min(stop, ui.Untrack(props.Stops)-1))
+		pos.Set(float64(stop))
+		if props.OnMove != nil {
+			props.OnMove(stop)
+		}
 	}
-	focused := slider.Focused()
-	slider.Draw(func(painter *ui.Painter, r ui.Rect) {
-		x0, span, mid := track(painter, r)
+	slider := ui.SliderBase(pos, 0, last, ui.SliderOptions{Step: 1}).Label(props.Label).FocusRing(false).
+		Style(style.Grow(1), style.MinWidth(0), style.Height(stopSliderH), style.Padding(0, StopSliderThumb/2, 0, StopSliderThumb/2),
+			style.Cursor(style.CursorPointer), style.Disabled(style.Cursor(style.CursorDefault))).
+		Disabled(func() bool { return props.Stops() == 0 }).
+		OnChange(func() { move(int(math.Round(pos.Peek()))) }).
+		// A menu around the slider closes on the arrow keys, so the slider takes them here.
+		OnKey(func(ev ui.KeyEvent) bool {
+			if ev.Mods != 0 {
+				return false
+			}
+			switch ev.Key {
+			case ui.KeyLeft:
+				move(ui.Untrack(props.At) - 1)
+			case ui.KeyRight:
+				move(ui.Untrack(props.At) + 1)
+			default:
+				return false
+			}
+			return true
+		})
+	slider.Value(func() string {
+		if at := props.At(); at >= 0 && props.Stops() > 0 {
+			return props.Name(at)
+		}
+		return ""
+	})
+	focused := ui.NewMemo(slider.Focused)
+	stops, at := ui.NewMemo(props.Stops), ui.NewMemo(props.At)
+	ui.Effect(func() {
+		focused.Get()
+		stops.Get()
+		at.Get()
+		slider.Repaint()
+	})
+	return slider.Draw(func(painter *ui.Painter, r ui.Rect) {
+		stops, at := stops.Peek(), at.Peek()
+		x0, span, mid := r.X+StopSliderThumb/2, r.W-StopSliderThumb, r.Y+r.H/2
+		painter.Fill(ui.Rect{X: x0, Y: mid - 1.5, W: span, H: 3}, p.FillSecondary, 1.5)
+		if stops == 0 {
+			return
+		}
 		place := func(stop int) float32 {
-			if last == 0 {
+			if stops == 1 {
 				return x0
 			}
-			return x0 + span*float32(stop)/float32(last)
+			return x0 + span*float32(stop)/float32(stops-1)
 		}
 		thumb := x0
 		if at >= 0 {
 			thumb = place(at)
 			painter.Fill(ui.Rect{X: x0, Y: mid - 1.5, W: thumb - x0, H: 3}, p.TextSecondary, 1.5)
 		}
-		for stop := range props.Stops {
+		for stop := range stops {
 			ink := p.TextMuted
 			if x := place(stop); at >= 0 && x <= thumb {
 				ink = p.TextSecondary
@@ -210,11 +232,10 @@ func StopSlider(c *ui.Context, pos *float64, p theme.Palette, props StopSliderPr
 		if at < 0 {
 			return
 		}
-		if focused {
+		if focused.Peek() {
 			ring := StopSliderThumb + 6
-			painter.Stroke(ui.Rect{X: thumb - ring/2, Y: mid - ring/2, W: ring, H: ring}, p.BorderFocus, ring/2, 1.5)
+			painter.Border(ui.Rect{X: thumb - ring/2, Y: mid - ring/2, W: ring, H: ring}, p.BorderFocus, 1.5, ring/2)
 		}
 		painter.Fill(ui.Rect{X: thumb - StopSliderThumb/2, Y: mid - StopSliderThumb/2, W: StopSliderThumb, H: StopSliderThumb}, p.Solid, StopSliderThumb/2)
 	})
-	return slider, moved
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/text/unicode/norm"
 )
@@ -60,76 +61,20 @@ func (r HostAutomationRow) ExpectedOwner() any {
 	return map[string]any{"selector": sel}
 }
 
-type EditorDraft struct {
-	Open                   bool
-	IsEdit                 bool
-	EditID                 string
-	ExpectedOwner          any
-	CreationKey            string
-	MachineID              string
-	Name                   string
-	AgentID                string
-	SurfaceIndex           int // 0 = Terminal (default), 1 = Chat (Zero-PTY Relay opt-in)
-	PermissionMode         string
-	Model                  string
-	ExtraAgentArgs         string
-	PromptBuf              *ui.TextBuffer
-	WorkspaceIndex         int // 0 = Existing workspace, 1 = New worktree per run
-	WorkspaceID            string
-	RepoID                 string
-	BaseBranch             string
-	SetupIndex             int // 0 = Skip orca.yaml setup, 1 = Run with an approved pin
-	HooksLoadedFor         string
-	HooksLoading           bool
-	HooksInfo              *orcarpc.RepoHooksInfo
-	HooksErr               string
-	setupApproval          setupApproval
-	ReuseSession           bool
-	Preset                 string // "daily" | "weekdays" | "hourly" | "weekly" | "custom"
-	TimeHHMM               string
-	IntervalHours          string
-	Weekday                string
-	CustomSchedule         string // 5-field cron or RRULE
-	Timezone               string
-	originalTimezone       string
-	MissedRunGraceMinutes  string
-	PrecheckCommand        string
-	PrecheckTimeoutSeconds string
-	TimeoutMinutes         string
-	KeepWorkspaces         string
-	Enabled                bool
-	AdvancedOpen           bool
-	TemplateMenuOpen       bool
-	ValidationErr          string
-	Submitting             bool
-}
-
-type setupApproval struct {
-	target string
-	hash   string
-}
-
-func (d *EditorDraft) hookTarget() string {
-	return d.MachineID + "::" + d.RepoID + "::" + strings.TrimSpace(d.BaseBranch)
-}
-
-type EditorSubmission struct {
-	IsEdit        bool
-	MachineID     string
-	AutomationID  string
-	ExpectedOwner any
-	Payload       map[string]any
-}
-
+// State is the automations page's model. It is used on the UI thread alone:
+// goroutines post what they fetched. After changing a plain field, call
+// Rev.Touch; the signals tell their own changes.
 type State struct {
+	Rev rx.Rev
+
 	// PageView drives the Orca RailPage drill-down navigation:
 	// "" or "automations" = Automations list, "runs" = Runs table, "detail" = Automation Detail, "run" = Run Details.
 	PageView          string
 	RunsAutoFilterKey string
-	PromptExpanded    bool
-	FilterMenuOpen    bool
+	PromptExpanded    *ui.Signal[bool]
+	FilterMenuOpen    *ui.Signal[bool]
 
-	SearchQuery   string
+	SearchQuery   *ui.Signal[string]
 	FilterMachine string // "__all__" or "" = all; "__local__" = local; else paired machineID
 	FilterEnabled string // "" | "enabled" | "paused"
 	FilterOutcome string // "" | "completed" | "failed" | "active" | "skipped"
@@ -147,7 +92,7 @@ type State struct {
 
 	SplitX float32
 
-	ConfirmDeleteOpen   bool
+	ConfirmDeleteOpen   *ui.Signal[bool]
 	ConfirmDeleteTarget *HostAutomationRow
 
 	Editor EditorDraft
@@ -155,14 +100,16 @@ type State struct {
 
 func NewState() *State {
 	return &State{
-		SortBy:         "lastRun",
-		SplitX:         0.52,
-		RunsByRowKey:   make(map[string][]orcarpc.AutomationRunItem),
-		FullRunFetched: make(map[string]bool),
-		BusyByKey:      make(map[string]bool),
-		Editor: EditorDraft{
-			PromptBuf: ui.NewTextBuffer(""),
-		},
+		SortBy:            "lastRun",
+		SplitX:            0.52,
+		RunsByRowKey:      make(map[string][]orcarpc.AutomationRunItem),
+		FullRunFetched:    make(map[string]bool),
+		BusyByKey:         make(map[string]bool),
+		Editor:            NewEditorDraft(),
+		SearchQuery:       ui.NewSignal(""),
+		PromptExpanded:    ui.NewSignal(false),
+		FilterMenuOpen:    ui.NewSignal(false),
+		ConfirmDeleteOpen: ui.NewSignal(false),
 	}
 }
 
@@ -205,7 +152,7 @@ func (s *State) OpenDetail(rowKey string) {
 	s.SelectedRowKey = rowKey
 	s.SelectedRunID = ""
 	s.PageView = "detail"
-	s.PromptExpanded = false
+	s.PromptExpanded.Set(false)
 }
 
 func (s *State) OpenRun(rowKey, runID string) {
@@ -282,10 +229,10 @@ func (s *State) ResetForProfileSwitch() {
 	if strings.HasPrefix(s.RunsAutoFilterKey, "::") {
 		s.RunsAutoFilterKey = ""
 	}
-	s.ConfirmDeleteOpen = false
+	s.ConfirmDeleteOpen.Set(false)
 	s.ConfirmDeleteTarget = nil
-	if s.Editor.Open && s.Editor.MachineID == "" {
-		s.Editor.Open = false
+	if s.Editor.Open.Peek() && s.Editor.MachineID.Peek() == "" {
+		s.Editor.Open.Set(false)
 	}
 }
 
@@ -525,7 +472,7 @@ func containsAllTerms(hay string, terms []string) bool {
 }
 
 func (s *State) FilteredRows() []HostAutomationRow {
-	terms := strings.Fields(norm.NFC.String(strings.ToLower(s.SearchQuery)))
+	terms := strings.Fields(norm.NFC.String(strings.ToLower(s.SearchQuery.Get())))
 	out := make([]HostAutomationRow, 0, len(s.Rows))
 	for i := range s.Rows {
 		r := &s.Rows[i]
@@ -574,7 +521,11 @@ func (s *State) FilteredRows() []HostAutomationRow {
 		ti := rowLastActivityMS(out[i])
 		tj := rowLastActivityMS(out[j])
 		if ti == tj {
-			return strings.ToLower(out[i].Automation.Name) < strings.ToLower(out[j].Automation.Name)
+			// The key settles full ties, so a poll never swaps equal rows.
+			if a, b := strings.ToLower(out[i].Automation.Name), strings.ToLower(out[j].Automation.Name); a != b {
+				return a < b
+			}
+			return out[i].Key() < out[j].Key()
 		}
 		if s.SortAsc {
 			return ti < tj
@@ -585,7 +536,7 @@ func (s *State) FilteredRows() []HostAutomationRow {
 }
 
 func (s *State) FilteredRunEntries() []CrossHostRunEntry {
-	terms := strings.Fields(strings.ToLower(strings.TrimSpace(s.SearchQuery)))
+	terms := strings.Fields(strings.ToLower(strings.TrimSpace(s.SearchQuery.Get())))
 	var entries []CrossHostRunEntry
 	for i := range s.Rows {
 		r := &s.Rows[i]
@@ -730,166 +681,6 @@ func (s *State) MoveSelection(delta int) *HostAutomationRow {
 		s.ensureValidRunSelection(chosen)
 	}
 	return &chosen
-}
-
-func (s *State) OpenCreateModal(defaultMachineID string, machines []MachineInfo) {
-	tz := defaultIANATimezone()
-	wsID := ""
-	repoID := ""
-	for _, m := range machines {
-		if m.ID == defaultMachineID {
-			for _, p := range m.Projects {
-				if p.Kind != "folder" {
-					repoID = p.ID
-					break
-				}
-			}
-			if repoID == "" && len(m.Projects) > 0 {
-				repoID = m.Projects[0].ID
-			}
-			for _, sp := range m.Spaces {
-				if repoID != "" && sp.RepoID == repoID {
-					wsID = sp.ID
-					break
-				}
-			}
-			if wsID == "" && len(m.Spaces) > 0 {
-				wsID = m.Spaces[0].ID
-				if repoID == "" && m.Spaces[0].RepoID != "" {
-					repoID = m.Spaces[0].RepoID
-				}
-			}
-			break
-		}
-	}
-	s.Editor = EditorDraft{
-		Open:                   true,
-		IsEdit:                 false,
-		CreationKey:            newCreationUUID(),
-		MachineID:              defaultMachineID,
-		AgentID:                "claude",
-		SurfaceIndex:           0, // Default: Terminal (PTY + Hooks) for Orca Mobile Open-agent parity!
-		PermissionMode:         "default",
-		PromptBuf:              ui.NewTextBuffer(""),
-		WorkspaceIndex:         0,
-		WorkspaceID:            wsID,
-		RepoID:                 repoID,
-		SetupIndex:             0,
-		Preset:                 "daily",
-		TimeHHMM:               "09:00",
-		IntervalHours:          "4",
-		Weekday:                "MO",
-		Timezone:               tz,
-		MissedRunGraceMinutes:  "720",
-		PrecheckTimeoutSeconds: "60",
-		TimeoutMinutes:         "60",
-		KeepWorkspaces:         "5",
-		Enabled:                true,
-	}
-}
-
-func (s *State) OpenCreateModalFromTemplate(defaultMachineID string, machines []MachineInfo, tpl AutomationTemplate) {
-	s.OpenCreateModal(defaultMachineID, machines)
-	ApplyTemplate(&s.Editor, tpl)
-}
-
-func (s *State) OpenEditModal(row HostAutomationRow) {
-	a := row.Automation
-	surfIdx := 0
-	if strings.EqualFold(a.Surface, "chat") && SupportsStructuredChat(a.AgentID) {
-		surfIdx = 1
-	}
-	permMode := "default"
-	model := ""
-	if a.LaunchPreferences != nil {
-		if a.LaunchPreferences.PermissionMode != "" {
-			permMode = a.LaunchPreferences.PermissionMode
-		}
-		model = a.LaunchPreferences.Model
-	}
-	wsIdx := 0
-	if a.WorkspaceMode == "new_per_run" {
-		wsIdx = 1
-	}
-	wsID := ""
-	if a.WorkspaceID != nil {
-		wsID = *a.WorkspaceID
-	}
-	repoID := a.ProjectID
-	if a.RunContext != nil && a.RunContext.RepoID != "" {
-		repoID = a.RunContext.RepoID
-	}
-	baseBranch := ""
-	if a.BaseBranch != nil {
-		baseBranch = *a.BaseBranch
-	}
-	setupIdx := 0
-	if a.SetupDecision == "run" {
-		setupIdx = 1
-	}
-	precheckCmd := ""
-	precheckTimeout := "60"
-	if a.Precheck != nil {
-		precheckCmd = a.Precheck.Command
-		if a.Precheck.TimeoutSeconds > 0 {
-			precheckTimeout = strconv.Itoa(a.Precheck.TimeoutSeconds)
-		}
-	}
-	graceStr := "720"
-	if a.MissedRunGraceMinutes > 0 {
-		graceStr = strconv.Itoa(a.MissedRunGraceMinutes)
-	}
-	timeoutStr := "60"
-	if a.RunTimeoutMinutes != nil && *a.RunTimeoutMinutes > 0 {
-		timeoutStr = strconv.Itoa(*a.RunTimeoutMinutes)
-	}
-	keepStr := "5"
-	if a.KeepCleanWorkspaces != nil && *a.KeepCleanWorkspaces >= 0 {
-		keepStr = strconv.Itoa(*a.KeepCleanWorkspaces)
-	}
-	preset, hhmm, interval, weekday, custom := inferDraftScheduleFromRRule(a.RRule)
-	tz := firstNonEmptyStr(a.Timezone, defaultIANATimezone())
-	advOpen := strings.TrimSpace(model) != "" ||
-		strings.TrimSpace(a.ExtraAgentArgs) != "" ||
-		strings.TrimSpace(precheckCmd) != ""
-
-	s.Editor = EditorDraft{
-		Open:                   true,
-		IsEdit:                 true,
-		EditID:                 a.ID,
-		ExpectedOwner:          row.ExpectedOwner(),
-		MachineID:              row.MachineID,
-		Name:                   a.Name,
-		AgentID:                firstNonEmptyStr(a.AgentID, "claude"),
-		SurfaceIndex:           surfIdx,
-		PermissionMode:         permMode,
-		Model:                  model,
-		ExtraAgentArgs:         a.ExtraAgentArgs,
-		PromptBuf:              ui.NewTextBuffer(a.Prompt),
-		WorkspaceIndex:         wsIdx,
-		WorkspaceID:            wsID,
-		RepoID:                 repoID,
-		BaseBranch:             baseBranch,
-		SetupIndex:             setupIdx,
-		ReuseSession:           a.ReuseSession,
-		Preset:                 preset,
-		TimeHHMM:               hhmm,
-		IntervalHours:          interval,
-		Weekday:                weekday,
-		CustomSchedule:         custom,
-		Timezone:               tz,
-		originalTimezone:       tz,
-		MissedRunGraceMinutes:  graceStr,
-		PrecheckCommand:        precheckCmd,
-		PrecheckTimeoutSeconds: precheckTimeout,
-		TimeoutMinutes:         timeoutStr,
-		KeepWorkspaces:         keepStr,
-		Enabled:                a.Enabled,
-		AdvancedOpen:           advOpen,
-	}
-	if a.SetupTrustHash != "" {
-		s.Editor.setupApproval = setupApproval{target: s.Editor.hookTarget(), hash: a.SetupTrustHash}
-	}
 }
 
 func ResolveRowProjectAndWorkspace(row HostAutomationRow, machines []MachineInfo) (projectName, workspaceName string) {

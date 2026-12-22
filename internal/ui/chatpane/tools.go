@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -11,8 +12,10 @@ import (
 	"github.com/dacsang97/gorca/internal/linediff"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -261,8 +264,9 @@ func (t toolSummary) path() bool {
 	return false
 }
 
-// rowDerived is what drawing a row reads out of its body, kept for as long
-// as the journal holds the same row object.
+// rowDerived is what showing a row reads out of its body, kept for as long
+// as the journal holds the same row object. A row that changed otherwise,
+// as by more output, keeps what was read of its input and its patch.
 type rowDerived struct {
 	item *orcarpc.ChatItem
 	tool toolSummary
@@ -287,16 +291,27 @@ func (d *rowDerived) inputFiles() []fileDiff {
 const shownLimit = 96 << 10
 
 func (s *SessionState) derive(it *orcarpc.ChatItem) *rowDerived {
-	if d := s.derived[it.ItemID]; d != nil && d.item == it {
-		return d
+	was := s.derived[it.ItemID]
+	if was != nil && was.item == it {
+		return was
 	}
 	d := &rowDerived{item: it}
 	body := &it.Body
+	same := was != nil && was.item.Body.Kind == body.Kind
 	switch body.Kind {
 	case "tool-call":
+		if same && was.item.Body.Name == body.Name && bytes.Equal(was.item.Body.Input, body.Input) {
+			d.tool, d.input, d.files, d.filesRead = was.tool, was.input, was.files, was.filesRead
+			break
+		}
 		d.tool = summarizeTool(body.Name, body.Input)
 		d.input = toolInputText(d.tool, body.Input)
 	case "diff":
+		if same && body.Patch != nil && was.item.Body.Patch != nil &&
+			was.item.Body.Path == body.Path && was.item.Body.Patch.Head == body.Patch.Head {
+			d.files = was.files
+			break
+		}
 		if body.Patch != nil {
 			d.files = []fileDiff{parsedDiff(body.Path, body.Patch.Head)}
 		}
@@ -338,150 +353,227 @@ func clip(text string) string {
 
 // toolDiffs are the diffs to show for a tool row: those of its diff rows,
 // or else the ones its input describes.
-func (s *SessionState) toolDiffs(it *orcarpc.ChatItem) (rows []*orcarpc.ChatItem, files []fileDiff) {
+func (s *SessionState) toolDiffs(it *orcarpc.ChatItem) (rows []string, files []*fileDiff) {
 	for _, kid := range s.tl.children[it.ItemID] {
 		if kid.Body.Kind == "diff" {
-			rows = append(rows, kid)
-			files = append(files, s.derive(kid).files...)
+			rows = append(rows, kid.ItemID)
+			files = appendFiles(files, s.derive(kid).files)
 		}
 	}
 	if len(rows) == 0 {
-		files = s.derive(it).inputFiles()
+		files = appendFiles(nil, s.derive(it).inputFiles())
 	}
 	return rows, files
 }
 
-func renderTool(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, cb Callbacks) {
-	p := cb.Palette
-	body := &it.Body
-	d := s.derive(it)
-	sum := d.tool
-	state := body.State
-	if state == "running" && !s.f.working {
-		// Nothing runs once the agent stopped, whatever the row last said.
-		state = "completed"
+func appendFiles(to []*fileDiff, files []fileDiff) []*fileDiff {
+	for i := range files {
+		to = append(to, &files[i])
 	}
-	failed := state == "failed"
-	diffRows, files := s.toolDiffs(it)
-	kids := s.tl.children[it.ItemID]
-	// A row with nothing under it is a plain line, not a fold.
-	folds := len(files) > 0 || d.input != "" || len(kids) > 0 ||
-		(body.Output != nil && body.Output.Head != "") || (it.Shortened && cb.OnLoadRow != nil)
-	open := folds && s.open(it.ItemID, false)
+	return to
+}
 
-	verb := sum.verb(state)
-	label := verb
-	if sum.target != "" {
-		label += " " + sum.target
+func (r item) renderTool() {
+	s, p, cb := r.s, r.p, r.cb
+	sum := ui.NewMemo(func() toolSummary { return s.derive(r.it.Get()).tool })
+	input := r.textMemo(func(it *orcarpc.ChatItem) string { return s.derive(it).input })
+	state := ui.NewMemo(func() string {
+		if at := r.body().State; at != "running" || r.working.Get() {
+			return at
+		}
+		// Nothing runs once the agent stopped, whatever the row last said.
+		return "completed"
+	})
+	diffRows := r.rowIDs(func() []string { rows, _ := s.toolDiffs(r.it.Get()); return rows })
+	files := ui.NewMemoFunc(func() []*fileDiff {
+		s.shown.Track()
+		_, files := s.toolDiffs(r.it.Get())
+		return files
+	}, slices.Equal)
+	kids := r.rowIDs(func() []string {
+		var ids []string
+		for _, kid := range s.tl.children[r.id] {
+			if kid.Body.Kind != "diff" {
+				ids = append(ids, kid.ItemID)
+			}
+		}
+		return ids
+	})
+	output := func() *orcarpc.ChatItem {
+		if it := r.it.Get(); it.Body.Output != nil && it.Body.Output.Head != "" {
+			return it
+		}
+		return nil
 	}
-	if failed {
-		// Only the glyph's color says so on screen.
-		label += ", failed"
+	// A row with nothing under it is a plain line, not a fold.
+	folds := ui.NewMemo(func() bool {
+		return len(files.Get()) > 0 || input.Get() != "" || len(kids.Get()) > 0 || len(diffRows.Get()) > 0 || output() != nil ||
+			(r.it.Get().Shortened && cb.OnLoadRow != nil)
+	})
+	open := follow(s, func() bool { return folds.Get() && s.open(r.id, false) })
+	label := func() string {
+		of, at := sum.Get(), state.Get()
+		text := of.verb(at)
+		if of.target != "" {
+			text += " " + of.target
+		}
+		if at == "failed" {
+			// Only the glyph's color says so on screen.
+			text += ", failed"
+		}
+		return text
 	}
-	ui.Column(c).FillWidth().PaddingY(1).Children(func() {
-		line, lit := rowLine(c, label, folds)
-		line.Children(func() {
-			ui.Row(c).FillWidth().Gap(rowGap).Children(func() {
-				glyphInk := p.TextMuted
-				if failed {
-					glyphInk = p.Danger
-				}
-				if state == "running" {
-					uikit.Spinner(c, rowGlyph, glyphInk)
-				} else {
-					ui.Icon(c, sum.icon()).Size(rowGlyph, rowGlyph).TextColor(glyphInk).Shrink(0)
-				}
-				// A shell call reads as its command alone.
-				if sum.kind != toolShell || sum.target == "" {
-					ui.Text(c, verb).FontSize(theme.FontBase).SingleLine().Shrink(0).
-						TextColor(rowInk(line, "verb", lit, p.TextMuted, p.TextSecondary))
-				}
-				if sum.target != "" {
-					target := ui.Text(c, sum.target).FontSize(theme.FontBase).SingleLine().Shrink(1).MinWidth(0).
-						TextColor(rowInk(line, "target", lit, p.TextSecondary, p.TextPrimary))
-					if sum.code() {
-						target.Font("monospace").FontSize(theme.FontSM)
+	ui.Column().Style(style.Width(style.Fill), style.Padding(1, 0, 1, 0)).Children(func() {
+		ui.DynamicOn(folds.Get, func(folds bool) {
+			line := rowLine(label, folds)
+			if folds {
+				line.OnClick(r.toggle)
+			}
+			line.Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(rowGap)).Children(func() {
+					renderToolGlyph(sum, state, p)
+					renderToolWords(sum, state, p)
+					diffStat(files.Get, p)
+					exit := ui.NewMemo(func() int {
+						if code := r.body().ExitCode; code != nil {
+							return *code
+						}
+						return 0
+					})
+					ui.Show(func() bool { return exit.Get() != 0 }, func() {
+						ui.Text(func() string { return "exit " + strconv.Itoa(exit.Get()) }).Style(style.FontSize(theme.FontXS), style.FontFeatures("tnum"), style.TextColor(p.TextMuted), style.SingleLine(true), style.NoShrink(true))
+					})
+					if folds {
+						chevron(open, p)
 					}
-					if sum.path() {
-						target.TruncateStart()
-					}
-				}
-				diffStat(c, files, p)
-				if code := body.ExitCode; code != nil && *code != 0 {
-					ui.Text(c, "exit "+strconv.Itoa(*code)).FontSize(theme.FontXS).FontFeatures("tnum").
-						TextColor(p.TextMuted).SingleLine().Shrink(0)
-				}
-				if folds {
-					chevron(c, open, p)
-				}
+				})
 			})
 		})
-		if folds && line.Clicked() {
-			s.toggle(it.ItemID, false)
-		}
-		if !open {
-			return
-		}
-		ui.Column(c).FillWidth().PaddingLeft(rowIndent).PaddingTop(4).PaddingBottom(8).Gap(8).Children(func() {
-			for _, row := range diffRows {
-				renderDiff(c.Key(row.ItemID), s, row, true, cb)
-			}
-			if len(diffRows) == 0 {
-				for i := range files {
-					renderFileDiff(c.Key(i), s, foldKey(it.ItemID, i), &files[i], true, p, nil)
-				}
-			}
-			// An edit's input is the change its diff already shows.
-			if len(files) == 0 && d.input != "" {
-				title := "Input"
-				if sum.kind == toolShell {
-					title = "Command"
-				}
-				codeBlock(c.Key("input"), title, d.input, p)
-			}
-			for _, kid := range kids {
-				if kid.Body.Kind != "diff" {
-					ui.Column(c.Key(kid.ItemID)).FillWidth().Children(func() {
-						renderItem(c, s, kid, -1, cb)
-					})
-				}
-			}
-			if out := body.Output; out != nil && out.Head != "" {
-				title := "Output"
-				if out.Truncated {
-					title = fmt.Sprintf("Output · first %s of %s", byteSize(len(out.Head)), byteSize(out.ByteLength))
-				}
-				codeBlock(c.Key("output"), title, clip(out.Head), p)
-			}
-			loadWhole(c, s, it, cb)
+		ui.Show(open, func() {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(4, 0, 8, rowIndent), style.Gap(8)).Children(func() {
+				ui.For(diffRows, func(id string) string { return id }, func(id string) { r.row(id, true).renderDiff(true) })
+				eachIndexed(func() []*fileDiff {
+					if len(diffRows.Get()) > 0 {
+						return nil
+					}
+					return files.Get()
+				}, func(i int, f *fileDiff) {
+					r.renderFileDiff(foldKey(r.id, i), rx.Const(f), true, nil)
+				})
+				// An edit's input is the change its diff already shows.
+				ui.Show(func() bool { return len(files.Get()) == 0 && input.Get() != "" }, func() {
+					codeBlock(func() string {
+						if sum.Get().kind == toolShell {
+							return "Command"
+						}
+						return "Input"
+					}, input, p)
+				})
+				ui.For(kids, func(id string) string { return id }, func(id string) {
+					ui.Column().Style(style.Width(style.Fill)).Children(func() { r.renderItem(id, true) })
+				})
+				ui.Show(func() bool { return output() != nil }, func() {
+					codeBlock(func() string {
+						it := output()
+						if it == nil || !it.Body.Output.Truncated {
+							return "Output"
+						}
+						out := it.Body.Output
+						return fmt.Sprintf("Output · first %s of %s", byteSize(len(out.Head)), byteSize(out.ByteLength))
+					}, ui.NewMemo(func() string {
+						if it := output(); it != nil {
+							return clip(it.Body.Output.Head)
+						}
+						return ""
+					}), p)
+				})
+				r.renderRest()
+			})
 		})
 	})
 }
 
-// loadWhole reads a shortened row whole while its detail shows, and says so.
-func loadWhole(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, cb Callbacks) {
-	if !it.Shortened || cb.OnLoadRow == nil {
+func renderToolGlyph(sum *ui.Memo[toolSummary], state *ui.Memo[string], p theme.Palette) {
+	type mark struct {
+		glyph           *ui.SVG
+		running, failed bool
+	}
+	ui.DynamicOn(func() mark {
+		return mark{sum.Get().icon(), state.Get() == "running", state.Get() == "failed"}
+	}, func(m mark) {
+		ink := p.TextMuted
+		if m.failed {
+			ink = p.Danger
+		}
+		if m.running {
+			uikit.Spinner(rowGlyph, ink)
+			return
+		}
+		ui.Icon(m.glyph).Style(style.Width(rowGlyph), style.Height(rowGlyph), style.TextColor(ink), style.NoShrink(true))
+	})
+}
+
+func renderToolWords(sum *ui.Memo[toolSummary], state *ui.Memo[string], p theme.Palette) {
+	// A shell call reads as its command alone.
+	ui.Show(func() bool { return sum.Get().kind != toolShell || sum.Get().target == "" }, func() {
+		ui.Text(func() string { return sum.Get().verb(state.Get()) }).
+			Style(style.FontSize(theme.FontBase), style.SingleLine(true), style.NoShrink(true), rowInk(p.TextMuted, p.TextSecondary))
+	})
+	type face struct{ shown, code, path bool }
+	ui.DynamicOn(func() face {
+		of := sum.Get()
+		return face{of.target != "", of.code(), of.path()}
+	}, func(f face) {
+		if !f.shown {
+			return
+		}
+		target := ui.Text(func() string { return sum.Get().target }).
+			Style(style.FontSize(theme.FontBase), style.SingleLine(true), style.Shrink(1), style.MinWidth(0), rowInk(p.TextSecondary, p.TextPrimary))
+		if f.code {
+			target.Style(style.Font("monospace"), style.FontSize(theme.FontSM))
+		}
+		if f.path {
+			target.TruncateStart()
+		}
+	})
+}
+
+// renderRest reads a shortened row whole while its detail shows, and says so.
+func (r item) renderRest() {
+	s, p, cb := r.s, r.p, r.cb
+	if cb.OnLoadRow == nil {
 		return
 	}
-	p := cb.Palette
-	w := s.f.work[it.ItemID]
-	switch {
-	case w.loading:
-		ui.Row(c).Gap(6).Children(func() {
-			uikit.Spinner(c, 11, p.TextMuted)
-			ui.Text(c, "Loading the rest…").FontSize(theme.FontXS + 0.5).TextColor(p.TextMuted).SingleLine()
-		})
-	case w.loadErr != "":
-		ui.Row(c).Gap(8).Children(func() {
-			ui.Text(c, "Couldn't load the rest: "+w.loadErr).FontSize(theme.FontXS + 0.5).TextColor(p.Danger).
-				Grow(1).MinWidth(0)
-			if uikit.Button(c, "Retry", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM}).Clicked() {
-				s.beginLoad(it, cb)
-			}
-		})
-	case w.loadedRev != it.Revision:
-		s.beginLoad(it, cb)
+	type rest struct {
+		due, loading bool
+		err          string
 	}
+	state := follow(s, func() rest {
+		it := r.it.Get()
+		if !it.Shortened {
+			return rest{}
+		}
+		w := s.f.work[r.id]
+		return rest{due: !w.loading && w.loadErr == "" && w.loadedRev != it.Revision, loading: w.loading, err: w.loadErr}
+	})
+	ui.Watch(func() bool { return state.Get().due }, func(due, _ bool) {
+		if due {
+			s.beginLoad(r.held(), cb)
+		}
+	})
+	ui.Show(func() bool { return state.Get().loading }, func() {
+		ui.Row().Style(style.Gap(6)).Children(func() {
+			uikit.Spinner(11, p.TextMuted)
+			ui.Text("Loading the rest…").Style(style.FontSize(theme.FontXS+0.5), style.TextColor(p.TextMuted), style.SingleLine(true))
+		})
+	}, func() {
+		ui.Show(func() bool { return state.Get().err != "" }, func() {
+			ui.Row().Style(style.Gap(8)).Children(func() {
+				ui.Text(func() string { return "Couldn't load the rest: " + state.Get().err }).Style(style.FontSize(theme.FontXS+0.5), style.TextColor(p.Danger), style.Grow(1), style.MinWidth(0))
+				uikit.Button("Retry", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM}).OnClick(func() { s.beginLoad(r.held(), cb) })
+			})
+		})
+	})
 }
 
 func (s *SessionState) beginLoad(it *orcarpc.ChatItem, cb Callbacks) {
@@ -491,6 +583,7 @@ func (s *SessionState) beginLoad(it *orcarpc.ChatItem, cb Callbacks) {
 	w.loading, w.loadedRev, w.loadErr = true, rev, ""
 	s.f.work[it.ItemID] = w
 	cb.OnLoadRow(s.SessionID, it.ItemID)
+	s.Rev.Touch()
 }
 
 func byteSize(n int) string {
@@ -504,32 +597,34 @@ func byteSize(n int) string {
 }
 
 // codeBlock shows text of a tool's detail in a box that scrolls past its height.
-func codeBlock(c *ui.Context, title, text string, p theme.Palette) {
-	ui.Column(c).FillWidth().Gap(4).Children(func() {
-		ui.Text(c, title).FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).TextColor(p.TextMuted).SingleLine()
-		ui.Scroll(c).FillWidth().MaxHeight(260).Radius(theme.RadiusSM).
-			Background(p.FillQuaternary).Border(1, p.BorderSubtle).Children(func() {
-			ui.Text(c, text).Font("monospace").FontSize(theme.FontSM).LineHeight(1.45).
-				TextColor(p.TextSecondary).Padding(8, 10).Selectable()
+func codeBlock(title func() string, text *ui.Memo[string], p theme.Palette) {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+		ui.Text(title).Style(style.FontSize(theme.FontXS), style.FontWeight(style.Weight(theme.WeightSemibold)), style.TextColor(p.TextMuted), style.SingleLine(true))
+		ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(260), style.Radius(theme.RadiusSM), style.Background(p.FillQuaternary), style.BorderWidth(1), style.BorderColor(p.BorderSubtle)).Children(func() {
+			ui.Text(text).Style(style.Font("monospace"), style.FontSize(theme.FontSM), style.LineHeight(1.45), style.TextColor(p.TextSecondary), style.Padding(8, 10)).Selectable()
 		})
 	})
 }
 
 // diffStat shows the lines a tool added and removed.
-func diffStat(c *ui.Context, files []fileDiff, p theme.Palette) {
-	added, removed := 0, 0
-	for i := range files {
-		added += files[i].added
-		removed += files[i].removed
-	}
-	if added == 0 && removed == 0 {
-		return
-	}
-	ui.Row(c).Gap(5).Shrink(0).Children(func() {
-		ui.Text(c, "+"+strconv.Itoa(added)).FontSize(theme.FontXS + 0.5).FontFeatures("tnum").
-			TextColor(p.Success).SingleLine()
-		ui.Text(c, "−"+strconv.Itoa(removed)).FontSize(theme.FontXS + 0.5).FontFeatures("tnum").
-			TextColor(p.Danger).SingleLine()
+func diffStat(files func() []*fileDiff, p theme.Palette) {
+	type stat struct{ added, removed int }
+	sum := ui.NewMemo(func() stat {
+		var st stat
+		for _, f := range files() {
+			st.added += f.added
+			st.removed += f.removed
+		}
+		return st
+	})
+	ui.Show(func() bool { return sum.Get() != stat{} }, func() {
+		count := func(text func() string, ink style.Color) {
+			ui.Text(text).Style(style.FontSize(theme.FontXS+0.5), style.FontFeatures("tnum"), style.TextColor(ink), style.SingleLine(true))
+		}
+		ui.Row().Style(style.Gap(5), style.NoShrink(true)).Children(func() {
+			count(func() string { return "+" + strconv.Itoa(sum.Get().added) }, p.Success)
+			count(func() string { return "−" + strconv.Itoa(sum.Get().removed) }, p.Danger)
+		})
 	})
 }
 

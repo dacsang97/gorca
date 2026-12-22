@@ -31,15 +31,9 @@ func TestNestedBotPanel(t *testing.T) {
 		},
 		LocalActions: LocalActions{OnAutomation: func(a Automation, v string) { act = a.ID + v }, OnSuggestion: func(_ Bot, id, v string) { act = id + v }},
 	}
-	tt := ui.NewTester(func(c *ui.Context) { c.SetTheme(cb.Palette.UITheme()); renderDetail(c, s, b, cb) }, 1100, 1050)
+	tt := ui.NewTester(func() { newView(s, cb).about(func() Bot { return b }).page() }, 1100, 1050)
 	tt.Frame()
-	click := func(label string) {
-		t.Helper()
-		if err := tt.Click(label); err != nil {
-			t.Fatal(err, tt.Texts())
-		}
-		tt.Frame()
-	}
+	click := clicker(t, tt)
 	click("Morning brief")
 	if !tt.HasText("Read updates") {
 		t.Fatal(tt.Texts())
@@ -101,6 +95,7 @@ func TestNestedBotPanel(t *testing.T) {
 	if s.Panel.tab != panelFiles {
 		t.Fatal(s.Panel.tab)
 	}
+	checkReactive(t, tt)
 }
 
 func TestBotHistorySearchIgnoresLateResults(t *testing.T) {
@@ -109,9 +104,10 @@ func TestBotHistorySearchIgnoresLateResults(t *testing.T) {
 	s.Details[b.ID] = &Detail{Chats: []Chat{{ID: "one", Title: "First thread"}, {ID: "two", Title: "Second thread"}}}
 	pending := map[string]func([]string, int, error){}
 	cb := Callbacks{Palette: theme.Light, SearchChats: func(_ Bot, q string, finish func([]string, int, error)) { pending[q] = finish }}
-	tt := ui.NewTester(func(c *ui.Context) { renderPanelChats(c, s, b, cb) }, 300, 480)
+	tt := ui.NewTester(func() { newView(s, cb).about(func() Bot { return b }).panelChats() }, 300, 480)
 	for _, query := range []string{"old", "new"} {
 		s.Panel.search = query
+		s.Rev.Touch()
 		tt.Frame()
 		tt.Advance(300 * time.Millisecond)
 		tt.Frame()
@@ -125,6 +121,7 @@ func TestBotHistorySearchIgnoresLateResults(t *testing.T) {
 	if tt.HasText("First thread") || !tt.HasText("Second thread") {
 		t.Fatal(tt.Texts())
 	}
+	checkReactive(t, tt)
 }
 
 func TestBotToolListAndEditor(t *testing.T) {
@@ -145,15 +142,9 @@ func TestBotToolListAndEditor(t *testing.T) {
 		SaveTool:     func(_ Bot, e *ToolEditor) { saved = e.Command + " " + e.Args[0]; e.Saved = true },
 		OnToolSignIn: func(_ Bot, tool Tool, _ string) { login = tool.Name },
 	}}
-	tt := ui.NewTester(func(c *ui.Context) { c.SetTheme(cb.Palette.UITheme()); renderSettings(c, s, b, theme.Dark, cb) }, 460, 920)
+	tt := ui.NewTester(func() { newView(s, cb).about(func() Bot { return b }).settings() }, 460, 920)
 	tt.Frame()
-	click := func(label string) {
-		t.Helper()
-		if err := tt.Click(label); err != nil {
-			t.Fatal(err, tt.Texts())
-		}
-		tt.Frame()
-	}
+	click := clicker(t, tt)
 	click("Inherited tools")
 	if !tt.HasText("Plugin") || !tt.HasText("Read-only here. Change them in Claude Code.") {
 		t.Fatal(tt.Texts())
@@ -172,6 +163,7 @@ func TestBotToolListAndEditor(t *testing.T) {
 	if login != "wiki" || !tt.HasText("Sign-in address") {
 		t.Fatal(login, tt.Texts())
 	}
+	checkReactive(t, tt)
 }
 
 // Only the open tab of the bot panel carries its title, at any width; the others keep their glyph,
@@ -182,9 +174,9 @@ func TestNestedBotPanelTitlesOnlyTheOpenTab(t *testing.T) {
 	s.SetBots([]Bot{b})
 	s.Details[b.ID] = &Detail{Chats: []Chat{{ID: "main", Home: true}}, Tools: []Tool{{Name: "fetch", Pending: true}}}
 	cb := Callbacks{Palette: theme.Light}
-	for _, width := range []int{320, 1100} {
+	for _, width := range []float32{320, 1100} {
 		s.Panel.tab = panelHome
-		tt := ui.NewTester(func(c *ui.Context) { c.SetTheme(cb.Palette.UITheme()); renderRightPanel(c, s, b, cb) }, width, 700)
+		tt := ui.NewTester(func() { newView(s, cb).about(func() Bot { return b }).rightPanel() }, width, 700)
 		tt.Frame()
 		texts := func() map[string]bool {
 			m := map[string]bool{}
@@ -195,11 +187,11 @@ func TestNestedBotPanelTitlesOnlyTheOpenTab(t *testing.T) {
 		}
 		got := texts()
 		if !got["Home 1"] || got["Chats"] || got["Files"] {
-			t.Fatalf("%dpx, Home open: %v", width, tt.Texts())
+			t.Fatalf("%gpx, Home open: %v", width, tt.Texts())
 		}
 		for _, name := range []string{"Bot Home", "Bot Chats", "Bot Files"} {
 			if _, ok := tt.Find(name); !ok {
-				t.Fatalf("%dpx: no %q", width, name)
+				t.Fatalf("%gpx: no %q", width, name)
 			}
 		}
 		if err := tt.Click("Bot Chats"); err != nil {
@@ -208,7 +200,7 @@ func TestNestedBotPanelTitlesOnlyTheOpenTab(t *testing.T) {
 		tt.Frame()
 		got = texts()
 		if !got["Chats"] || got["Home"] || got["Home 1"] || !got["1"] || got["Files"] {
-			t.Fatalf("%dpx, Chats open: %v", width, tt.Texts())
+			t.Fatalf("%gpx, Chats open: %v", width, tt.Texts())
 		}
 	}
 }

@@ -4,8 +4,8 @@ import (
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
-	"github.com/egoist/mygo/ui"
 )
 
 func TestWorkspaceLineagePinAndFilter(t *testing.T) {
@@ -44,8 +44,8 @@ func TestWorkspaceCardActions(t *testing.T) {
 		{ID: "old", Name: "Notes", Archived: true, RepoID: "p"},
 	}}
 	var got []any
-	cb := Callbacks{Palette: theme.Dark, Machines: []MachineCatalog{m}, OnUpdateWorkspace: func(machine, id, field string, value any) { got = []any{machine, id, field, value} }}
-	tester := ui.NewTester(func(c *ui.Context) { renderProjectsSection(c, s, state.Snapshot{}, cb, false) }, 308, 720)
+	cb := Callbacks{Palette: theme.Dark, Machines: rx.Const([]MachineCatalog{m}), OnUpdateWorkspace: func(machine, id, field string, value any) { got = []any{machine, id, field, value} }}
+	tester := newTester(t, func() { renderProjectsSection(s, state.Snapshot{}, cb) }, 308, 720)
 	tester.Frame()
 	if !tester.HasText("feat/sidebar · In review") {
 		t.Fatalf("missing metadata %v", tester.Texts())
@@ -78,14 +78,14 @@ func TestProjectHoverActionsKeepProjectExpanded(t *testing.T) {
 	s := NewState()
 	m := MachineCatalog{Name: "Local", Projects: []state.Project{{ID: "r", Name: "Console", Kind: "git"}}, Spaces: []state.Worktree{{ID: "main", Name: "main", RepoID: "r"}}}
 	opened := ""
-	cb := Callbacks{Palette: theme.Dark, Machines: []MachineCatalog{m}, OnOpenMachineProject: func(_ string, project state.Project) { opened = project.ID }}
-	tester := ui.NewTester(func(c *ui.Context) { renderProjectsSection(c, s, state.Snapshot{}, cb, false) }, 290, 600)
+	cb := Callbacks{Palette: theme.Dark, Machines: rx.Const([]MachineCatalog{m}), OnOpenMachineProject: func(_ string, project state.Project) { opened = project.ID }}
+	tester := newTester(t, func() { renderProjectsSection(s, state.Snapshot{}, cb) }, 290, 600)
 	tester.Frame()
 	box, ok := tester.Find("Console")
 	if !ok {
 		t.Fatal("missing project")
 	}
-	tester.Move(box.X+box.W/2, box.Y+box.H/2)
+	tester.MoveTo(center(box))
 	tester.Frame()
 	for _, label := range []string{"Project actions for Console", "New workspace…"} {
 		if err := tester.Click(label); err != nil {

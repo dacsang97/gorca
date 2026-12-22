@@ -4,7 +4,6 @@ import (
 	"slices"
 	"sort"
 
-	"github.com/dacsang97/gorca/internal/orcadserver/workspace"
 	"github.com/dacsang97/gorca/internal/state"
 )
 
@@ -115,6 +114,7 @@ func (s *State) nestedProjectRows(m *MachineCatalog, host string, f projectFilte
 
 	filterActive := f.active()
 	machineKey := m.key()
+	same := s.samePath(m.ID)
 	sortByActivity := s.RecentProjects && s.WorkspaceGroup == ""
 	results := make([]*projectResult, 0, len(roots))
 	visible, total := 0, 0
@@ -162,7 +162,7 @@ func (s *State) nestedProjectRows(m *MachineCatalog, host string, f projectFilte
 		if result == nil || !result.visible {
 			return
 		}
-		main, hasMain := projectMain(result.node.project, result.node.worktrees)
+		main, hasMain := projectMain(result.node.project, result.node.worktrees, same)
 		if hasMain && result.node.grouped {
 			virtualParents = append(virtualParents, main.ID)
 		}
@@ -234,7 +234,7 @@ func (s *State) nestedProjectRows(m *MachineCatalog, host string, f projectFilte
 			return
 		}
 		node := result.node
-		main, hasMain := projectMain(node.project, node.worktrees)
+		main, hasMain := projectMain(node.project, node.worktrees, same)
 		visibleChildren := 0
 		for _, child := range result.children {
 			if child.visible {
@@ -336,14 +336,15 @@ func (s *State) appendProjectSpaces(out []projectRow, machine, projectID string,
 	return out
 }
 
-func projectMain(project state.Project, worktrees []state.Worktree) (state.Worktree, bool) {
+// projectMain finds the Space in the project's own folder. same compares two paths.
+func projectMain(project state.Project, worktrees []state.Worktree, same func(a, b string) bool) (state.Worktree, bool) {
 	for _, wt := range worktrees {
 		if wt.IsMain {
 			return wt, true
 		}
 	}
 	for _, wt := range worktrees {
-		if project.Path != "" && wt.Path != "" && workspace.PathsEqual(project.Path, wt.Path) {
+		if project.Path != "" && wt.Path != "" && same(project.Path, wt.Path) {
 			return wt, true
 		}
 	}

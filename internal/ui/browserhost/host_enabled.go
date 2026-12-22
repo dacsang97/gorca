@@ -8,7 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +17,7 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/browserpane"
 	"github.com/dacsang97/gorca/internal/ui/shell"
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -56,7 +57,7 @@ type managedPage struct {
 
 	mu  sync.Mutex
 	url string // what the page shows, following its own navigations
-	// requested is the URL last asked of the page. The pane asks every frame,
+	// requested is the URL last asked of the page. The pane may ask again,
 	// so comparing against url would pull the page back from each link it follows.
 	requested string
 	title     string
@@ -443,42 +444,8 @@ func (m *Manager) closePageByKey(key string, forceHosted bool) {
 // Adapter returns the `shell.BrowserAdapter` wired into GOrca's native UI shell.
 func (m *Manager) Adapter() shell.BrowserAdapter {
 	return shell.BrowserAdapter{
-		Render: func(c *ui.Context, key, targetURL string) bool {
-			safeURL, ok := browserpane.SafeBrowserURL(targetURL)
-			if key == "" || !ok {
-				return false
-			}
-			m.mu.Lock()
-			mp := m.resolvePageLocked(key)
-			m.mu.Unlock()
-			if mp == nil || mp.wv == nil || mp.wv.IsDestroyed() {
-				created, err := m.ensureManagedPage(key, "", "", "", safeURL, false, 0, 0)
-				if err != nil || created == nil {
-					return false
-				}
-				mp = created
-			} else {
-				mp.mu.Lock()
-				// A pane that follows the page asks for what it already shows.
-				changed := mp.requested != safeURL && mp.url != safeURL
-				mp.requested = safeURL
-				if changed {
-					mp.url = safeURL
-				}
-				mp.mu.Unlock()
-				if changed {
-					mp.clearLoadError()
-					if pg := mp.wv.Page(); pg != nil {
-						_ = pg.LoadURL(safeURL)
-					}
-				}
-			}
-			ui.WebView(c, mp.wv).Grow(1)
-			return true
-		},
-		RenderBackground: func(c *ui.Context, visibleKeys map[string]bool) {
-			m.RenderBackground(c, visibleKeys)
-		},
+		Render:           m.render,
+		RenderBackground: m.RenderBackground,
 		Navigate: func(key, targetURL string) {
 			safeURL, ok := browserpane.SafeBrowserURL(targetURL)
 			if !ok {
@@ -526,46 +493,102 @@ func (m *Manager) Adapter() shell.BrowserAdapter {
 	}
 }
 
+// render shows the page of key for as long as it is mounted, and follows url:
+// what the pane asks for, which the page may since have left by a link.
+func (m *Manager) render(key string, url func() string) bool {
+	first, ok := browserpane.SafeBrowserURL(ui.Untrack(url))
+	if key == "" || !ok || !m.show(key, first) {
+		return false
+	}
+	type wanted struct {
+		url     string
+		missing bool // Closed under the pane: another client asked for it
+	}
+	ui.Watch(func() wanted { return wanted{url(), m.webView(key) == nil} }, func(w, _ wanted) {
+		if safeURL, ok := browserpane.SafeBrowserURL(w.url); ok {
+			m.show(key, safeURL)
+		}
+	})
+	ui.DynamicOn(func() *mygo.WebView { url(); return m.webView(key) }, func(wv *mygo.WebView) {
+		if wv != nil {
+			ui.WebView(wv).Style(s.Grow(1))
+		}
+	})
+	return true
+}
+
+// webView returns the live view of key's page, or nil.
+func (m *Manager) webView(key string) *mygo.WebView {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if mp := m.resolvePageLocked(key); mp != nil && mp.wv != nil && !mp.wv.IsDestroyed() {
+		return mp.wv
+	}
+	return nil
+}
+
+// show has the page of key, made if there is none, load safeURL unless it was asked to already.
+func (m *Manager) show(key, safeURL string) bool {
+	if m.webView(key) == nil {
+		created, err := m.ensureManagedPage(key, "", "", "", safeURL, false, 0, 0)
+		return err == nil && created != nil
+	}
+	m.mu.Lock()
+	mp := m.resolvePageLocked(key)
+	m.mu.Unlock()
+	if mp == nil {
+		return false
+	}
+	mp.mu.Lock()
+	// A pane that follows the page asks for what it already shows.
+	changed := mp.requested != safeURL && mp.url != safeURL
+	mp.requested = safeURL
+	if changed {
+		mp.url = safeURL
+	}
+	mp.mu.Unlock()
+	if changed {
+		mp.clearLoadError()
+		if pg := mp.wv.Page(); pg != nil {
+			_ = pg.LoadURL(safeURL)
+		}
+	}
+	return true
+}
+
 // RenderBackground keeps hosted/streamed WebViews that aren't visible in a
 // desktop pane mounted at their capture size, behind the opaque desktop chrome.
-func (m *Manager) RenderBackground(c *ui.Context, visibleKeys map[string]bool) {
+// It lists the pages again whenever what visibleKeys reads changes, which must
+// include every invalidation of the manager.
+func (m *Manager) RenderBackground(visibleKeys func() map[string]bool) {
+	renderBackgroundPages(func() []backgroundPage { return m.backgroundPages(visibleKeys()) })
+}
+
+func (m *Manager) backgroundPages(visibleKeys map[string]bool) []backgroundPage {
 	m.mu.Lock()
-	if len(m.pages) == 0 {
-		m.mu.Unlock()
-		return
-	}
-	candidates := make([]*managedPage, 0, len(m.pages))
+	defer m.mu.Unlock()
+	var out []backgroundPage
 	for _, mp := range m.pages {
 		if mp == nil || mp.wv == nil || mp.wv.IsDestroyed() {
 			continue
 		}
-		if visibleKeys != nil && (visibleKeys[mp.pageID] ||
+		if visibleKeys[mp.pageID] ||
 			(mp.workspaceID != "" && visibleKeys[mp.workspaceID]) ||
-			(mp.tabID != "" && visibleKeys[mp.tabID])) {
+			(mp.tabID != "" && visibleKeys[mp.tabID]) {
 			continue
 		}
 		mp.mu.Lock()
-		keepMounted := mp.hosted || mp.capture.active
-		mp.mu.Unlock()
-		if keepMounted {
-			candidates = append(candidates, mp)
+		if mp.hosted || mp.capture.active {
+			out = append(out, backgroundPage{
+				id: mp.pageID, view: mp.wv,
+				width:  float32(max(minViewportWidth, mp.viewportW)),
+				height: float32(max(minViewportHeight, mp.viewportH)),
+			})
 		}
-	}
-	m.mu.Unlock()
-
-	if len(candidates) == 0 {
-		return
-	}
-	sort.Slice(candidates, func(i, j int) bool {
-		return candidates[i].pageID < candidates[j].pageID
-	})
-	for _, mp := range candidates {
-		mp.mu.Lock()
-		vw := float32(max(minViewportWidth, mp.viewportW))
-		vh := float32(max(minViewportHeight, mp.viewportH))
 		mp.mu.Unlock()
-		renderBackgroundWebView(c, mp.pageID, mp.wv, vw, vh)
 	}
+	slices.SortFunc(out, func(a, b backgroundPage) int { return strings.Compare(a.id, b.id) })
+	return out
 }
 
 // CaptureOnce captures a live screenshot + DOM viewport metadata from `pageID` (even while inactive/backgrounded).

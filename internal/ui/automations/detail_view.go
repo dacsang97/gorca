@@ -6,277 +6,289 @@ import (
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/markdown"
 )
 
-func renderDetailHeaderActions(c *ui.Context, s *State, row HostAutomationRow, p theme.Palette, cb Callbacks) {
-	a := row.Automation
-	key := row.Key()
-	busy := s.BusyByKey[key]
+func (v *view) detailHeaderActions() {
+	p := v.p
+	row := v.selected.Get
+	busy := v.busy(func() string { return v.s.SelectedRowKey })
 
-	pauseLbl := "Pause"
-	pauseIcon := icons.Pause
-	if !a.Enabled {
-		pauseLbl = "Resume"
-		pauseIcon = icons.Play
-	}
-	if uikit.Button(c.Key("det-toggle-"+key), pauseLbl, p, uikit.ButtonProps{
-		Variant: uikit.BtnDefault,
-		Size:    theme.SizeSM,
-		Icon:    pauseIcon,
-	}).Clicked() && cb.OnToggleEnabled != nil {
-		cb.OnToggleEnabled(row, !a.Enabled)
-	}
-
-	if uikit.Button(c.Key("det-edit-"+key), "Edit", p, uikit.ButtonProps{
-		Variant: uikit.BtnDefault,
-		Size:    theme.SizeSM,
-		Icon:    icons.Rename,
-	}).Clicked() {
-		s.OpenEditModal(row)
-		if cb.OnOpenEdit != nil {
-			cb.OnOpenEdit(row)
-		}
-	}
-
-	if uikit.Button(c.Key("det-runnow-"+key), "Run Now", p, uikit.ButtonProps{
+	v.pauseButton()
+	uikit.Button("Edit", p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeSM, Icon: icons.Rename}).
+		Key("det-edit").OnClick(func() { v.openEdit(row()) })
+	uikit.Button("Run Now", p, uikit.ButtonProps{
 		Variant:  uikit.BtnPrimary,
 		Size:     theme.SizeSM,
 		Icon:     icons.Play,
 		Loading:  busy,
 		Disabled: busy,
-	}).Clicked() && cb.OnRunNow != nil {
-		cb.OnRunNow(row)
-	}
-
-	uikit.ActionIcon(c.Key("det-more-"+key), icons.MoreHorizontal, p, uikit.ActionIconProps{
-		BoxSize:   theme.ControlSM,
-		GlyphSize: 14,
-		Title:     "More actions",
-		Tooltip:   "More actions",
-	}).PopoverMenuButton(func(m *ui.Menu) {
-		latestRunMenuItem(m, &row, &cb)
-		if m.Item("View all runs").Chosen() {
-			s.ShowRunsList(key)
-		}
-		deleteAutomationMenuItem(m, s, &row)
+	}).Key("det-runnow").OnClick(func() { v.runNow(row()) })
+	uikit.ActionIcon(icons.MoreHorizontal, p, uikit.ActionIconProps{BoxSize: theme.ControlSM, GlyphSize: 14, Title: "More actions"}).
+		Key("det-more").PopoverMenuButton(func(m *ui.Menu) {
+		row := row()
+		v.latestRunMenuItem(m, row)
+		m.Item("View all runs").OnClick(func() { v.showRunsOf(row.Key()) })
+		v.deleteMenuItem(m, row)
 	})
 }
 
-func renderAutomationDetailPage(c *ui.Context, s *State, row HostAutomationRow, showHost bool, winW float32, p theme.Palette, cb Callbacks) {
-	a := row.Automation
-	key := row.Key()
-	runs := s.RowRuns(row)
-	projName, wsName := ResolveRowProjectAndWorkspace(row, cb.Machines)
-	wide := winW >= 860
-	padX := float32(24)
-	if winW < 760 {
-		padX = 14
+// pauseButton pauses or resumes the automation. It is one button whose icon
+// changes with its text, so the keyboard stays on it.
+func (v *view) pauseButton() {
+	enabled := func() bool { return v.selected.Get().Automation.Enabled }
+	label := func() string {
+		if enabled() {
+			return "Pause"
+		}
+		return "Resume"
 	}
-
-	ui.Scroll(c).Fill().MinHeight(0).Children(func() {
-		ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(22, padX, 36, padX).Children(func() {
-			ui.Column(c).FillWidth().MaxWidth(1080).Gap(20).Children(func() {
-				// 1. Identity block
-				ui.Column(c).FillWidth().Gap(6).Children(func() {
-					ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Wrap().Children(func() {
-						icons.RenderAgent(c, a.AgentID, 20, p.TextPrimary)
-						ui.Text(c, a.Name).FontSize(theme.FontXL).FontWeight(theme.WeightSemibold).
-							TextColor(p.TextPrimary).Wrap().Balance()
-						if a.Enabled {
-							uikit.Tag(c, "Active", p, uikit.TagProps{Tone: uikit.ToneSuccess, Round: true})
-						} else {
-							uikit.Tag(c, "Paused", p, uikit.TagProps{Tone: uikit.ToneNeutral, Round: true})
-						}
-					})
-					metaParts := []string{FormatScheduleHuman(a.RRule, a.Timezone)}
-					if projName != "" && projName != "—" {
-						if wsName != "" && wsName != projName && a.WorkspaceMode != "new_per_run" {
-							metaParts = append(metaParts, projName+" / "+wsName)
-						} else {
-							metaParts = append(metaParts, projName)
-						}
+	uikit.StyleButton(ui.ButtonBase(), "", v.p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeSM}).
+		Key("det-toggle").Label(label).OnClick(func() { v.toggleEnabled(v.selected.Get()) }).
+		Style(style.Width(style.Auto), style.PaddingX(6)).
+		Children(func() {
+			ui.Row().Style(style.Gap(theme.Space1), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				ui.Icon(func() *ui.SVG {
+					if enabled() {
+						return icons.Pause
 					}
-					if showHost {
-						metaParts = append(metaParts, row.MachineName)
-					}
-					ui.Text(c, strings.Join(metaParts, "  ·  ")).FontSize(theme.FontSM + 0.5).TextColor(p.TextMuted).Wrap()
-				})
-
-				// 2. Contextual Alerts (Orphaned selector or Latest Run Failure)
-				if row.Selector.Kind == "orphan" {
-					uikit.Alert(c, "Orphaned SSH target", p, uikit.AlertProps{
-						Tone:        uikit.ToneWarning,
-						Description: "The paired SSH target behind this automation is no longer connected. Re-pair or edit target host settings.",
-					})
-				}
-				if row.LatestRun != nil && row.LatestRun.Status == "dispatch_failed" && row.LatestRun.ErrorCode != "runCancelled" {
-					latest := *row.LatestRun
-					errDesc := "The most recent scheduled execution failed."
-					if latest.Error != nil && strings.TrimSpace(*latest.Error) != "" {
-						errDesc = strings.TrimSpace(*latest.Error)
-					}
-					uikit.Alert(c, "Latest run failed", p, uikit.AlertProps{
-						Tone:        uikit.ToneDanger,
-						Description: errDesc,
-						Actions: func() {
-							if uikit.Button(c.Key("det-inspect-err-"+latest.ID), "Inspect run", p, uikit.ButtonProps{
-								Variant: uikit.BtnDefault,
-								Size:    theme.SizeSM,
-							}).Clicked() {
-								s.OpenRun(key, latest.ID)
-							}
-						},
-					})
-				}
-
-				// 3. Signature 3-Cell Run Health Strip (Last run | Next run | Est. spend)
-				renderDetailHealthStrip(c, s, row, runs, winW, p, cb)
-
-				// 4. Main Content Grid: Left (Prompt + Schedule & Execution cards) | Right (Recent runs rail)
-				if wide {
-					ui.Row(c).FillWidth().Gap(20).AlignItems(ui.Start).Children(func() {
-						ui.Column(c).Grow(1).MinWidth(0).Gap(18).Children(func() {
-							renderDetailPromptSection(c, s, a.Prompt, p)
-							renderDetailConfigGrid(c, row, projName, wsName, showHost, true, p)
-						})
-						ui.Column(c).Width(296).Shrink(0).Children(func() {
-							renderRecentRunsRail(c, s, row, runs, p, cb)
-						})
-					})
-				} else {
-					ui.Column(c).FillWidth().Gap(18).Children(func() {
-						renderDetailPromptSection(c, s, a.Prompt, p)
-						renderRecentRunsRail(c, s, row, runs, p, cb)
-						renderDetailConfigGrid(c, row, projName, wsName, showHost, winW >= 620, p)
-					})
-				}
+					return icons.Play
+				}).Style(style.Width(12), style.Height(12), style.NoShrink(true))
+				ui.Text(label).Style(style.FontSize(theme.FontSM), style.FontWeight(style.Weight(theme.WeightMedium)), style.SingleLine(true))
 			})
+		})
+}
+
+func (v *view) showRunsOf(rowKey string) {
+	v.change(func() { v.s.ShowRunsList(rowKey) })
+}
+
+// scrollingPage lays out a page of sections, one under the other.
+func (v *view) scrollingPage(maxWidth, gap float32, sections func()) {
+	ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Padding(22, 0, 36, 0), style.PaddingX(v.gutter)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.MaxWidth(maxWidth), style.Gap(gap)).Children(sections)
 		})
 	})
 }
 
-func renderDetailHealthStrip(c *ui.Context, s *State, row HostAutomationRow, runs []orcarpc.AutomationRunItem, winW float32, p theme.Palette, cb Callbacks) {
-	a := row.Automation
-	spendVal, spendSub := summarizeAutomationSpend(row, runs)
+func (v *view) automationDetailPage() {
+	p := v.p
+	row := v.selected.Get
+	names := v.placeNames(row)
+	ago := relativeTime()
 
-	renderLastCell := func() {
-		clickable := row.LatestRun != nil && row.LatestRun.ID != ""
-		canResume := row.LatestRun != nil && CanOpenRunSession(*row.LatestRun)
-		wrap := ui.Column(c.Key("health-last-wrap-"+row.Key())).FillWidth().Padding(12, 16, 14, 16).Gap(4).Transition(theme.ButtonTransition)
-		if clickable {
-			if wrap.Hovered() {
-				wrap.Background(p.FillTertiary)
-			}
-			lr := *row.LatestRun
-			wrap.PopoverMenu(func(m *ui.Menu) {
-				populateRunRowActionMenu(m, s, row, lr, cb)
+	v.scrollingPage(1080, 20, func() {
+		// 1. Identity block
+		ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center), style.Wrap(true)).Children(func() {
+				v.agentMark(row, 20, p.TextPrimary)
+				ui.Text(func() string { return row().Automation.Name }).Style(style.FontSize(theme.FontXL), style.FontWeight(style.Weight(theme.WeightSemibold)), style.TextColor(p.TextPrimary), style.Balance(true))
+				ui.Show(func() bool { return row().Automation.Enabled }, func() {
+					uikit.Tag("Active", p, uikit.TagProps{Tone: uikit.ToneSuccess, Round: true})
+				}, func() {
+					uikit.Tag("Paused", p, uikit.TagProps{Tone: uikit.ToneNeutral, Round: true})
+				})
 			})
-		}
-		wrap.Children(func() {
-			ui.Row(c).FillWidth().MinHeight(22).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "Last run").FontSize(theme.FontXS).FontWeight(theme.WeightMedium).TextColor(p.TextMuted).SingleLine()
-				if canResume {
-					lr := *row.LatestRun
-					tip := RunSessionActionLabel(lr, false)
-					if uikit.ActionIcon(c.Key("health-last-resume-"+row.Key()), icons.ExternalLink, p, uikit.ActionIconProps{
-						BoxSize:   22,
-						GlyphSize: 12,
-						Title:     tip,
-						Tooltip:   tip,
-					}).Clicked() && cb.OnOpenSession != nil {
-						cb.OnOpenSession(row.MachineID, row.Automation, lr)
-					}
-				} else if clickable {
-					ui.Icon(c, icons.ChevronRight).Size(12, 12).TextColor(p.TextMuted)
-				}
-			})
-
-			var body ui.Element
-			if clickable {
-				body = ui.ButtonBase(c.Key("health-last-" + row.Key())).FillWidth().
-					AlignItems(ui.Start).Label("Inspect last run").Cursor(ui.CursorPointer)
-			} else {
-				body = ui.Column(c).FillWidth()
-			}
-			body.Children(func() {
-				ui.Column(c).FillWidth().Gap(5).AlignItems(ui.Start).Children(func() {
-					if row.LatestRun == nil {
-						ui.Text(c, "Never ran").FontSize(theme.FontLG - 1).FontWeight(theme.WeightSemibold).TextColor(p.TextSecondary).SingleLine()
-						ui.Text(c, "Waiting for first tick").FontSize(theme.FontXS).TextColor(p.TextMuted).SingleLine()
+			ui.Text(func() string {
+				r, n := row(), names.Get()
+				parts := []string{FormatScheduleHuman(r.Automation.RRule, r.Automation.Timezone)}
+				if n.project != "" && n.project != "—" {
+					if ownWorkspace(r, n) {
+						parts = append(parts, n.project+" / "+n.workspace)
 					} else {
-						lr := row.LatestRun
-						word, dotCol, txtCol := runOutcomeVisual(lr.Status, lr.ErrorCode, p)
-						ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
-							if IsActiveRunStatus(lr.Status) {
-								uikit.Spinner(c, 12, dotCol)
-							} else {
-								ui.Box(c).Size(7, 7).Radius(theme.RadiusPill).Background(dotCol).Shrink(0)
-							}
-							headline := word
-							if lr.RunNumber > 0 {
-								headline = fmt.Sprintf("%s · #%d", word, lr.RunNumber)
-							}
-							ui.Text(c, headline).FontSize(theme.FontLG - 1).FontWeight(theme.WeightSemibold).
-								FontFeatures("tnum").TextColor(txtCol).SingleLine()
-						})
-						ui.Text(c, FormatRelativeTime(lr.CreatedAt)+" · "+FormatTimestampCompact(lr.CreatedAt)).
-							FontSize(theme.FontXS).FontFeatures("tnum").TextColor(p.TextMuted).SingleLine()
+						parts = append(parts, n.project)
 					}
+				}
+				if v.showHost.Get() {
+					parts = append(parts, r.MachineName)
+				}
+				return strings.Join(parts, "  ·  ")
+			}).Style(style.FontSize(theme.FontSM+0.5), style.TextColor(p.TextMuted))
+		})
+
+		// 2. Contextual Alerts (Orphaned selector or Latest Run Failure)
+		ui.Show(func() bool { return row().Selector.Kind == "orphan" }, func() {
+			uikit.Alert("Orphaned SSH target", p, uikit.AlertProps{
+				Tone:        uikit.ToneWarning,
+				Description: rx.Const("The paired SSH target behind this automation is no longer connected. Re-pair or edit target host settings."),
+			})
+		})
+		ui.Show(func() bool {
+			r := row().LatestRun
+			return r != nil && r.Status == "dispatch_failed" && r.ErrorCode != "runCancelled"
+		}, func() {
+			latest := latestRun(row)
+			uikit.Alert("Latest run failed", p, uikit.AlertProps{
+				Tone: uikit.ToneDanger,
+				Description: func() string {
+					if err := latest().Error; err != nil && strings.TrimSpace(*err) != "" {
+						return strings.TrimSpace(*err)
+					}
+					return "The most recent scheduled execution failed."
+				},
+				Actions: func() {
+					uikit.Button("Inspect run", p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeSM}).
+						Key("det-inspect-err").OnClick(func() { v.openRun(latest().ID) })
+				},
+			})
+		})
+
+		// 3. Signature 3-Cell Run Health Strip (Last run | Next run | Est. spend)
+		v.healthStrip(ago)
+
+		// 4. Main Content Grid: Left (Prompt + Schedule & Execution cards) | Right (Recent runs rail)
+		ui.Show(v.atLeast(860), func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(20), style.Align(style.Start)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(18)).Children(func() {
+					v.promptSection()
+					v.configGrid(names)
+				})
+				ui.Column().Style(style.Width(296), style.NoShrink(true)).Children(func() { v.recentRunsRail(ago) })
+			})
+		}, func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(18)).Children(func() {
+				v.promptSection()
+				v.recentRunsRail(ago)
+				v.configGrid(names)
+			})
+		})
+	})
+}
+
+// openRun opens a run of the selected automation.
+func (v *view) openRun(runID string) {
+	v.change(func() { v.s.OpenRun(v.s.SelectedRowKey, runID) })
+}
+
+func (v *view) healthStrip(ago func(int64) string) {
+	p := v.p
+	cells := []func(){func() { v.lastRunHealth(ago) }, func() { v.nextRunHealth(ago) }, v.spendHealth}
+	ui.Column().Style(v.card, style.Overflow(style.Clip)).Children(func() {
+		ui.Show(v.atLeast(620), func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Stretch)).Children(func() {
+				for i, cell := range cells {
+					if i > 0 {
+						theme.VDivider(p.BorderSubtle)
+					}
+					ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(cell)
+				}
+			})
+		}, func() {
+			for i, cell := range cells {
+				if i > 0 {
+					theme.HDivider(p.BorderSubtle)
+				}
+				cell()
+			}
+		})
+	})
+}
+
+func (v *view) lastRunHealth(ago func(int64) string) {
+	p := v.p
+	row := v.selected.Get
+	run := latestRun(row)
+	inspectable := func() bool { return run().ID != "" }
+	cell := style.Of(style.Width(style.Fill), style.Padding(12, 16, 14, 16), style.Gap(4))
+
+	content := func(clickable bool) {
+		ui.Row().Style(style.Width(style.Fill), style.MinHeight(22), style.Justify(style.SpaceBetween), style.Align(style.Center)).Children(func() {
+			ui.Text("Last run").Style(v.column)
+			ui.Show(func() bool { return row().LatestRun != nil && CanOpenRunSession(run()) }, func() {
+				uikit.ActionIcon(icons.ExternalLink, p, uikit.ActionIconProps{
+					BoxSize:   22,
+					GlyphSize: 12,
+					TitleFunc: func() string { return RunSessionActionLabel(run(), false) },
+				}).Key("health-last-resume").OnClick(func() { v.openSession(row(), run()) })
+			}, func() {
+				if clickable {
+					ui.Icon(icons.ChevronRight).Style(style.Width(12), style.Height(12), style.TextColor(p.TextMuted))
+				}
+			})
+		})
+		body := ui.Column().Style(style.Width(style.Fill))
+		if clickable {
+			body = ui.ButtonBase().Key("health-last").Style(style.Width(style.Fill), style.Align(style.Start), style.Cursor(style.CursorPointer)).
+				Label("Inspect last run").OnClick(func() { v.openRun(run().ID) })
+		}
+		body.Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(5), style.Align(style.Start)).Children(func() {
+				ui.Show(func() bool { return row().LatestRun == nil }, func() {
+					ui.Text("Never ran").Style(v.figure, style.TextColor(p.TextSecondary))
+					ui.Text("Waiting for first tick").Style(v.note)
+				}, func() {
+					ui.Row().Style(style.Gap(7), style.Align(style.Center)).Children(func() {
+						v.outcomeMark(run, 7, 12)
+						word := v.outcomeWord(run)
+						ui.Text(func() string {
+							if n := run().RunNumber; n > 0 {
+								return fmt.Sprintf("%s · #%d", word(), n)
+							}
+							return word()
+						}).Style(v.figure, tnum, style.TextColor(v.outcomeInk(run)))
+					})
+					ui.Text(func() string {
+						at := run().CreatedAt
+						return ago(at) + " · " + FormatTimestampCompact(at)
+					}).Style(v.note, tnum)
 				})
 			})
-			if clickable && body.Clicked() {
-				s.OpenRun(row.Key(), row.LatestRun.ID)
+		})
+	}
+
+	ui.Show(inspectable, func() {
+		ui.Column().Key("health-last-wrap").Style(cell, style.Hover(style.Background(p.FillTertiary)), theme.ButtonTransition).
+			PopoverMenu(func(m *ui.Menu) { v.runActionMenu(m, row(), run()) }).
+			Children(func() { content(true) })
+	}, func() {
+		ui.Column().Style(cell).Children(func() { content(false) })
+	})
+}
+
+func (v *view) healthCell(title string, body func()) {
+	ui.Column().Style(style.Width(style.Fill), style.Padding(14, 16), style.Gap(5), style.Align(style.Start)).Children(func() {
+		ui.Text(title).Style(v.column)
+		body()
+	})
+}
+
+func (v *view) nextRunHealth(ago func(int64) string) {
+	p := v.p
+	auto := func() orcarpc.AutomationItem { return v.selected.Get().Automation }
+	v.healthCell("Next run", func() {
+		ui.DynamicOn(func() nextRunKind { return nextRun(v.selected.Get()) }, func(kind nextRunKind) {
+			switch kind {
+			case nextRunPaused:
+				ui.Text("Paused").Style(v.figure, style.TextColor(p.TextSecondary))
+				ui.Text("Resume to re-arm schedule").Style(v.note)
+			case nextRunKnown:
+				ui.Text(func() string { return ago(auto().NextRunAt) }).Style(v.figure, tnum, style.TextColor(p.TextPrimary))
+				ui.Text(func() string {
+					a := auto()
+					return FormatTimestampCompact(a.NextRunAt) + " (" + firstNonEmptyStr(a.Timezone, "UTC") + ")"
+				}).Style(v.note, tnum, ellipsis)
+			default:
+				ui.Text("Scheduled").Style(v.figure, style.TextColor(p.TextPrimary))
+				ui.Text(func() string { return FormatScheduleShort(auto().RRule) }).Style(v.note)
 			}
 		})
-	}
+	})
+}
 
-	renderNextCell := func() {
-		ui.Column(c).FillWidth().Padding(14, 16).Gap(5).AlignItems(ui.Start).Children(func() {
-			ui.Text(c, "Next run").FontSize(theme.FontXS).FontWeight(theme.WeightMedium).TextColor(p.TextMuted).SingleLine()
-			if !a.Enabled {
-				ui.Text(c, "Paused").FontSize(theme.FontLG - 1).FontWeight(theme.WeightSemibold).TextColor(p.TextSecondary).SingleLine()
-				ui.Text(c, "Resume to re-arm schedule").FontSize(theme.FontXS).TextColor(p.TextMuted).SingleLine()
-			} else if a.NextRunAt > 0 {
-				ui.Text(c, FormatRelativeTime(a.NextRunAt)).FontSize(theme.FontLG - 1).FontWeight(theme.WeightSemibold).
-					FontFeatures("tnum").TextColor(p.TextPrimary).SingleLine()
-				ui.Text(c, FormatTimestampCompact(a.NextRunAt)+" ("+firstNonEmptyStr(a.Timezone, "UTC")+")").
-					FontSize(theme.FontXS).FontFeatures("tnum").TextColor(p.TextMuted).SingleLine().Ellipsis("…")
-			} else {
-				ui.Text(c, "Scheduled").FontSize(theme.FontLG - 1).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine()
-				ui.Text(c, FormatScheduleShort(a.RRule)).FontSize(theme.FontXS).TextColor(p.TextMuted).SingleLine()
-			}
-		})
-	}
-
-	renderSpendCell := func() {
-		ui.Column(c).FillWidth().Padding(14, 16).Gap(5).AlignItems(ui.Start).Children(func() {
-			ui.Text(c, "Est. spend").FontSize(theme.FontXS).FontWeight(theme.WeightMedium).TextColor(p.TextMuted).SingleLine()
-			ui.Text(c, spendVal).FontSize(theme.FontLG - 1).FontWeight(theme.WeightSemibold).
-				FontFeatures("tnum").TextColor(p.TextPrimary).SingleLine()
-			ui.Text(c, spendSub).FontSize(theme.FontXS).FontFeatures("tnum").TextColor(p.TextMuted).SingleLine().Ellipsis("…")
-		})
-	}
-
-	ui.Column(c).FillWidth().Radius(theme.RadiusLG).Background(p.BgSurface).Border(1, p.BorderSubtle).Clip().Children(func() {
-		if winW >= 620 {
-			ui.Row(c).FillWidth().AlignItems(ui.Stretch).Children(func() {
-				ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(renderLastCell)
-				theme.VDivider(c, p.BorderSubtle)
-				ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(renderNextCell)
-				theme.VDivider(c, p.BorderSubtle)
-				ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(renderSpendCell)
-			})
-		} else {
-			renderLastCell()
-			theme.HDivider(c, p.BorderSubtle)
-			renderNextCell()
-			theme.HDivider(c, p.BorderSubtle)
-			renderSpendCell()
-		}
+func (v *view) spendHealth() {
+	type spend struct{ headline, subtitle string }
+	total := ui.NewMemo(func() spend {
+		headline, subtitle := summarizeAutomationSpend(v.selected.Get(), v.runs.Get())
+		return spend{headline, subtitle}
+	})
+	v.healthCell("Est. spend", func() {
+		ui.Text(func() string { return total.Get().headline }).Style(v.figure, tnum, style.TextColor(v.p.TextPrimary))
+		ui.Text(func() string { return total.Get().subtitle }).Style(v.note, tnum, ellipsis)
 	})
 }
 
@@ -303,16 +315,7 @@ func summarizeAutomationSpend(row HostAutomationRow, runs []orcarpc.AutomationRu
 			if r.Usage.EstimatedCostUSD != nil {
 				cost += *r.Usage.EstimatedCostUSD
 			}
-			if r.Usage.TotalTokens != nil {
-				tokens += *r.Usage.TotalTokens
-			} else {
-				if r.Usage.InputTokens != nil {
-					tokens += *r.Usage.InputTokens
-				}
-				if r.Usage.OutputTokens != nil {
-					tokens += *r.Usage.OutputTokens
-				}
-			}
+			tokens += usageTokens(r.Usage)
 		}
 	}
 	if known > 0 {
@@ -327,546 +330,298 @@ func summarizeAutomationSpend(row HostAutomationRow, runs []orcarpc.AutomationRu
 	return "—", fmt.Sprintf("%d run(s) · usage not reported", len(runs))
 }
 
-func renderDetailPromptSection(c *ui.Context, s *State, prompt string, p theme.Palette) {
-	trimmed := strings.TrimSpace(prompt)
-	lines := strings.Split(trimmed, "\n")
-	longPrompt := len(lines) > 9 || len(trimmed) > 640
-	displayPrompt := trimmed
-	if longPrompt && !s.PromptExpanded {
-		if len(lines) > 9 {
-			displayPrompt = strings.Join(lines[:9], "\n") + "…"
-		} else if len(displayPrompt) > 640 {
-			displayPrompt = displayPrompt[:640] + "…"
-		}
+// shortenPrompt returns the prompt as shown before it is expanded, and
+// whether that leaves some of it out.
+func shortenPrompt(prompt string) (short string, long bool) {
+	lines := strings.Split(prompt, "\n")
+	switch {
+	case len(lines) > 9:
+		return strings.Join(lines[:9], "\n") + "…", true
+	case len(prompt) > 640:
+		// The cut may fall inside a character.
+		return strings.ToValidUTF8(prompt[:640], "") + "…", true
+	default:
+		return prompt, false
 	}
+}
 
-	ui.Column(c).FillWidth().Gap(8).Children(func() {
-		ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "Prompt").FontSize(theme.FontBase).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine()
-			if longPrompt {
-				lbl := "Show full prompt"
-				if s.PromptExpanded {
-					lbl = "Show less"
-				}
-				if uikit.Button(c.Key("det-prompt-toggle"), lbl, p, uikit.ButtonProps{
-					Variant: uikit.BtnGhost,
-					Size:    theme.SizeSM,
-				}).Clicked() {
-					s.PromptExpanded = !s.PromptExpanded
-				}
-			}
+func (v *view) promptSection() {
+	s, p := v.s, v.p
+	type promptText struct {
+		full, short string
+		long        bool
+	}
+	prompt := ui.NewMemo(func() promptText {
+		full := strings.TrimSpace(v.selected.Get().Automation.Prompt)
+		short, long := shortenPrompt(full)
+		return promptText{full, short, long}
+	})
+
+	ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center)).Children(func() {
+			ui.Text("Prompt").Style(v.heading)
+			ui.Show(func() bool { return prompt.Get().long }, func() {
+				uikit.Button(func() string {
+					if s.PromptExpanded.Get() {
+						return "Show less"
+					}
+					return "Show full prompt"
+				}, p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM}).
+					Key("det-prompt-toggle").OnClick(func() { s.PromptExpanded.Set(!s.PromptExpanded.Peek()) })
+			})
 		})
-		ui.Column(c).FillWidth().Padding(14, 16).Radius(theme.RadiusLG).
-			Background(p.BgSurface).Border(1, p.BorderSubtle).Children(func() {
-			if displayPrompt == "" {
-				ui.Text(c, "No prompt configured.").FontSize(theme.FontBase).TextColor(p.TextMuted)
-			} else {
-				ui.Text(c, displayPrompt).FontSize(theme.FontBase).TextColor(p.TextPrimary).Wrap().Pretty()
+		ui.Column().Style(v.card, style.Padding(14, 16)).Children(func() {
+			ui.Show(func() bool { return prompt.Get().full == "" }, func() {
+				ui.Text("No prompt configured.").Style(style.FontSize(theme.FontBase), style.TextColor(p.TextMuted))
+			}, func() {
+				ui.Text(func() string {
+					if s.PromptExpanded.Get() {
+						return prompt.Get().full
+					}
+					return prompt.Get().short
+				}).Style(style.FontSize(theme.FontBase), style.TextColor(p.TextPrimary), style.Pretty(true))
+			})
+		})
+	})
+}
+
+func (v *view) configGrid(names *ui.Memo[placeNames]) {
+	schedule, execution := v.scheduleCard, func() { v.executionCard(names) }
+	ui.Show(v.atLeast(620), func() {
+		half := style.Of(style.Grow(1), style.Basis(0), style.MinWidth(0))
+		ui.Row().Style(style.Width(style.Fill), style.Gap(16), style.Align(style.Start)).Children(func() {
+			ui.Column().Style(half).Children(schedule)
+			ui.Column().Style(half).Children(execution)
+		})
+	}, func() {
+		ui.Column().Style(style.Width(style.Fill), style.Gap(16)).Children(func() {
+			schedule()
+			execution()
+		})
+	})
+}
+
+// definition is one label and value of a configuration card.
+type definition struct {
+	label, value func() string
+	agent        bool // the value names the agent, whose mark comes before it
+	tabular      bool
+}
+
+func (v *view) definitionRow(def definition) {
+	p := v.p
+	ui.Row().Style(style.Width(style.Fill), style.MinHeight(36), style.Padding(8, 14), style.Gap(12), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+		ui.Text(def.label).Style(style.FontSize(theme.FontSM), style.TextColor(p.TextMuted), style.NoShrink(true), style.SingleLine(true))
+		ui.Row().Style(style.Gap(6), style.Align(style.Center), style.MinWidth(0), style.Justify(style.End)).Children(func() {
+			if def.agent {
+				v.agentMark(v.selected.Get, 14, p.TextSecondary)
+			}
+			value := ui.Text(def.value).Style(style.FontSize(theme.FontSM+0.5), style.FontWeight(style.Weight(theme.WeightMedium)), style.TextColor(p.TextPrimary), style.SingleLine(true), style.Shrink(1), style.MinWidth(0), ellipsis)
+			if def.tabular {
+				value.Style(tnum)
 			}
 		})
 	})
 }
 
-func renderDetailConfigGrid(c *ui.Context, row HostAutomationRow, projName, wsName string, showHost, twoCols bool, p theme.Palette) {
-	a := row.Automation
-
-	defRow := func(label, value string, leadingAgent string, mono bool) {
-		ui.Row(c).FillWidth().MinHeight(36).Padding(8, 14).Gap(12).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-			ui.Text(c, label).FontSize(theme.FontSM).TextColor(p.TextMuted).Shrink(0).SingleLine()
-			ui.Row(c).Gap(6).AlignItems(ui.Center).MinWidth(0).Justify(ui.End).Children(func() {
-				if leadingAgent != "" {
-					icons.RenderAgent(c, leadingAgent, 14, p.TextSecondary)
-				}
-				txt := ui.Text(c, value).FontSize(theme.FontSM + 0.5).FontWeight(theme.WeightMedium).
-					TextColor(p.TextPrimary).SingleLine().Shrink(1).MinWidth(0).Ellipsis("…")
-				if mono {
-					txt.FontFeatures("tnum")
-				}
-			})
-		})
-	}
-
-	renderScheduleCard := func() {
-		ui.Column(c).FillWidth().Gap(8).Children(func() {
-			ui.Text(c, "Schedule").FontSize(theme.FontBase).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine()
-			ui.Column(c).FillWidth().Radius(theme.RadiusLG).Background(p.BgSurface).Border(1, p.BorderSubtle).Clip().Children(func() {
-				defRow("Repeats", FormatScheduleShort(a.RRule), "", true)
-				theme.HDivider(c, p.Split)
-				defRow("Timezone", firstNonEmptyStr(a.Timezone, "UTC"), "", false)
-				theme.HDivider(c, p.Split)
-				defRow("Missed-run grace", MissedRunGraceLabel(a.MissedRunGraceMinutes), "", true)
-				theme.HDivider(c, p.Split)
-				if a.Precheck != nil && strings.TrimSpace(a.Precheck.Command) != "" {
-					toSec := a.Precheck.TimeoutSeconds
-					if toSec <= 0 {
-						toSec = 60
-					}
-					ui.Column(c).FillWidth().Padding(9, 14, 11, 14).Gap(6).Children(func() {
-						ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, "Precheck").FontSize(theme.FontSM).TextColor(p.TextMuted).SingleLine()
-							ui.Text(c, fmt.Sprintf("%ds timeout", toSec)).FontSize(theme.FontXS).
-								FontFeatures("tnum").TextColor(p.TextMuted).SingleLine()
-						})
-						ui.Column(c).FillWidth().Padding(6, 9).Radius(theme.RadiusXS+1).
-							Background(p.FillTertiary).Border(1, p.BorderSubtle).Children(func() {
-							ui.Text(c, strings.TrimSpace(a.Precheck.Command)).FontSize(theme.FontXS + 0.5).
-								TextColor(p.TextSecondary).Wrap()
-						})
-					})
-				} else {
-					defRow("Precheck", "None", "", false)
-				}
-			})
-		})
-	}
-
-	renderExecutionCard := func() {
-		surfLbl := "Terminal (PTY)"
-		if strings.EqualFold(a.Surface, "chat") {
-			surfLbl = "Chat"
-		}
-		locLabel := "Workspace"
-		locVal := firstNonEmptyStr(wsName, projName, "Existing workspace")
-		sessLabel := "Session"
-		sessVal := "Fresh each run"
-		if a.ReuseSession {
-			sessVal = "Reuse live session"
-		}
-		if a.WorkspaceMode == "new_per_run" {
-			locLabel = "Worktree"
-			base := "HEAD"
-			if a.BaseBranch != nil && strings.TrimSpace(*a.BaseBranch) != "" {
-				base = strings.TrimSpace(*a.BaseBranch)
-			}
-			locVal = fmt.Sprintf("New per run (from %s)", base)
-			sessLabel = "Setup script"
-			if a.SetupDecision == "run" {
-				sessVal = "Run pinned orca.yaml"
-			} else {
-				sessVal = "Skip setup"
-			}
-		}
-
-		ui.Column(c).FillWidth().Gap(8).Children(func() {
-			ui.Text(c, "Execution").FontSize(theme.FontBase).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine()
-			ui.Column(c).FillWidth().Radius(theme.RadiusLG).Background(p.BgSurface).Border(1, p.BorderSubtle).Clip().Children(func() {
-				defRow("Agent", AgentDisplayName(a.AgentID), a.AgentID, false)
-				theme.HDivider(c, p.Split)
-				defRow("Surface", surfLbl, "", false)
-				if showHost {
-					theme.HDivider(c, p.Split)
-					defRow("Host", row.MachineName, "", false)
-				}
-				theme.HDivider(c, p.Split)
-				defRow(locLabel, locVal, "", false)
-				theme.HDivider(c, p.Split)
-				defRow(sessLabel, sessVal, "", false)
-				if a.LaunchPreferences != nil && strings.TrimSpace(a.LaunchPreferences.Model) != "" {
-					theme.HDivider(c, p.Split)
-					defRow("Model", strings.TrimSpace(a.LaunchPreferences.Model), "", false)
-				}
-				if strings.TrimSpace(a.ExtraAgentArgs) != "" {
-					theme.HDivider(c, p.Split)
-					defRow("Extra flags", strings.TrimSpace(a.ExtraAgentArgs), "", true)
-				}
-			})
-		})
-	}
-
-	if twoCols {
-		ui.Row(c).FillWidth().Gap(16).AlignItems(ui.Start).Children(func() {
-			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(renderScheduleCard)
-			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(renderExecutionCard)
-		})
-	} else {
-		ui.Column(c).FillWidth().Gap(16).Children(func() {
-			renderScheduleCard()
-			renderExecutionCard()
-		})
-	}
+func (v *view) configCard(title string, rows func()) {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+		ui.Text(title).Style(v.heading)
+		ui.Column().Style(v.card, style.Overflow(style.Clip)).Children(rows)
+	})
 }
 
-func renderRecentRunsRail(c *ui.Context, s *State, row HostAutomationRow, runs []orcarpc.AutomationRunItem, p theme.Palette, cb Callbacks) {
-	totalRuns := len(runs)
-	if row.UsageSummary != nil {
-		if sum := row.UsageSummary.KnownRuns + row.UsageSummary.UnavailableRuns; sum > totalRuns {
-			totalRuns = sum
+func (v *view) scheduleCard() {
+	p := v.p
+	auto := func() orcarpc.AutomationItem { return v.selected.Get().Automation }
+	command := func() string {
+		if pc := auto().Precheck; pc != nil {
+			return strings.TrimSpace(pc.Command)
+		}
+		return ""
+	}
+	v.configCard("Schedule", func() {
+		v.definitionRow(definition{label: rx.Const("Repeats"), value: func() string { return FormatScheduleShort(auto().RRule) }, tabular: true})
+		theme.HDivider(p.Split)
+		v.definitionRow(definition{label: rx.Const("Timezone"), value: func() string { return firstNonEmptyStr(auto().Timezone, "UTC") }})
+		theme.HDivider(p.Split)
+		v.definitionRow(definition{label: rx.Const("Missed-run grace"), value: func() string { return MissedRunGraceLabel(auto().MissedRunGraceMinutes) }, tabular: true})
+		theme.HDivider(p.Split)
+		ui.Show(func() bool { return command() != "" }, func() {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(9, 14, 11, 14), style.Gap(6)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center)).Children(func() {
+					ui.Text("Precheck").Style(style.FontSize(theme.FontSM), style.TextColor(p.TextMuted), style.SingleLine(true))
+					ui.Text(func() string {
+						seconds := 60
+						if pc := auto().Precheck; pc != nil && pc.TimeoutSeconds > 0 {
+							seconds = pc.TimeoutSeconds
+						}
+						return fmt.Sprintf("%ds timeout", seconds)
+					}).Style(v.note, tnum)
+				})
+				ui.Column().Style(style.Width(style.Fill), style.Padding(6, 9), style.Radius(theme.RadiusXS+1), style.Background(p.FillTertiary), style.BorderWidth(1), style.BorderColor(p.BorderSubtle)).Children(func() {
+					ui.Text(command).Style(style.FontSize(theme.FontXS+0.5), style.TextColor(p.TextSecondary))
+				})
+			})
+		}, func() {
+			v.definitionRow(definition{label: rx.Const("Precheck"), value: rx.Const("None")})
+		})
+	})
+}
+
+func (v *view) executionCard(names *ui.Memo[placeNames]) {
+	p := v.p
+	auto := func() orcarpc.AutomationItem { return v.selected.Get().Automation }
+	perRun := func() bool { return auto().WorkspaceMode == "new_per_run" }
+	// either is one text while each run gets a worktree, and another in an existing workspace.
+	either := func(worktree, existing string) func() string {
+		return func() string {
+			if perRun() {
+				return worktree
+			}
+			return existing
 		}
 	}
+	model := func() string {
+		if prefs := auto().LaunchPreferences; prefs != nil {
+			return strings.TrimSpace(prefs.Model)
+		}
+		return ""
+	}
+	flags := func() string { return strings.TrimSpace(auto().ExtraAgentArgs) }
 
-	ui.Column(c).FillWidth().Gap(8).Children(func() {
-		ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "Recent runs").FontSize(theme.FontBase).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine()
-			if totalRuns > 0 {
-				allLbl := fmt.Sprintf("All %d runs", totalRuns)
-				if uikit.Button(c.Key("det-all-runs-"+row.Key()), allLbl, p, uikit.ButtonProps{
+	v.configCard("Execution", func() {
+		v.definitionRow(definition{label: rx.Const("Agent"), value: func() string { return AgentDisplayName(auto().AgentID) }, agent: true})
+		theme.HDivider(p.Split)
+		v.definitionRow(definition{label: rx.Const("Surface"), value: func() string {
+			if strings.EqualFold(auto().Surface, "chat") {
+				return "Chat"
+			}
+			return "Terminal (PTY)"
+		}})
+		ui.Show(v.showHost, func() {
+			theme.HDivider(p.Split)
+			v.definitionRow(definition{label: rx.Const("Host"), value: func() string { return v.selected.Get().MachineName }})
+		})
+		theme.HDivider(p.Split)
+		v.definitionRow(definition{label: either("Worktree", "Workspace"), value: func() string {
+			if !perRun() {
+				n := names.Get()
+				return firstNonEmptyStr(n.workspace, n.project, "Existing workspace")
+			}
+			base := "HEAD"
+			if b := auto().BaseBranch; b != nil && strings.TrimSpace(*b) != "" {
+				base = strings.TrimSpace(*b)
+			}
+			return fmt.Sprintf("New per run (from %s)", base)
+		}})
+		theme.HDivider(p.Split)
+		v.definitionRow(definition{label: either("Setup script", "Session"), value: func() string {
+			switch a := auto(); {
+			case perRun() && a.SetupDecision == "run":
+				return "Run pinned orca.yaml"
+			case perRun():
+				return "Skip setup"
+			case a.ReuseSession:
+				return "Reuse live session"
+			}
+			return "Fresh each run"
+		}})
+		ui.Show(func() bool { return model() != "" }, func() {
+			theme.HDivider(p.Split)
+			v.definitionRow(definition{label: rx.Const("Model"), value: model})
+		})
+		ui.Show(func() bool { return flags() != "" }, func() {
+			theme.HDivider(p.Split)
+			v.definitionRow(definition{label: rx.Const("Extra flags"), value: flags, tabular: true})
+		})
+	})
+}
+
+func (v *view) recentRunsRail(ago func(int64) string) {
+	p := v.p
+	total := ui.NewMemo(func() int {
+		n := len(v.runs.Get())
+		if us := v.selected.Get().UsageSummary; us != nil {
+			n = max(n, us.KnownRuns+us.UnavailableRuns)
+		}
+		return n
+	})
+	recent := rx.DeriveDeep(func() []orcarpc.AutomationRunItem {
+		runs := v.runs.Get()
+		return runs[:min(8, len(runs))]
+	})
+	first := ui.NewMemo(func() string {
+		if runs := recent.Get(); len(runs) > 0 {
+			return runs[0].ID
+		}
+		return ""
+	})
+
+	ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center)).Children(func() {
+			ui.Text("Recent runs").Style(v.heading)
+			ui.Show(func() bool { return total.Get() > 0 }, func() {
+				uikit.Button(func() string { return fmt.Sprintf("All %d runs", total.Get()) }, p, uikit.ButtonProps{
 					Variant:      uikit.BtnGhost,
 					Size:         theme.SizeSM,
 					TrailingIcon: icons.ArrowRight,
 					Tabular:      true,
-				}).Clicked() {
-					s.ShowRunsList(row.Key())
-				}
-			}
+				}).Key("det-all-runs").OnClick(func() { v.showRunsOf(v.s.SelectedRowKey) })
+			})
 		})
+		ui.Column().Style(v.card, style.Overflow(style.Clip)).Children(func() {
+			ui.Show(func() bool { return len(recent.Get()) == 0 }, func() {
+				ui.Column().Style(style.Width(style.Fill), style.Padding(20, 16), style.Gap(4), style.Align(style.Center)).Children(func() {
+					ui.Text("No runs yet").Style(style.FontSize(theme.FontSM+0.5), style.FontWeight(style.Weight(theme.WeightMedium)), style.TextColor(p.TextSecondary))
+					ui.Text("Click Run Now to test this automation immediately.").
+						Style(style.FontSize(theme.FontXS), style.TextColor(p.TextMuted), style.TextAlign(style.Center))
+				})
+			})
+			ui.ForStore(recent, func(r orcarpc.AutomationRunItem) string { return r.ID }, func(run *ui.Store[orcarpc.AutomationRunItem]) {
+				ui.Show(func() bool { return run.Get().ID != first.Get() }, func() { theme.HDivider(p.Split) })
+				v.railRow(run.Get, ago)
+			})
+		})
+	})
+}
 
-		ui.Column(c).FillWidth().Radius(theme.RadiusLG).Background(p.BgSurface).Border(1, p.BorderSubtle).Clip().Children(func() {
-			if len(runs) == 0 {
-				ui.Column(c).FillWidth().Padding(20, 16).Gap(4).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "No runs yet").FontSize(theme.FontSM + 0.5).FontWeight(theme.WeightMedium).TextColor(p.TextSecondary)
-					ui.Text(c, "Click Run Now to test this automation immediately.").
-						FontSize(theme.FontXS).TextColor(p.TextMuted).TextAlign(ui.Center).Wrap()
-				})
-				return
-			}
-			limit := min(8, len(runs))
-			for i := 0; i < limit; i++ {
-				if i > 0 {
-					theme.HDivider(c, p.Split)
-				}
-				r := runs[i]
-				rID := r.ID
-				canResume := CanOpenRunSession(r)
-				rowWrap := ui.Row(c.Key("rail-wrap-"+rID)).FillWidth().MinHeight(42).Padding(6, 8, 6, 12).Gap(6).
-					AlignItems(ui.Center).Transition(theme.ButtonTransition)
-				if rowWrap.Hovered() {
-					rowWrap.Background(p.FillTertiary)
-				}
-				rowWrap.PopoverMenu(func(m *ui.Menu) {
-					populateRunRowActionMenu(m, s, row, r, cb)
-				})
-				rowWrap.Children(func() {
-					btn := ui.ButtonBase(c.Key("rail-run-" + rID)).Grow(1).MinWidth(0).
-						AlignItems(ui.Center).Label(fmt.Sprintf("Inspect Run %d", r.RunNumber)).
-						Cursor(ui.CursorPointer)
-					btn.Children(func() {
-						ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-							word, dotCol, txtCol := runOutcomeVisual(r.Status, r.ErrorCode, p)
-							if IsActiveRunStatus(r.Status) {
-								uikit.Spinner(c, 11, dotCol)
-							} else {
-								ui.Box(c).Size(6, 6).Radius(theme.RadiusPill).Background(dotCol).Shrink(0)
+func (v *view) railRow(run func() orcarpc.AutomationRunItem, ago func(int64) string) {
+	p := v.p
+	row := v.selected.Get
+	ui.Row().Key("rail-wrap").Style(style.Width(style.Fill), style.MinHeight(42), style.Padding(6, 8, 6, 12), style.Gap(6), style.Align(style.Center),
+		style.Hover(style.Background(p.FillTertiary)), theme.ButtonTransition).
+		PopoverMenu(func(m *ui.Menu) { v.runActionMenu(m, row(), run()) }).
+		Children(func() {
+			ui.ButtonBase().Key("rail-run").Label(func() string { return fmt.Sprintf("Inspect Run %d", run().RunNumber) }).
+				OnClick(func() { v.openRun(run().ID) }).
+				Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Cursor(style.CursorPointer)).
+				Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+						v.outcomeMark(run, 6, 11)
+						ui.Text(func() string {
+							if n := run().RunNumber; n > 0 {
+								return fmt.Sprintf("#%d", n)
 							}
-							runNum := "Run"
-							if r.RunNumber > 0 {
-								runNum = fmt.Sprintf("#%d", r.RunNumber)
-							}
-							ui.Text(c, runNum).FontSize(theme.FontSM + 0.5).FontWeight(theme.WeightSemibold).
-								FontFeatures("tnum").TextColor(p.TextPrimary).SingleLine()
-							ui.Text(c, word).FontSize(theme.FontSM).TextColor(txtCol).SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
-							ui.Text(c, FormatRelativeTime(r.CreatedAt)).FontSize(theme.FontXS).
-								FontFeatures("tnum").TextColor(p.TextMuted).SingleLine().Shrink(0)
-						})
+							return "Run"
+						}).Style(style.FontSize(theme.FontSM+0.5), style.FontWeight(style.Weight(theme.WeightSemibold)), tnum, style.TextColor(p.TextPrimary), style.SingleLine(true))
+						ui.Text(v.outcomeWord(run)).Style(style.FontSize(theme.FontSM), style.TextColor(v.outcomeInk(run)), style.SingleLine(true), style.Grow(1), style.MinWidth(0), ellipsis)
+						ui.Text(func() string { return ago(run().CreatedAt) }).Style(v.note, tnum, style.NoShrink(true))
 					})
-					if btn.Clicked() {
-						s.OpenRun(row.Key(), rID)
-					}
-
-					if canResume {
+				})
+			ui.Show(func() bool { return CanOpenRunSession(run()) }, func() {
+				uikit.ActionIcon(icons.ExternalLink, p, uikit.ActionIconProps{
+					BoxSize:   24,
+					GlyphSize: 12.5,
+					TitleFunc: func() string {
+						r := run()
 						tip := RunSessionActionLabel(r, false)
 						if r.RunNumber > 0 {
 							tip = fmt.Sprintf("%s #%d", tip, r.RunNumber)
 						}
-						if uikit.ActionIcon(c.Key("rail-resume-"+rID), icons.ExternalLink, p, uikit.ActionIconProps{
-							BoxSize:   24,
-							GlyphSize: 12.5,
-							Title:     tip,
-							Tooltip:   tip,
-						}).Clicked() && cb.OnOpenSession != nil {
-							cb.OnOpenSession(row.MachineID, row.Automation, r)
-						}
-					}
-				})
-			}
-		})
-	})
-}
-
-func resolveCurrentRun(s *State, row HostAutomationRow) *orcarpc.AutomationRunItem {
-	runs := s.RowRuns(row)
-	for i := range runs {
-		if runs[i].ID == s.SelectedRunID {
-			cp := runs[i]
-			return &cp
-		}
-	}
-	if len(runs) > 0 {
-		cp := runs[0]
-		return &cp
-	}
-	return nil
-}
-
-func renderRunHeaderActions(c *ui.Context, s *State, row HostAutomationRow, run orcarpc.AutomationRunItem, p theme.Palette, cb Callbacks) {
-	runs := s.RowRuns(row)
-	curIdx := -1
-	for i := range runs {
-		if runs[i].ID == run.ID {
-			curIdx = i
-			break
-		}
-	}
-	if len(runs) > 1 && curIdx >= 0 {
-		// runs are sorted newest-first (index 0 = newest, index len-1 = oldest)
-		hasOlder := curIdx+1 < len(runs)
-		hasNewer := curIdx > 0
-		if uikit.ActionIcon(c.Key("run-older"), icons.ChevronLeft, p, uikit.ActionIconProps{
-			Variant:   uikit.IconOutlined,
-			BoxSize:   theme.ControlXS,
-			GlyphSize: 13,
-			Title:     "Older run",
-			Disabled:  !hasOlder,
-		}).Clicked() && hasOlder {
-			s.OpenRun(row.Key(), runs[curIdx+1].ID)
-		}
-		if uikit.ActionIcon(c.Key("run-newer"), icons.ChevronRight, p, uikit.ActionIconProps{
-			Variant:   uikit.IconOutlined,
-			BoxSize:   theme.ControlXS,
-			GlyphSize: 13,
-			Title:     "Newer run",
-			Disabled:  !hasNewer,
-		}).Clicked() && hasNewer {
-			s.OpenRun(row.Key(), runs[curIdx-1].ID)
-		}
-	}
-
-	canOpen := CanOpenRunSession(run)
-	if IsActiveRunStatus(run.Status) {
-		if uikit.Button(c.Key("cancel-run-"+run.ID), "Cancel Run", p, uikit.ButtonProps{
-			Variant: uikit.BtnDanger,
-			Size:    theme.SizeSM,
-			Icon:    icons.StopSquare,
-		}).Clicked() && cb.OnCancelRun != nil {
-			cb.OnCancelRun(row, run)
-		}
-	} else {
-		runNowVar := uikit.BtnDefault
-		if !canOpen {
-			runNowVar = uikit.BtnPrimary
-		}
-		busy := s.BusyByKey[row.Key()]
-		if uikit.Button(c.Key("run-again-"+row.Key()), "Run Now", p, uikit.ButtonProps{
-			Variant:  runNowVar,
-			Size:     theme.SizeSM,
-			Icon:     icons.Play,
-			Loading:  busy,
-			Disabled: busy,
-		}).Clicked() && cb.OnRunNow != nil {
-			cb.OnRunNow(row)
-		}
-	}
-
-	if canOpen {
-		if uikit.Button(c.Key("open-sess-"+run.ID), RunSessionActionLabel(run, false), p, uikit.ButtonProps{
-			Variant:      uikit.BtnPrimary,
-			Size:         theme.SizeSM,
-			TrailingIcon: icons.ExternalLink,
-		}).Clicked() && cb.OnOpenSession != nil {
-			cb.OnOpenSession(row.MachineID, row.Automation, run)
-		}
-	}
-}
-
-func renderRunDetailsPage(c *ui.Context, s *State, row HostAutomationRow, showHost bool, winW float32, p theme.Palette, cb Callbacks) {
-	runPtr := resolveCurrentRun(s, row)
-	if runPtr == nil {
-		ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Padding(32).Gap(8).Children(func() {
-			ui.Text(c, "Run not found").FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary)
-			if uikit.Button(c.Key("back-to-detail"), "Back to automation", p, uikit.ButtonProps{
-				Variant: uikit.BtnDefault,
-				Size:    theme.SizeSM,
-			}).Clicked() {
-				s.OpenDetail(row.Key())
-			}
-		})
-		return
-	}
-	run := *runPtr
-
-	// Auto-fetch full untruncated run snapshot on demand!
-	if run.OutputSnapshot != nil && run.OutputSnapshot.Truncated && !s.FullRunFetched[run.ID] {
-		if s.FullRunFetched == nil {
-			s.FullRunFetched = make(map[string]bool)
-		}
-		s.FullRunFetched[run.ID] = true
-		if cb.OnFetchFullRun != nil {
-			cb.OnFetchFullRun(row.MachineID, row.Automation.ID, run.ID)
-		}
-	}
-
-	padX := float32(24)
-	if winW < 760 {
-		padX = 14
-	}
-	projName, wsName := ResolveRowProjectAndWorkspace(row, cb.Machines)
-	if run.WorkspaceDisplayName != nil && *run.WorkspaceDisplayName != "" {
-		wsName = *run.WorkspaceDisplayName
-	}
-
-	ui.Scroll(c).Fill().MinHeight(0).Children(func() {
-		ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(22, padX, 36, padX).Children(func() {
-			ui.Column(c).FillWidth().MaxWidth(980).Gap(18).Children(func() {
-				// 1. Run Identity & Metadata Strip
-				ui.Column(c).FillWidth().Gap(6).Children(func() {
-					ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Wrap().Children(func() {
-						title := "Run"
-						if run.RunNumber > 0 {
-							title = fmt.Sprintf("Run #%d", run.RunNumber)
-						}
-						ui.Text(c, title).FontSize(theme.FontXL).FontWeight(theme.WeightSemibold).
-							FontFeatures("tnum").TextColor(p.TextPrimary).SingleLine()
-						badgeText, badgeTone := RunStatusBadge(run.Status, run.ErrorCode)
-						uikit.Tag(c, badgeText, p, uikit.TagProps{Tone: badgeTone, Round: true})
-						if CanOpenRunSession(run) {
-							ui.Box(c).Grow(1).MinWidth(0)
-							wsTarget := firstNonEmptyStr(wsName, projName)
-							inlineLbl := "Resume in Workspace"
-							if IsActiveRunStatus(run.Status) {
-								inlineLbl = "Open in Workspace"
-							} else if wsTarget != "" && wsTarget != "—" {
-								inlineLbl = "Resume in " + wsTarget
-							}
-							if uikit.Button(c.Key("inline-resume-ws-"+run.ID), inlineLbl, p, uikit.ButtonProps{
-								Variant:      uikit.BtnDefault,
-								Size:         theme.SizeSM,
-								TrailingIcon: icons.ExternalLink,
-							}).Clicked() && cb.OnOpenSession != nil {
-								cb.OnOpenSession(row.MachineID, row.Automation, run)
-							}
-						}
-					})
-
-					trig := "Scheduled"
-					if run.Trigger == "manual" {
-						trig = "Manual trigger"
-					}
-					meta := []string{
-						FormatTimestampFull(run.CreatedAt),
-						AgentDisplayName(row.Automation.AgentID),
-						trig,
-					}
-					if wsName != "" {
-						meta = append(meta, wsName)
-					} else if projName != "" && projName != "—" {
-						meta = append(meta, projName)
-					}
-					if showHost {
-						meta = append(meta, row.MachineName)
-					}
-					if run.Usage != nil && run.Usage.Status == "known" {
-						u := run.Usage
-						var tok int64
-						if u.TotalTokens != nil {
-							tok = *u.TotalTokens
-						} else {
-							if u.InputTokens != nil {
-								tok += *u.InputTokens
-							}
-							if u.OutputTokens != nil {
-								tok += *u.OutputTokens
-							}
-						}
-						if u.EstimatedCostUSD != nil && *u.EstimatedCostUSD > 0 {
-							meta = append(meta, FormatUSD(*u.EstimatedCostUSD))
-						}
-						if tok > 0 {
-							meta = append(meta, FormatTokenCount(tok)+" tokens")
-						}
-					}
-					ui.Text(c, strings.Join(meta, "  ·  ")).FontSize(theme.FontSM + 0.5).
-						FontFeatures("tnum").TextColor(p.TextMuted).Wrap()
-				})
-
-				// 2. Error / Setup-skipped / Precheck cards
-				if run.Error != nil && strings.TrimSpace(*run.Error) != "" {
-					uikit.Alert(c, "Execution error", p, uikit.AlertProps{
-						Tone:        uikit.ToneDanger,
-						Description: strings.TrimSpace(*run.Error),
-					})
-				}
-
-				if run.SetupSkippedReason != "" {
-					uikit.Alert(c, "Setup script skipped", p, uikit.AlertProps{
-						Tone:        uikit.ToneNeutral,
-						Description: "orca.yaml setup did not run (" + run.SetupSkippedReason + ").",
-					})
-				}
-
-				if run.PrecheckResult != nil {
-					pc := run.PrecheckResult
-					codeStr := "exit ?"
-					if pc.TimedOut {
-						codeStr = "timed out"
-					} else if pc.ExitCode != nil {
-						codeStr = fmt.Sprintf("exit %d", *pc.ExitCode)
-					}
-					ui.Column(c).FillWidth().Gap(6).Children(func() {
-						ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, "Precheck").FontSize(theme.FontBase).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
-							ui.Text(c, fmt.Sprintf("%s · %d ms", codeStr, pc.DurationMS)).
-								FontSize(theme.FontXS).FontFeatures("tnum").TextColor(p.TextMuted)
-						})
-						ui.Column(c).FillWidth().Padding(12, 14).Radius(theme.RadiusLG).
-							Background(p.BgSurface).Border(1, p.BorderSubtle).Gap(6).Children(func() {
-							if pc.Command != "" {
-								ui.Text(c, "$ "+pc.Command).FontSize(theme.FontSM).TextColor(p.TextSecondary).Wrap()
-							}
-							if tail := pc.CombinedOutputTail(); tail != "" {
-								ui.Text(c, tail).FontSize(theme.FontSM).TextColor(p.TextPrimary).Wrap()
-							}
-						})
-					})
-				}
-
-				// 3. Output section
-				ui.Column(c).FillWidth().Gap(8).Children(func() {
-					ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, "Output").FontSize(theme.FontBase).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
-						if run.Usage != nil && run.Usage.Status == "known" {
-							u := run.Usage
-							var parts []string
-							if u.InputTokens != nil {
-								parts = append(parts, fmt.Sprintf("In %s", FormatTokenCount(*u.InputTokens)))
-							}
-							if u.OutputTokens != nil {
-								parts = append(parts, fmt.Sprintf("Out %s", FormatTokenCount(*u.OutputTokens)))
-							}
-							if u.CacheReadTokens != nil && *u.CacheReadTokens > 0 {
-								parts = append(parts, fmt.Sprintf("Cache %s", FormatTokenCount(*u.CacheReadTokens)))
-							}
-							if len(parts) > 0 {
-								ui.Text(c, strings.Join(parts, " · ")).FontSize(theme.FontXS).
-									FontFeatures("tnum").TextColor(p.TextMuted).SingleLine()
-							}
-						}
-					})
-
-					ui.Column(c).FillWidth().MinHeight(180).Padding(16, 18).Radius(theme.RadiusLG).
-						Background(p.BgSurface).Border(1, p.BorderSubtle).Children(func() {
-						if run.OutputSnapshot != nil && strings.TrimSpace(run.OutputSnapshot.Content) != "" {
-							if run.WorkspaceID == nil || strings.TrimSpace(*run.WorkspaceID) == "" || cb.OnOpenRunLink == nil {
-								ui.Text(c, run.OutputSnapshot.Content).FontSize(theme.FontBase).TextColor(p.TextPrimary).Wrap()
-							} else {
-								markdown.View(c, run.OutputSnapshot.Content, &markdown.Options{
-									WrapCode: true,
-									OnLink: func(link string) {
-										cb.OnOpenRunLink(row.MachineID, *run.WorkspaceID, link)
-									},
-								}).FillWidth()
-							}
-						} else if IsActiveRunStatus(run.Status) {
-							ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-								uikit.Spinner(c, 14, p.Accent)
-								ui.Text(c, "Agent is currently running. Click Open Session to stream live terminal or chat output.").
-									FontSize(theme.FontBase).TextColor(p.TextMuted).Wrap()
-							})
-						} else {
-							ui.Text(c, "No output snapshot was captured for this run.").
-								FontSize(theme.FontBase).TextColor(p.TextMuted)
-						}
-					})
-				})
+						return tip
+					},
+				}).Key("rail-resume").OnClick(func() { v.openSession(row(), run()) })
 			})
 		})
-	})
 }

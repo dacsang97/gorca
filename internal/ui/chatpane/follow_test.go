@@ -276,7 +276,7 @@ func TestChatTheHostDoesNotHaveShowsAsEndedWithTheReason(t *testing.T) {
 		t.Fatalf("a refused stream: subscribed %d times and asked for options %d times, want 1 and 0", subscribed, settled)
 	}
 	cb := &Callbacks{Palette: theme.Dark}
-	tester := pane(s, cb, 720, 520)
+	tester := pane(t, s, cb, 720, 520)
 	tester.Frame()
 	for _, want := range []string{"This chat is no longer on the host", "Agent session not found. Start a new chat to continue."} {
 		if !tester.HasText(want) {
@@ -290,7 +290,7 @@ func TestChatTheHostDoesNotHaveShowsAsEndedWithTheReason(t *testing.T) {
 	// A chat that goes away while its rows show keeps them, under the reason.
 	shown := newChat(t, snapshot(t, true, nil, row("a1", 1, assistantMsg("still here", true))))
 	follow(shown)
-	tester = pane(shown, cb, 720, 520)
+	tester = pane(t, shown, cb, 720, 520)
 	tester.Frame()
 	if !tester.HasText("This chat is no longer on the host. Agent session not found. Start a new chat to continue.") {
 		t.Fatalf("ended chat with rows: %v", tester.Texts())

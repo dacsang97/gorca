@@ -41,8 +41,8 @@ func TestEditorDocDirtyGoToAndBinaryGuard(t *testing.T) {
 		t.Fatalf("saved doc should not be dirty")
 	}
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, doc, Callbacks{Palette: theme.Dark})
+	tester := ui.NewTester(func() {
+		Render(doc, Callbacks{Palette: theme.Colors})
 	}, 800, 600)
 	tester.Frame()
 

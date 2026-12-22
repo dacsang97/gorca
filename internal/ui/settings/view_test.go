@@ -13,7 +13,9 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/orcaskills"
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -53,8 +55,8 @@ func TestAgentHooksSettingsPageRendersStatesAndToggle(t *testing.T) {
 	}
 
 	var toggled *bool
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, st, state.RuntimeStatus{Connected: true, Owned: true}, theme.Dark, Callbacks{
+	tester := newTester(t, true, func() {
+		Render(st, rx.Const(state.RuntimeStatus{Connected: true, Owned: true}), theme.Colors, Callbacks{
 			OnToggleHooks: func(enabled bool) {
 				v := enabled
 				toggled = &v
@@ -92,7 +94,7 @@ func TestAgentHooksSettingsPageRendersStatesAndToggle(t *testing.T) {
 	// Hooks are this computer's: they stay configurable with another
 	// machine's workspace open.
 	st.ActiveRemoteID = "rem_1"
-	tester.Frame()
+	refresh(st, tester)
 	if tester.HasText("Local host only") || !tester.HasText("Report agent status and titles") {
 		t.Fatalf("Agent Hooks depend on the active machine: %v", tester.Texts())
 	}
@@ -106,13 +108,13 @@ func TestExperimentalProgramResume(t *testing.T) {
 	profile := t.TempDir()
 	st := NewState()
 	st.ActiveTab = TabExperimental
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, st, state.RuntimeStatus{Connected: true, Owned: true, UserDataDir: profile}, theme.Dark, Callbacks{})
+	tester := newTester(t, true, func() {
+		Render(st, rx.Const(state.RuntimeStatus{Connected: true, Owned: true, UserDataDir: profile}), theme.Colors, Callbacks{})
 	}, 860, 680)
 	if err := tester.Click("Enable"); err != nil {
 		t.Fatal(err)
 	}
-	tester.Frame()
+	refresh(st, tester)
 	if !orcad.ProgramResumeEnabled(profile) || !tester.HasText("Enabled") {
 		t.Fatal("experimental setting did not enable program resume")
 	}
@@ -136,8 +138,8 @@ func TestOrchestratorSettingsInstallsSkillAndShowsCoverage(t *testing.T) {
 		},
 	}
 	var installed *bool
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, st, state.RuntimeStatus{Connected: true, Owned: true}, theme.Dark, Callbacks{
+	tester := newTester(t, true, func() {
+		Render(st, rx.Const(state.RuntimeStatus{Connected: true, Owned: true}), theme.Colors, Callbacks{
 			OnSetOrchestrationSkill: func(on bool) { installed = &on },
 		})
 	}, 860, 900)
@@ -158,7 +160,7 @@ func TestOrchestratorSettingsInstallsSkillAndShowsCoverage(t *testing.T) {
 	st.OrchestrationSkill.Installed = true
 	st.OrchestrationSkill.Agents[0].Installed = true
 	installed = nil
-	tester.Frame()
+	refresh(st, tester)
 	if !tester.HasText("Ready") {
 		t.Fatalf("installed agent should read Ready: %v", tester.Texts())
 	}
@@ -178,8 +180,8 @@ func TestEmbeddedTailnetSettings(t *testing.T) {
 	enabled, signedOut, opened := false, false, ""
 	var patch orcarpc.TailnetSettingsPatch
 	const viewportHeight = 620
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, st, state.RuntimeStatus{Connected: true}, theme.Dark, Callbacks{
+	tester := newTester(t, true, func() {
+		Render(st, rx.Const(state.RuntimeStatus{Connected: true}), theme.Colors, Callbacks{
 			OnSetTailnet:       func(on bool) { enabled = on },
 			OnTailnetLogin:     func(url string) { opened = url },
 			OnTailnetSignOut:   func() { signedOut = true },
@@ -192,8 +194,8 @@ func TestEmbeddedTailnetSettings(t *testing.T) {
 		if box, ok := tester.Find(label); ok {
 			center := box.Y + box.H/2
 			if box.H == 0 || center < 0 || center >= viewportHeight {
-				tester.Scroll(460, viewportHeight/2, 0, center-viewportHeight/2)
-				tester.Frame()
+				tester.Scroll(ui.Point{X: 460, Y: viewportHeight / 2}, 0, center-viewportHeight/2)
+				refresh(st, tester)
 			}
 		}
 		return tester.Click(label)
@@ -202,7 +204,7 @@ func TestEmbeddedTailnetSettings(t *testing.T) {
 		t.Fatalf("enable action: %v", err)
 	}
 	st.Tailnet = &orcarpc.TailnetStatus{Enabled: true, State: "needs-login", LoginURL: login}
-	tester.Frame()
+	refresh(st, tester)
 	if err := click("Open sign-in"); err != nil || opened != login || tester.HasText(login) {
 		t.Fatalf("owner sign-in action failed or rendered the URL: %v", err)
 	}
@@ -212,7 +214,7 @@ func TestEmbeddedTailnetSettings(t *testing.T) {
 		Account: "owner@example.com", Tailnet: "team.ts.net", Tags: "tag:orca",
 		ControlServer: "Tailscale", PreferredHostname: "team-orcad",
 	}
-	tester.Frame()
+	refresh(st, tester)
 	for _, want := range []string{endpoint, "Signed in to Tailscale", "owner@example.com", "team.ts.net", "tag:orca", "Tailscale", "team-orcad", "Serving"} {
 		if !tester.HasText(want) {
 			t.Fatalf("missing tailnet detail %q", want)
@@ -221,11 +223,11 @@ func TestEmbeddedTailnetSettings(t *testing.T) {
 	if err := click("Off"); err != nil || patch.AccountOnly == nil || !*patch.AccountOnly {
 		t.Fatalf("account restriction toggle: %v", err)
 	}
-	if err := click("Edit"); err != nil || st.TailnetHostnameDraft != "team-orcad" {
+	if err := click("Edit"); err != nil || st.TailnetHostnameDraft.Peek() != "team-orcad" {
 		t.Fatalf("hostname editor: %v", err)
 	}
-	st.TailnetHostnameDraft = "team-orcad-new"
-	tester.Frame()
+	st.TailnetHostnameDraft.Set("team-orcad-new")
+	refresh(st, tester)
 	if err := click("Save hostname"); err != nil || patch.Hostname == nil || *patch.Hostname != "team-orcad-new" {
 		t.Fatalf("save hostname: %v", err)
 	}
@@ -253,7 +255,7 @@ func TestEmbeddedTailnetSettings(t *testing.T) {
 	// Tailscale and networking are this computer's: they stay manageable
 	// with another machine's workspace open.
 	st.ActiveRemoteID = "saved-remote"
-	tester.Frame()
+	refresh(st, tester)
 	if tester.HasText("Local runtime only") || !tester.HasText("Listening interfaces") || !tester.HasText("Embedded Tailscale") {
 		t.Fatalf("local runtime settings depend on the active machine: %v", tester.Texts())
 	}
@@ -265,8 +267,8 @@ func TestRuntimeHelpersSettingsWhenDisconnected(t *testing.T) {
 	st.Helpers.Managed = true
 	st.CanRestartHelpers = true
 	var actions []string
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, st, state.RuntimeStatus{}, theme.Dark, Callbacks{
+	tester := newTester(t, true, func() {
+		Render(st, rx.Const(state.RuntimeStatus{}), theme.Colors, Callbacks{
 			OnHelperAction: func(action string) { actions = append(actions, action) },
 		})
 	}, 820, 760)
@@ -314,7 +316,7 @@ func TestRuntimeHelpersSettingsWhenDisconnected(t *testing.T) {
 	requireText("Not installed", "GOrca desktop")
 	clickAction("Install Web Shell", "install")
 	st.Helpers.RestartRequired, st.Helpers.RestartFailed = true, true
-	tester.Frame()
+	refresh(st, tester)
 	if tester.HasText("Force restart…") {
 		t.Fatal("cannot restart before the Web Shell is available")
 	}
@@ -322,16 +324,16 @@ func TestRuntimeHelpersSettingsWhenDisconnected(t *testing.T) {
 	st.Helpers.RestartRequired, st.Helpers.RestartFailed = false, false
 
 	st.Helpers.Installed = "v1.2.3"
-	tester.Frame()
+	refresh(st, tester)
 	clickAction("Check Web Shell", "check")
 	st.Helpers.Available = "v1.2.4"
-	tester.Frame()
+	refresh(st, tester)
 	requireText("v1.2.3 → v1.2.4")
 	clickAction("Update Web Shell", "install")
 
 	st.Helpers.Installed = st.Helpers.Available
 	st.Helpers.RestartRequired = true
-	tester.Frame()
+	refresh(st, tester)
 	// This computer's runtime restarts while another machine's workspace is open.
 	requireText("Restart required")
 	if tester.HasText("v1.2.4 · Up to date") || tester.HasText("Repair Web Shell") {
@@ -339,11 +341,11 @@ func TestRuntimeHelpersSettingsWhenDisconnected(t *testing.T) {
 	}
 	clickAction("Restart Orcad", "restart")
 	st.ActiveRemoteID = ""
-	tester.Frame()
+	refresh(st, tester)
 	saveSettingsSnapshot(t, "updates-helpers-pending", tester)
 
 	st.Helpers.Busy, st.Helpers.Operation = true, "restart"
-	tester.Frame()
+	refresh(st, tester)
 	requireDisabled("Restarting…")
 
 	st.Helpers.Busy = false
@@ -352,12 +354,12 @@ func TestRuntimeHelpersSettingsWhenDisconnected(t *testing.T) {
 	}
 	st.Helpers.Error = "Orcad did not stop"
 	st.Helpers.RestartFailed = true
-	tester.Frame()
+	refresh(st, tester)
 	if tester.HasText("Force restart…") {
 		t.Fatal("force restart exposed without a verified process")
 	}
 	st.Helpers.CorePID, st.Helpers.ForceTargetPID = 1442, 1442
-	tester.Frame()
+	refresh(st, tester)
 	saveSettingsSnapshot(t, "updates-runtime-recovery", tester)
 	clickAction("Retry restart", "restart")
 	openForce := func() {
@@ -371,7 +373,7 @@ func TestRuntimeHelpersSettingsWhenDisconnected(t *testing.T) {
 	requireText("Force restart Orcad (PID 1442)?")
 	saveSettingsSnapshot(t, "updates-confirm", tester)
 	st.Helpers.ForceTargetPID = 1443
-	tester.Frame()
+	refresh(st, tester)
 	if _, confirm := tester.Find("Force restart"); confirm || tester.HasText("Cancel") {
 		t.Fatal("force confirmation survived a change of target")
 	}
@@ -388,27 +390,27 @@ func TestRuntimeHelpersSettingsWhenDisconnected(t *testing.T) {
 	openForce()
 	clickAction("Force restart", "force-restart")
 	st.Helpers.Busy, st.Helpers.Operation = true, "force-restart"
-	tester.Frame()
+	refresh(st, tester)
 	requireDisabled("Force restarting…")
 
 	st.Helpers.Busy = false
 	st.Helpers.RestartRequired = false
 	st.Helpers.Error = "Runtime exit could not be confirmed"
-	tester.Frame()
+	refresh(st, tester)
 	requireText("Runtime update failed")
 	openForce()
 	clickAction("Force restart", "force-restart")
 	st.Helpers.RestartRequired = true
 	st.Helpers.Error = "Could not verify terminal sessions"
 	st.CanRestartHelpers = false
-	tester.Frame()
+	refresh(st, tester)
 	requireText(st.Helpers.Error, "Restart local Orcad manually to apply the update.")
 	if tester.HasText("Retry restart") || tester.HasText("Force restart…") {
 		t.Fatal("unmanaged restart must not be offered")
 	}
 	st.Helpers.RestartRequired, st.Helpers.Error, st.Helpers.RestartFailed = false, "", false
 	st.Helpers.ForceTargetPID = 0
-	tester.Frame()
+	refresh(st, tester)
 	requireText("v1.2.4 · Up to date")
 	if tester.HasText("Repair Web Shell") {
 		t.Fatal("repair should not compete with the normal update action")
@@ -419,7 +421,7 @@ func TestRuntimeHelpersSettingsWhenDisconnected(t *testing.T) {
 	clickAction("Repair Web Shell", "install")
 
 	st.Helpers.Managed = false
-	tester.Frame()
+	refresh(st, tester)
 	requireText("Managed externally")
 	if tester.HasText("Repair Web Shell") || tester.HasText("Check Web Shell") {
 		t.Fatal("local helper controls must not be offered in unmanaged settings")
@@ -429,10 +431,10 @@ func TestRuntimeHelpersSettingsWhenDisconnected(t *testing.T) {
 func TestSettingsContentAlignment(t *testing.T) {
 	st := NewState()
 	st.ActiveTab = TabAppearance
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, st, state.RuntimeStatus{Connected: true, Owned: true, PID: 1234, BindHost: "127.0.0.1", BindMode: "loopback"}, theme.Dark, Callbacks{})
+	tester := newTester(t, true, func() {
+		Render(st, rx.Const(state.RuntimeStatus{Connected: true, Owned: true, PID: 1234, BindHost: "127.0.0.1", BindMode: "loopback"}), theme.Colors, Callbacks{})
 	}, 820, 620)
-	tester.Frame()
+	refresh(st, tester)
 
 	h1, ok1 := tester.Find("Theme")
 	h2, ok2 := tester.Find("Typography")
@@ -449,14 +451,14 @@ func TestSettingsContentAlignment(t *testing.T) {
 	}
 
 	st.ActiveTab = TabRuntime
-	tester.Frame()
+	refresh(st, tester)
 	if tester.HasText("Process") {
 		t.Fatal("process details should be collapsed by default")
 	}
 	if err := tester.Click("Details"); err != nil {
 		t.Fatal(err)
 	}
-	tester.Frame()
+	refresh(st, tester)
 	connRow, okC := tester.Find("Connection")
 	procRow, okP := tester.Find("Process")
 	if !okC || !okP || connRow.X != procRow.X || connRow.X != r1.X {
@@ -465,20 +467,19 @@ func TestSettingsContentAlignment(t *testing.T) {
 }
 
 func TestMachinesConnectionActionsMatchRuntimeState(t *testing.T) {
-	s := &State{
-		ActiveTab: TabHosts,
-		SavedRemotes: []orcarpc.SavedRemoteSummary{
-			{ID: "studio", Name: "Studio"},
-			{ID: "desk", Name: "Desktop"},
-			{ID: "invalid", Name: "Archived", Unavailable: "Profile unavailable"},
-		},
-		SSHTargets: []orcarpc.SSHTarget{{ID: "ssh", Label: "Build box", Connected: true}},
-		WSLDistros: []orcarpc.WSLDistro{{Name: "Ubuntu"}},
+	s := NewState()
+	s.ActiveTab = TabHosts
+	s.SavedRemotes = []orcarpc.SavedRemoteSummary{
+		{ID: "studio", Name: "Studio"},
+		{ID: "desk", Name: "Desktop"},
+		{ID: "invalid", Name: "Archived", Unavailable: "Profile unavailable"},
 	}
+	s.SSHTargets = []orcarpc.SSHTarget{{ID: "ssh", Label: "Build box", Connected: true}}
+	s.WSLDistros = []orcarpc.WSLDistro{{Name: "Ubuntu"}}
 	var retried string
 	var removed string
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, s, state.RuntimeStatus{Connected: true}, theme.Light, Callbacks{
+	tester := newTester(t, false, func() {
+		Render(s, rx.Const(state.RuntimeStatus{Connected: true}), theme.Colors, Callbacks{
 			OnRetryMachine: func(id string) { retried = id },
 			MachineProbeStatus: func(id string) string {
 				if id == "desk" {
@@ -489,7 +490,7 @@ func TestMachinesConnectionActionsMatchRuntimeState(t *testing.T) {
 			OnRemoveSSH: func(id string) { removed = id },
 		})
 	}, 700, 620)
-	tester.Frame()
+	refresh(s, tester)
 	for _, label := range []string{"This computer", "Studio", "Desktop", "Archived", "Build box", "Ubuntu", "In use", "Available", "Offline", "Unavailable"} {
 		if !tester.HasText(label) {
 			t.Fatalf("machine list is missing %q", label)
@@ -518,13 +519,14 @@ func TestMachinesConnectionActionsMatchRuntimeState(t *testing.T) {
 }
 
 func TestMachinesAddFormKeepsDraftUntilSuccess(t *testing.T) {
-	s := &State{ActiveTab: TabHosts}
+	s := NewState()
+	s.ActiveTab = TabHosts
 	s.BeginAddMachine()
 	var added string
 	var copiedReach string
 	var ssh orcarpc.SSHTarget
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, s, state.RuntimeStatus{Connected: true}, theme.Light, Callbacks{
+	tester := newTester(t, false, func() {
+		Render(s, rx.Const(state.RuntimeStatus{Connected: true}), theme.Colors, Callbacks{
 			OnAddRemoteLink: func(link string) { added = link },
 			OnAddSSH:        func(target orcarpc.SSHTarget) { ssh = target },
 			OnCopyRemoteLink: func(_, reach string, rotate bool) {
@@ -534,16 +536,16 @@ func TestMachinesAddFormKeepsDraftUntilSuccess(t *testing.T) {
 			},
 		})
 	}, 820, 880)
-	tester.Frame()
+	refresh(s, tester)
 	tester.Type("test-access-link")
 	if err := tester.Click("Add to list"); err != nil || added != "test-access-link" {
 		t.Fatalf("Add machine did not focus the input or submit it: added=%q err=%v", added, err)
 	}
-	if s.RemoteLinkDraft != added {
+	if s.RemoteLinkDraft.Peek() != added {
 		t.Fatal("draft was lost before the runtime confirmed success")
 	}
 	s.RemoteMachineAdded()
-	tester.Frame()
+	refresh(s, tester)
 	if tester.HasText("Add to list") {
 		t.Fatal("form remained open after success")
 	}
@@ -581,17 +583,19 @@ func TestMachinesAddFormKeepsDraftUntilSuccess(t *testing.T) {
 }
 
 func TestMachinesInboundRevokeTargetsLocalGrantWhileRemoteIsSelected(t *testing.T) {
-	s := &State{ActiveTab: TabHosts, ActiveRemoteID: "outbound", InboundDevices: []orcarpc.SanitizedPairedDevice{
+	s := NewState()
+	s.ActiveTab, s.ActiveRemoteID = TabHosts, "outbound"
+	s.InboundDevices = []orcarpc.SanitizedPairedDevice{
 		{DeviceID: "incoming", Name: "Other desktop", Scope: "runtime"},
 		{DeviceID: "phone", Name: "My phone", Scope: "mobile"},
-	}}
+	}
 	var revoked string
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, s, state.RuntimeStatus{Connected: true}, theme.Light, Callbacks{
+	tester := newTester(t, false, func() {
+		Render(s, rx.Const(state.RuntimeStatus{Connected: true}), theme.Colors, Callbacks{
 			OnInboundAccess: func(id string) { revoked = id },
 		})
 	}, 820, 620)
-	tester.Frame()
+	refresh(s, tester)
 	if !tester.HasText("Access to this computer") || tester.HasText("My phone") {
 		t.Fatal("the Machines page should show local runtime grants, not mobile pairings")
 	}
@@ -613,11 +617,12 @@ func TestMachinesInboundRevokeTargetsLocalGrantWhileRemoteIsSelected(t *testing.
 
 func TestMachinesRemoveConfirmsSavedLinkScope(t *testing.T) {
 	for _, shared := range []bool{false, true} {
-		s := &State{ActiveTab: TabHosts, SavedRemotes: []orcarpc.SavedRemoteSummary{{ID: "studio", Name: "Studio"}}}
+		s := NewState()
+		s.ActiveTab, s.SavedRemotes = TabHosts, []orcarpc.SavedRemoteSummary{{ID: "studio", Name: "Studio"}}
 		var removed string
-		tester := ui.NewTester(func(c *ui.Context) {
-			Render(c, s, state.RuntimeStatus{Connected: true}, theme.Light, Callbacks{
-				SharedRemoteCatalog: shared, OnRemoveRemote: func(id string) { removed = id },
+		tester := newTester(t, false, func() {
+			Render(s, rx.Const(state.RuntimeStatus{Connected: true}), theme.Colors, Callbacks{
+				SharedRemoteCatalog: rx.Const(shared), OnRemoveRemote: func(id string) { removed = id },
 			})
 		}, 820, 620)
 		if err := tester.Click("Remove machine Studio"); err != nil {
@@ -641,8 +646,8 @@ func TestMachinesRemoveConfirmsSavedLinkScope(t *testing.T) {
 
 func TestSettingsSearchOpensRelevantPageWithoutChangingSettings(t *testing.T) {
 	s := NewState()
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, s, state.RuntimeStatus{}, theme.Light, Callbacks{})
+	tester := newTester(t, false, func() {
+		Render(s, rx.Const(state.RuntimeStatus{}), theme.Colors, Callbacks{})
 	}, 700, 540)
 	if err := tester.Click("Search Settings"); err != nil {
 		t.Fatal(err)
@@ -684,13 +689,11 @@ func TestUpdatesLocalActionsFitAndReflectLiveState(t *testing.T) {
 		OnCopyText:        func(_, text string) { copied = text },
 	}
 	rt := state.RuntimeStatus{PID: 9342, Connected: true}
-	p := theme.Dark
-	render := func(c *ui.Context) {
-		c.SetTheme(p.UITheme())
-		Render(c, s, rt, p, cb)
+	render := func() {
+		Render(s, func() state.RuntimeStatus { return rt }, theme.Colors, cb)
 	}
-	tester := ui.NewTester(render, 700, 450)
-	tester.Frame()
+	tester := newTester(t, true, render, 700, 450)
+	refresh(s, tester)
 	for _, label := range []string{"Check for updates…", "Check Web Shell", "Version details", "Copy version info"} {
 		b, ok := tester.Find(label)
 		if !ok || b.X < 190 || b.X+b.W > 700 || b.Y+b.H > 450 {
@@ -699,59 +702,56 @@ func TestUpdatesLocalActionsFitAndReflectLiveState(t *testing.T) {
 	}
 	saveSettingsSnapshot(t, "updates-min", tester)
 	check, _ := tester.Find("Check for updates…")
-	tester.Move(check.X+check.W/2, check.Y+check.H/2)
+	tester.MoveTo(ui.Point{X: check.X + check.W/2, Y: check.Y + check.H/2})
 	tester.Advance(time.Second)
 	saveSettingsSnapshot(t, "updates-hover", tester)
 	if err := tester.Click("Copy version info"); err != nil || !strings.Contains(copied, "PID 9342") || !strings.Contains(copied, "1.2.3") {
 		t.Fatalf("copied incomplete local diagnostics: %q (%v)", copied, err)
 	}
 	s.Helpers.RestartRequired, s.Helpers.BusyRefused, s.Helpers.ForceTargetPID = true, true, 9342
-	tester.Frame()
+	refresh(s, tester)
 	if !tester.HasText("Waiting for a safe restart") || tester.HasText("Runtime update failed") || !tester.HasText("Force restart…") {
 		t.Fatalf("busy runtime should show deferred work and recovery: %v", tester.Texts())
 	}
 	saveSettingsSnapshot(t, "updates-deferred", tester)
 	s.Helpers.Busy, s.Helpers.Operation = true, "auto-restart"
-	tester.Frame()
+	refresh(s, tester)
 	if !tester.HasText("Restarting…") || tester.HasText("Force restart…") {
 		t.Fatalf("automatic retry competing with force: %v", tester.Texts())
 	}
 	s.Helpers = HelperStatus{Managed: true, DesktopVersion: "0.16.0", CoreVersion: "7e2bd309", Installed: "1.2.3", Available: "1.2.4"}
 	s.DesktopRelease = "0.16.1"
-	p = theme.Light
-	tablet := ui.NewTester(render, 768, 1024)
-	tablet.Frame()
+	tablet := newTester(t, false, render, 768, 1024)
+	refresh(s, tablet)
 	saveSettingsSnapshot(t, "updates-768", tablet)
 	if err := tablet.Click("Version details"); err != nil || tablet.HasText("Repair Web Shell") {
 		t.Fatalf("update should take precedence over repair: %v, %v", err, tablet.Texts())
 	}
 	s.Helpers.Busy, s.Helpers.Operation = true, "download"
-	tablet.Frame()
+	refresh(s, tablet)
 	if !tablet.HasText("Downloading…") || tablet.HasText("Update Web Shell") || action != "" {
 		t.Fatalf("active download: %q, %v", action, tablet.Texts())
 	}
 	s.Helpers.Busy, s.Helpers.Error = false, "Could not download the release. Check your connection."
-	tablet.Frame()
+	refresh(s, tablet)
 	if !tablet.HasText(s.Helpers.Error) || !tablet.HasText("Update Web Shell") {
 		t.Fatalf("download error has no recovery: %v", tablet.Texts())
 	}
 	saveSettingsSnapshot(t, "updates-error", tablet)
-	p = theme.Dark
 	s.Helpers.Error, s.Helpers.Available, s.DesktopReady = "", s.Helpers.Installed, true
-	wide := ui.NewTester(render, 1440, 900)
-	wide.Frame()
+	wide := newTester(t, true, render, 1440, 900)
+	refresh(s, wide)
 	saveSettingsSnapshot(t, "updates-1440", wide)
 	if err := wide.Click("Restart GOrca"); err != nil || action != "relaunch" {
 		t.Fatalf("installed application should relaunch: %v, %q", err, action)
 	}
 	// A 375px content column is narrower than the native minimum window.
-	narrow := ui.NewTester(func(c *ui.Context) {
-		c.SetTheme(p.UITheme())
-		ui.Column(c).Fill().Gap(theme.Space5).Background(p.BgPanel).Children(func() {
-			updatesPage(c, s, rt, p, cb)
+	narrow := newTester(t, true, func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Gap(theme.Space5), style.Background(theme.Colors.BgPanel)).Children(func() {
+			newView(s, func() state.RuntimeStatus { return rt }, theme.Colors, cb).updatesPage()
 		})
 	}, 375, 812)
-	narrow.Frame()
+	refresh(s, narrow)
 	saveSettingsSnapshot(t, "updates-375", narrow)
 	if err := narrow.Click("Repair Web Shell"); err != nil || action != "install" {
 		t.Fatalf("repair unreachable in a narrow column: %v, %v", err, narrow.Texts())
@@ -761,8 +761,8 @@ func TestUpdatesLocalActionsFitAndReflectLiveState(t *testing.T) {
 func TestUpdatesKeepsDesktopAndHelperActionsSeparate(t *testing.T) {
 	s := NewState()
 	var checks int
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, s, state.RuntimeStatus{}, theme.Dark, Callbacks{OnCheckAppUpdates: func() { checks++ }})
+	tester := newTester(t, true, func() {
+		Render(s, rx.Const(state.RuntimeStatus{}), theme.Colors, Callbacks{OnCheckAppUpdates: func() { checks++ }})
 	}, 820, 620)
 	if err := tester.Click("Updates"); err != nil {
 		t.Fatal(err)
@@ -779,7 +779,7 @@ func TestShareThisMachineRoutePreviewFeedbackAndInboundFilter(t *testing.T) {
 	now := int64(1733560000000)
 	s := NewState()
 	s.ActiveTab = TabHosts
-	s.shareMachineOpen = true
+	s.shareMachineOpen.Set(true)
 	s.HostTailscaleIP = "100.99.209.25"
 	s.HostLANIP = "192.168.1.42"
 	s.SavedRemotes = []orcarpc.SavedRemoteSummary{
@@ -795,9 +795,8 @@ func TestShareThisMachineRoutePreviewFeedbackAndInboundFilter(t *testing.T) {
 	var openedQR bool
 	var copiedReach string
 	rt := state.RuntimeStatus{Connected: true, Owned: true, BindMode: string(orcad.BindModeAuto)}
-	palette := theme.Dark
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, s, rt, palette, Callbacks{
+	tester := newTester(t, true, func() {
+		Render(s, func() state.RuntimeStatus { return rt }, theme.Colors, Callbacks{
 			OnCopyRemoteLink: func(_, reach string, _ bool) {
 				copiedReach = reach
 				s.RemoteLinkCopied = true
@@ -808,7 +807,7 @@ func TestShareThisMachineRoutePreviewFeedbackAndInboundFilter(t *testing.T) {
 			MachineProbeStatus:  func(string) string { return "" },
 		})
 	}, 860, 760)
-	tester.Frame()
+	refresh(s, tester)
 	saveSettingsSnapshot(t, "settings-share-machine-dark", tester)
 
 	if !tester.HasText("Tailscale Direct · 100.99.209.25") {
@@ -827,11 +826,10 @@ func TestShareThisMachineRoutePreviewFeedbackAndInboundFilter(t *testing.T) {
 	// Loopback bind policy surfaces an inline recovery banner inside Share this computer.
 	rt.BindMode = string(orcad.BindModeLoopback)
 	s.RemoteShareError = "Tailscale is disconnected on this host."
-	palette = theme.Light
 	tester.SetDark(false)
-	tester.Frame()
+	refresh(s, tester)
 	tester.Advance(300 * time.Millisecond)
-	tester.Frame()
+	refresh(s, tester)
 	saveSettingsSnapshot(t, "settings-share-machine-loopback-light", tester)
 	if err := tester.Click("Switch to Automatic"); err != nil || switchedBind != orcad.BindModeAuto {
 		t.Fatalf("expected Switch to Automatic to invoke OnChangeBindMode(auto): err=%v mode=%q", err, switchedBind)
@@ -841,13 +839,13 @@ func TestShareThisMachineRoutePreviewFeedbackAndInboundFilter(t *testing.T) {
 	}
 
 	// Verify responsive layout at narrow Settings page width (700x560) with Custom address open.
-	s.RemoteReach = "custom"
-	s.RemoteAddress = "mac-studio.team.ts.net"
+	s.RemoteReach.Set("custom")
+	s.RemoteAddress.Set("mac-studio.team.ts.net")
 	rt.BindMode = string(orcad.BindModeAuto)
-	tester.SetSize(700, 560)
-	tester.Frame()
+	tester.Resize(700, 560)
+	refresh(s, tester)
 	tester.Advance(300 * time.Millisecond)
-	tester.Frame()
+	refresh(s, tester)
 	saveSettingsSnapshot(t, "settings-share-machine-custom-compact-light", tester)
 	copyBox, okCopy := tester.Find("Copy link")
 	rotBox, okRot := tester.Find("Rotate and copy")
@@ -857,10 +855,11 @@ func TestShareThisMachineRoutePreviewFeedbackAndInboundFilter(t *testing.T) {
 }
 
 func TestMachinesRenameShowsCustomNameAndSavedName(t *testing.T) {
-	s := &State{ActiveTab: TabHosts, SavedRemotes: []orcarpc.SavedRemoteSummary{{ID: "studio", Name: "Studio", Host: "studio.ts.net:6768"}}}
+	s := NewState()
+	s.ActiveTab, s.SavedRemotes = TabHosts, []orcarpc.SavedRemoteSummary{{ID: "studio", Name: "Studio", Host: "studio.ts.net:6768"}}
 	var gotID, gotLabel string
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, s, state.RuntimeStatus{Connected: true}, theme.Light, Callbacks{
+	tester := newTester(t, false, func() {
+		Render(s, rx.Const(state.RuntimeStatus{Connected: true}), theme.Colors, Callbacks{
 			OnRenameMachine: func(id, label string) {
 				gotID, gotLabel = id, label
 				s.MachineNames = map[string]string{id: label}
@@ -870,16 +869,16 @@ func TestMachinesRenameShowsCustomNameAndSavedName(t *testing.T) {
 	if err := tester.Click("Rename machine Studio"); err != nil {
 		t.Fatal(err)
 	}
-	tester.Frame()
+	refresh(s, tester)
 	if !tester.HasText("Rename machine") {
 		t.Fatalf("rename dialog did not open: %v", tester.Texts())
 	}
-	s.machineRename.Draft = "Build box"
-	tester.Frame()
+	s.machineRename.Draft.Set("Build box")
+	refresh(s, tester)
 	if err := tester.Click("Save"); err != nil {
 		t.Fatal(err)
 	}
-	tester.Frame()
+	refresh(s, tester)
 	if gotID != "studio" || gotLabel != "Build box" {
 		t.Fatalf("renamed %q to %q", gotID, gotLabel)
 	}
@@ -893,12 +892,12 @@ func TestSettingsEscapeDismissesSelectBeforeLeaving(t *testing.T) {
 	s.ActiveTab = TabHosts
 	s.BeginAddMachine()
 	backed := false
-	tt := ui.NewTester(func(c *ui.Context) {
-		Render(c, s, state.RuntimeStatus{Connected: true}, theme.Dark, Callbacks{
+	tt := newTester(t, true, func() {
+		Render(s, rx.Const(state.RuntimeStatus{Connected: true}), theme.Colors, Callbacks{
 			OnBack: func() { backed = true }, OnAddRemoteLink: func(string) {}, OnAddSSH: func(orcarpc.SSHTarget) {},
 		})
 	}, 820, 720)
-	tt.Frame()
+	refresh(s, tt)
 	if err := tt.Click("Connection method: Orca link"); err != nil {
 		t.Fatal(err)
 	}

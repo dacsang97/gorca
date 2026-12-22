@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -39,7 +40,7 @@ func (d directory) needsLoad() bool {
 	return !d.loading && (d.dirty || (!d.loaded && d.err == ""))
 }
 
-// TreeState owns the directory cache. Outline state is confined to the UI thread.
+// TreeState owns the directory cache. What is expanded, chosen or typed is confined to the UI thread.
 type TreeState struct {
 	mu                      sync.RWMutex
 	client                  *orcarpc.Client
@@ -51,14 +52,25 @@ type TreeState struct {
 	dirs                    map[string]directory
 	gitMarks                map[string]string
 
+	// Rev tells the view of changes to the fields above. The UI thread
+	// touches it, after any goroutine changed them.
+	Rev rx.Rev
+
 	renderedScope uint64
-	outline       ui.OutlineState[treeItem]
-	selected      int
-	revealFolder  string
+	open          *ui.Set[treeItem]    // Folders expanded
+	selected      *ui.Signal[treeItem] // The zero item is none
+	revealFolder  *ui.Signal[string]   // Scrolled to once its row exists
 	action        treeAction
 }
 
-func NewTreeState() *TreeState { return &TreeState{selected: -1} }
+func NewTreeState() *TreeState {
+	return &TreeState{
+		open:         ui.NewSet[treeItem](),
+		selected:     ui.NewSignal(treeItem{}),
+		revealFolder: ui.NewSignal(""),
+		action:       treeAction{open: ui.NewSignal(false), input: ui.NewSignal("")},
+	}
+}
 
 func (t *TreeState) CurrentWorktreeID() string {
 	t.mu.RLock()
@@ -140,19 +152,19 @@ func (t *TreeState) RevealDirectory(wtID, folder string) bool {
 		return false
 	}
 	t.syncOutline(view.scope)
-	t.revealFolder = folder
+	t.revealFolder.Set(folder)
 	for ; folder != "" && folder != "."; folder = path.Dir(folder) {
-		t.outline.Open.Add(treeItem{path: folder, kind: folderItem})
+		t.open.Add(treeItem{path: folder, kind: folderItem})
 	}
 	return true
 }
 
 func (t *TreeState) syncOutline(scope uint64) {
 	if t.renderedScope != scope {
-		t.outline = ui.OutlineState[treeItem]{}
-		t.selected = -1
-		t.action = treeAction{}
-		t.revealFolder = ""
+		t.open.Clear()
+		t.selected.Set(treeItem{})
+		t.action.open.Set(false)
+		t.revealFolder.Set("")
 		t.renderedScope = scope
 	}
 }
@@ -176,6 +188,37 @@ func (t *TreeState) directory(scope uint64, path string) (directory, string) {
 		return directory{}, ""
 	}
 	return t.dirs[path], t.gitMarks[path]
+}
+
+// dirLoad is a directory to list. The request before it tells two listings of one directory apart.
+type dirLoad struct {
+	path    string
+	request uint64
+}
+
+// pendingLoads returns the listings on screen that are missing or stale: the
+// root's and those of folders expanded within expanded ones.
+func (t *TreeState) pendingLoads() []dirLoad {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if t.worktreeID == "" {
+		return nil
+	}
+	var out []dirLoad
+	var visit func(path string)
+	visit = func(path string) {
+		dir := t.dirs[path]
+		if dir.needsLoad() {
+			out = append(out, dirLoad{path, dir.request})
+		}
+		for _, item := range dir.entries {
+			if item.kind == folderItem && t.open.Has(item) {
+				visit(item.path)
+			}
+		}
+	}
+	visit("")
+	return out
 }
 
 // ForgetPath drops cached descendants of a folder removed or renamed on disk.

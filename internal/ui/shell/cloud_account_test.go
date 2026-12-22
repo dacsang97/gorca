@@ -8,6 +8,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcacloud"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/zalando/go-keyring"
 )
@@ -24,9 +25,9 @@ func TestCloudProfileBrowserAndCancel(t *testing.T) {
 	app.PostUI = func(f func()) { posts <- f }
 	var link string
 	app.OpenCloudURL = func(u string) error { link = u; return nil }
-	tt := ui.NewTester(func(c *ui.Context) {
-		c.SetTheme(app.palette().UITheme())
-		ui.Column(c).Fill().Children(func() { app.renderCloudAccount(c) })
+	tt := newAppTester(app, func() {
+		app.followThemeMode()
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { app.renderCloudAccount() })
 	}, 280, 400)
 	next := func() {
 		t.Helper()
@@ -56,13 +57,13 @@ func TestCloudProfileBrowserAndCancel(t *testing.T) {
 		t.Fatal(tt.Texts())
 	}
 	app.Migration.ActiveProfileID = "beta"
-	tt.Frame()
+	tt.changed()
 	next()
 	if app.cloud.id != "beta" || app.cloud.account.Email != "" {
 		t.Fatal("profile state leaked")
 	}
 	app.activeMachineID = "remote"
-	tt.Frame()
+	tt.changed()
 	if tt.HasText("Sign in to Orca Cloud") {
 		t.Fatal("local sign-in offered for remote host")
 	}
@@ -72,16 +73,16 @@ func TestCloudWebhookControls(t *testing.T) {
 	app := NewApp(state.NewStore(nil), nil, "")
 	d := &cloudProfile{actions: make(chan orcacloud.HookAction, 1)}
 	app.cloud = d
-	tt := ui.NewTester(func(c *ui.Context) {
-		c.SetTheme(app.palette().UITheme())
-		ui.Column(c).Fill().Children(func() { app.renderCloudWebhook(c, "hook") })
+	tt := newAppTester(app, func() {
+		app.followThemeMode()
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { app.renderCloudWebhook("hook") })
 	}, 250, 460)
 	tt.Frame()
 	if tt.HasText("Enable Orca Cloud") {
 		t.Fatal("signed-out hook was actionable")
 	}
 	d.account.Email = "owner@example.com"
-	tt.Frame()
+	tt.changed()
 	click := func(label string) {
 		t.Helper()
 		if err := tt.Click(label); err != nil {
@@ -100,14 +101,14 @@ func TestCloudWebhookControls(t *testing.T) {
 			t.Fatal("missing action", action)
 		}
 		d.busy = false
-		tt.Frame()
+		tt.changed()
 	}
 	click("Enable Orca Cloud")
 	expect("enable")
 	d.hooks.Hooks = map[string]orcacloud.Hook{"hook": {State: "live", URL: "https://hooks.example.com/hooks/test"}}
 	var copied string
 	app.CopyText = func(s string) { copied = s }
-	tt.Frame()
+	tt.changed()
 	click("Copy URL")
 	if copied != d.hooks.Hooks["hook"].URL {
 		t.Fatal("wrong URL")

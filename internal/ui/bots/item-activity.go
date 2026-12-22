@@ -1,12 +1,15 @@
 package bots
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -28,79 +31,141 @@ type itemActivity struct {
 	err           error
 }
 
-func renderItemActivity(c *ui.Context, s *State, b Bot, it Item, cb Callbacks) {
-	p, d := cb.Palette, &s.Panel
-	ui.Column(c).FillWidth().Padding(theme.Space2).Gap(theme.Space2).Children(func() {
-		renderItem(c, s, b, it, cb)
-		if it.ChatID != "" {
-			for _, ch := range s.Detail(b.ID).Chats {
-				if ch.ID != it.ChatID || ch.Closed {
-					continue
-				}
-				if panelRow(c, "item-chat", "Open related chat", chatLabel(b, ch), icons.MessageSquare, p) {
-					openBot(s, cb, b.ID)
-					s.ChatID = ch.ID
-					if ch.Home {
-						s.ChatID = ""
-					}
-				}
-				break
-			}
+func findItem(d *Detail, number int) *Item {
+	for i := range d.Items {
+		if number != 0 && d.Items[i].Number == number {
+			return &d.Items[i]
 		}
-		if cb.LoadItemEvents == nil {
-			return
+	}
+	return nil
+}
+
+// itemPage is one item of the bot's panel, with its related chat and activity.
+func (v *view) itemPage(number int) {
+	last := Item{Number: number}
+	item := rx.DeriveDeep(func() Item {
+		if it := findItem(v.detail(), number); it != nil {
+			last = *it
 		}
-		if d.activity == nil || d.activity.number != it.Number || d.activity.version != it.Version {
-			a := &itemActivity{number: it.Number, version: it.Version, loading: true}
-			d.activity = a
-			cb.LoadItemEvents(b, it, func(events []ItemEvent, more bool, err error) {
-				a.loading, a.events, a.more, a.err = false, events, more, err
+		return last
+	}).Get
+	v.panelBack(fmt.Sprintf("Item #%d", number))
+	ui.ScrollView().Key("detail-item").Style(fill, style.Height(style.Fill)).Children(func() {
+		ui.Column().Style(fill, style.Padding(0, 10, 0, 10)).Children(func() {
+			ui.Column().Style(fill, style.Padding(theme.Space2), style.Gap(theme.Space2)).Children(func() {
+				v.itemCard(item)
+				v.relatedChat(item)
+				if v.cb.LoadItemEvents != nil {
+					v.itemActivity(item)
+				}
 			})
-		}
-		a := d.activity
-		uikit.SectionHeader(c, "Activity", len(a.events), p, func() {
-			if !a.loading && panelIcon(c, "Refresh item activity", icons.Refresh, p) {
-				d.activity = nil
-			}
 		})
-		if a.loading {
-			panelNote(c, "Loading activity…", p)
-			return
+	})
+}
+
+func (v *view) relatedChat(item func() Item) {
+	related := ui.NewMemo(func() chatRow {
+		if id := item().ChatID; id != "" {
+			for _, ch := range v.detail().Chats {
+				if ch.ID == id && !ch.Closed {
+					return chatRow{id: id, label: chatLabel(v.bot(), ch), home: ch.Home}
+				}
+			}
 		}
-		if a.err != nil {
-			panelNote(c, a.err.Error(), p)
-			return
+		return chatRow{}
+	}).Get
+	ui.Show(func() bool { return related().id != "" }, func() {
+		v.panelRow("item-chat", rx.Const("Open related chat"), func() string { return related().label }, icons.MessageSquare, func() {
+			v.openBot(v.botID)
+			v.s.ChatID = choose(related().home, "", related().id)
+		})
+	})
+}
+
+// itemActivity shows what happened to the item, read again as its version changes.
+func (v *view) itemActivity(item func() Item) {
+	d := &v.s.Panel
+	load := func() {
+		it := item()
+		a := &itemActivity{number: it.Number, version: it.Version, loading: true}
+		v.change(func() { d.activity = a })
+		v.cb.LoadItemEvents(v.bot(), it, func(events []ItemEvent, more bool, err error) {
+			v.change(func() { a.loading, a.events, a.more, a.err = false, events, more, err })
+		})
+	}
+	ui.Watch(func() bool {
+		it := item()
+		v.s.Rev.Track()
+		return d.activity == nil || d.activity.number != it.Number || d.activity.version != it.Version
+	}, func(stale, _ bool) {
+		if stale {
+			load()
 		}
-		for _, event := range a.events {
-			who := event.Actor.Kind
+	})
+	activity := v.read(func() itemActivity {
+		if d.activity == nil {
+			return itemActivity{loading: true}
+		}
+		return *d.activity
+	})
+	loading := func() bool { return activity().loading }
+	uikit.SectionHeader("Activity", countText(func() int { return len(activity().events) }), v.p, func() {
+		ui.Show(rx.Not(loading), func() { v.panelIcon("Refresh item activity", icons.Refresh, load) })
+	})
+	ui.Show(loading, func() { v.panelNote("Loading activity…") }, func() {
+		problem := func() string {
+			if err := activity().err; err != nil {
+				return err.Error()
+			}
+			return ""
+		}
+		ui.Show(func() bool { return problem() != "" }, func() { v.panelNote(problem) }, func() { v.itemEvents(activity) })
+	})
+}
+
+func (v *view) itemEvents(activity func() itemActivity) {
+	type event struct {
+		index      int
+		head, text string
+	}
+	events := rx.DeriveDeep(func() []event {
+		var rows []event
+		for i, e := range activity().events {
+			who := e.Actor.Kind
 			switch who {
 			case "owner":
 				who = "You"
 			case "bot":
-				who = b.Name
+				who = v.bot().Name
 			case "orca":
 				who = "Orca"
 			}
-			text := event.Body.Text
-			if event.Body.To != "" {
-				text = "Status · " + strings.ReplaceAll(event.Body.To, "_", " ")
-			}
-			if event.Body.Note != "" {
-				text = strings.TrimSpace(text + "\n" + event.Body.Note)
-			}
-			for _, ask := range event.Body.Asks {
-				text = strings.TrimSpace(text + "\n" + ask.Text)
-			}
-			if text == "" {
-				text = strings.ReplaceAll(event.Kind, "_", " ")
-			}
-			ui.Column(c).FillWidth().Padding(theme.Space2).Gap(theme.Space1).Children(func() {
-				ui.Text(c, who+" · "+time.UnixMilli(event.At).Format("2 Jan, 15:04")).FontSize(theme.FontXS).TextColor(p.TextMuted)
-				ui.Text(c, text).FontSize(theme.FontBase).TextColor(p.TextPrimary).Wrap().Selectable()
-			})
+			rows = append(rows, event{i, who + " · " + time.UnixMilli(e.At).Format("2 Jan, 15:04"), e.text()})
 		}
-		if a.more {
-			panelNote(c, "Showing the first 100 events.", p)
-		}
+		return rows
 	})
+	ui.For(events, func(e event) int { return e.index }, func(e event) {
+		ui.Column().Style(fill, style.Padding(theme.Space2), style.Gap(theme.Space1)).Children(func() {
+			ui.Text(e.head).Style(style.FontSize(theme.FontXS), style.TextColor(v.p.TextMuted))
+			ui.Text(e.text).Style(style.FontSize(theme.FontBase), style.TextColor(v.p.TextPrimary)).Selectable()
+		})
+	})
+	ui.Show(func() bool { return activity().more }, func() { v.panelNote("Showing the first 100 events.") })
+}
+
+func (e ItemEvent) text() string {
+	text := e.Body.Text
+	if e.Body.To != "" {
+		text = "Status · " + strings.ReplaceAll(e.Body.To, "_", " ")
+	}
+	if e.Body.Note != "" {
+		text = strings.TrimSpace(text + "\n" + e.Body.Note)
+	}
+	for _, ask := range e.Body.Asks {
+		text = strings.TrimSpace(text + "\n" + ask.Text)
+	}
+	if text == "" {
+		text = strings.ReplaceAll(e.Kind, "_", " ")
+	}
+	return text
 }

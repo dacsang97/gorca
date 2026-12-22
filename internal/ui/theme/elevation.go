@@ -1,6 +1,8 @@
 package theme
 
-import "github.com/egoist/mygo/ui"
+import (
+	s "github.com/egoist/mygo/style"
+)
 
 // Elevation defines native shadow tiers.
 type Elevation int
@@ -13,56 +15,33 @@ const (
 	ElevationMenu
 )
 
-type shadowLayer struct {
-	y, blur, spread, lightAlpha, darkAlpha float32
+func shadow(y, blur, spread, light, dark float32) s.BoxShadow {
+	return s.BoxShadow{Y: y, Blur: blur, Spread: spread, Color: s.LightDark(s.RGBA(0, 0, 0, light), s.RGBA(0, 0, 0, dark))}
 }
 
-var elevationLayers = map[Elevation][]shadowLayer{
-	ElevationTooltip: {
-		{1, 2, 0, 0.05, 0.14},
-		{2, 6, 0, 0.04, 0.10},
-	},
-	ElevationCard: {
-		{1, 2, 0, 0.03, 0.10},
-		{8, 24, -4, 0.05, 0.16},
-	},
-	ElevationOverlay: {{10, 24, 0, .18, .18}},
+func ring(col s.Color) s.BoxShadow { return s.BoxShadow{Spread: 1, Color: col} }
+
+var elevations = map[Elevation]s.Attr{
+	ElevationTooltip: s.Shadow(shadow(1, 2, 0, .05, .14), shadow(2, 6, 0, .04, .10)),
+	ElevationCard:    s.Shadow(shadow(1, 2, 0, .03, .10), shadow(8, 24, -4, .05, .16)),
+	ElevationOverlay: s.Shadow(shadow(10, 24, 0, .18, .18), ring(Colors.FloatingBorder)),
+	ElevationDialog: s.Shadow(
+		s.BoxShadow{Y: 24, Blur: 72, Color: s.LightDark(s.Transparent, s.RGBA(0, 0, 0, .55))},
+		s.BoxShadow{Y: 20, Blur: 60, Color: s.LightDark(s.RGBA(0, 0, 0, .28), s.Transparent)},
+		ring(Colors.FloatingBorder)),
+	ElevationMenu: s.Shadow(
+		s.BoxShadow{Y: 1, Blur: 2, Color: s.LightDark(s.RGBA(0, 0, 0, .04), s.Transparent)},
+		s.BoxShadow{Y: 8, Blur: 24, Color: s.LightDark(s.RGBA(0, 0, 0, .08), s.Transparent)},
+		s.BoxShadow{Y: 12, Blur: 32, Color: s.LightDark(s.Transparent, s.RGBA(0, 0, 0, .45))},
+		ring(s.LightDark(s.RGBA(0, 0, 0, .07), s.RGBA(255, 255, 255, .09)))),
 }
 
-// Elevate uses Orca's floating shadow and a stronger backdrop for dialogs.
-func (p Palette) Elevate(e ui.Element, level Elevation) ui.Element {
-	if level == ElevationMenu {
-		if p.IsDark {
-			return e.Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, .45)).Shadow(0, 0, 0, 1, ui.RGBA(255, 255, 255, .09))
-		}
-		return e.Shadow(0, 1, 2, 0, ui.RGBA(0, 0, 0, .04)).Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, .08)).Shadow(0, 0, 0, 1, ui.RGBA(0, 0, 0, .07))
-	}
-	if level == ElevationDialog {
-		if p.IsDark {
-			e.Shadow(0, 24, 72, 0, ui.RGBA(0, 0, 0, .55))
-		} else {
-			e.Shadow(0, 20, 60, 0, ui.RGBA(0, 0, 0, .28))
-		}
-	}
-	for _, l := range elevationLayers[level] {
-		a := l.lightAlpha
-		if p.IsDark {
-			a = l.darkAlpha
-		}
-		e.Shadow(0, l.y, l.blur, l.spread, ui.RGBA(0, 0, 0, a))
-	}
-	if level == ElevationOverlay || level == ElevationDialog {
-		return e.Shadow(0, 0, 0, 1, p.FloatingBorder)
-	}
-	return e
-}
+// Elevate returns the shadows of a level: a floating shadow, with a stronger
+// backdrop for dialogs.
+func (p Palette) Elevate(level Elevation) s.Attr { return elevations[level] }
 
 // Mix blends color a toward color b by t (0..1).
-func Mix(a, b ui.Color, t float32) ui.Color {
-	return a.Mix(b, t)
-}
+func Mix(a, b s.Color, t float32) s.Color { return a.Mix(b, t) }
 
-// LayerAlpha composites a translucent fill color (e.g. FillTertiary) onto an opaque base color.
-func LayerAlpha(base, top ui.Color) ui.Color {
-	return base.Mix(ui.RGB(top.R, top.G, top.B), float32(top.A)/255)
-}
+// LayerAlpha composites a translucent fill (such as FillTertiary) over an opaque base.
+func LayerAlpha(base, top s.Color) s.Color { return top.Over(base) }

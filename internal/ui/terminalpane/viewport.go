@@ -64,9 +64,9 @@ func (c *OrcadTermConn) updatePairedViewport(cols, rows int) error {
 	claim := c.desktopActive && (!measured || changed)
 	passive := changed && (c.desktopFitMode == "desktop-fit" && c.desktopWindowActive ||
 		c.desktopFitMode == "remote-desktop-fit" && measured)
-	notify := c.onMobileState
+	notify := c.mobileStateNotifyLocked()
 	c.mu.Unlock()
-	if measured && changed && notify != nil {
+	if measured && changed {
 		notify()
 	}
 	if !ready || c.sender == nil {

@@ -18,6 +18,7 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/apprail"
 	"github.com/dacsang97/gorca/internal/ui/bots"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -55,7 +56,7 @@ func sampleBotsApp(t *testing.T) *App {
 	return app
 }
 
-func snapshot(t *testing.T, tester *ui.Tester, name string) {
+func snapshot(t *testing.T, tester *appTester, name string) {
 	dir := os.Getenv("GORCA_RENDER_SNAPSHOT_DIR")
 	if dir == "" {
 		return
@@ -70,7 +71,7 @@ func snapshot(t *testing.T, tester *ui.Tester, name string) {
 
 func TestBotsAreaShowsWhatABotNeeds(t *testing.T) {
 	app := sampleBotsApp(t)
-	tester := ui.NewTester(func(c *ui.Context) { app.View(c) }, 1280, 800)
+	tester := newAppTester(app, func() { app.View() }, 1280, 800)
 	tester.Frame()
 	has := func(texts ...string) {
 		t.Helper()
@@ -93,7 +94,7 @@ func TestBotsAreaShowsWhatABotNeeds(t *testing.T) {
 		{bots.TabSchedules, "bots-automations", []string{"Prechecks", "Morning brief"}},
 	} {
 		app.Bots.Tab = step.tab
-		tester.Frame()
+		tester.changed()
 		has(step.texts...)
 		if step.tab == bots.TabSchedules && (tester.HasText("Show key") || tester.HasText("New key") || tester.HasText("Local listener")) {
 			t.Fatal("webhook management leaked into Automations")
@@ -154,8 +155,8 @@ func TestItemsStaleReadsDaysNeverAndDefault(t *testing.T) {
 func TestShownKeysGoWhenTheOwnerMovesOn(t *testing.T) {
 	for name, move := range map[string]func(*App){
 		"leaves Bots": func(a *App) { a.SetActiveSection(apprail.SectionWorkspaces) },
-		"other bot":   func(a *App) { a.botsCallbacks(theme.Palette{}, true).OnSelect("b2") },
-		"other tab":   func(a *App) { a.botsCallbacks(theme.Palette{}, true).OnTab(bots.TabItems) },
+		"other bot":   func(a *App) { a.botsCallbacks(theme.Palette{}).OnSelect("b2") },
+		"other tab":   func(a *App) { a.botsCallbacks(theme.Palette{}).OnTab(bots.TabItems) },
 	} {
 		app := sampleBotsApp(t)
 		app.Bots.ShowKey("wh_123", "secret", false, time.Now())
@@ -182,7 +183,7 @@ func TestAutomationsAreGroupedByBot(t *testing.T) {
 func TestApprovalsPointToThePhoneWhenTheDesktopIsNotRecognised(t *testing.T) {
 	app := sampleBotsApp(t)
 
-	tester := ui.NewTester(func(c *ui.Context) { app.View(c) }, 1280, 800)
+	tester := newAppTester(app, func() { app.View() }, 1280, 800)
 	tester.Frame()
 	for _, label := range []string{"Approvals (1)", "Review fetch"} {
 		if err := tester.Click(label); err != nil {
@@ -198,7 +199,7 @@ func TestApprovalsPointToThePhoneWhenTheDesktopIsNotRecognised(t *testing.T) {
 		t.Fatal("the phone note shown to a recognised desktop")
 	}
 	app.Bots.IsDesktop = false
-	tester.Frame()
+	tester.changed()
 	if !strings.Contains(strings.Join(tester.Texts(), "\n"), "paired phone") {
 		t.Fatal("no note about the phone")
 	}
@@ -211,7 +212,7 @@ func TestBotsLocalNavigation(t *testing.T) {
 	app.Bots.Details["b1"].Chats = []bots.Chat{
 		{ID: "sess_alpha", Home: true}, {ID: "side", Title: "Release notes"},
 	}
-	tester := ui.NewTester(func(c *ui.Context) { app.View(c) }, 1024, 720)
+	tester := newAppTester(app, func() { app.View() }, 1024, 720)
 	tester.Frame()
 	click := func(label string) {
 		t.Helper()
@@ -254,7 +255,7 @@ func TestBotsLocalNavigation(t *testing.T) {
 	snapshot(t, tester, "bot-group")
 	click("Cancel")
 	app.Bots.Tab = bots.TabSchedules
-	tester.Frame()
+	tester.changed()
 	click("+ Schedule a task")
 	if !tester.HasText("Schedule") {
 		t.Fatalf("missing schedule action: %v", tester.Texts())
@@ -265,7 +266,7 @@ func TestBotsLocalNavigation(t *testing.T) {
 func TestBotsEmptyProfileStartsWithoutCLI(t *testing.T) {
 	app := sampleBotsApp(t)
 	app.Bots.SetBots(nil)
-	tester := ui.NewTester(func(c *ui.Context) { app.View(c) }, 820, 640)
+	tester := newAppTester(app, func() { app.View() }, 820, 640)
 	tester.Frame()
 	if !tester.HasText("Create your first bot") {
 		t.Fatal(tester.Texts())
@@ -284,7 +285,7 @@ func TestBotsEmptyProfileStartsWithoutCLI(t *testing.T) {
 func TestWorkspaceBotsAboveProjectsWithoutAppRail(t *testing.T) {
 	app := NewApp(state.NewStore(nil), nil, "")
 	app.settings.ShowAppRail = false
-	tester := ui.NewTester(func(c *ui.Context) { app.View(c) }, 1024, 720)
+	tester := newAppTester(app, func() { app.View() }, 1024, 720)
 	tester.Frame()
 	texts := "\n" + strings.Join(tester.Texts(), "\n") + "\n"
 	if i := strings.Index(texts, "\nBots\n"); i < 0 || i >= strings.Index(texts, "\nProjects\n") || !tester.HasText("New bot") {
@@ -308,7 +309,7 @@ func TestWorkspaceBotsAboveProjectsWithoutAppRail(t *testing.T) {
 func TestBotSidebarSelectAndReturnToWorkspace(t *testing.T) {
 	app := sampleBotsApp(t)
 	app.activeSection = apprail.SectionWorkspaces
-	tester := ui.NewTester(func(c *ui.Context) { app.View(c) }, 1024, 720)
+	tester := newAppTester(app, func() { app.View() }, 1024, 720)
 	tester.Frame()
 	if err := tester.Click("Alpha"); err != nil {
 		t.Fatal(err)
@@ -317,7 +318,7 @@ func TestBotSidebarSelectAndReturnToWorkspace(t *testing.T) {
 	if app.currentSection() != apprail.SectionBots || !tester.HasText("Projects") || !tester.HasText("Start a chat with Alpha") {
 		t.Fatal(tester.Texts())
 	}
-	app.sidebarCallbacks(app.Store.Snapshot(), theme.Palette{}).OnSelectMachineSpace("", state.Worktree{ID: "w"})
+	app.sidebarCallbacks(theme.Palette{}).OnSelectMachineSpace("", state.Worktree{ID: "w"})
 	if app.currentSection() != apprail.SectionWorkspaces {
 		t.Fatal("workspace selection left bot chat open")
 	}
@@ -325,7 +326,7 @@ func TestBotSidebarSelectAndReturnToWorkspace(t *testing.T) {
 
 func TestWorkspaceTemplateGallery(t *testing.T) {
 	app := NewApp(state.NewStore(nil), nil, "")
-	tester := ui.NewTester(func(c *ui.Context) { app.View(c) }, 1160, 800)
+	tester := newAppTester(app, func() { app.View() }, 1160, 800)
 	tester.Frame()
 	click := func(label string) {
 		t.Helper()
@@ -360,13 +361,13 @@ func TestBotHomesOnlyAppearUnderBots(t *testing.T) {
 		{ID: "folder:normal", Name: "Real folder", RepoID: "other", HostKind: "local"},
 	}})
 	app.Store.Drain()
-	tester := ui.NewTester(func(c *ui.Context) { app.View(c) }, 1280, 900)
+	tester := newAppTester(app, func() { app.View() }, 1280, 900)
 	tester.Frame()
 	if !tester.HasText("Real folder") || tester.HasText("Duplicate bot home") || tester.HasText("Duplicate group home") || len(app.Store.Snapshot().Worktrees) != 3 {
 		t.Fatalf("workspace rows: real=%v bot=%v group=%v len=%d", tester.HasText("Real folder"), tester.HasText("Duplicate bot home"), tester.HasText("Duplicate group home"), len(app.Store.Snapshot().Worktrees))
 	}
 	app.botsMeta.enabled.Store(false)
-	tester.Frame()
+	tester.changed()
 	if !tester.HasText("Duplicate bot home") {
 		t.Fatalf("disabled bots lost their folder: %v", tester.Texts())
 	}
@@ -377,7 +378,8 @@ func TestBotDetailPanelNavigation(t *testing.T) {
 	app.Bots.Details["b1"].Chats = []bots.Chat{{ID: "sess_alpha", Home: true}, {ID: "side", Title: "Review backlog"}}
 	app.Bots.Details["b1"].Work = []bots.Work{{DispatchID: "worker1", ChatID: "side", TaskID: "Check changelog", WorkerStatus: "working"}}
 	before := app.Layout.RightPanelVisible
-	tt := ui.NewTester(func(c *ui.Context) { app.View(c) }, 1024, 720)
+	// Tall enough for every settings row this test clicks, whatever the system font.
+	tt := newAppTester(app, func() { app.View() }, 1024, 900)
 	tt.Frame()
 	click := func(label string) {
 		t.Helper()
@@ -488,8 +490,8 @@ func TestBotFilesUseOnlySelectedBotHome(t *testing.T) {
 	})
 	queued := make(chan func(), 8)
 	app.PostUI = func(fn func()) { queued <- fn }
-	cb := app.botsCallbacks(theme.Dark, true)
-	tt := ui.NewTester(func(c *ui.Context) { cb.RenderFiles(c, bot) }, 320, 540)
+	cb := app.botsCallbacks(theme.Dark)
+	tt := newAppTester(app, func() { cb.RenderFiles(bot) }, 320, 540)
 	deadline := time.Now().Add(3 * time.Second)
 	for tt.Frame(); !tt.HasText("SOUL.md") && time.Now().Before(deadline); tt.Frame() {
 		time.Sleep(10 * time.Millisecond)
@@ -536,7 +538,7 @@ func TestBotFilesUseOnlySelectedBotHome(t *testing.T) {
 
 func TestBotPanelFitsMinimumWorkspaceWidth(t *testing.T) {
 	app := sampleBotsApp(t)
-	tt := ui.NewTester(func(c *ui.Context) { app.View(c) }, MinWorkspaceWidth, 720)
+	tt := newAppTester(app, func() { app.View() }, MinWorkspaceWidth, 720)
 	tt.Frame()
 	for _, label := range []string{"Bot settings", "Back to bot home", "Toggle right sidebar", "Toggle right sidebar"} {
 		if err := tt.Click(label); err != nil {
@@ -559,7 +561,7 @@ func TestBotConnectorSidebar(t *testing.T) {
 		app.cloud = &cloudProfile{actions: make(chan orcacloud.HookAction, 1)}
 		app.cloud.account.Email = "owner@example.com"
 		app.cloud.hooks.Hooks = map[string]orcacloud.Hook{"wh_123": {State: "live", URL: "https://hooks.example.com/test"}}
-		cb := app.botsCallbacks(app.palette(), true)
+		cb := app.botsCallbacks(app.palette())
 		cb.LoadConnectors = func(b bots.Bot, refresh bool, done func(bots.ConnectorStatus, error)) {
 			var status bots.ConnectorStatus
 			if err := json.Unmarshal([]byte(`{"services":[{"source":"github"}],"connectors":[{"kind":"webhooks","instance":"wh_123","place":"Deploys","state":"live"}]}`), &status); err != nil {
@@ -567,10 +569,11 @@ func TestBotConnectorSidebar(t *testing.T) {
 			}
 			done(status, nil)
 		}
-		tester := ui.NewTester(func(c *ui.Context) {
-			c.SetTheme(cb.Palette.UITheme())
-			ui.Row(c).Fill().Children(func() { bots.Render(c, app.Bots, cb) })
-		}, width, 680)
+		tester := newAppTester(app, func() {
+			app.followThemeMode()
+			ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { bots.Render(app.Bots, cb) })
+		}, float32(width), 680)
+		tester.SetDark(width == 880)
 		tester.Frame()
 		click := func(label string) {
 			t.Helper()
@@ -580,6 +583,8 @@ func TestBotConnectorSidebar(t *testing.T) {
 			tester.Frame()
 		}
 		click("Bot settings")
+		tester.Scroll(ui.Point{X: float32(width) - 100, Y: 500}, 0, 200)
+		tester.Frame()
 		click("Open Connectors")
 		tester.Frame()
 		if !tester.HasText("Copy URL") || !tester.HasText("Show key") {
@@ -638,7 +643,7 @@ func TestBotFileSearchAndTopicScope(t *testing.T) {
 			t.Fatal("missing UI callback")
 		}
 	}
-	cb := app.botsCallbacks(theme.Dark, true)
+	cb := app.botsCallbacks(theme.Dark)
 	var topics []string
 	cb.LoadTopics(b, func(names []string, err error) {
 		if err != nil {
@@ -650,7 +655,7 @@ func TestBotFileSearchAndTopicScope(t *testing.T) {
 	if strings.Join(topics, ",") != "archive.md,release.md" {
 		t.Fatal(topics)
 	}
-	tt := ui.NewTester(func(c *ui.Context) { cb.RenderFiles(c, b) }, 340, 600)
+	tt := newAppTester(app, func() { cb.RenderFiles(b) }, 340, 600)
 	tt.Frame()
 	click := func(label string) {
 		t.Helper()
@@ -688,7 +693,7 @@ func TestBotToolsForOMP(t *testing.T) {
 	app := sampleBotsApp(t)
 	app.Bots.Bots[0].Agent = "omp"
 	app.Bots.Details["b1"].Tools = nil
-	tt := ui.NewTester(func(c *ui.Context) { app.View(c) }, 1120, 850)
+	tt := newAppTester(app, func() { app.View() }, 1120, 850)
 	tt.Frame()
 	for _, label := range []string{"Bot settings", "Open Tools", "Add a tool", "Cancel"} {
 		if err := tt.Click(label); err != nil {
