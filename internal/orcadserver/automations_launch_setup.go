@@ -260,6 +260,14 @@ type ParsedExtraAgentArgs struct {
 	Normalized string
 }
 
+func (a *Automation) parseLaunchArgs(agent, wtPath, orcadRoot string) (ParsedExtraAgentArgs, error) {
+	raw := a.ExtraAgentArgs
+	if a.AgentArgs != nil && strings.TrimSpace(*a.AgentArgs) != "" {
+		raw = *a.AgentArgs
+	}
+	return ParseAndValidateExtraAgentArgs(agent, raw, wtPath, orcadRoot)
+}
+
 func allowedOptionSummary(opts []extraAgentArgOption) string {
 	var parts []string
 	seen := make(map[string]bool)
@@ -536,24 +544,12 @@ func ApplyAndValidateLaunchSetup(
 	var prevPermMode string
 	if current != nil {
 		prevAgent, _ := NormalizeAutomationAgentID(current.AgentID)
-		if current.LaunchPreferences != nil {
-			prevPermMode = current.LaunchPreferences.PermissionMode
-		} else if current.LaunchSetup != nil && current.LaunchSetup.LaunchPreferences != nil {
-			prevPermMode = current.LaunchSetup.LaunchPreferences.PermissionMode
-		}
+		prevPermMode = current.effectivePermissionMode()
+		setup.Surface = current.Surface
 		if prevAgent == normAgent {
-			setup.Surface = current.Surface
 			setup.ExtraAgentArgs = current.ExtraAgentArgs
-			if current.LaunchPreferences != nil {
-				cp := *current.LaunchPreferences
-				setup.LaunchPreferences = &cp
-			}
-			if current.AgentArgs != nil {
-				aa := *current.AgentArgs
-				setup.AgentArgs = &aa
-			}
-		} else {
-			setup.Surface = current.Surface
+			setup.LaunchPreferences = cloneAutomationField(current.LaunchPreferences)
+			setup.AgentArgs = cloneAutomationField(current.AgentArgs)
 		}
 	}
 
@@ -739,15 +735,9 @@ func mergeLaunchPreferences(dst, src *AutomationLaunchPreferences) *AutomationLa
 	if src == nil {
 		return dst
 	}
-	out := &AutomationLaunchPreferences{}
-	if dst != nil {
-		*out = *dst
-		if dst.Options != nil {
-			out.Options = make(map[string]string, len(dst.Options))
-			for k, v := range dst.Options {
-				out.Options[k] = v
-			}
-		}
+	out := cloneLaunchPreferences(dst)
+	if out == nil {
+		out = &AutomationLaunchPreferences{}
 	}
 	if src.Model != "" {
 		out.Model = strings.TrimSpace(src.Model)

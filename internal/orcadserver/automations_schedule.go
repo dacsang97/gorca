@@ -603,10 +603,9 @@ func resolveWallInstant(year, month, day, hour, minute int, loc *time.Location) 
 	return early
 }
 
-func startOfWallDay(tsMS int64, loc *time.Location) (int, int, int, int64) {
-	t := time.UnixMilli(tsMS).In(loc)
-	y, m, d := t.Year(), int(t.Month()), t.Day()
-	return y, m, d, resolveWallInstant(y, m, d, 0, 0, loc)
+func wallDateAt(tsMS int64, loc *time.Location) (int, int, int) {
+	y, m, d := time.UnixMilli(tsMS).In(loc).Date()
+	return y, int(m), d
 }
 
 func addCalendarDays(y, m, d, delta int) (int, int, int) {
@@ -619,6 +618,15 @@ func floorToMinuteMS(tsMS int64) int64 {
 		return (tsMS / automationMinuteMS) * automationMinuteMS
 	}
 	return ((tsMS - automationMinuteMS + 1) / automationMinuteMS) * automationMinuteMS
+}
+
+// The start is inclusive, but the previous occurrence is exclusive.
+func firstScheduleMinute(dtstartMS, afterMS int64) int64 {
+	cand := floorToMinuteMS(max(dtstartMS, afterMS))
+	if cand <= afterMS || cand < dtstartMS {
+		cand += automationMinuteMS
+	}
+	return cand
 }
 
 func cronWallDateMatches(rule *ParsedSchedule, w scheduleWallFields) bool {
@@ -677,7 +685,7 @@ func CronHasPossibleOccurrence(rule ParsedSchedule, anchorMS int64, loc *time.Lo
 	if loc == nil {
 		loc = time.Local
 	}
-	y, m, d, _ := startOfWallDay(anchorMS, loc)
+	y, m, d := wallDateAt(anchorMS, loc)
 	for i := 0; i < automationCronScanDays; i++ {
 		dayStart := resolveWallInstant(y, m, d, 0, 0, loc)
 		if cronWallDateMatches(&rule, wallFieldsAt(dayStart, loc)) {
@@ -719,7 +727,7 @@ func candidateTimesOnDay(rule ParsedSchedule, y, m, d int, loc *time.Location) [
 }
 
 func scanScheduleDays(rule ParsedSchedule, anchorMS int64, direction int, maxDays int, loc *time.Location) (int64, bool) {
-	y, m, d, _ := startOfWallDay(anchorMS, loc)
+	y, m, d := wallDateAt(anchorMS, loc)
 	for i := 0; i < maxDays; i++ {
 		var nearest int64
 		hasNearest := false
@@ -751,28 +759,14 @@ func NextAutomationOccurrenceAfter(rrule string, dtstartMS, afterMS int64, timez
 	loc := ResolveScheduleLocation(timezone)
 
 	if rule.Kind == "cron" && !rule.FixedTime {
-		start := dtstartMS
-		if afterMS > start {
-			start = afterMS
-		}
-		cand := floorToMinuteMS(start)
-		if cand <= afterMS || cand < dtstartMS {
-			cand += automationMinuteMS
-		}
+		cand := firstScheduleMinute(dtstartMS, afterMS)
 		if next, ok := scanCronMinutes(&rule, cand, dtstartMS, 1, loc); ok {
 			return next, nil
 		}
 		return 0, errors.New("Unable to compute next automation run.")
 	}
 	if rule.Kind == "rrule" && rule.Freq == "HOURLY" {
-		start := dtstartMS
-		if afterMS > start {
-			start = afterMS
-		}
-		cand := floorToMinuteMS(start)
-		if cand <= afterMS || cand < dtstartMS {
-			cand += automationMinuteMS
-		}
+		cand := firstScheduleMinute(dtstartMS, afterMS)
 		for i := 0; i < automationCronScanMinutes; i++ {
 			if wallFieldsAt(cand, loc).minute == rule.ByMinute {
 				return cand, nil
@@ -782,10 +776,7 @@ func NextAutomationOccurrenceAfter(rrule string, dtstartMS, afterMS int64, timez
 		return 0, errors.New("Unable to compute next automation run.")
 	}
 
-	anchor := afterMS
-	if dtstartMS-1 > anchor {
-		anchor = dtstartMS - 1
-	}
+	anchor := max(afterMS, dtstartMS-1)
 	cand, ok := scanScheduleDays(rule, anchor, 1, automationCronScanDays, loc)
 	if !ok {
 		return 0, errors.New("Unable to compute next automation run.")

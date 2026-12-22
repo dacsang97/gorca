@@ -168,7 +168,7 @@ func workerTitleOf(w *orchWorker) string {
 	if w == nil {
 		return ""
 	}
-	for _, line := range strings.Split(w.Prompt, "\n") {
+	for line := range strings.SplitSeq(w.Prompt, "\n") {
 		if t := strings.TrimSpace(line); t != "" {
 			if r := []rune(t); len(r) > 80 {
 				return string(r[:80]) + "…"

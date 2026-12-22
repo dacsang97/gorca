@@ -152,6 +152,10 @@ func (a *App) OpenExternalURL(rawURL string) {
 		return
 	}
 	fwds.Retry(target.host, target.port)
+	a.openForwardedURL(fwds, u, target, a.openSystemURL)
+}
+
+func (a *App) openForwardedURL(fwds *orcarpc.LoopbackForwards, u *url.URL, target serverPort, open func(string)) {
 	fw := fwds.Ensure(target.host, target.port, a.Invalidate)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -161,7 +165,7 @@ func (a *App) OpenExternalURL(rawURL string) {
 			a.PostToast("Couldn't forward port " + strconv.Itoa(target.port) + ": " + err.Error())
 			return
 		}
-		a.postUI(func() { a.openSystemURL(forwardedURL(u, localPort)) })
+		a.postUI(func() { open(forwardedURL(u, localPort)) })
 	}()
 }
 
@@ -271,21 +275,11 @@ func (a *App) routeBrowserNavigation(key, rawURL string) bool {
 			}
 		}
 	}
-	fw := fwds.Ensure(target.host, target.port, a.Invalidate)
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		localPort, err := fw.Wait(ctx)
-		if err != nil {
-			a.PostToast("Couldn't forward port " + strconv.Itoa(target.port) + ": " + err.Error())
-			return
+	a.openForwardedURL(fwds, u, target, func(viewURL string) {
+		if a.BrowserManager != nil && a.BrowserManager.Navigate != nil {
+			a.BrowserManager.Navigate(key, viewURL)
 		}
-		a.postUI(func() {
-			if a.BrowserManager != nil && a.BrowserManager.Navigate != nil {
-				a.BrowserManager.Navigate(key, forwardedURL(u, localPort))
-			}
-		})
-	}()
+	})
 	return true
 }
 

@@ -140,43 +140,52 @@ var knownAutomationJSONKeys = map[string]bool{
 	"keepCleanWorkspaces": true, "createdAt": true, "updatedAt": true, "createdBy": true,
 }
 
-func (a *Automation) UnmarshalJSON(data []byte) error {
-	var alias automationWireAlias
-	if err := json.Unmarshal(data, &alias); err != nil {
-		return err
+// Both automations and runs preserve unknown fields across read-modify-write.
+func automationExtraFields(data []byte, known map[string]bool) map[string]json.RawMessage {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(data, &fields) != nil {
+		return nil
 	}
-	var rawMap map[string]json.RawMessage
-	if err := json.Unmarshal(data, &rawMap); err == nil {
-		var extras map[string]json.RawMessage
-		for k, v := range rawMap {
-			if !knownAutomationJSONKeys[k] {
-				if extras == nil {
-					extras = make(map[string]json.RawMessage)
-				}
-				extras[k] = append(json.RawMessage(nil), v...)
-			}
+	for k := range fields {
+		if known[k] {
+			delete(fields, k)
 		}
-		alias.ExtraFields = extras
 	}
-	*a = Automation(alias)
-	return nil
+	if len(fields) == 0 {
+		return nil
+	}
+	return fields
 }
 
-func (a Automation) MarshalJSON() ([]byte, error) {
-	base, err := json.Marshal(automationWireAlias(a))
-	if err != nil || len(a.ExtraFields) == 0 {
+func marshalAutomationFields(wire any, extras map[string]json.RawMessage) ([]byte, error) {
+	base, err := json.Marshal(wire)
+	if err != nil || len(extras) == 0 {
 		return base, err
 	}
 	var merged map[string]json.RawMessage
 	if err := json.Unmarshal(base, &merged); err != nil {
 		return base, nil
 	}
-	for k, v := range a.ExtraFields {
+	for k, v := range extras {
 		if _, exists := merged[k]; !exists {
 			merged[k] = v
 		}
 	}
 	return json.Marshal(merged)
+}
+
+func (a *Automation) UnmarshalJSON(data []byte) error {
+	var alias automationWireAlias
+	if err := json.Unmarshal(data, &alias); err != nil {
+		return err
+	}
+	alias.ExtraFields = automationExtraFields(data, knownAutomationJSONKeys)
+	*a = Automation(alias)
+	return nil
+}
+
+func (a Automation) MarshalJSON() ([]byte, error) {
+	return marshalAutomationFields(automationWireAlias(a), a.ExtraFields)
 }
 
 func (a Automation) EffectiveRunTimeoutMinutes() int {
@@ -200,73 +209,50 @@ func (a Automation) RunRepoID() string {
 	return a.ProjectID
 }
 
+func (a *Automation) effectivePermissionMode() string {
+	if a.LaunchPreferences != nil {
+		return a.LaunchPreferences.PermissionMode
+	}
+	if a.LaunchSetup != nil && a.LaunchSetup.LaunchPreferences != nil {
+		return a.LaunchSetup.LaunchPreferences.PermissionMode
+	}
+	return ""
+}
+
+func cloneAutomationField[T any](v *T) *T {
+	if v == nil {
+		return nil
+	}
+	return new(*v)
+}
+
+func cloneLaunchPreferences(p *AutomationLaunchPreferences) *AutomationLaunchPreferences {
+	cp := cloneAutomationField(p)
+	if cp != nil {
+		cp.Options = maps.Clone(p.Options)
+	}
+	return cp
+}
+
 func (a Automation) Clone() Automation {
 	cp := a
-	if a.Precheck != nil {
-		pc := *a.Precheck
-		cp.Precheck = &pc
+	cp.Precheck = cloneAutomationField(a.Precheck)
+	cp.LaunchPreferences = cloneLaunchPreferences(a.LaunchPreferences)
+	cp.LaunchSetup = cloneAutomationField(a.LaunchSetup)
+	if ls := cp.LaunchSetup; ls != nil {
+		ls.LaunchPreferences = cloneLaunchPreferences(ls.LaunchPreferences)
+		ls.AgentArgs = cloneAutomationField(ls.AgentArgs)
 	}
-	if a.LaunchPreferences != nil {
-		lp := *a.LaunchPreferences
-		if a.LaunchPreferences.Options != nil {
-			lp.Options = maps.Clone(a.LaunchPreferences.Options)
-		}
-		cp.LaunchPreferences = &lp
-	}
-	if a.LaunchSetup != nil {
-		ls := *a.LaunchSetup
-		if a.LaunchSetup.LaunchPreferences != nil {
-			lp := *a.LaunchSetup.LaunchPreferences
-			if a.LaunchSetup.LaunchPreferences.Options != nil {
-				lp.Options = maps.Clone(a.LaunchSetup.LaunchPreferences.Options)
-			}
-			ls.LaunchPreferences = &lp
-		}
-		if a.LaunchSetup.AgentArgs != nil {
-			aa := *a.LaunchSetup.AgentArgs
-			ls.AgentArgs = &aa
-		}
-		cp.LaunchSetup = &ls
-	}
-	if a.AgentArgs != nil {
-		aa := *a.AgentArgs
-		cp.AgentArgs = &aa
-	}
-	if a.RunContext != nil {
-		rc := *a.RunContext
-		cp.RunContext = &rc
-	}
-	if a.WorkspaceID != nil {
-		wid := *a.WorkspaceID
-		cp.WorkspaceID = &wid
-	}
-	if a.BaseBranch != nil {
-		bb := *a.BaseBranch
-		cp.BaseBranch = &bb
-	}
-	if a.RunTimeoutMinutes != nil {
-		rt := *a.RunTimeoutMinutes
-		cp.RunTimeoutMinutes = &rt
-	}
-	if a.KeepCleanWorkspaces != nil {
-		kc := *a.KeepCleanWorkspaces
-		cp.KeepCleanWorkspaces = &kc
-	}
-	if a.LastRunAt != nil {
-		lr := *a.LastRunAt
-		cp.LastRunAt = &lr
-	}
-	if a.TimezoneExplicit != nil {
-		te := *a.TimezoneExplicit
-		cp.TimezoneExplicit = &te
-	}
-	if a.ExecutionTargetGeneration != nil {
-		eg := *a.ExecutionTargetGeneration
-		cp.ExecutionTargetGeneration = &eg
-	}
-	if a.ExtraFields != nil {
-		cp.ExtraFields = maps.Clone(a.ExtraFields)
-	}
+	cp.AgentArgs = cloneAutomationField(a.AgentArgs)
+	cp.RunContext = cloneAutomationField(a.RunContext)
+	cp.WorkspaceID = cloneAutomationField(a.WorkspaceID)
+	cp.BaseBranch = cloneAutomationField(a.BaseBranch)
+	cp.RunTimeoutMinutes = cloneAutomationField(a.RunTimeoutMinutes)
+	cp.KeepCleanWorkspaces = cloneAutomationField(a.KeepCleanWorkspaces)
+	cp.LastRunAt = cloneAutomationField(a.LastRunAt)
+	cp.TimezoneExplicit = cloneAutomationField(a.TimezoneExplicit)
+	cp.ExecutionTargetGeneration = cloneAutomationField(a.ExecutionTargetGeneration)
+	cp.ExtraFields = maps.Clone(a.ExtraFields)
 	return cp
 }
 
@@ -426,19 +412,7 @@ func (r *AutomationRun) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &alias); err != nil {
 		return err
 	}
-	var rawMap map[string]json.RawMessage
-	if err := json.Unmarshal(data, &rawMap); err == nil {
-		var extras map[string]json.RawMessage
-		for k, v := range rawMap {
-			if !knownAutomationRunJSONKeys[k] {
-				if extras == nil {
-					extras = make(map[string]json.RawMessage)
-				}
-				extras[k] = append(json.RawMessage(nil), v...)
-			}
-		}
-		alias.ExtraFields = extras
-	}
+	alias.ExtraFields = automationExtraFields(data, knownAutomationRunJSONKeys)
 	if alias.SessionKind == "" {
 		alias.SessionKind = "terminal"
 	}
@@ -450,29 +424,11 @@ func (r AutomationRun) MarshalJSON() ([]byte, error) {
 	if r.SessionKind == "" {
 		r.SessionKind = "terminal"
 	}
-	base, err := json.Marshal(automationRunWireAlias(r))
-	if err != nil || len(r.ExtraFields) == 0 {
-		return base, err
-	}
-	var merged map[string]json.RawMessage
-	if err := json.Unmarshal(base, &merged); err != nil {
-		return base, nil
-	}
-	for k, v := range r.ExtraFields {
-		if _, exists := merged[k]; !exists {
-			merged[k] = v
-		}
-	}
-	return json.Marshal(merged)
+	return marshalAutomationFields(automationRunWireAlias(r), r.ExtraFields)
 }
 
 func IsFinalAutomationRunStatus(status string) bool {
-	switch status {
-	case "completed", "dispatch_failed", "skipped_precheck", "skipped_missed", "skipped_unavailable", "skipped_needs_interactive_auth":
-		return true
-	default:
-		return false
-	}
+	return status == "completed" || status == "dispatch_failed" || IsSkippedAutomationRunStatus(status)
 }
 
 func IsSkippedAutomationRunStatus(status string) bool {

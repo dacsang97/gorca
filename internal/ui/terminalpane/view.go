@@ -234,9 +234,7 @@ func renderViewportOverlay(c *ui.Context, sess *PaneSession, pal theme.Palette) 
 		}
 		return restore
 	}
-	if !st.MobileDriving && sess.OverlayCollapsedForDriver != "" {
-		sess.OverlayCollapsedForDriver = ""
-	} else if st.MobileDriving && sess.OverlayCollapsedForDriver != "" && sess.OverlayCollapsedForDriver != st.DriverClientID {
+	if !st.MobileDriving || sess.OverlayCollapsedForDriver != st.DriverClientID {
 		sess.OverlayCollapsedForDriver = ""
 	}
 

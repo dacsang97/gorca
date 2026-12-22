@@ -241,6 +241,15 @@ func findBot(bots []botRecord, id string) (int, botRecord) {
 	return -1, nil
 }
 
+func (d *botDomains) replaceBot(id string, next botRecord) error {
+	i, _ := findBot(d.Bots, id)
+	if i < 0 {
+		return botErr("not_found", "Bot not found")
+	}
+	d.Bots[i] = next
+	return nil
+}
+
 func newBotID() string {
 	u, _ := orcad.NewUUIDv4()
 	return u
@@ -249,6 +258,15 @@ func newBotID() string {
 func nowMillis() int64 { return time.Now().UnixMilli() }
 
 // ---------- the Bots project group and folder workspaces ----------
+
+func (d *botDomains) addBotWorkspace(root, home, fwID string, b botRecord) {
+	groupID := ensureBotsProjectGroup(d, root)
+	d.FolderWorkspaces = append(d.FolderWorkspaces, map[string]any{
+		"id": fwID, "name": b["name"], "folderPath": home, "projectGroupId": groupID,
+		"addedAt": nowMillis(), "isArchived": false, "isPinned": false, "sortOrder": 0,
+		"executionHostId": "local", "createdBy": "bot",
+	})
+}
 
 func ensureBotsProjectGroup(d *botDomains, botsRoot string) string {
 	for _, g := range d.ProjectGroups {

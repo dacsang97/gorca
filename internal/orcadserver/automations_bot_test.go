@@ -591,14 +591,14 @@ func TestBotAutomationRateAndCaps(t *testing.T) {
 func TestBotAutomationTimedSlashCommand(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	auto := Automation{Prompt: "/goal clear", Once: []byte(`{"by":1767225600000}`)}
-	if got := botRunPrompt(auto, AutomationRun{}, now); got != auto.Prompt {
+	if got := botRunPrompt(auto, AutomationRun{}, now, ""); got != auto.Prompt {
 		t.Fatalf("timed slash command: got %q, want %q", got, auto.Prompt)
 	}
-	if got := botRunPrompt(auto, AutomationRun{Trigger: "manual"}, now); !strings.Contains(got, "started by hand") {
+	if got := botRunPrompt(auto, AutomationRun{Trigger: "manual"}, now, ""); !strings.Contains(got, "started by hand") {
 		t.Fatalf("manual run lost its notice: %q", got)
 	}
 	auto.Once = []byte(`{}`)
-	if got := botRunPrompt(auto, AutomationRun{}, now); !strings.Contains(got, "Nothing you were waiting for") {
+	if got := botRunPrompt(auto, AutomationRun{}, now, ""); !strings.Contains(got, "Nothing you were waiting for") {
 		t.Fatalf("expired run lost its notice: %q", got)
 	}
 }

@@ -17,10 +17,11 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
-// buildOrcaCLI builds the real orca CLI once per test binary run.
+// buildOrcaCLI builds the real GOrca CLI binary; orcad puts it behind the profile's gorca launcher,
+// so nothing here depends on a program named orca.
 func buildOrcaCLI(t *testing.T) string {
 	t.Helper()
-	out := filepath.Join(t.TempDir(), "orca")
+	out := filepath.Join(t.TempDir(), "gorca-image")
 	cmd := exec.Command("go", "build", "-o", out, "../../cmd/gorca")
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if b, err := cmd.CombinedOutput(); err != nil {
@@ -153,15 +154,30 @@ func waitFile(t *testing.T, path string) string {
 func TestABotChatReachesOrcadWithItsToolToken(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "out")
 	t.Setenv("E2E_OUT", out)
+	// An unrelated orca (Orca.app's, say) on PATH must not be what a bot's command runs.
+	decoy := t.TempDir()
+	if err := os.WriteFile(filepath.Join(decoy, "orca"), []byte("#!/bin/sh\necho decoy-orca\nexit 3\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", decoy+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// The bot types the bare name its preamble gives (gorca); the shell finds it on its own PATH.
 	r := startE2ERuntime(t,
-		`  { printf 'token=%s\n' "${ORCA_AGENT_SESSION_TOOL_TOKEN:+set}"; "$ORCA_CLI_COMMAND" bot chats --json 2>&1; } > "$E2E_OUT.tmp"; mv "$E2E_OUT.tmp" "$E2E_OUT"`)
+		`  { printf 'token=%s\n' "${ORCA_AGENT_SESSION_TOOL_TOKEN:+set}"; printf 'which=%s\n' "$(command -v gorca)"; printf 'cmd=%s\n' "$GORCA_CLI_COMMAND"; gorca bot chats --json 2>&1; } > "$E2E_OUT.tmp"; mv "$E2E_OUT.tmp" "$E2E_OUT"`)
 	r.homeChatTurn(t, "Alpha")
 	got := waitFile(t, out)
 	if !strings.Contains(got, "token=set") {
 		t.Fatalf("the agent had no tool token:\n%s", got)
 	}
-	if !strings.Contains(got, `"bot"`) || strings.Contains(got, "Name a bot") || strings.Contains(got, "error") {
-		t.Fatalf("orca bot chats from the bot's chat:\n%s", got)
+	launcher := filepath.Join(r.root, "cli", "gorca-bin", "gorca")
+	if real, err := filepath.EvalSymlinks(launcher); err == nil {
+		launcher = real
+	}
+	which := strings.SplitN(strings.SplitN(got, "which=", 2)[1], "\n", 2)[0]
+	if w, err := filepath.EvalSymlinks(which); err != nil || w != launcher || !strings.Contains(got, "cmd="+which) {
+		t.Fatalf("gorca on the bot's PATH is %q, want the profile launcher %q:\n%s", which, launcher, got)
+	}
+	if !strings.Contains(got, `"bot"`) || strings.Contains(got, "Name a bot") || strings.Contains(got, "error") || strings.Contains(got, "decoy-orca") {
+		t.Fatalf("gorca bot chats from the bot's chat:\n%s", got)
 	}
 }
 
@@ -254,9 +270,9 @@ func TestARealLookAroundRunReadsAndSuggestsOnly(t *testing.T) {
 	t.Setenv("E2E_OUT", out)
 	r := startE2ERuntime(t, `  case "$line" in *'Look around'*)
     { printf 'path=%s\n' "$PATH"
-      "$ORCA_CLI_COMMAND" bot suggest --title 'Review acme/web#12' --why 'It waits on you.' --ask 'Please review it' 2>&1
+      gorca bot suggest --title 'Review acme/web#12' --why 'It waits on you.' --ask 'Please review it' 2>&1
       printf '%s\n' '--- write:'
-      "$ORCA_CLI_COMMAND" bot item add --title 'nope' 2>&1
+      gorca bot item add --title 'nope' 2>&1
     } > "$E2E_OUT.tmp"; mv "$E2E_OUT.tmp" "$E2E_OUT" ;;
   esac`)
 	var made struct {

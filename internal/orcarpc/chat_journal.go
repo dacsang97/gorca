@@ -81,7 +81,9 @@ type ChatBody struct {
 	Blocks []ChatBlock `json:"blocks,omitempty"`
 	// Origin names a user message the runtime sent itself: "bot-created" is its first turn to a
 	// new bot, shown as a notice instead of the owner's words.
-	Origin      string `json:"origin,omitempty"`
+	Origin string `json:"origin,omitempty"`
+	// BotReply marks words a bot posted with its reply tool, not its own turn's answer.
+	BotReply    bool   `json:"botReply,omitempty"`
 	State       string `json:"state,omitempty"`
 	CompletedAt int64  `json:"completedAt,omitempty"`
 
@@ -180,6 +182,22 @@ type ChatQueuedMessage struct {
 	Body      ChatBody `json:"body"`
 }
 
+// ChatContextUsage is how full a chat's context window is, as its provider last measured it:
+// UsedTokens of WindowTokens, for the journal Epoch and Model it was read on. Sequence orders
+// readings; a reader keeps only the newest.
+type ChatContextUsage struct {
+	UsedTokens   int64  `json:"usedTokens"`
+	WindowTokens int64  `json:"windowTokens"`
+	Epoch        string `json:"epoch"`
+	Model        string `json:"model,omitempty"`
+	Sequence     int64  `json:"sequence"`
+}
+
+// valid says the reading is one to show for a journal on epoch.
+func (u *ChatContextUsage) valid(epoch string) bool {
+	return u != nil && u.WindowTokens > 0 && u.UsedTokens >= 0 && (u.Epoch == "" || epoch == "" || u.Epoch == epoch)
+}
+
 // ChatPage is a window of a chat's journal.
 type ChatPage struct {
 	SessionID string `json:"sessionId"`
@@ -193,6 +211,8 @@ type ChatPage struct {
 	HasOlder       bool                `json:"hasOlder"`
 	Working        *bool               `json:"working"`
 	QueuedMessages []ChatQueuedMessage `json:"queuedMessages"`
+	// ContextUsage is absent from a host that does not measure it.
+	ContextUsage *ChatContextUsage `json:"contextUsage,omitempty"`
 }
 
 // chatFrame is one frame of an `agentSession.subscribe` stream.
@@ -209,6 +229,8 @@ type chatFrame struct {
 	QueuedMessages *[]ChatQueuedMessage `json:"queuedMessages"`
 	Agent          string               `json:"agent"`
 	StagedTarget   *ChatTarget          `json:"stagedTarget"`
+	// ContextUsage is absent (an older host), null (no reading for now) or a reading.
+	ContextUsage json.RawMessage `json:"contextUsage"`
 	// Error is set on an `end` frame of a stream the host refused or failed.
 	Error *RPCError `json:"error"`
 }
@@ -227,6 +249,9 @@ type ChatJournal struct {
 	Agent string
 	// StagedTarget is the agent the chat switches to with its next message.
 	StagedTarget *ChatTarget
+	// ContextUsage is the newest context reading for the current epoch and
+	// model; nil when the host has none or does not measure it.
+	ContextUsage *ChatContextUsage
 	// Ended says the host closed the stream for good: the chat is gone.
 	// EndReason is the host's reason when it gave one, such as the chat
 	// not existing any more.
@@ -291,6 +316,12 @@ func (j *ChatJournal) Apply(raw json.RawMessage) bool {
 		if frame.QueuedMessages != nil {
 			j.Queued = *frame.QueuedMessages
 		}
+		// A snapshot is the host's state now: its reading, or none.
+		j.ContextUsage = nil
+		if page.ContextUsage.valid(j.Epoch) {
+			cp := *page.ContextUsage
+			j.ContextUsage = &cp
+		}
 		switch {
 		case frame.Working != nil:
 			j.Working = *frame.Working
@@ -330,6 +361,7 @@ func (j *ChatJournal) Apply(raw json.RawMessage) bool {
 		if frame.QueuedMessages != nil {
 			j.Queued = *frame.QueuedMessages
 		}
+		j.applyContextUsage(frame.ContextUsage)
 		if frame.Working != nil {
 			j.Working = *frame.Working
 		} else {
@@ -346,6 +378,26 @@ func (j *ChatJournal) Apply(raw json.RawMessage) bool {
 	}
 	j.Version++
 	return true
+}
+
+// applyContextUsage takes a batch's reading: null clears it (a reset, another model), a reading
+// replaces it only when newer, and a frame without the field leaves it as it is.
+func (j *ChatJournal) applyContextUsage(raw json.RawMessage) {
+	if len(raw) == 0 {
+		return
+	}
+	var u *ChatContextUsage
+	if json.Unmarshal(raw, &u) != nil {
+		return
+	}
+	if u == nil || !u.valid(j.Epoch) {
+		j.ContextUsage = nil
+		return
+	}
+	if cur := j.ContextUsage; cur != nil && cur.Model == u.Model && u.Sequence <= cur.Sequence {
+		return // a late frame: keep the newer reading held
+	}
+	j.ContextUsage = u
 }
 
 // MergeOlder adds the rows of an `agentSession.history` page read before Oldest.

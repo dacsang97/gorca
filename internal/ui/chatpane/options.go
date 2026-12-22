@@ -43,16 +43,13 @@ func modelName(m *orcarpc.ChatModel) string {
 // the live conversation reports, else the agent's default. Nil when the
 // host does not list it.
 func modelInForce(o *orcarpc.ChatSessionOptions) *orcarpc.ChatModel {
-	if m := findModel(o.Models, o.Current.Model); m != nil {
+	if o.Current.Model != "" {
+		return findModel(o.Models, o.Current.Model)
+	}
+	if m := findModel(o.Models, o.Current.ReportedModel); m != nil {
 		return m
 	}
-	if o.Current.Model == "" {
-		if m := findModel(o.Models, o.Current.ReportedModel); m != nil {
-			return m
-		}
-		return defaultModel(o.Models)
-	}
-	return nil
+	return defaultModel(o.Models)
 }
 
 func effortName(e orcarpc.ChatEffort) string {
@@ -98,9 +95,11 @@ func offersFast(o *orcarpc.ChatSessionOptions, model *orcarpc.ChatModel) bool {
 	return o.FastModeSupport.Supported && (model == nil || model.SupportsFastMode)
 }
 
+var permissionSeparators = strings.NewReplacer("-", "", "_", "")
+
 // permissionLabel names a permission mode, whichever way the host spells it.
 func permissionLabel(mode string) string {
-	switch strings.ToLower(strings.NewReplacer("-", "", "_", "").Replace(mode)) {
+	switch strings.ToLower(permissionSeparators.Replace(mode)) {
 	case "ask", "default":
 		return "Ask every time"
 	case "acceptedits":
@@ -111,10 +110,6 @@ func permissionLabel(mode string) string {
 		return "Full access"
 	}
 	return mode
-}
-
-func samePermission(a, b string) bool {
-	return a != "" && b != "" && permissionLabel(a) == permissionLabel(b)
 }
 
 // optionBar is how the composer's bar of choices shows them.
@@ -165,7 +160,9 @@ func renderModeOptions(c *ui.Context, s *SessionState, bar optionBar, cb Callbac
 		ui.Text(c, title).FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).
 			TextColor(p.TextMuted).SingleLine().Padding(4, 9)
 		for _, mode := range o.PermissionModes {
-			if permissionRow(c.Key(mode), m, permissionLabel(mode), samePermission(mode, o.Current.PermissionMode), p).Clicked() {
+			name := permissionLabel(mode)
+			selected := mode != "" && o.Current.PermissionMode != "" && name == label
+			if permissionRow(c.Key(mode), m, name, selected, p).Clicked() {
 				s.pick("permissionMode", mode, cb)
 			}
 		}

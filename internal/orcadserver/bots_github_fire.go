@@ -419,6 +419,7 @@ func (s *runtimeServer) startBoundEventRun(ctx context.Context, target Automatio
 			return autos, runs, false, false, nil
 		}
 		pending := 0
+		once := auto.onceWait() != nil
 		for _, x := range runs {
 			if x.AutomationID != auto.ID {
 				continue
@@ -427,7 +428,7 @@ func (s *runtimeServer) startBoundEventRun(ctx context.Context, target Automatio
 				pending++
 			}
 			// A wait runs once: a run that started (not skipped, not cut off by a restart) took it.
-			if auto.onceWait() != nil && x.Trigger != "manual" && !IsSkippedAutomationRunStatus(x.Status) && x.ErrorCode != botRunInterrupted {
+			if once && x.Trigger != "manual" && !IsSkippedAutomationRunStatus(x.Status) && x.ErrorCode != botRunInterrupted {
 				return autos, runs, false, false, nil
 			}
 		}

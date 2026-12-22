@@ -185,27 +185,20 @@ func readAntigravityBundle(top map[string]json.RawMessage) map[string][]json.Raw
 	return bundle
 }
 
-func sameJSONValue(a, b []byte) bool {
-	var va, vb any
-	if json.Unmarshal(a, &va) != nil || json.Unmarshal(b, &vb) != nil {
-		return false
-	}
-	ca, err1 := marshalJSONNoEscapeCompact(va)
-	cb, err2 := marshalJSONNoEscapeCompact(vb)
-	return err1 == nil && err2 == nil && string(ca) == string(cb)
-}
-
-func writeAntigravityBundle(top map[string]json.RawMessage, bundle map[string][]json.RawMessage) ([]byte, error) {
-	if len(bundle) == 0 {
-		delete(top, antigravityHookBundleName)
-	} else {
-		raw, err := marshalJSONNoEscapeCompact(bundle)
-		if err != nil {
-			return nil, err
+func stripAntigravityBundle(bundle map[string][]json.RawMessage) bool {
+	changed := false
+	for event, defs := range bundle {
+		kept, removed := stripGorcaAntigravityDefinitions(defs)
+		if removed {
+			changed = true
 		}
-		top[antigravityHookBundleName] = raw
+		if len(kept) == 0 {
+			delete(bundle, event)
+		} else {
+			bundle[event] = kept
+		}
 	}
-	return marshalJSONNoEscapeIndent(top)
+	return changed
 }
 
 // InstallAntigravityHooks writes GOrca's managed hook script and merges GOrca's bundle into
@@ -224,18 +217,7 @@ func InstallAntigravityHooks(homeDir, goos string, backupStore *pristineBackupSt
 			return nil, false, err
 		}
 		bundle := readAntigravityBundle(top)
-		hadGorca := false
-		for event, defs := range bundle {
-			kept, removed := stripGorcaAntigravityDefinitions(defs)
-			if removed {
-				hadGorca = true
-			}
-			if len(kept) == 0 {
-				delete(bundle, event)
-			} else {
-				bundle[event] = kept
-			}
-		}
+		hadGorca := stripAntigravityBundle(bundle)
 		for _, spec := range antigravityManagedEvents {
 			def, err := buildAntigravityDefinition(homeDir, goos, spec)
 			if err != nil {
@@ -243,7 +225,7 @@ func InstallAntigravityHooks(homeDir, goos string, backupStore *pristineBackupSt
 			}
 			bundle[spec.Name] = append(bundle[spec.Name], def)
 		}
-		next, err := writeAntigravityBundle(top, bundle)
+		next, err := marshalHookBundle(top, antigravityHookBundleName, bundle)
 		if err != nil {
 			return nil, false, err
 		}
@@ -273,31 +255,10 @@ func RemoveAntigravityHooks(homeDir, goos string, backupStore *pristineBackupSto
 			return previous, false, nil
 		}
 		bundle := readAntigravityBundle(top)
-		changed := false
-		for event, defs := range bundle {
-			kept, removed := stripGorcaAntigravityDefinitions(defs)
-			if removed {
-				changed = true
-			}
-			if len(kept) == 0 {
-				delete(bundle, event)
-			} else {
-				bundle[event] = kept
-			}
-		}
-		if !changed {
+		if !stripAntigravityBundle(bundle) {
 			return previous, false, nil
 		}
-		next, err := writeAntigravityBundle(top, bundle)
-		if err != nil {
-			return nil, false, err
-		}
-		if backupStore != nil {
-			if orig, ok := backupStore.restoreIfEquivalent(configPath, next); ok {
-				return orig, true, nil
-			}
-		}
-		return next, true, nil
+		return finishHookRemoval(configPath, backupStore, top, antigravityHookBundleName, bundle)
 	})
 	errs := []error{cfgErr}
 	for _, art := range antigravityManagedArtifacts(homeDir, goos) {

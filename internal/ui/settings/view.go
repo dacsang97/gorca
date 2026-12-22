@@ -432,6 +432,17 @@ func shareLocalRuntime(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.
 		customInvalid := s.RemoteReach == "custom" && (trimmedCustom == "" || strings.ContainsAny(trimmedCustom, " \t/"))
 		disabled := s.RemoteBusy || customInvalid
 		uikit.SettingRow(c, "Access link", "Paste into Add machine on the other computer.", nil, p, func() {
+			copyLink := func(rotate bool) {
+				if disabled || cb.OnCopyRemoteLink == nil {
+					return
+				}
+				address := ""
+				if s.RemoteReach == "custom" {
+					address = trimmedCustom
+				}
+				s.RemoteShareError = ""
+				cb.OnCopyRemoteLink(address, s.RemoteReach, rotate)
+			}
 			if s.RemoteLinkCopied && !s.RemoteBusy {
 				uikit.Tag(c, "Copied", p, uikit.TagProps{Tone: uikit.ToneSuccess, Icon: icons.Check})
 			}
@@ -441,13 +452,8 @@ func shareLocalRuntime(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.
 				Icon:     icons.Refresh,
 				Disabled: disabled,
 				Tooltip:  "Invalidate previous unused link and copy a fresh one",
-			}).Clicked() && !disabled && cb.OnCopyRemoteLink != nil {
-				address := ""
-				if s.RemoteReach == "custom" {
-					address = trimmedCustom
-				}
-				s.RemoteShareError = ""
-				cb.OnCopyRemoteLink(address, s.RemoteReach, true)
+			}).Clicked() {
+				copyLink(true)
 			}
 			copyIcon := icons.Copy
 			if s.RemoteLinkCopied && !s.RemoteBusy {
@@ -459,13 +465,8 @@ func shareLocalRuntime(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.
 				Icon:     copyIcon,
 				Loading:  s.RemoteBusy,
 				Disabled: disabled,
-			}).Clicked() && !disabled && cb.OnCopyRemoteLink != nil {
-				address := ""
-				if s.RemoteReach == "custom" {
-					address = trimmedCustom
-				}
-				s.RemoteShareError = ""
-				cb.OnCopyRemoteLink(address, s.RemoteReach, false)
+			}).Clicked() {
+				copyLink(false)
 			}
 		})
 	})
@@ -916,21 +917,22 @@ func agentHooksPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Pal
 	})
 
 	uikit.SectionGroup(c, "Installed agents", "", p, func() {
+		refreshButton := func() {
+			if uikit.Button(c, "Refresh", p, uikit.ButtonProps{
+				Variant:  uikit.BtnDefault,
+				Size:     theme.SizeSM,
+				Icon:     icons.Refresh,
+				Disabled: busy,
+			}).Clicked() && !busy && cb.OnRefreshHooks != nil {
+				cb.OnRefreshHooks()
+			}
+		}
 		if st == nil || len(st.Providers) == 0 {
 			msg := "Connect to the local runtime to inspect installed agent CLIs."
 			if rt.Connected {
 				msg = "Inspecting local agent CLIs…"
 			}
-			uikit.SettingRow(c, "Agent status unavailable", msg, nil, p, func() {
-				if uikit.Button(c, "Refresh", p, uikit.ButtonProps{
-					Variant:  uikit.BtnDefault,
-					Size:     theme.SizeSM,
-					Icon:     icons.Refresh,
-					Disabled: busy,
-				}).Clicked() && !busy && cb.OnRefreshHooks != nil {
-					cb.OnRefreshHooks()
-				}
-			})
+			uikit.SettingRow(c, "Agent status unavailable", msg, nil, p, refreshButton)
 			return
 		}
 		for i, prov := range st.Providers {
@@ -966,16 +968,7 @@ func agentHooksPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Pal
 			})
 		}
 		theme.HDivider(c, p.Border)
-		uikit.SettingRow(c, "Re-check CLI & approval status", "Re-scan PATH and provider configuration files.", nil, p, func() {
-			if uikit.Button(c, "Refresh", p, uikit.ButtonProps{
-				Variant:  uikit.BtnDefault,
-				Size:     theme.SizeSM,
-				Icon:     icons.Refresh,
-				Disabled: busy,
-			}).Clicked() && !busy && cb.OnRefreshHooks != nil {
-				cb.OnRefreshHooks()
-			}
-		})
+		uikit.SettingRow(c, "Re-check CLI & approval status", "Re-scan PATH and provider configuration files.", nil, p, refreshButton)
 	})
 }
 

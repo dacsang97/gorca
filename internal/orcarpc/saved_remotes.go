@@ -191,7 +191,7 @@ func decodeSavedRemotes(registry, sidecar []byte) (SavedRemoteCatalog, error) {
 		var entry environmentOverlay
 		if json.Unmarshal(rawSide, &sideMap) != nil || sideMap == nil || hasUnknownFutureSidecarFlag(sideMap) ||
 			json.Unmarshal(rawSide, &entry) != nil || !entry.Binding.valid() {
-			catalog.UnreadableSidecars[envID] = append(json.RawMessage(nil), rawSide...)
+			catalog.UnreadableSidecars[envID] = rawSide
 			continue
 		}
 		parsedOverlays[envID] = entry
@@ -201,31 +201,21 @@ func decodeSavedRemotes(registry, sidecar []byte) (SavedRemoteCatalog, error) {
 	for _, raw := range doc.Environments {
 		var rawObj map[string]json.RawMessage
 		if json.Unmarshal(raw, &rawObj) != nil || rawObj == nil {
-			catalog.Unreadable = append(catalog.Unreadable, UnreadableEnvironmentRecord{Raw: append(json.RawMessage(nil), raw...)})
+			catalog.Unreadable = append(catalog.Unreadable, UnreadableEnvironmentRecord{Raw: raw})
 			continue
 		}
 		// Upstream `runtime-environment-store-records.ts:82-89`: any item with a top-level `"kind"` property
 		// or missing required `id`/`name` is set aside in `unreadable` rather than failing the whole catalog!
-		if _, hasFutureKind := rawObj["kind"]; hasFutureKind {
-			var probeID struct {
-				ID string `json:"id"`
-			}
-			_ = json.Unmarshal(raw, &probeID)
-			catalog.Unreadable = append(catalog.Unreadable, UnreadableEnvironmentRecord{
-				ID:  probeID.ID,
-				Raw: append(json.RawMessage(nil), raw...),
-			})
-			continue
-		}
+		_, hasFutureKind := rawObj["kind"]
 		var linked savedEnvironment
-		if json.Unmarshal(raw, &linked) != nil || linked.ID == "" || linked.Name == "" {
+		if hasFutureKind || json.Unmarshal(raw, &linked) != nil || linked.ID == "" || linked.Name == "" {
 			var probeID struct {
 				ID string `json:"id"`
 			}
 			_ = json.Unmarshal(raw, &probeID)
 			catalog.Unreadable = append(catalog.Unreadable, UnreadableEnvironmentRecord{
 				ID:  probeID.ID,
-				Raw: append(json.RawMessage(nil), raw...),
+				Raw: raw,
 			})
 			continue
 		}
@@ -245,16 +235,11 @@ func decodeSavedRemotes(registry, sidecar []byte) (SavedRemoteCatalog, error) {
 }
 
 func hasUnknownFutureSidecarFlag(m map[string]json.RawMessage) bool {
-	if _, ok := m["futureSidecarSchema"]; ok {
-		return true
-	}
-	allowed := map[string]bool{
-		"binding": true, "pendingBinding": true, "runtimeId": true, "pairingRevisionFloor": true,
-		"sshAccess": true, "pendingSshAccessOperation": true, "orcadDeployment": true,
-		"orcadMigratedAt": true, "reconciliation": true,
-	}
-	for k := range m {
-		if !allowed[k] {
+	for key := range m {
+		switch key {
+		case "binding", "pendingBinding", "runtimeId", "pairingRevisionFloor", "sshAccess",
+			"pendingSshAccessOperation", "orcadDeployment", "orcadMigratedAt", "reconciliation":
+		default:
 			return true
 		}
 	}

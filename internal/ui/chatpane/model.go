@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -24,6 +25,15 @@ type PendingAttachment struct {
 	// is read as it is sent.
 	Data []byte
 	Path string
+	// Picked says the file was chosen in the file picker. Size and ModTime
+	// are what it was then, when known: a send refuses a file replaced or
+	// changed since, to be chosen again.
+	Picked  bool
+	Size    int64
+	ModTime time.Time
+	Info    os.FileInfo
+	// State is shared by the chip's copies; attach sets it.
+	State *AttachmentState
 }
 
 // linkState is where the pane stands with its chat's stream.
@@ -200,6 +210,8 @@ type frame struct {
 	canSend   bool
 	// takesFiles says files dropped on the pane ride the next message.
 	takesFiles bool
+	// contextUsage is the newest context reading of the chat's conversation.
+	contextUsage *orcarpc.ChatContextUsage
 }
 
 func NewSessionState(sessionID, worktreeID, agentID string) *SessionState {
@@ -621,6 +633,11 @@ func (s *SessionState) sync(offline bool) {
 	f.ended = j.Ended
 	f.endReason = j.EndReason
 	f.queued = j.Queued
+	f.contextUsage = j.ContextUsage
+	if s.link != linkLive {
+		// Until the stream is back the reading may be stale; the snapshot brings the current one.
+		f.contextUsage = nil
+	}
 	f.agents = s.agents
 	f.agentID = s.agentInForce()
 	f.options = s.options

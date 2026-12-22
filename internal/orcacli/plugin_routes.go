@@ -74,10 +74,10 @@ func runLocalMcpCommand(key string) (int, *CLIError, bool) {
 func pluginRoute(key string, parsed ParsedArgs, p map[string]any) (string, bool) {
 	switch key {
 	case "mcp list":
-		replaceParams(p, nil)
+		clear(p)
 		return "mcpServers.list", true
 	case "skills installed":
-		replaceParams(p, nil)
+		clear(p)
 		return "skills.discover", true
 	case "skills share":
 		params := map[string]any{}
@@ -89,7 +89,7 @@ func pluginRoute(key string, parsed ParsedArgs, p map[string]any) (string, bool)
 		replaceParams(p, params)
 		return "skills.share", true
 	case "plugin list":
-		replaceParams(p, nil)
+		clear(p)
 		return "plugins.list", true
 	case "plugin logs":
 		replaceParams(p, pluginParams(p, "pluginKey"))
@@ -108,22 +108,16 @@ func pluginRoute(key string, parsed ParsedArgs, p map[string]any) (string, bool)
 	case "plugin system on", "plugin system off":
 		replaceParams(p, map[string]any{"enabled": key == "plugin system on"})
 		return "plugins.setSystemEnabled", true
-	case "plugin dev load":
+	case "plugin dev load", "plugin dev reload":
+		if key == "plugin dev reload" && stringParam(p, "dir") == "" {
+			clear(p)
+			return "plugins.refresh", true
+		}
 		params := map[string]any{}
 		copyStringParam(params, "path", p, "dir")
 		copyStringParam(params, "approvalFingerprint", p, "approve")
 		replaceParams(p, params)
 		return "plugins.devLoad", true
-	case "plugin dev reload":
-		params := map[string]any{}
-		if stringParam(p, "dir") != "" {
-			copyStringParam(params, "path", p, "dir")
-			copyStringParam(params, "approvalFingerprint", p, "approve")
-			replaceParams(p, params)
-			return "plugins.devLoad", true
-		}
-		replaceParams(p, nil)
-		return "plugins.refresh", true
 	case "plugin dev inspect":
 		replaceParams(p, pluginParams(p, "pluginKey"))
 		return "plugins.devInspect", true
@@ -150,7 +144,7 @@ func pluginRoute(key string, parsed ParsedArgs, p map[string]any) (string, bool)
 		replaceParams(p, params)
 		return "plugins.devRequest", true
 	case "plugin catalog list":
-		replaceParams(p, nil)
+		clear(p)
 		return "plugins.catalogList", true
 	case "plugin catalog add":
 		params := map[string]any{}
@@ -204,24 +198,17 @@ func pluginShotRoute(parsed ParsedArgs, p map[string]any) (string, bool) {
 	if message := pluginShotFlagError(parsed); message != "" {
 		params["invalidShotFlags"] = message
 	}
-	if parsed.BoolFlag("status-bar") {
-		params["region"] = "status-bar"
-		replaceParams(p, params)
-		return "plugins.shotChrome", true
+	for _, region := range []string{"status-bar", "window"} {
+		if parsed.BoolFlag(region) {
+			params["region"] = region
+			replaceParams(p, params)
+			return "plugins.shotChrome", true
+		}
 	}
-	if parsed.BoolFlag("window") {
-		params["region"] = "window"
-		replaceParams(p, params)
-		return "plugins.shotChrome", true
-	}
+	copyFromTo(params, p, "width")
 	if stringParam(p, "editor") != "" {
 		copyStringParam(params, "filePath", p, "editor")
-		if value, ok := p["width"]; ok {
-			params["width"] = value
-		}
-		if value, ok := p["height"]; ok {
-			params["height"] = value
-		}
+		copyFromTo(params, p, "height")
 		if value, ok := p["act"]; ok {
 			params["actsJSON"] = value
 		}
@@ -231,18 +218,11 @@ func pluginShotRoute(parsed ParsedArgs, p map[string]any) (string, bool) {
 		replaceParams(p, params)
 		return "plugins.shotEditor", true
 	}
+	copyStringParam(params, "panelId", p, "panel")
 	if stringParam(p, "scenario") != "" {
-		copyStringParam(params, "panelId", p, "panel")
-		if value, ok := p["width"]; ok {
-			params["width"] = value
-		}
 		copyStringParam(params, "scenario", p, "scenario")
 		replaceParams(p, params)
 		return "plugins.shotReplay", true
-	}
-	copyStringParam(params, "panelId", p, "panel")
-	if value, ok := p["width"]; ok {
-		params["width"] = value
 	}
 	if value, ok := p["act"]; ok {
 		params["actsJSON"] = value
@@ -707,9 +687,7 @@ func stringList(value any) []string {
 }
 
 func replaceParams(dst, values map[string]any) {
-	for key := range dst {
-		delete(dst, key)
-	}
+	clear(dst)
 	for key, value := range values {
 		dst[key] = value
 	}

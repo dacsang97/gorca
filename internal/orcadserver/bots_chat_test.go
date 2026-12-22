@@ -227,6 +227,37 @@ func TestBotHomeChatPrefaceAcrossTurns(t *testing.T) {
 	}
 }
 
+// A chat told the rules when they named `orca` gets one rules update naming the session's CLI, then
+// nothing more until the rules change again; SOUL.md and MEMORY.md are not resent.
+func TestBotOldChatGetsTheSessionCLIRulesOnce(t *testing.T) {
+	e := newBotChatEnv(t)
+	ctx := context.Background()
+	bot := e.mustCall(t, "bots.create", map[string]any{"name": "Old"})["bot"].(map[string]any)
+	sid := e.mustCall(t, "bots.chat.open", map[string]any{"botId": bot["id"]})["sessionId"].(string)
+	first := e.send(t, ctx, sid, "hi")
+	e.claude(sid, claudeInit, claudeResult("hello", "u1"))
+	e.waitOutcome(t, sid, first)
+
+	e.m.mu.Lock()
+	rec := e.m.sessions[sid]
+	current := botRulesBody("Old", rec.Bot.BotID, "claude", "gorca", false)
+	rec.Bot.RulesHash = botRulesHash(strings.ReplaceAll(current, "`gorca ", "`orca "))
+	e.m.mu.Unlock()
+
+	turn := e.send(t, ctx, sid, "rules?")
+	got := e.lastSend(t).text
+	if !strings.HasPrefix(got, "[Orca rules update]") || strings.Contains(got, "## Who you are") || strings.Contains(got, "## Memory") ||
+		!strings.Contains(got, "`gorca bot list`") || strings.Contains(got, "`orca ") {
+		t.Fatalf("rules update: %q", got)
+	}
+	e.claude(sid, claudeResult("ok", "u2"))
+	e.waitOutcome(t, sid, turn)
+	e.send(t, ctx, sid, "again")
+	if got := e.lastSend(t).text; strings.Contains(got, "[Orca rules update]") || got != botPersonLabel+"\n```\nagain\n```" {
+		t.Fatalf("second turn after the update: %q", got)
+	}
+}
+
 func TestBotCodexChatGetsTheSamePreface(t *testing.T) {
 	e := newBotChatEnv(t)
 	bot := e.mustCall(t, "bots.create", map[string]any{"name": "Cx", "agent": "codex"})["bot"].(map[string]any)
@@ -410,16 +441,33 @@ func TestBotQuietMarker(t *testing.T) {
 	}
 }
 
-// Every `orca …` command the preamble names must be one GOrca's CLI has, and the preamble must not
-// mention features later phases bring.
+// Every command the preamble names is the session's own CLI (gorca or gorca-dev, never Orca.app's
+// `orca`) and one GOrca's CLI has; the preamble must not mention features later phases bring.
 func TestBotPreambleNamesOnlyRealCommands(t *testing.T) {
 	specs := orcacli.CommandSpecs()
+	want := strings.Count(strings.Join(botPreambleTools(), "\n")+strings.Join(botPreambleRules("claude", "bot_1", false), "\n"), "`orca ")
+	for _, cli := range []string{"gorca", "gorca-dev"} {
+		text := strings.Join([]string{
+			buildBotPreamble(botRulesBody("Bot", "bot_1", "claude", cli, false), "# Bot", "- a fact"),
+			botFirstRunRules,
+		}, "\n")
+		if strings.Contains(text, "`orca ") || regexp.MustCompile(`\borca (bot|repo|worktree|orchestration|automations|skills|webhooks) `).MatchString(text) {
+			t.Fatalf("%s preamble still names the orca CLI", cli)
+		}
+		other := map[string]string{"gorca": "`gorca-dev ", "gorca-dev": "`gorca "}[cli]
+		if strings.Contains(text, other) {
+			t.Fatalf("%s preamble names the other profile's CLI", cli)
+		}
+		if got := strings.Count(text, "`"+cli+" "); got != want {
+			t.Fatalf("%s preamble names %d commands, want %d", cli, got, want)
+		}
+	}
 	text := strings.Join([]string{
-		buildBotPreamble(botRulesBody("Bot", "bot_1", "claude", false), "# Bot", "- a fact"),
-		buildBotRulesUpdate(botRulesBody("Bot", "bot_1", "codex", false)),
+		buildBotPreamble(botRulesBody("Bot", "bot_1", "claude", "gorca", false), "# Bot", "- a fact"),
+		buildBotRulesUpdate(botRulesBody("Bot", "bot_1", "codex", "gorca", false)),
 		botFirstRunRules,
 	}, "\n")
-	cmds := regexp.MustCompile("`orca ([^`]+)`").FindAllStringSubmatch(text, -1)
+	cmds := regexp.MustCompile("`gorca ([^`]+)`").FindAllStringSubmatch(text, -1)
 	if len(cmds) < 5 {
 		t.Fatalf("found only %d commands", len(cmds))
 	}
@@ -438,10 +486,10 @@ func TestBotPreambleNamesOnlyRealCommands(t *testing.T) {
 			}
 		}
 		if !found {
-			t.Errorf("preamble names `orca %s`, which GOrca's CLI does not have", c[1])
+			t.Errorf("preamble names `gorca %s`, which GOrca's CLI does not have", c[1])
 		}
 	}
-	for _, later := range []string{"--results-to thread", "--offer", "orca slack", "orca linear"} {
+	for _, later := range []string{"--results-to thread", "--offer", "gorca slack", "gorca linear"} {
 		if strings.Contains(text, later) {
 			t.Errorf("preamble mentions %q before GOrca supports it", later)
 		}
@@ -464,7 +512,8 @@ func TestBotChatPermissionModeNeverBypasses(t *testing.T) {
 	if got := e.lastSend(t).perm; got != "acceptEdits" {
 		t.Fatalf("bot chat launched with %q", got)
 	}
-	for _, mode := range []string{"bypassPermissions", "yolo", "full-access", "auto", "plan", ""} {
+	// Only the confirmed full-access mode on the bot record skips approvals (TestBotFullAccessLaunch).
+	for _, mode := range []string{"bypassPermissions", "yolo", "auto", "plan", ""} {
 		for _, agent := range []string{"claude", "codex"} {
 			args := strings.Join(relayAgentArgs(agent, "", "", mode, nil, "", true, "/home/bot"), " ")
 			if strings.Contains(args, "dangerously") || strings.Contains(args, "--full-auto") {

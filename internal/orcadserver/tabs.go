@@ -2427,6 +2427,78 @@ func (c catalog) bindResumedAutomationRunTab(ctx context.Context, store *profile
 	return nil
 }
 
+// Both desktop and hosted tabs need a workspace, its first page and a unified tab
+// committed together, even when the caller leaves the desktop focus unchanged.
+type browserTabCreation struct {
+	worktreeID, tabID, workspaceID, pageID string
+	url, title, targetGroupID              string
+	createdAt                              float64
+	activate                               bool
+}
+
+func (tab browserTabCreation) persist(ctx context.Context, store *profile.Store) error {
+	wt, wsID, pageID := tab.worktreeID, tab.workspaceID, tab.pageID
+	_, err := store.MutateDomains(ctx, []string{"workspaceSession"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+		sess := parseRawSessionMap(cur["workspaceSession"])
+		groupID := ensureWorktreeGroup(sess, wt, tab.targetGroupID, tab.tabID, tab.activate)
+
+		var browsers map[string][]profile.SessionBrowserTab
+		_ = json.Unmarshal(sess["browserTabsByWorktree"], &browsers)
+		if browsers == nil {
+			browsers = make(map[string][]profile.SessionBrowserTab)
+		}
+		browsers[wt] = append(browsers[wt], profile.SessionBrowserTab{
+			ID:           wsID,
+			WorktreeID:   wt,
+			ActivePageID: &pageID,
+			PageIDs:      []string{pageID},
+			URL:          tab.url,
+			Title:        tab.title,
+		})
+		sess["browserTabsByWorktree"], _ = json.Marshal(browsers)
+
+		var pages map[string][]profile.SessionBrowserPage
+		_ = json.Unmarshal(sess["browserPagesByWorkspace"], &pages)
+		if pages == nil {
+			pages = make(map[string][]profile.SessionBrowserPage)
+		}
+		pages[wsID] = []profile.SessionBrowserPage{{
+			ID:          pageID,
+			WorkspaceID: wsID,
+			WorktreeID:  wt,
+			URL:         tab.url,
+			Title:       tab.title,
+		}}
+		sess["browserPagesByWorkspace"], _ = json.Marshal(pages)
+
+		var unified map[string][]profile.SessionUnifiedTab
+		_ = json.Unmarshal(sess["unifiedTabs"], &unified)
+		if unified == nil {
+			unified = make(map[string][]profile.SessionUnifiedTab)
+		}
+		unified[wt] = append(unified[wt], profile.SessionUnifiedTab{
+			ID:          tab.tabID,
+			EntityID:    wsID,
+			GroupID:     groupID,
+			WorktreeID:  wt,
+			ContentType: "browser",
+			Label:       tab.title,
+			SortOrder:   float64(len(unified[wt])),
+			CreatedAt:   tab.createdAt,
+		})
+		sess["unifiedTabs"], _ = json.Marshal(unified)
+		if tab.activate {
+			setNestedStringMapEntry(sess, "activeTabIdByWorktree", wt, tab.tabID)
+			setNestedStringMapEntry(sess, "activeBrowserTabIdByWorktree", wt, wsID)
+			setNestedStringMapEntry(sess, "activeGroupIdByWorktree", wt, groupID)
+			setNestedStringMapEntry(sess, "activeTabTypeByWorktree", wt, "browser")
+		}
+		encoded, mErr := json.Marshal(sess)
+		return map[string]json.RawMessage{"workspaceSession": encoded}, mErr
+	})
+	return err
+}
+
 func (c catalog) mutateCreateBrowserTab(ctx context.Context, rawParams json.RawMessage) (any, *orcarpc.RPCError) {
 	store := c.currentStore()
 	if store == nil {
@@ -2447,67 +2519,12 @@ func (c catalog) mutateCreateBrowserTab(ctx context.Context, rawParams json.RawM
 	wsID, _ := orcad.NewUUIDv4()
 	pageID, _ := orcad.NewUUIDv4()
 	title := firstNonempty(strings.TrimSpace(p.Title), p.URL)
-	nowMS := float64(time.Now().UnixMilli())
-
-	_, err := store.MutateDomains(ctx, []string{"workspaceSession"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
-		sess := parseRawSessionMap(cur["workspaceSession"])
-		groupID := ensureWorktreeGroup(sess, wt, p.TargetGroupID, tabID, p.Activate)
-
-		var browsers map[string][]profile.SessionBrowserTab
-		_ = json.Unmarshal(sess["browserTabsByWorktree"], &browsers)
-		if browsers == nil {
-			browsers = make(map[string][]profile.SessionBrowserTab)
-		}
-		browsers[wt] = append(browsers[wt], profile.SessionBrowserTab{
-			ID:           wsID,
-			WorktreeID:   wt,
-			ActivePageID: &pageID,
-			PageIDs:      []string{pageID},
-			URL:          p.URL,
-			Title:        title,
-		})
-		sess["browserTabsByWorktree"], _ = json.Marshal(browsers)
-
-		var pages map[string][]profile.SessionBrowserPage
-		_ = json.Unmarshal(sess["browserPagesByWorkspace"], &pages)
-		if pages == nil {
-			pages = make(map[string][]profile.SessionBrowserPage)
-		}
-		pages[wsID] = []profile.SessionBrowserPage{{
-			ID:          pageID,
-			WorkspaceID: wsID,
-			WorktreeID:  wt,
-			URL:         p.URL,
-			Title:       title,
-		}}
-		sess["browserPagesByWorkspace"], _ = json.Marshal(pages)
-
-		var unified map[string][]profile.SessionUnifiedTab
-		_ = json.Unmarshal(sess["unifiedTabs"], &unified)
-		if unified == nil {
-			unified = make(map[string][]profile.SessionUnifiedTab)
-		}
-		unified[wt] = append(unified[wt], profile.SessionUnifiedTab{
-			ID:          tabID,
-			EntityID:    wsID,
-			GroupID:     groupID,
-			WorktreeID:  wt,
-			ContentType: "browser",
-			Label:       title,
-			SortOrder:   float64(len(unified[wt])),
-			CreatedAt:   nowMS,
-		})
-		sess["unifiedTabs"], _ = json.Marshal(unified)
-		if p.Activate {
-			setNestedStringMapEntry(sess, "activeTabIdByWorktree", wt, tabID)
-			setNestedStringMapEntry(sess, "activeBrowserTabIdByWorktree", wt, wsID)
-			setNestedStringMapEntry(sess, "activeGroupIdByWorktree", wt, groupID)
-			setNestedStringMapEntry(sess, "activeTabTypeByWorktree", wt, "browser")
-		}
-		encoded, mErr := json.Marshal(sess)
-		return map[string]json.RawMessage{"workspaceSession": encoded}, mErr
-	})
-	if err != nil {
+	tab := browserTabCreation{
+		worktreeID: wt, tabID: tabID, workspaceID: wsID, pageID: pageID,
+		url: p.URL, title: title, targetGroupID: p.TargetGroupID,
+		createdAt: float64(time.Now().UnixMilli()), activate: p.Activate,
+	}
+	if err := tab.persist(ctx, store); err != nil {
 		return nil, rpcError("runtime_error", err.Error())
 	}
 	f := false

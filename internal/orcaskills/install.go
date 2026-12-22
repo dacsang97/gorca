@@ -173,9 +173,6 @@ func (e Env) SkillsStatus(skills, detected []string) Status {
 				rs.Current = false
 			}
 		}
-		if !rs.Installed {
-			rs.Current = false
-		}
 		st.Installed = st.Installed && rs.Installed
 		st.Current = st.Current && rs.Current
 		st.Roots = append(st.Roots, rs)
@@ -205,11 +202,15 @@ func (e Env) InstallSkills(skills, detected []string) (Status, error) {
 			}
 		}
 	}
+	return e.changeStatus(skills, detected, errors.Join(errs...))
+}
+
+func (e Env) changeStatus(skills, detected []string, err error) (Status, error) {
 	st := e.SkillsStatus(skills, detected)
-	if len(errs) > 0 {
-		st.Detail = errors.Join(errs...).Error()
+	if err != nil {
+		st.Detail = err.Error()
 	}
-	return st, errors.Join(errs...)
+	return st, err
 }
 
 func installOne(root, name string) error {
@@ -251,11 +252,7 @@ func (e Env) RemoveSkills(skills, detected []string) (Status, error) {
 			}
 		}
 	}
-	st := e.SkillsStatus(skills, detected)
-	if len(errs) > 0 {
-		st.Detail = errors.Join(errs...).Error()
-	}
-	return st, errors.Join(errs...)
+	return e.changeStatus(skills, detected, errors.Join(errs...))
 }
 
 // isOrcaStub recognizes a discovery stub Orca installed, which GOrca may refresh.

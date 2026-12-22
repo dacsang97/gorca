@@ -430,6 +430,18 @@ func (s *runtimeServer) normalizedBots(ctx context.Context) ([]botRecord, error)
 	return s.normalizedBotsLocked(ctx)
 }
 
+func (s *runtimeServer) normalizedBotLocked(ctx context.Context, id string) (botRecord, error) {
+	bots, err := s.normalizedBotsLocked(ctx)
+	if err != nil {
+		return nil, err
+	}
+	_, b := findBot(bots, id)
+	if b == nil {
+		return nil, botErr("not_found", "Bot not found")
+	}
+	return b, nil
+}
+
 func (s *runtimeServer) normalizedBotsLocked(ctx context.Context) ([]botRecord, error) {
 	bots, err := s.readBots(ctx)
 	if err != nil {
@@ -445,6 +457,7 @@ func (s *runtimeServer) normalizedBotsLocked(ctx context.Context) ([]botRecord, 
 	for _, b := range bots {
 		if botNeedsImportNormalization(folders, b, root) && normalizeImportedBot(cloneBot(b)) {
 			needs = true
+			break
 		}
 	}
 	if !needs {
@@ -774,22 +787,12 @@ func (s *runtimeServer) homeAndSaveBotLocked(ctx context.Context, root string, b
 		return err
 	}
 	err = s.mutateBotDomains(ctx, func(d *botDomains) error {
-		groupID := ensureBotsProjectGroup(d, root)
-		d.FolderWorkspaces = append(d.FolderWorkspaces, map[string]any{
-			"id": fwID, "name": b["name"], "folderPath": home, "projectGroupId": groupID,
-			"addedAt": nowMillis(), "isArchived": false, "isPinned": false, "sortOrder": 0,
-			"executionHostId": "local", "createdBy": "bot",
-		})
+		d.addBotWorkspace(root, home, fwID, b)
 		if appendRecord {
 			d.Bots = append(d.Bots, b)
 			return nil
 		}
-		i, _ := findBot(d.Bots, botString(b, "id"))
-		if i < 0 {
-			return botErr("not_found", "Bot not found")
-		}
-		d.Bots[i] = b
-		return nil
+		return d.replaceBot(botString(b, "id"), b)
 	})
 	if err != nil {
 		_ = os.RemoveAll(home)
@@ -840,6 +843,27 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 			break
 		}
 	}
+	// A change of agent or permission mode is the owner's, and a raise to Full access is confirmed
+	// by orcad on this computer before any lock is taken; the save below checks nothing moved since.
+	var permSnap *botPermissionSnapshot
+	var agentRaw, modeRaw any
+	_, agentGiven := p.Updates["agent"]
+	_, modeGiven := p.Updates["permissionMode"]
+	if agentGiven && json.Unmarshal(p.Updates["agent"], &agentRaw) != nil || modeGiven && json.Unmarshal(p.Updates["permissionMode"], &modeRaw) != nil {
+		return nil, botErr("invalid_argument", "Invalid bot update")
+	}
+	if agentGiven {
+		if a, _ := agentRaw.(string); !isBotAgent(a) {
+			return nil, botErr("invalid_argument", "Bots run on "+botAgentsText()+" in GOrca")
+		}
+	}
+	if agentGiven || modeGiven {
+		snap, err := s.prepareBotPermissionChange(ctx, raw, id, agentRaw, modeRaw, agentGiven, modeGiven)
+		if err != nil {
+			return nil, err
+		}
+		permSnap = snap
+	}
 	if m, ok := p.Updates["members"]; ok {
 		// GitHub people by their numeric id (looked up through gh before any lock is taken).
 		resolved, err := s.resolveGithubMembers(ctx, m)
@@ -888,9 +912,7 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 				return nil, botErr("invalid_argument", "Bots run on "+botAgentsText()+" in GOrca")
 			}
 		case "permissionMode":
-			if pm, _ := v.(string); v != nil && !validBotPermissionMode(pm) {
-				return nil, botErr("invalid_argument", "Bots run in default, acceptEdits or plan permission mode")
-			}
+			continue // set with the agent below
 		case "projectId":
 			// The bound project is a registered local project; changing it clears the secret
 			// grants unless this same update sets them (Orca's normalizeBotProjectUpdate).
@@ -1007,6 +1029,29 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 			next[k] = v
 		}
 	}
+	if agentGiven || modeGiven {
+		change, err := planBotPermissionChange(cur, agentRaw, modeRaw, agentGiven, modeGiven)
+		if err != nil {
+			return nil, err
+		}
+		if change.changed() {
+			// What the owner was asked about must still be what the bot has, in this live request.
+			if permSnap == nil || botPermissionSnapshotOf(cur) != *permSnap {
+				return nil, botErr("bot_changed", "This bot's agent or permissions changed meanwhile; choose again")
+			}
+			if ctx.Err() != nil {
+				return nil, botErr("not_confirmed", "The request ended before the change was saved")
+			}
+			next["agent"] = change.agentTo
+			next["permissionMode"] = change.modeTo
+			next["permissionRevision"] = botPermissionRevision(cur) + 1
+		} else if modeGiven {
+			next["permissionMode"] = botString(cur, "permissionMode")
+			if botString(cur, "permissionMode") == "" {
+				delete(next, "permissionMode")
+			}
+		}
+	}
 	for _, field := range [...]string{"avatar", "avatarColor", "avatarOutfit"} {
 		if botString(next, field) != botString(cur, field) {
 			next["avatarRevision"] = botAvatarRevision(cur) + 1
@@ -1027,6 +1072,9 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 		i, _ := findBot(d.Bots, id)
 		if i < 0 {
 			return botErr("not_found", "Bot not found")
+		}
+		if botPermissionRevision(d.Bots[i]) != botPermissionRevision(cur) {
+			return botErr("bot_changed", "This bot's agent or permissions changed meanwhile; choose again")
 		}
 		d.Bots[i] = next
 		if fw := folderWorkspaceByID(d, botString(next, "folderWorkspaceId")); fw != nil {
@@ -1075,13 +1123,9 @@ func (s *runtimeServer) botsDelete(ctx context.Context, raw json.RawMessage) (an
 	}()
 	s.botsMu.Lock()
 	defer s.botsMu.Unlock()
-	bots, err := s.normalizedBotsLocked(ctx)
+	b, err := s.normalizedBotLocked(ctx, id)
 	if err != nil {
 		return nil, err
-	}
-	_, b := findBot(bots, id)
-	if b == nil {
-		return nil, botErr("not_found", "Bot not found")
 	}
 	root, err := s.botsRoot()
 	if err != nil {
@@ -1163,13 +1207,9 @@ func (s *runtimeServer) botsImportOrca(ctx context.Context, raw json.RawMessage)
 	}
 	s.botsMu.Lock()
 	defer s.botsMu.Unlock()
-	bots, err := s.normalizedBotsLocked(ctx)
+	cur, err := s.normalizedBotLocked(ctx, id)
 	if err != nil {
 		return nil, err
-	}
-	_, cur := findBot(bots, id)
-	if cur == nil {
-		return nil, botErr("not_found", "Bot not found")
 	}
 	if botString(cur, "status") != botStatusImported {
 		return nil, botErr("invalid_argument", "This bot already has a GOrca home")
@@ -1226,14 +1266,8 @@ func checkBotHomeRemovable(botsRoot, home, botID string) error {
 // removeBotHome deletes a home only when it sits directly in the bots root, is not a link, and
 // its bot.json exists and names this bot. The removal goes through the bots root's os.Root.
 func removeBotHome(botsRoot, home, botID string) error {
-	r, err := openBotHomeRoot(botsRoot, home)
-	if err != nil {
+	if err := checkBotHomeRemovable(botsRoot, home, botID); err != nil {
 		return err
-	}
-	ownErr := assertRootOwnedBy(r, botID, true)
-	_ = r.Close()
-	if ownErr != nil {
-		return ownErr
 	}
 	br, err := os.OpenRoot(botsRoot)
 	if err != nil {
@@ -1261,13 +1295,9 @@ func (s *runtimeServer) botsHomeRestore(ctx context.Context, raw json.RawMessage
 	}
 	s.botsMu.Lock()
 	defer s.botsMu.Unlock()
-	bots, err := s.normalizedBotsLocked(ctx)
+	cur, err := s.normalizedBotLocked(ctx, id)
 	if err != nil {
 		return nil, err
-	}
-	_, cur := findBot(bots, id)
-	if cur == nil {
-		return nil, botErr("not_found", "Bot not found")
 	}
 	root, err := s.botsRoot()
 	if err != nil {
@@ -1287,18 +1317,8 @@ func (s *runtimeServer) botsHomeRestore(ctx context.Context, raw json.RawMessage
 			return nil, err
 		}
 		err = s.mutateBotDomains(ctx, func(d *botDomains) error {
-			groupID := ensureBotsProjectGroup(d, root)
-			d.FolderWorkspaces = append(d.FolderWorkspaces, map[string]any{
-				"id": fwID, "name": next["name"], "folderPath": home, "projectGroupId": groupID,
-				"addedAt": nowMillis(), "isArchived": false, "isPinned": false, "sortOrder": 0,
-				"executionHostId": "local", "createdBy": "bot",
-			})
-			i, _ := findBot(d.Bots, id)
-			if i < 0 {
-				return botErr("not_found", "Bot not found")
-			}
-			d.Bots[i] = next
-			return nil
+			d.addBotWorkspace(root, home, fwID, next)
+			return d.replaceBot(id, next)
 		})
 		if err != nil {
 			return nil, err

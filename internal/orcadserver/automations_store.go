@@ -210,24 +210,15 @@ func normalizeLoadedAutomation(a *Automation) {
 }
 
 func refreshAutomationLaunchSetupView(a *Automation) {
-	surf := a.Surface
-	if surf == "" {
-		surf = "terminal"
+	if a.Surface == "" {
+		a.Surface = "terminal"
 	}
-	a.Surface = surf
-	ls := &AutomationLaunchSetup{
-		Surface:        surf,
-		ExtraAgentArgs: a.ExtraAgentArgs,
+	a.LaunchSetup = &AutomationLaunchSetup{
+		Surface:           a.Surface,
+		ExtraAgentArgs:    a.ExtraAgentArgs,
+		LaunchPreferences: cloneAutomationField(a.LaunchPreferences),
+		AgentArgs:         cloneAutomationField(a.AgentArgs),
 	}
-	if a.LaunchPreferences != nil {
-		cp := *a.LaunchPreferences
-		ls.LaunchPreferences = &cp
-	}
-	if a.AgentArgs != nil {
-		aa := *a.AgentArgs
-		ls.AgentArgs = &aa
-	}
-	a.LaunchSetup = ls
 }
 
 func loadAutomationSnapshotFromStore(ctx context.Context, store *profile.Store) ([]Automation, []AutomationRun, error) {

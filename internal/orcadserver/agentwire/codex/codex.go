@@ -32,6 +32,7 @@ const (
 	reqInitialize = "initialize"
 	reqStart      = "thread/start"
 	reqResume     = "thread/resume"
+	reqFork       = "thread/fork"
 	reqUnarchive  = "thread/unarchive"
 	reqTurn       = "turn/start"
 	reqInterrupt  = "turn/interrupt"
@@ -52,6 +53,9 @@ type state struct {
 	ThreadID string
 	// Unarchived says thread/unarchive was already tried for this resume.
 	Unarchived bool
+	// ForkFailed says thread/fork of Opts.Fork was refused, so the thread
+	// started new.
+	ForkFailed bool
 	Held       *heldTurn
 	Turn       *turn
 	Prompts    []*prompt
@@ -63,6 +67,8 @@ type heldTurn struct {
 	Text      string
 	Images    []string
 	Opts      agentwire.Options
+	// ForkFallback opens Text if the thread cannot be forked.
+	ForkFallback string
 	// Stop says the turn was interrupted before it was written.
 	Stop bool
 }
@@ -107,7 +113,7 @@ func (d *driver) Start(o agentwire.Options) []string {
 }
 
 func (d *driver) Turn(t agentwire.Turn, o agentwire.Options) []string {
-	h := &heldTurn{MessageID: t.MessageID, Text: t.Text, Opts: o}
+	h := &heldTurn{MessageID: t.MessageID, Text: t.Text, Opts: o, ForkFallback: t.ForkFallback}
 	for _, img := range t.Images {
 		if img.Path != "" {
 			h.Images = append(h.Images, img.Path)
@@ -121,7 +127,9 @@ func (d *driver) Turn(t agentwire.Turn, o agentwire.Options) []string {
 		return nil
 	}
 	// Turn cannot report a failure, so a turn after a failed handshake tries
-	// the failed step again and fails from Apply if that fails too.
+	// the failed step again and fails from Apply if that fails too. A copy
+	// is asked for by the first turn only: this one carries the excerpt.
+	d.s.ForkFailed = d.s.Opts.Fork != nil
 	if !d.s.Initialized {
 		d.s.Phase = phaseInit
 		return []string{d.request(reqInitialize, initialize(d.s.Opts.ClientVersion)), initialized}
@@ -210,8 +218,9 @@ func (d *driver) request(method string, params any) string {
 	return agentwire.Frame(request{Method: method, ID: d.s.NextID, Params: params})
 }
 
-// openThread writes thread/resume for a conversation to continue, else
-// thread/start. Resume leaves the model out so the thread keeps its own.
+// openThread writes thread/resume for a conversation to continue, thread/fork
+// for one to copy, else thread/start. Resume leaves the model out so the
+// thread keeps its own.
 func (d *driver) openThread() string {
 	o := d.s.Opts
 	d.s.Phase = phaseThread
@@ -221,6 +230,14 @@ func (d *driver) openThread() string {
 		p.ThreadID = o.ResumeID
 		p.ExcludeTurns = true
 		return d.request(reqResume, p)
+	}
+	if f := o.Fork; f != nil && f.SessionID != "" && f.ThroughTurnID != "" && !d.s.ForkFailed {
+		// The copy ends with the chosen turn; the source thread is left as it is.
+		p.ThreadID, p.LastTurnID = f.SessionID, f.ThroughTurnID
+		p.ExcludeTurns = true
+		p.ThreadSource = "user"
+		p.Model = o.Model
+		return d.request(reqFork, p)
 	}
 	p.ThreadSource = "user"
 	p.Model = o.Model
@@ -262,18 +279,41 @@ func (d *driver) interrupt(t *turn) string {
 	return d.request(reqInterrupt, interruptParams{ThreadID: d.s.ThreadID, TurnID: t.ProviderID})
 }
 
-// bindTurn learns Codex's id of the running turn and sends a stop that was
-// waiting for it.
-func (d *driver) bindTurn(id string) []string {
+// bindTurn learns Codex's id of the running turn, reports it, and sends a
+// stop that was waiting for it.
+func (d *driver) bindTurn(id string) ([]agentwire.Event, []string) {
 	t := d.s.Turn
 	if t == nil || id == "" || t.ProviderID != "" {
-		return nil
+		return nil, nil
 	}
 	t.ProviderID = id
+	events := []agentwire.Event{{Kind: agentwire.TurnBound, ProviderTurnID: id}}
 	if t.StopWanted {
-		return []string{d.interrupt(t)}
+		return events, []string{d.interrupt(t)}
 	}
-	return nil
+	return events, nil
+}
+
+// forkFailed starts a new thread in place of a copy Codex refused; the held
+// turn then tells the earlier conversation in words.
+func (d *driver) forkFailed(msg string) ([]agentwire.Event, []string) {
+	d.s.ForkFailed = true
+	why := "Codex could not copy the earlier conversation"
+	if msg != "" {
+		why += ": " + msg
+	}
+	if h := d.s.Held; h != nil && h.ForkFallback != "" {
+		h.Text = strings.TrimSpace(h.ForkFallback + "\n\n" + h.Text)
+	}
+	return []agentwire.Event{
+		{Kind: agentwire.ForkFailed, Text: why},
+		{Kind: agentwire.ItemUpsert, Item: &agentwire.Item{
+			ID:   d.s.Opts.Fork.SessionID + ":fork-failed",
+			Kind: agentwire.ItemNotice,
+			Tone: agentwire.ToneWarning,
+			Text: why + ", so its messages were sent with yours instead.",
+		}},
+	}, []string{d.openThread()}
 }
 
 func (d *driver) response(purpose string, res, rpcErr obj) ([]agentwire.Event, []string) {
@@ -318,6 +358,11 @@ func (d *driver) response(purpose string, res, rpcErr obj) ([]agentwire.Event, [
 			}{d.s.Opts.ResumeID})}
 		}
 		return d.failHandshake(msg), nil
+	case reqFork:
+		if id := res.obj("thread").str("id"); !failed && id != "" && id != d.s.Opts.Fork.SessionID {
+			return d.bound(res)
+		}
+		return d.forkFailed(msg)
 	case reqUnarchive:
 		if failed {
 			return d.failHandshake(msg), nil
@@ -337,7 +382,7 @@ func (d *driver) response(purpose string, res, rpcErr obj) ([]agentwire.Event, [
 		if id == "" {
 			id = res.str("turnId")
 		}
-		return nil, d.bindTurn(id)
+		return d.bindTurn(id)
 	}
 	// turn/interrupt: -32600 only says the turn already ended.
 	return nil, nil

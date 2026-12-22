@@ -12,42 +12,57 @@ import (
 	"syscall"
 )
 
-// ProcessStartTimeMS returns the kernel process start timestamp in Unix milliseconds on Linux.
-func ProcessStartTimeMS(pid int) (int64, bool) {
+// The comm field can contain spaces and parentheses. State follows its final ')'.
+func processStatFields(pid int) ([]string, error) {
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return nil, err
+	}
+	stat := string(raw)
+	end := strings.LastIndexByte(stat, ')')
+	if end < 0 || end+2 >= len(stat) {
+		return nil, nil
+	}
+	return strings.Fields(stat[end+2:]), nil
+}
+
+func exitedProcessStat(fields []string) bool {
+	return len(fields) > 0 && (fields[0] == "Z" || fields[0] == "X" || fields[0] == "x")
+}
+
+func processStartTicks(pid int) (int64, bool) {
 	if pid <= 0 {
 		return 0, false
 	}
-	statBytes, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return 0, false
-	}
-	statStr := string(statBytes)
-	closeParen := strings.LastIndexByte(statStr, ')')
-	if closeParen < 0 || closeParen+2 >= len(statStr) {
-		return 0, false
-	}
-	fields := strings.Fields(statStr[closeParen+2:])
-	if len(fields) <= 19 {
-		return 0, false
-	}
-	if fields[0] == "Z" || fields[0] == "X" || fields[0] == "x" {
+	fields, err := processStatFields(pid)
+	if err != nil || len(fields) <= 19 || exitedProcessStat(fields) {
 		return 0, false
 	}
 	ticks, err := strconv.ParseInt(fields[19], 10, 64)
-	if err != nil || ticks <= 0 {
-		return 0, false
-	}
+	return ticks, err == nil
+}
+
+func linuxBootTimeSec() int64 {
 	procStat, err := os.ReadFile("/proc/stat")
 	if err != nil {
-		return 0, false
+		return 0
 	}
-	var btimeSec int64
-	for _, line := range strings.Split(string(procStat), "\n") {
-		if strings.HasPrefix(line, "btime ") {
-			btimeSec, _ = strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(line, "btime ")), 10, 64)
-			break
+	for line := range strings.SplitSeq(string(procStat), "\n") {
+		if value, ok := strings.CutPrefix(line, "btime "); ok {
+			sec, _ := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+			return sec
 		}
 	}
+	return 0
+}
+
+// ProcessStartTimeMS returns the kernel process start timestamp in Unix milliseconds on Linux.
+func ProcessStartTimeMS(pid int) (int64, bool) {
+	ticks, ok := processStartTicks(pid)
+	if !ok || ticks <= 0 {
+		return 0, false
+	}
+	btimeSec := linuxBootTimeSec()
 	if btimeSec <= 0 {
 		return 0, false
 	}
@@ -60,17 +75,8 @@ func ProcessParentPID(pid int) (int, bool) {
 	if pid <= 0 {
 		return 0, false
 	}
-	statBytes, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return 0, false
-	}
-	statStr := string(statBytes)
-	closeParen := strings.LastIndexByte(statStr, ')')
-	if closeParen < 0 || closeParen+2 >= len(statStr) {
-		return 0, false
-	}
-	fields := strings.Fields(statStr[closeParen+2:])
-	if len(fields) < 2 || fields[0] == "Z" || fields[0] == "X" || fields[0] == "x" {
+	fields, err := processStatFields(pid)
+	if err != nil || len(fields) < 2 || exitedProcessStat(fields) {
 		return 0, false
 	}
 	ppid, err := strconv.Atoi(fields[1])
@@ -85,17 +91,9 @@ func ProbeProcessAlive(pid int) (alive bool, unverifiable bool) {
 	if pid <= 0 {
 		return false, false
 	}
-	statBytes, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	fields, err := processStatFields(pid)
 	if err == nil {
-		statStr := string(statBytes)
-		closeParen := strings.LastIndexByte(statStr, ')')
-		if closeParen >= 0 && closeParen+2 < len(statStr) {
-			fields := strings.Fields(statStr[closeParen+2:])
-			if len(fields) > 0 && (fields[0] == "Z" || fields[0] == "X" || fields[0] == "x") {
-				return false, false
-			}
-		}
-		return true, false
+		return !exitedProcessStat(fields), false
 	}
 	if errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) {
 		return true, true
@@ -151,24 +149,8 @@ func readMachineIdentity() *string {
 }
 
 func readProcessStartIdentity(pid int) *string {
-	if pid <= 0 {
-		return nil
-	}
-	statBytes, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return nil
-	}
-	statStr := string(statBytes)
-	closeParen := strings.LastIndexByte(statStr, ')')
-	if closeParen < 0 || closeParen+2 >= len(statStr) {
-		return nil
-	}
-	fields := strings.Fields(statStr[closeParen+2:])
-	if len(fields) <= 19 || fields[0] == "Z" || fields[0] == "X" || fields[0] == "x" {
-		return nil
-	}
-	ticks, err := strconv.ParseInt(fields[19], 10, 64)
-	if err != nil || ticks < 0 {
+	ticks, ok := processStartTicks(pid)
+	if !ok || ticks < 0 {
 		return nil
 	}
 	out := fmt.Sprintf("linux-start-ticks:%d", ticks)
@@ -176,17 +158,7 @@ func readProcessStartIdentity(pid int) *string {
 }
 
 func writtenThisBoot(path string) bool {
-	procStat, err := os.ReadFile("/proc/stat")
-	if err != nil {
-		return false
-	}
-	var btimeSec int64
-	for _, line := range strings.Split(string(procStat), "\n") {
-		if strings.HasPrefix(line, "btime ") {
-			btimeSec, _ = strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(line, "btime ")), 10, 64)
-			break
-		}
-	}
+	btimeSec := linuxBootTimeSec()
 	if btimeSec <= 0 {
 		return false
 	}

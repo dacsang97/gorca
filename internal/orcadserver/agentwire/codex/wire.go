@@ -148,6 +148,7 @@ type threadParams struct {
 	ThreadSource      string `json:"threadSource,omitempty"`
 	Model             string `json:"model,omitempty"`
 	ExcludeTurns      bool   `json:"excludeTurns,omitempty"`
+	LastTurnID        string `json:"lastTurnId,omitempty"`
 }
 
 type turnParams struct {

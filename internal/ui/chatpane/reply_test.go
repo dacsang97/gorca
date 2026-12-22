@@ -47,7 +47,8 @@ func TestReplyComposerRecovery(t *testing.T) {
 	tt.Type("please")
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
-	if sent != "> Replying to the earlier message from Claude:\n> Try again\n\nplease" || s.reply != nil {
+	// A reply to a bot is attributed to the bot, as Orca's is.
+	if sent != "> Replying to the earlier message from Scout:\n> Try again\n\nplease" || s.reply != nil {
 		t.Fatal(sent, s.reply)
 	}
 	s.SendReplied(context.DeadlineExceeded)
@@ -57,7 +58,7 @@ func TestReplyComposerRecovery(t *testing.T) {
 	}
 	s.feed(batch(t, testEpoch, true, row(id, 2, userMsg(sent))))
 	tt.Frame()
-	if s.reply != nil || s.composer.String() != "" || !tt.HasText("Replied to Claude · Try again") {
+	if s.reply != nil || s.composer.String() != "" || !tt.HasText("Replied to Scout · Try again") {
 		t.Fatal(tt.Texts())
 	}
 	s.startReply(1, true)

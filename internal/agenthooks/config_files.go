@@ -383,6 +383,16 @@ func isManagedHookCommand(cmd, provider string) bool {
 	return false
 }
 
+func sameJSONValue(a, b []byte) bool {
+	var va, vb any
+	if json.Unmarshal(a, &va) != nil || json.Unmarshal(b, &vb) != nil {
+		return false
+	}
+	ca, err1 := marshalJSONNoEscapeCompact(va)
+	cb, err2 := marshalJSONNoEscapeCompact(vb)
+	return err1 == nil && err2 == nil && bytes.Equal(ca, cb)
+}
+
 func marshalJSONNoEscapeIndent(v any) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
@@ -402,6 +412,43 @@ func marshalJSONNoEscapeCompact(v any) (json.RawMessage, error) {
 		return nil, err
 	}
 	return json.RawMessage(bytes.TrimSuffix(buf.Bytes(), []byte("\n"))), nil
+}
+
+func containsManagedHook(groupsByEvent map[string][]json.RawMessage, matchCmd func(string) bool) bool {
+	for _, groups := range groupsByEvent {
+		for _, group := range groups {
+			if groupContainsManagedCommand(group, matchCmd) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func marshalHookBundle(top map[string]json.RawMessage, key string, bundle map[string][]json.RawMessage) ([]byte, error) {
+	if len(bundle) == 0 {
+		delete(top, key)
+	} else {
+		raw, err := marshalJSONNoEscapeCompact(bundle)
+		if err != nil {
+			return nil, err
+		}
+		top[key] = raw
+	}
+	return marshalJSONNoEscapeIndent(top)
+}
+
+func finishHookRemoval(path string, backupStore *pristineBackupStore, top map[string]json.RawMessage, key string, bundle map[string][]json.RawMessage) ([]byte, bool, error) {
+	next, err := marshalHookBundle(top, key, bundle)
+	if err != nil {
+		return nil, false, err
+	}
+	if backupStore != nil {
+		if orig, ok := backupStore.restoreIfEquivalent(path, next); ok {
+			return orig, true, nil
+		}
+	}
+	return next, true, nil
 }
 
 func groupContainsManagedCommand(rawGroup json.RawMessage, matchCmd func(string) bool) bool {
