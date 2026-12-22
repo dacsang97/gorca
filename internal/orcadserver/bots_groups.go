@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -935,19 +936,48 @@ func (s *runtimeServer) groupCreate(ctx context.Context, p botGroupParams) (any,
 	return map[string]any{"group": g}, nil
 }
 
+// botGroupPreviewPosts is how far back the list looks for words to preview.
+const botGroupPreviewPosts = 20
+
+// latestGroupWords is the newest thing said in a room: a turn's reply or answer, else the owner's
+// post. A hand-off caption says nothing, so it shows only when no post has words.
+func latestGroupWords(msgs []botGroupMessage) *botGroupLatest {
+	said := func(name, text string, at int64) *botGroupLatest {
+		l := &botGroupLatest{Text: truncateUTF8(text, 500), At: at}
+		if name != "" {
+			l.AuthorName = &name
+		}
+		return l
+	}
+	for _, m := range slices.Backward(msgs) {
+		for _, t := range slices.Backward(m.Turns) {
+			var reply string
+			if t.Reply != nil {
+				reply = *t.Reply
+			}
+			if parts := orcarpc.GroupReplyParts(reply, t.Answer); len(parts) > 0 {
+				return said(t.BotName, parts[len(parts)-1], m.CreatedAt)
+			}
+		}
+		if m.Author.Kind != "bot" {
+			return said("", m.Text, m.CreatedAt)
+		}
+	}
+	if len(msgs) == 0 {
+		return nil
+	}
+	m := msgs[len(msgs)-1]
+	return said(m.Author.Name, m.Text, m.CreatedAt)
+}
+
 func (s *runtimeServer) groupList(ctx context.Context) (any, error) {
 	groups, err := s.loadBotGroups(ctx)
 	if err != nil {
 		return nil, err
 	}
 	for i := range groups {
-		if msgs, _, err := s.groupMessages(ctx, groups[i].ID, "", 0, 1); err == nil && len(msgs) > 0 {
-			m := msgs[0]
-			latest := &botGroupLatest{Text: truncateUTF8(m.Text, 500), At: m.CreatedAt}
-			if m.Author.Kind == "bot" {
-				latest.AuthorName = &m.Author.Name
-			}
-			groups[i].Latest = latest
+		if msgs, _, err := s.groupMessages(ctx, groups[i].ID, "", 0, botGroupPreviewPosts); err == nil {
+			groups[i].Latest = latestGroupWords(msgs)
 		}
 	}
 	sort.SliceStable(groups, func(i, j int) bool {

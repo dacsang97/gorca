@@ -343,3 +343,15 @@ func TestGroupTurnAnswerReachesContextAndOldRecordsLoad(t *testing.T) {
 		t.Fatalf("context: %s", got)
 	}
 }
+
+// The sidebar previews what was last said, not the hand-off caption after it.
+func TestGroupPreviewSkipsCaptionsForTheNewestWords(t *testing.T) {
+	reply := "Shipped."
+	got := latestGroupWords([]botGroupMessage{
+		{Author: botGroupAuthor{Kind: "owner"}, Text: "ship it", CreatedAt: 1, Turns: []botGroupTurn{{BotName: "Ada", Reply: &reply}}},
+		{Author: botGroupAuthor{Kind: "bot", Name: "Ada"}, Text: "Ada read an update to its items", CreatedAt: 2},
+	})
+	if got == nil || got.Text != "Shipped." || got.AuthorName == nil || *got.AuthorName != "Ada" || got.At != 1 {
+		t.Fatalf("%+v", got)
+	}
+}
