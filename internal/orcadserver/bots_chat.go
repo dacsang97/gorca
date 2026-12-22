@@ -342,7 +342,7 @@ func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessio
 	name := botString(b, "name")
 	p := botTurnPreface{isBot: true, permissionMode: botLaunchPermissionMode(b), mailTurn: len(botTurnMail(ctx)) > 0, automationTurn: botTurnAutomation(ctx), groupTurn: botTurnGroup(ctx), groupHandoff: botTurnGroupHandoff(ctx), lookAroundTurn: botTurnLookAround(ctx), kickoffTurn: botTurnKickoff(ctx)}
 	directOnDevice := onDevice && !p.mailTurn && !p.automationTurn && !p.groupTurn && !p.lookAroundTurn && !p.kickoffTurn
-	rules := botRulesBody(name, st.BotID, agent, directOnDevice)
+	rules := botRulesBody(name, st.BotID, agent, s.cliCommandName(), directOnDevice)
 	p.rulesHash = botRulesHash(rules)
 	if m.relayRoot != "" && isValidSafeIdentifier(sessionID) {
 		if st, err := os.Stat(filepath.Join(m.relayRoot, sessionID, "stderr.log")); err == nil {
@@ -414,7 +414,7 @@ func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessio
 	}
 	if first, _ := b["firstRun"].(bool); first && st.Home {
 		parts = append(parts, botFirstRunRules)
-		if kick := botImportKickoff(b); kick != "" {
+		if kick := s.botCLIText(botImportKickoff(b)); kick != "" {
 			parts = append(parts, kick)
 		}
 		p.firstRun = true
@@ -662,13 +662,8 @@ func (s *runtimeServer) botNotifies(sessionID, kind string) bool {
 
 // ---------- making and finding chats ----------
 
-// botLaunchPermissionMode re-checks the record's mode at every chat start.
-func botLaunchPermissionMode(b botRecord) string {
-	if pm := botString(b, "permissionMode"); validBotPermissionMode(pm) {
-		return pm
-	}
-	return "default"
-}
+// botLaunchPermissionMode re-checks the record's mode at every chat start and every turn.
+func botLaunchPermissionMode(b botRecord) string { return botPermissionModeOf(b) }
 
 // Only a registered home owned by its bot can turn a path launch into a bot chat.
 func (s *runtimeServer) botForLaunch(ctx context.Context, wtID, path, agent string) (botRecord, error) {

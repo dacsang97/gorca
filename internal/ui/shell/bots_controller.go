@@ -52,6 +52,8 @@ type botsMeta struct {
 	memOrig     string        // MEMORY.md as loaded, to tell what the owner changed
 	editorDoc   *editorpane.DocState
 	drafts      map[botFileKey]botFileDraft
+	permCancel  map[string]context.CancelFunc // bot id -> its permission request still waiting
+	forks       map[string]*botForkIntent     // "source session|reply id" -> its fork, until it is settled
 }
 
 func (a *App) botsLocal() (*orcarpc.LocalClient, error) {
@@ -363,6 +365,7 @@ func (a *App) botsDo(what, bot, busyKey string, timeout time.Duration, method st
 }
 
 func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks {
+	a.cancelOtherBotPermissions(a.Bots.SelectedID)
 	upd := func(b bots.Bot, updates map[string]any) {
 		a.Bots.ActionError = ""
 		a.botsDo("Saving "+b.Name, b.ID, "", botsCallTimeout, "bots.update", map[string]any{"botId": b.ID, "updates": updates}, nil)
@@ -492,7 +495,7 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 		},
 		OnRename:      func(b bots.Bot, name string) { upd(b, map[string]any{"name": name}) },
 		OnSetAgent:    func(b bots.Bot, agent string) { upd(b, map[string]any{"agent": agent}) },
-		OnSetPermMode: func(b bots.Bot, mode string) { upd(b, map[string]any{"permissionMode": mode}) },
+		OnSetPermMode: a.setBotPermission,
 		OnPause:       func(b bots.Bot, paused bool) { upd(b, map[string]any{"paused": paused}) },
 		OnItemsStale: func(b bots.Bot, days string) {
 			var v any = days
@@ -709,7 +712,13 @@ func (a *App) renderBotChat(c *ui.Context, b bots.Bot, pal theme.Palette) {
 	cb.BotName, cb.BotPurpose, cb.BotPicture = b.Name, b.Specialty, bots.Picture(b.Avatar)
 	inventory := cb.Agents
 	cb.Agents = func() []orcarpc.RegisteredAgent { return bots.ChatAgents(inventory()) }
-	cb.Context = chatpane.Context{}
+	// The bot's own machine and name, never the folder or branch of a workspace open elsewhere.
+	cb.Context = chatpane.Context{Machine: a.botMachineName(), Bot: b.Name}
+	cb.OnPickFiles = a.pickChatFiles
+	cb.RenderFork = a.renderBotFork(b)
+	cb.RenderBotPermission = func(c *ui.Context, p theme.Palette, enabled bool) {
+		bots.RenderPermissionPicker(c, a.Bots, b, a.Bots.PermPending[b.ID], enabled, p, func(mode string) { a.setBotPermission(b, mode) })
+	}
 	cb.OnRetryKickoff = func(string) {
 		a.botsDo("Trying again", b.ID, "retry-kickoff", botsCallTimeout, "bots.kickoff.retry", map[string]any{"botId": b.ID}, nil)
 	}

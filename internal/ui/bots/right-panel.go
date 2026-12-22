@@ -32,28 +32,26 @@ var panelTabs = []struct {
 	{panelFiles, "Files", icons.Folder},
 }
 
-// panelLabelsWidth is how wide the tab row must be for every tab to carry its name; narrower, only
-// the open tab does and the rest are their icons.
-const panelLabelsWidth = 400
-
 func renderRightPanel(c *ui.Context, s *State, b Bot, cb Callbacks) {
 	d, p := &s.Panel, cb.Palette
 	ui.Column(c).Fill().MinWidth(0).Background(p.BgSidebar).Clip().Children(func() {
 		header := ui.Row(c).FillWidth().Height(theme.HeaderH).PaddingLeft(6).PaddingRight(6 + c.TitleBar().Right).Gap(2).Shrink(0).AlignItems(ui.Center).DragWindow()
 		header.Children(func() {
-			wide := header.LayoutBounds().W >= panelLabelsWidth
 			for _, tab := range panelTabs {
-				text := tab.label
+				label := tab.label
+				// Only the open tab carries its title; the others are their glyph, with the
+				// title as tooltip and name. Home's count of what waits shows either way.
+				text, tip := "", label
+				if d.tab == tab.id {
+					text = label
+				}
 				if tab.id == panelHome {
 					if n := s.NeedsYou(b.ID) + s.PendingTools(b.ID); n > 0 {
-						text += fmt.Sprintf(" %d", n)
+						text = strings.TrimSpace(fmt.Sprintf("%s %d", text, n))
+						tip = fmt.Sprintf("%s: %d waiting", label, n)
 					}
 				}
-				active := d.tab == tab.id
-				if !wide && !active {
-					text = ""
-				}
-				if uikit.Button(c.Key("bot-panel-"+tab.label), text, p, uikit.ButtonProps{Icon: tab.icon, Variant: uikit.BtnGhost, Size: theme.SizeSM, Active: active, Label: "Bot " + tab.label, Tooltip: tab.label}).Clicked() {
+				if uikit.Button(c.Key("bot-panel-"+label), text, p, uikit.ButtonProps{Icon: tab.icon, Variant: uikit.BtnGhost, Size: theme.SizeSM, Active: d.tab == tab.id, Label: "Bot " + label, Tooltip: tip}).Clicked() {
 					s.ClearKeys()
 					d.tab = tab.id
 					d.home()

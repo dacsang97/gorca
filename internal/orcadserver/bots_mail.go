@@ -172,7 +172,7 @@ func (s *runtimeServer) deliverSessionMail(ctx context.Context, mailbox string) 
 	if len(msgs) > botMailPerTurn {
 		msgs = msgs[:botMailPerTurn] // the rest go in a later turn
 	}
-	status, err := m.deliverBotMailTurn(ctx, sid, msgs, "orca")
+	status, err := m.deliverBotMailTurn(ctx, sid, msgs, m.server.cliCommandName())
 	if errors.Is(err, errBotMailCapped) {
 		s.noteBotMailCapped(sid)
 		return "held"

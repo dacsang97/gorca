@@ -391,7 +391,7 @@ func TestDiscordRulesStartRunsOnlyForPeopleOnTheList(t *testing.T) {
 		t.Fatal("a mention started the direct-message rule")
 	}
 	run := runsOf(e, t, mention)[0]
-	text := botRunPrompt(*e.automation(t, mention), run, time.Now())
+	text := botRunPrompt(*e.automation(t, mention), run, time.Now(), "")
 	for _, want := range []string{"[Orca event: Discord · mentioned · ", "started by the event below", "please Deploy the api", "From: dana", "Team #700000000000000001"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the run lacks %q:\n%s", want, text)

@@ -257,7 +257,7 @@ func settingsRoot(c *ui.Context, s *State, b Bot, cb Callbacks) {
 	inset(c, p, "Agent", func() {
 		prefRow(c, p, icons.Bot, "Agent", agentNames[indexOf(agents, b.Agent)], goTo("Agent"), nil)
 		theme.HDivider(c, p.BorderSubtle)
-		prefRow(c, p, icons.Shield, "Permissions", modeNames[indexOf(permModes, b.PermissionMode)], goTo("Permissions"), nil)
+		prefRow(c, p, icons.Shield, "Permissions", PermissionName(b.PermissionMode), goTo("Permissions"), nil)
 		theme.HDivider(c, p.BorderSubtle)
 		prefRow(c, p, icons.Desktop, "Computer", "This computer", goTo("Computer"), nil)
 		theme.HDivider(c, p.BorderSubtle)

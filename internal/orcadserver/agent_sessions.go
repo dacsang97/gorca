@@ -430,6 +430,10 @@ type persistedAgentSession struct {
 	DriverState json.RawMessage `json:"driverState,omitempty"`
 	// Catalog is what the live conversation last reported of its models.
 	Catalog *agentwire.Catalog `json:"catalog,omitempty"`
+	// ContextUsage is the live conversation's last context reading;
+	// ContextSeq numbers readings so a reader keeps only the newest.
+	ContextUsage *sessionContextUsage `json:"contextUsage,omitempty"`
+	ContextSeq   int64                `json:"contextSeq,omitempty"`
 	// StagedTarget is the agent the chat switches to with its next message.
 	StagedTarget *stagedChatTarget `json:"stagedTarget,omitempty"`
 	// Handoff is what the last agent switch still owes the agent it brought in.
@@ -454,6 +458,11 @@ type persistedAgentSession struct {
 	AwaitingTurnEnd   bool                                  `json:"awaitingTurnEnd,omitempty"`
 	// Bot is set on a bot's chats (bots_chat.go); nil on every other session.
 	Bot *botSessionState `json:"bot,omitempty"`
+	// ForkedFrom names the chat and reply this chat was forked from (agent_session_fork.go).
+	ForkedFrom *sessionForkOrigin `json:"forkedFrom,omitempty"`
+	// NativeFork is the provider's own copy a forked chat's first turn asks for, until the
+	// provider has made it or failed to (agent_session_fork_native.go).
+	NativeFork *nativeForkSource `json:"nativeFork,omitempty"`
 
 	queuedDispatches int // Protected by agentSessionManager.mu; includes queue handoffs waiting for the turn lock.
 }
@@ -473,6 +482,8 @@ type agentSessionManager struct {
 	relayRoot     string
 	attachmentDir string
 
+	// relayTurnForTest, when set, takes a turn's options and turn in place of a provider.
+	relayTurnForTest  func(sessionID string, opts agentwire.Options, turn agentwire.Turn) error
 	relaySendForTest  func(ctx context.Context, sessionID, agent, binPath, cwd, wtID, modelOpt, effortOpt, permOpt string, addDirs []string, provSessID, msgID, text string, paths []string) error
 	botApprovalTimers []*time.Timer
 	catalogs          *modelCatalogs
@@ -1070,6 +1081,7 @@ func (m *agentSessionManager) registeredAgentsList() []map[string]any {
 				"fastMode":        spec.fast,
 				"rewind":          true,
 				"attachments":     true,
+				"fork":            forkCapability,
 				"permissionModes": permissions,
 			},
 		}
@@ -1588,9 +1600,19 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			ResumeFrom *struct {
 				Terminal string `json:"terminal"`
 			} `json:"resumeFrom"`
+			// ForkFrom opens a new chat of a bot through one of its replies.
+			ForkFrom *agentSessionForkFrom `json:"forkFrom"`
 		}
 		if json.Unmarshal(req.Params, &p) != nil {
 			return nil, rpcError("invalid_argument", "Invalid agentSession.create parameters"), true
+		}
+		if p.ForkFrom != nil {
+			if p.ResumeFrom != nil || p.FirstMessage != nil {
+				return nil, rpcError("invalid_argument", "A fork takes no resumeFrom or firstMessage"), true
+			}
+			p.Envelope.SessionID = firstNonempty(p.Envelope.SessionID, p.SessionID)
+			out, rpcErr := m.createFork(ctx, p.Envelope, callerKey, *p.ForkFrom, p.Worktree, firstNonempty(p.Agent, p.Provider), p.Title)
+			return out, rpcErr, true
 		}
 		sid := firstNonempty(p.Envelope.SessionID, p.SessionID)
 		p.Envelope.SessionID = sid
@@ -2902,7 +2924,7 @@ var _ = slices.Clone[[]string]
 // reads only the user's own settings (not the project settings a bot could write in its home).
 func relayAgentArgs(agent, modelOpt, effortOpt, permOpt string, addDirs []string, provSessID string, botSession bool, botHome string) []string {
 	if botSession {
-		if !validBotPermissionMode(permOpt) {
+		if !validStoredBotPermissionMode(permOpt) {
 			permOpt = "default"
 		}
 		if !validBotOption("model", modelOpt) {
@@ -2927,7 +2949,11 @@ func relayAgentArgs(agent, modelOpt, effortOpt, permOpt string, addDirs []string
 		if botSession {
 			// Only the user's own settings, an explicit mode (never the owner's defaultMode), no
 			// allow rules of the bot's own, and no edits to what the agent loads in its home.
-			args = append(args, "--setting-sources", "user", "--settings", botClaudeSettings(botHome), "--permission-mode", permOpt)
+			mode := permOpt
+			if mode == botFullAccess {
+				mode = "default" // with --dangerously-skip-permissions below; the deny rules still hold
+			}
+			args = append(args, "--setting-sources", "user", "--settings", botClaudeSettings(botHome), "--permission-mode", mode)
 		}
 		if modelOpt != "" {
 			args = append(args, "--model", modelOpt)
@@ -2936,7 +2962,9 @@ func relayAgentArgs(agent, modelOpt, effortOpt, permOpt string, addDirs []string
 			args = append(args, "--effort", effortOpt)
 		}
 		if botSession {
-			// set above
+			if permOpt == botFullAccess {
+				args = append(args, "--dangerously-skip-permissions")
+			}
 		} else if permOpt == "yolo" || permOpt == "bypassPermissions" || permOpt == "full-access" {
 			args = append(args, "--dangerously-skip-permissions")
 		} else if permOpt != "" && permOpt != "default" {
@@ -2959,8 +2987,13 @@ func relayAgentArgs(agent, modelOpt, effortOpt, permOpt string, addDirs []string
 	if effortOpt != "" {
 		args = append(args, "-c", "model_reasoning_effort="+effortOpt)
 	}
+	if botSession && permOpt == botFullAccess {
+		// The owner confirmed Full access: no approvals and no sandbox, as an owner's own chat.
+		args = append(args, "-c", `approval_policy="never"`, "-c", `sandbox_mode="danger-full-access"`)
+		return append(args, "app-server")
+	}
 	if botSession {
-		// A bot always asks before leaving its sandbox, and writes only in its workspace.
+		// A bot asks before leaving its sandbox, and writes only in its workspace.
 		args = append(args, "-c", `approval_policy="on-request"`, "-c", `sandbox_mode="workspace-write"`,
 			"-c", "sandbox_workspace_write.network_access=false", "-c", "sandbox_workspace_write.writable_roots=[]")
 		return append(args, "app-server")

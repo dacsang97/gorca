@@ -167,7 +167,7 @@ func (d *driver) permission(o *out, m message) {
 		return
 	}
 
-	if d.st.Want.Permission == agentwire.PermissionFullAccess {
+	if d.st.Want.Permission == agentwire.PermissionFullAccess && d.fullAccessCovers(tc.Kind) {
 		for _, opt := range p.Options {
 			if opt.Kind == string(agentwire.AllowOnce) {
 				o.frame(resultReply(m.ID, permissionSelected(opt.OptionID)))
@@ -499,4 +499,17 @@ func (d *driver) withdraw(o *out, params json.RawMessage) {
 			return
 		}
 	}
+}
+
+// botApprovedKinds are the tool kinds a bot's Full access answers for: those of the file and shell
+// tools a bot is launched with. Anything else (a mode switch, an unknown kind) still asks.
+var botApprovedKinds = map[string]bool{"read": true, "search": true, "edit": true, "delete": true, "move": true, "execute": true, "fetch": true}
+
+// fullAccessCovers says Full access answers a request of this kind without asking: any kind in an
+// owner's own chat, only the bot's tools in a bot chat.
+func (d *driver) fullAccessCovers(kind string) bool {
+	if d.st.Launch.BotMode == "" {
+		return true
+	}
+	return botApprovedKinds[kind]
 }

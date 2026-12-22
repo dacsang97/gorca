@@ -32,6 +32,8 @@ type RegisteredAgent struct {
 		FastMode        bool     `json:"fastMode"`
 		Attachments     bool     `json:"attachments"`
 		PermissionModes []string `json:"permissionModes"`
+		// Fork is how the host copies a chat of this agent for Fork ("portable"); empty: it can't.
+		Fork string `json:"fork,omitempty"`
 	} `json:"capabilities"`
 }
 

@@ -609,7 +609,7 @@ func (s *runtimeServer) botWorkNote(ctx context.Context, chatID string) string {
 	if len(parts) == 0 {
 		return ""
 	}
-	return "[Orca: this chat's code work is with worker " + strings.Join(parts, ", ") + ". Send follow-ups on that work to it with `orca orchestration send --to dispatch:<id>`; don't start a second worker for the same work. When the person says to forget it, run `orca bot work forget`.]"
+	return s.botCLIText("[Orca: this chat's code work is with worker " + strings.Join(parts, ", ") + ". Send follow-ups on that work to it with `orca orchestration send --to dispatch:<id>`; don't start a second worker for the same work. When the person says to forget it, run `orca bot work forget`.]")
 }
 
 // ---------- bot reply ----------
