@@ -562,6 +562,48 @@ func (w *daemonWorker) onPtyEvent(evt BridgeEvent) {
 	}
 }
 
+// maxStreamWrite bounds how many waiting frames go out in one write.
+const maxStreamWrite = 64 * 1024
+
+// writeStream sends sub's frames until the connection or worker ends. A PTY
+// read is often only 1 KiB, so under load the frames already waiting are
+// written together: one system call each lets the queue fill up, and an
+// overflow costs the viewer a whole new snapshot.
+func (w *daemonWorker) writeStream(conn io.Writer, sub *streamSubscriber, connClosed <-chan struct{}) {
+	overflowFrame := encodeWorkerBinaryOverflowFrame("")
+	var batch []byte
+	for {
+		select {
+		case <-w.stopCh:
+			return
+		case <-connClosed:
+			return
+		case frame, ok := <-sub.ch:
+			if !ok {
+				return
+			}
+			out := frame
+			if len(sub.ch) > 0 {
+				batch = append(batch[:0], frame...)
+				for len(batch) < maxStreamWrite && len(sub.ch) > 0 {
+					// This is the only receiver, so a waiting frame, or the
+					// zero value of a closed channel, is there to take.
+					batch = append(batch, <-sub.ch...)
+				}
+				out = batch
+			}
+			if _, err := conn.Write(out); err != nil {
+				return
+			}
+			if sub.overflow.CompareAndSwap(true, false) {
+				if _, err := conn.Write(overflowFrame); err != nil {
+					return
+				}
+			}
+		}
+	}
+}
+
 func (w *daemonWorker) serveConn(ctx context.Context, conn net.Conn) {
 	defer conn.Close()
 	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
@@ -651,27 +693,8 @@ func (w *daemonWorker) serveConn(ctx context.Context, conn net.Conn) {
 			defer close(connClosed)
 			_, _ = io.Copy(io.Discard, conn)
 		}()
-		overflowFrame := encodeWorkerBinaryOverflowFrame("")
-		for {
-			select {
-			case <-w.stopCh:
-				return
-			case <-connClosed:
-				return
-			case frame, ok := <-sub.ch:
-				if !ok {
-					return
-				}
-				if _, err := conn.Write(frame); err != nil {
-					return
-				}
-				if sub.overflow.CompareAndSwap(true, false) {
-					if _, err := conn.Write(overflowFrame); err != nil {
-						return
-					}
-				}
-			}
-		}
+		w.writeStream(conn, sub, connClosed)
+		return
 	}
 
 	for reader.Scan() {

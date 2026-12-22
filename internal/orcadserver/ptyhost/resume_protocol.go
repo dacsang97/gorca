@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"strconv"
 	"strings"
@@ -219,11 +220,14 @@ func (s *resumeOSCStream) filter(chunk []byte, report func(string)) []byte {
 	if s.c1Open {
 		open = resumeC1Open
 	}
-	for i, b := range chunk {
+	for i := 0; i < len(chunk); i++ {
 		before := s.context
-		if before == resumeGround && s.prefix == 0 && s.utfLeft == 0 && b < utf8.RuneSelf && b != 0x1b {
-			continue
+		if before == resumeGround && s.prefix == 0 && s.utfLeft == 0 {
+			if i += groundRun(chunk[i:]); i == len(chunk) {
+				break
+			}
 		}
+		b := chunk[i]
 		c1 := s.isC1(b)
 		s.context.advance(b, c1)
 		if s.prefix == len(open) {
@@ -292,6 +296,42 @@ func (s *resumeOSCStream) filter(chunk []byte, report func(string)) []byte {
 		end = max(keep, prefixStart)
 	}
 	return appendResumeOutput(out, chunk[keep:end])
+}
+
+// groundRun is the length of the prefix of data that, read at ground, ends at
+// ground and cannot open a private frame: text and whole CSI sequences.
+func groundRun(data []byte) int {
+	i := 0
+	for i < len(data) {
+		switch b := data[i]; {
+		case b == 0x1b:
+			n := completeCSI(data[i:])
+			if n == 0 {
+				return i
+			}
+			i += n
+		case b < utf8.RuneSelf:
+			i++
+			for len(data)-i >= 8 && plainASCII(binary.LittleEndian.Uint64(data[i:])) {
+				i += 8
+			}
+		default:
+			r, n := utf8.DecodeRune(data[i:])
+			if r == utf8.RuneError && n <= 1 {
+				return i
+			}
+			i += n
+		}
+	}
+	return i
+}
+
+// plainASCII reports whether all eight bytes are ASCII and none is ESC. A
+// borrow can only make it say no for eight bytes that do hold an ESC.
+func plainASCII(x uint64) bool {
+	const ones, highs = 0x0101010101010101, 0x8080808080808080
+	esc := x ^ 0x1b*ones
+	return (x|(esc-ones)&^esc)&highs == 0
 }
 
 // Keep the common single-segment output zero-copy and never append into chunk.

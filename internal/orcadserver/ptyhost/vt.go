@@ -67,9 +67,12 @@ func newVTGrid(cols, rows int) *vtGrid {
 }
 
 func fillBlankRow(row []vtCell, sgrID uint32) {
-	blank := vtCell{ch: ' ', sgrID: sgrID}
-	for i := range row {
-		row[i] = blank
+	if len(row) == 0 {
+		return
+	}
+	row[0] = vtCell{ch: ' ', sgrID: sgrID}
+	for n := 1; n < len(row); n *= 2 {
+		copy(row[n:], row[:n])
 	}
 }
 
@@ -117,13 +120,10 @@ func (g *vtGrid) resize(cols, rows int) {
 	g.pendingWrap = false
 }
 
-func (v *vtState) renderRowANSI(row []vtCell) string {
-	return v.renderRowANSIWidth(row, 0)
-}
-
-// renderRowANSIWidth renders row as ANSI text, padding with default-style spaces
+// writeRowANSI renders row as ANSI text, padding with default-style spaces
 // up to minCols display columns when minCols > 0 (used to preserve soft-wrapped rows).
-func (v *vtState) renderRowANSIWidth(row []vtCell, minCols int) string {
+// It reports whether there was anything to write.
+func (v *vtState) writeRowANSI(sb *strings.Builder, row []vtCell, minCols int) bool {
 	lastNonSpace := -1
 	for i := len(row) - 1; i >= 0; i-- {
 		ch := row[i].ch
@@ -137,9 +137,8 @@ func (v *vtState) renderRowANSIWidth(row []vtCell, minCols int) string {
 		limit = min(len(row)-1, minCols-1)
 	}
 	if limit < 0 {
-		return ""
+		return false
 	}
-	var sb strings.Builder
 	curSGRID := uint32(0)
 	curLinkID := uint32(0)
 	for i := 0; i <= limit; i++ {
@@ -148,22 +147,22 @@ func (v *vtState) renderRowANSIWidth(row []vtCell, minCols int) string {
 			continue
 		}
 		if cell.linkID != curLinkID {
-			writeOSC8ANSI(&sb, v.linkString(cell.linkID))
+			writeOSC8ANSI(sb, v.linkString(cell.linkID))
 			curLinkID = cell.linkID
 		}
 		if cell.sgrID != curSGRID {
-			writeSGRANSI(&sb, v.sgrString(cell.sgrID))
+			writeSGRANSI(sb, v.sgrString(cell.sgrID))
 			curSGRID = cell.sgrID
 		}
-		v.writeCellText(&sb, cell.ch)
+		v.writeCellText(sb, cell.ch)
 	}
 	if curSGRID != 0 {
-		writeSGRANSI(&sb, "")
+		writeSGRANSI(sb, "")
 	}
 	if curLinkID != 0 {
-		writeOSC8ANSI(&sb, "")
+		writeOSC8ANSI(sb, "")
 	}
-	return sb.String()
+	return true
 }
 
 func writeOSC8ANSI(sb *strings.Builder, uri string) {
@@ -229,13 +228,15 @@ type vtState struct {
 	kittyStack      []uint
 	curSGR          string
 	curSGRID        uint32
-	curPen          sgrPen
 	sgrTable        []string
 	sgrIndex        map[string]uint32
+	sgrLimit        int // table size that triggers the next compaction, if above the default
+	sgrSteps        map[sgrStep]uint32
 	curLink         string
 	curLinkID       uint32
 	linkTable       []string
 	linkIndex       map[string]uint32
+	linkLimit       int
 	// lastGraphicRune is what REP repeats: the code point or cluster drawn
 	// last, with lastCell* its cell, while nothing has moved the cursor since.
 	lastGraphicRune rune
@@ -245,6 +246,7 @@ type vtState struct {
 	joinNext        bool // the last cluster ends in a ZWJ
 	graphemeTable   []string
 	graphemeIndex   map[string]rune
+	graphemeLimit   int
 	primary         *vtGrid
 	alt             *vtGrid
 	scrollback      scrollbackRing
@@ -295,7 +297,7 @@ func (v *vtState) internSGRLocked(s string) uint32 {
 	if id, ok := v.sgrIndex[s]; ok {
 		return id
 	}
-	if len(v.sgrTable) >= maxInternedSGRStyles {
+	if len(v.sgrTable) >= max(v.sgrLimit, maxInternedSGRStyles) {
 		v.compactSGRTableLocked()
 		if id, ok := v.sgrIndex[s]; ok {
 			return id
@@ -312,6 +314,11 @@ func (v *vtState) internSGRLocked(s string) uint32 {
 	v.sgrIndex[s] = id
 	return id
 }
+
+// nextInternLimit is the size at which a table that kept live entries through
+// a compaction is worth compacting again. Compaction reads the whole history,
+// so one that could free little must not run again for every new entry.
+func nextInternLimit(live int) int { return 2 * live }
 
 func (v *vtState) compactSGRTableLocked() {
 	nextTable := []string{""}
@@ -354,17 +361,17 @@ func (v *vtState) compactSGRTableLocked() {
 			}
 		}
 	}
-	for i := range v.scrollback.Len() {
-		row := v.scrollback.At(i).cells
-		for j := range row {
-			if row[j].sgrID != 0 {
-				row[j].sgrID = translate(row[j].sgrID)
+	v.scrollback.rewriteCells(func(row []vtCell) {
+		for i := range row {
+			if row[i].sgrID != 0 {
+				row[i].sgrID = translate(row[i].sgrID)
 			}
 		}
-		v.scrollback.replaceRowCells(i, row)
-	}
+	})
 	v.sgrTable = nextTable
 	v.sgrIndex = nextIndex
+	v.sgrSteps = nil
+	v.sgrLimit = nextInternLimit(len(nextTable))
 }
 
 func (v *vtState) linkString(id uint32) string {
@@ -381,7 +388,7 @@ func (v *vtState) internLinkLocked(uri string) uint32 {
 	if id, ok := v.linkIndex[uri]; ok {
 		return id
 	}
-	if len(v.linkTable) >= maxInternedLinks {
+	if len(v.linkTable) >= max(v.linkLimit, maxInternedLinks) {
 		v.compactLinkTableLocked()
 		if id, ok := v.linkIndex[uri]; ok {
 			return id
@@ -439,17 +446,16 @@ func (v *vtState) compactLinkTableLocked() {
 			}
 		}
 	}
-	for i := range v.scrollback.Len() {
-		row := v.scrollback.At(i).cells
-		for j := range row {
-			if row[j].linkID != 0 {
-				row[j].linkID = translate(row[j].linkID)
+	v.scrollback.rewriteCells(func(row []vtCell) {
+		for i := range row {
+			if row[i].linkID != 0 {
+				row[i].linkID = translate(row[i].linkID)
 			}
 		}
-		v.scrollback.replaceRowCells(i, row)
-	}
+	})
 	v.linkTable = nextTable
 	v.linkIndex = nextIndex
+	v.linkLimit = nextInternLimit(len(nextTable))
 }
 
 func (v *vtState) Resize(cols, rows int) {
@@ -485,223 +491,6 @@ func rowHasContent(row []vtCell) bool {
 		}
 	}
 	return false
-}
-
-func (v *vtState) reflowPrimary(cols, rows int) {
-	g := v.primary
-	lastActive := g.curRow
-	for r := g.rows - 1; r > lastActive; r-- {
-		if rowHasContent(g.cells[r]) || g.wrapped[r] {
-			lastActive = r
-			break
-		}
-	}
-
-	sbLen := v.scrollback.Len()
-	totalIn := sbLen + lastActive + 1
-	// Reflow reads every historical row exactly once and copies the cells it
-	// keeps into logical lines. Alternate two decode scratch buffers so packed
-	// rows do not allocate one 146-cell backing per row during a resize.
-	var rowScratch [2][]vtCell
-	inRow := func(idx int) []vtCell {
-		if idx < sbLen {
-			slot := idx & 1
-			rowScratch[slot] = v.scrollback.atInto(idx, rowScratch[slot]).cells
-			return rowScratch[slot]
-		}
-		return g.cells[idx-sbLen]
-	}
-	inWrapped := func(idx int) bool {
-		if idx < sbLen {
-			return v.scrollback.Wrapped(idx)
-		}
-		return g.wrapped[idx-sbLen]
-	}
-
-	curAbsRow := sbLen + g.curRow
-	savedAbsRow := sbLen + g.savedRow
-	promptAbsRow := -1
-	if v.atPrompt && !v.altScreen {
-		promptAbsRow = sbLen + v.promptRow
-	}
-
-	outCells := make([][]vtCell, 0, totalIn)
-	outWrapped := make([]bool, 0, totalIn)
-	newCurRow, newCurCol := 0, 0
-	newPendingWrap := false
-	newSavedRow, newSavedCol := 0, 0
-	newPromptRow := 0
-
-	for i := 0; i < totalIn; {
-		j := i
-		for j < totalIn-1 && inWrapped(j) {
-			j++
-		}
-
-		var logical []vtCell
-		curIdx := -1
-		savedIdx := -1
-		hasPrompt := false
-
-		for k := i; k <= j; k++ {
-			row := inRow(k)
-			rowEnd := len(row)
-			if k == j {
-				for rowEnd > 0 {
-					c := row[rowEnd-1]
-					if (c.ch == 0 || c.ch == ' ') && c.sgrID == 0 && c.linkID == 0 && !c.wideCont {
-						rowEnd--
-					} else {
-						break
-					}
-				}
-			} else if rowEnd > 0 {
-				nextRow := inRow(k + 1)
-				last := row[rowEnd-1]
-				if (last.ch == 0 || last.ch == ' ') && last.sgrID == 0 && last.linkID == 0 && !last.wideCont && len(nextRow) >= 2 && nextRow[1].wideCont {
-					if !(k == curAbsRow && g.curCol == rowEnd-1) && !(k == savedAbsRow && g.savedCol == rowEnd-1) {
-						rowEnd--
-					}
-				}
-			}
-
-			for col := 0; col < rowEnd; col++ {
-				c := row[col]
-				if c.wideCont {
-					if k == curAbsRow && g.curCol == col && curIdx < 0 && len(logical) > 0 {
-						curIdx = len(logical) - 1
-					}
-					if k == savedAbsRow && g.savedCol == col && savedIdx < 0 && len(logical) > 0 {
-						savedIdx = len(logical) - 1
-					}
-					continue
-				}
-				if k == curAbsRow && g.curCol == col {
-					curIdx = len(logical)
-				}
-				if k == savedAbsRow && g.savedCol == col {
-					savedIdx = len(logical)
-				}
-				logical = append(logical, c)
-			}
-
-			if k == curAbsRow && curIdx < 0 {
-				if g.pendingWrap && k == j {
-					curIdx = len(logical)
-				} else {
-					curIdx = len(logical) + max(0, g.curCol-rowEnd)
-				}
-			}
-			if k == savedAbsRow && savedIdx < 0 {
-				savedIdx = len(logical) + max(0, g.savedCol-rowEnd)
-			}
-			if k == promptAbsRow {
-				hasPrompt = true
-			}
-		}
-
-		lineStartRow := len(outCells)
-		rowIdx := len(outCells)
-		curOut := makeBlankRow(cols, 0)
-		outCells = append(outCells, curOut)
-		outWrapped = append(outWrapped, false)
-		outCol := 0
-
-		for idx, c := range logical {
-			w := v.cellWidth(c.ch)
-			if (w == 2 && cols >= 2 && outCol >= cols-1) || outCol >= cols {
-				outWrapped[rowIdx] = true
-				curOut = makeBlankRow(cols, 0)
-				outCol = 0
-				rowIdx = len(outCells)
-				outCells = append(outCells, curOut)
-				outWrapped = append(outWrapped, false)
-			}
-			if idx == curIdx {
-				newCurRow = rowIdx
-				newCurCol = outCol
-				newPendingWrap = false
-			}
-			if idx == savedIdx {
-				newSavedRow = rowIdx
-				newSavedCol = outCol
-			}
-			curOut[outCol] = c
-			if w == 2 && outCol+1 < cols {
-				curOut[outCol+1] = vtCell{sgrID: c.sgrID, linkID: c.linkID, wideCont: true}
-				outCol += 2
-			} else {
-				outCol++
-			}
-		}
-
-		if curIdx >= len(logical) {
-			if outCol >= cols {
-				newCurRow = rowIdx
-				newCurCol = cols - 1
-				newPendingWrap = true
-			} else {
-				newCurRow = rowIdx
-				newCurCol = min(cols-1, outCol+(curIdx-len(logical)))
-				newPendingWrap = false
-			}
-		}
-		if savedIdx >= len(logical) {
-			newSavedRow = rowIdx
-			newSavedCol = min(cols-1, outCol+(savedIdx-len(logical)))
-		}
-		if hasPrompt {
-			newPromptRow = lineStartRow
-		}
-
-		i = j + 1
-	}
-
-	split := 0
-	if len(outCells) > rows {
-		// Never shrink the split to keep the cursor visible: rows pushed past the
-		// bottom edge would be dropped from both the grid and the scrollback,
-		// permanently losing text. Keeping every content row means the cursor may
-		// clamp to the screen edge until the application repaints after SIGWINCH,
-		// which is transient; lost text is not.
-		split = len(outCells) - rows
-	}
-
-	if split > 0 {
-		sbStart := 0
-		if split > maxRetainedScrollback {
-			sbStart = split - maxRetainedScrollback
-		}
-		v.scrollback.Replace(outCells[sbStart:split], outWrapped[sbStart:split])
-	} else {
-		v.scrollback.Clear()
-	}
-
-	nextCells := make([][]vtCell, rows)
-	nextWrapped := make([]bool, rows)
-	copyCount := min(rows, len(outCells)-split)
-	for r := 0; r < copyCount; r++ {
-		nextCells[r] = outCells[split+r]
-		nextWrapped[r] = outWrapped[split+r]
-	}
-	for r := copyCount; r < rows; r++ {
-		nextCells[r] = makeBlankRow(cols, 0)
-	}
-
-	g.cells = nextCells
-	g.wrapped = nextWrapped
-	g.cols = cols
-	g.rows = rows
-	g.scrollTop = 0
-	g.scrollBot = rows - 1
-	g.curRow = max(0, min(rows-1, newCurRow-split))
-	g.curCol = max(0, min(cols-1, newCurCol))
-	g.pendingWrap = newPendingWrap
-	g.savedRow = max(0, min(rows-1, newSavedRow-split))
-	g.savedCol = max(0, min(cols-1, newSavedCol))
-	if v.atPrompt && !v.altScreen {
-		v.promptRow = max(0, min(rows-1, newPromptRow-split))
-	}
 }
 
 func (v *vtState) invalidateRawReplay() {
@@ -768,7 +557,19 @@ func (v *vtState) feedWithResumeOutput(chunk []byte, report func(string)) (seq u
 			continue
 		}
 		b := data[0]
+		if b >= 0x20 && b < 0x7f {
+			n := printableRun(data)
+			v.printASCII(data[:n])
+			data = data[n:]
+			continue
+		}
 		if b == 0x1b {
+			// A cursor report needs the parser below to edit the output.
+			if n := completeCSI(data); n > 0 && data[n-1] != 'n' {
+				v.handleCSI(data[2:n-1], data[n-1])
+				data = data[n:]
+				continue
+			}
 			v.escMode = 1
 			v.escBuf = append(v.escBuf[:0], 0x1b)
 			data = data[1:]
@@ -831,7 +632,6 @@ func (v *vtState) restoreCursor(g *vtGrid) {
 	g.pendingWrap = false
 	v.curSGR = g.savedSGR
 	v.curSGRID = g.savedSGRID
-	v.curPen = parseSGRPen(v.curSGR)
 	v.curLink = g.savedLink
 	v.curLinkID = g.savedLinkID
 }
@@ -843,28 +643,37 @@ func (v *vtState) activeGrid() *vtGrid {
 	return v.primary
 }
 
+// deleteRow removes row top, moves the rows down to bot up by one and leaves
+// bot blank, reusing the removed row's cells for it.
+func (g *vtGrid) deleteRow(top, bot int, sgrID uint32) {
+	row := g.cells[top]
+	copy(g.cells[top:bot], g.cells[top+1:bot+1])
+	copy(g.wrapped[top:bot], g.wrapped[top+1:bot+1])
+	fillBlankRow(row, sgrID)
+	g.cells[bot], g.wrapped[bot] = row, false
+}
+
+// insertRow is deleteRow the other way: row bot is dropped and top is blank.
+func (g *vtGrid) insertRow(top, bot int, sgrID uint32) {
+	row := g.cells[bot]
+	copy(g.cells[top+1:bot+1], g.cells[top:bot])
+	copy(g.wrapped[top+1:bot+1], g.wrapped[top:bot])
+	fillBlankRow(row, sgrID)
+	g.cells[top], g.wrapped[top] = row, false
+}
+
 func (v *vtState) scrollUp(g *vtGrid, lines int) {
 	top, bot := g.scrollTop, g.scrollBot
 	if top < 0 || bot >= g.rows || top >= bot {
 		top, bot = 0, g.rows-1
 	}
+	// By then the screen and all the history it can push out are blank.
+	lines = min(lines, g.rows+maxRetainedScrollback)
 	for n := 0; n < lines; n++ {
-		var recycled []vtCell
 		if g == v.primary && top == 0 {
-			recycled = v.scrollback.Push(g.cells[0], g.wrapped[0])
+			v.scrollback.Push(g.cells[0], g.wrapped[0])
 		}
-		for r := top; r < bot; r++ {
-			g.cells[r] = g.cells[r+1]
-			g.wrapped[r] = g.wrapped[r+1]
-		}
-		if cap(recycled) >= g.cols {
-			row := recycled[:g.cols]
-			fillBlankRow(row, v.curSGRID)
-			g.cells[bot] = row
-		} else {
-			g.cells[bot] = makeBlankRow(g.cols, v.curSGRID)
-		}
-		g.wrapped[bot] = false
+		g.deleteRow(top, bot, v.curSGRID)
 	}
 }
 
@@ -873,13 +682,9 @@ func (v *vtState) scrollDown(g *vtGrid, lines int) {
 	if top < 0 || bot >= g.rows || top >= bot {
 		top, bot = 0, g.rows-1
 	}
+	lines = min(lines, bot-top+1)
 	for n := 0; n < lines; n++ {
-		for r := bot; r > top; r-- {
-			g.cells[r] = g.cells[r-1]
-			g.wrapped[r] = g.wrapped[r-1]
-		}
-		g.cells[top] = makeBlankRow(g.cols, v.curSGRID)
-		g.wrapped[top] = false
+		g.insertRow(top, bot, v.curSGRID)
 	}
 }
 
@@ -1069,7 +874,6 @@ func (v *vtState) feedEscapeByte(b byte) {
 		case 'c':
 			v.curSGR = ""
 			v.curSGRID = 0
-			v.curPen = sgrPen{}
 			v.curLink = ""
 			v.curLinkID = 0
 			v.lastGraphicRune = 0
@@ -1117,8 +921,7 @@ func (v *vtState) feedEscapeByte(b byte) {
 			return
 		}
 		if b >= 0x40 && b <= 0x7e {
-			body := string(v.escBuf[2 : len(v.escBuf)-1])
-			v.handleCSI(body, b)
+			v.handleCSI(v.escBuf[2:len(v.escBuf)-1], b)
 			v.escMode = 0
 			v.escBuf = v.escBuf[:0]
 		}
@@ -1158,8 +961,8 @@ func (v *vtState) feedEscapeByte(b byte) {
 	}
 }
 
-func parseCSIIntsInto(s string, buf *[16]int) []int {
-	if s == "" {
+func parseCSIIntsInto(s []byte, buf *[16]int) []int {
+	if len(s) == 0 {
 		return nil
 	}
 	count := 0
@@ -1198,7 +1001,8 @@ func csiParam(nums []int, idx, def int) int {
 	return def
 }
 
-func (v *vtState) handleCSI(params string, final byte) {
+// handleCSI must not keep params, which aliases the chunk being read.
+func (v *vtState) handleCSI(params []byte, final byte) {
 	if final != 'b' {
 		v.lastGraphicRune = 0
 	}
@@ -1232,13 +1036,12 @@ func (v *vtState) handleCSI(params string, final byte) {
 			return
 		}
 	}
-	if intermediate != "" {
-		if intermediate == "!" && prefix == 0 && final == 'p' {
+	if len(intermediate) != 0 {
+		if string(intermediate) == "!" && prefix == 0 && final == 'p' {
 			// DECSTR: soft terminal reset.
 			v.cursorHidden = false
 			v.curSGR = ""
 			v.curSGRID = 0
-			v.curPen = sgrPen{}
 			v.curLink = ""
 			v.curLinkID = 0
 			g.autoWrap = true
@@ -1421,16 +1224,14 @@ func (v *vtState) handleCSI(params string, final byte) {
 		case 0:
 			g.wrapped[g.curRow] = false
 			clearWideOverlap(g.cells[g.curRow], g.curCol)
-			for c := g.curCol; c < g.cols; c++ {
-				g.cells[g.curRow][c] = vtCell{ch: ' ', sgrID: v.curSGRID}
-			}
+			fillBlankRow(g.cells[g.curRow][g.curCol:], v.curSGRID)
 			for r := g.curRow + 1; r < g.rows; r++ {
-				g.cells[r] = makeBlankRow(g.cols, v.curSGRID)
+				fillBlankRow(g.cells[r], v.curSGRID)
 				g.wrapped[r] = false
 			}
 		case 1:
 			for r := 0; r < g.curRow; r++ {
-				g.cells[r] = makeBlankRow(g.cols, v.curSGRID)
+				fillBlankRow(g.cells[r], v.curSGRID)
 				g.wrapped[r] = false
 			}
 			clearWideOverlap(g.cells[g.curRow], g.curCol)
@@ -1439,7 +1240,7 @@ func (v *vtState) handleCSI(params string, final byte) {
 			}
 		case 2, 3:
 			for r := 0; r < g.rows; r++ {
-				g.cells[r] = makeBlankRow(g.cols, v.curSGRID)
+				fillBlankRow(g.cells[r], v.curSGRID)
 				g.wrapped[r] = false
 			}
 			if mode == 3 && !v.altScreen {
@@ -1457,16 +1258,14 @@ func (v *vtState) handleCSI(params string, final byte) {
 		case 0:
 			g.wrapped[g.curRow] = false
 			clearWideOverlap(g.cells[g.curRow], g.curCol)
-			for c := g.curCol; c < g.cols; c++ {
-				g.cells[g.curRow][c] = vtCell{ch: ' ', sgrID: v.curSGRID}
-			}
+			fillBlankRow(g.cells[g.curRow][g.curCol:], v.curSGRID)
 		case 1:
 			clearWideOverlap(g.cells[g.curRow], g.curCol)
 			for c := 0; c <= g.curCol && c < g.cols; c++ {
 				g.cells[g.curRow][c] = vtCell{ch: ' ', sgrID: v.curSGRID}
 			}
 		case 2:
-			g.cells[g.curRow] = makeBlankRow(g.cols, v.curSGRID)
+			fillBlankRow(g.cells[g.curRow], v.curSGRID)
 			g.wrapped[g.curRow] = false
 		}
 	case 'X':
@@ -1513,12 +1312,7 @@ func (v *vtState) handleCSI(params string, final byte) {
 		if g.curRow >= g.scrollTop && g.curRow <= g.scrollBot {
 			n := min(g.scrollBot-g.curRow+1, csiParam(nums, 0, 1))
 			for i := 0; i < n; i++ {
-				for r := g.scrollBot; r > g.curRow; r-- {
-					g.cells[r] = g.cells[r-1]
-					g.wrapped[r] = g.wrapped[r-1]
-				}
-				g.cells[g.curRow] = makeBlankRow(g.cols, v.curSGRID)
-				g.wrapped[g.curRow] = false
+				g.insertRow(g.curRow, g.scrollBot, v.curSGRID)
 			}
 		}
 	case 'M':
@@ -1527,12 +1321,7 @@ func (v *vtState) handleCSI(params string, final byte) {
 		if g.curRow >= g.scrollTop && g.curRow <= g.scrollBot {
 			n := min(g.scrollBot-g.curRow+1, csiParam(nums, 0, 1))
 			for i := 0; i < n; i++ {
-				for r := g.curRow; r < g.scrollBot; r++ {
-					g.cells[r] = g.cells[r+1]
-					g.wrapped[r] = g.wrapped[r+1]
-				}
-				g.cells[g.scrollBot] = makeBlankRow(g.cols, v.curSGRID)
-				g.wrapped[g.scrollBot] = false
+				g.deleteRow(g.curRow, g.scrollBot, v.curSGRID)
 			}
 		}
 	case 'S':
@@ -1742,19 +1531,16 @@ func (v *vtState) snapshotWithCursor(scrollbackRows int, includeVisible bool, cu
 		start := max(0, sbLen-scrollbackRows)
 		sbCount := sbLen - start
 		var sb strings.Builder
+		history := rowReader{history: &v.scrollback}
 		for i := start; i < sbLen; i++ {
-			sr := v.scrollback.At(i)
-			if sr.wrapped && i+1 < sbLen {
-				next := v.scrollback.At(i + 1)
-				sb.WriteString(v.renderRowANSIWidth(sr.cells, softWrapTargetCols(sr.cells, next.cells, v.cols)))
+			cells := history.row(i)
+			if i+1 < sbLen && history.wrapped(i) {
+				v.writeRowANSI(&sb, cells, softWrapTargetCols(cells, history.row(i+1), v.cols))
 				continue
 			}
-			rowANSI := v.renderRowANSI(sr.cells)
-			if rowANSI == "" && i > start && v.scrollback.Wrapped(i-1) {
+			if !v.writeRowANSI(&sb, cells, 0) && i > start && history.wrapped(i-1) {
 				// Advance pendingWrap onto the blank continuation row before emitting CRLF.
 				sb.WriteByte(' ')
-			} else {
-				sb.WriteString(rowANSI)
 			}
 			sb.WriteString("\r\n")
 		}
@@ -1796,14 +1582,11 @@ func (v *vtState) snapshotWithCursor(scrollbackRows int, includeVisible bool, cu
 			screenSB.WriteString("\x1b]133;A;cl=line;redraw=1\a")
 		}
 		if g.wrapped[r] && r < maxRow && r+1 < g.rows {
-			screenSB.WriteString(v.renderRowANSIWidth(g.cells[r], softWrapTargetCols(g.cells[r], g.cells[r+1], g.cols)))
+			v.writeRowANSI(&screenSB, g.cells[r], softWrapTargetCols(g.cells[r], g.cells[r+1], g.cols))
 			continue
 		}
-		rowANSI := v.renderRowANSI(g.cells[r])
-		if rowANSI == "" && r > 0 && g.wrapped[r-1] {
+		if !v.writeRowANSI(&screenSB, g.cells[r], 0) && r > 0 && g.wrapped[r-1] {
 			screenSB.WriteByte(' ')
-		} else {
-			screenSB.WriteString(rowANSI)
 		}
 	}
 	if g.scrollTop != 0 || g.scrollBot != g.rows-1 {
