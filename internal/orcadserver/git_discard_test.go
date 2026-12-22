@@ -8,6 +8,45 @@ import (
 	"testing"
 )
 
+func TestDiscardGitPathsPreservesNestedWorktree(t *testing.T) {
+	_, repo := setupAutomationTestServer(t, "absent")
+	nested := filepath.Join(repo, "parent", "nested worktree")
+	cmd := exec.Command("git", "-C", repo, "worktree", "add", "--detach", nested)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("worktree add: %v: %s", err, out)
+	}
+	root, err := os.OpenRoot(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	for _, target := range []string{"parent/nested worktree", "parent"} {
+		for _, name := range []string{"untracked", "parent/nested worktree/local"} {
+			if err := root.WriteFile(filepath.FromSlash(name), []byte("keep"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := discardGitPaths(t.Context(), root, repo, []string{"untracked", target}); err == nil || !strings.Contains(err.Message, "still checked out") {
+			t.Fatalf("discard %q: %v", target, err)
+		}
+		for _, name := range []string{"untracked", "parent/nested worktree/local"} {
+			if got, err := root.ReadFile(filepath.FromSlash(name)); err != nil || string(got) != "keep" {
+				t.Fatalf("%s = %q, %v", name, got, err)
+			}
+		}
+	}
+	// A stale worktree registration must not block discarding ordinary files.
+	if err := os.RemoveAll(nested); err != nil {
+		t.Fatal(err)
+	}
+	if err := discardGitPaths(t.Context(), root, repo, []string{"parent"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.Lstat("parent"); !os.IsNotExist(err) {
+		t.Fatalf("parent was not removed: %v", err)
+	}
+}
+
 func TestDiscardGitPathsProtectsReplacementContent(t *testing.T) {
 	for _, tc := range []struct {
 		name              string

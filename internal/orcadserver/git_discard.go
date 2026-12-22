@@ -53,6 +53,9 @@ func discardGitPaths(ctx context.Context, root *os.Root, repo string, paths []st
 			return fileFailure(err)
 		}
 	}
+	if err := checkDiscardWorktrees(ctx, root, repo, remove); err != nil {
+		return rpcError("runtime_error", err.Error())
+	}
 	for _, rel := range remove {
 		if err := removeInRoot(root, rel, true); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fileFailure(err)
@@ -62,6 +65,73 @@ func discardGitPaths(ctx context.Context, root *os.Root, repo string, paths []st
 		args := append([]string{"--literal-pathspecs", "checkout", "--"}, restore...)
 		if _, stderr, err := runGitCommand(ctx, repo, 10*time.Second, args...); err != nil {
 			return rpcError("runtime_error", firstNonempty(strings.TrimSpace(string(stderr)), err.Error()))
+		}
+	}
+	return nil
+}
+
+// Check the live Git catalog before any mutation; an untracked directory can
+// contain a linked checkout even though nothing below it is in this index.
+func checkDiscardWorktrees(ctx context.Context, root *os.Root, repo string, remove []string) error {
+	var dirs map[string]string
+	for _, rel := range remove {
+		native := filepath.FromSlash(rel)
+		info, err := root.Lstat(native)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			continue
+		}
+		real, err := filepath.EvalSymlinks(filepath.Join(repo, native))
+		if err != nil {
+			return err
+		}
+		if dirs == nil {
+			dirs = make(map[string]string)
+		}
+		dirs[canonicalPathKey(real)] = rel
+	}
+	if len(dirs) == 0 {
+		return nil
+	}
+	out, stderr, err := runGitCommand(ctx, repo, 5*time.Second, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return fmt.Errorf("cannot check Git worktrees: %s", firstNonempty(strings.TrimSpace(string(stderr)), err.Error()))
+	}
+	main := true
+	for field := range bytes.SplitSeq(out, []byte{0}) {
+		value, ok := bytes.CutPrefix(field, []byte("worktree "))
+		if !ok {
+			continue
+		}
+		worktree := string(value)
+		isMain := main
+		main = false
+		marker, err := os.Lstat(filepath.Join(worktree, ".git"))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if marker.IsDir() && !isMain {
+			continue // A clone replacing a stale linked checkout.
+		}
+		real, err := filepath.EvalSymlinks(worktree)
+		if err != nil {
+			return err
+		}
+		for dir := canonicalPathKey(real); ; dir = filepath.Dir(dir) {
+			if rel, ok := dirs[dir]; ok {
+				return fmt.Errorf("cannot discard %q: Git worktree %q is still checked out", rel, worktree)
+			}
+			if filepath.Dir(dir) == dir {
+				break
+			}
 		}
 	}
 	return nil
