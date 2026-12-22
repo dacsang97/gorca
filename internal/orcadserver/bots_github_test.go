@@ -373,7 +373,9 @@ func TestGithubOwnerWakesTheirWatchedPullRequest(t *testing.T) {
 	if n := len(eventRuns(e, t, plain)); n != 0 {
 		t.Fatalf("the owner's comment started a repository rule: %d", n)
 	}
-	// While that run is under way, the owner's (the bot's) comment wakes no new watch.
+	// While that run is under way, the owner's (the bot's) comment wakes no new watch. Under way
+	// means its turn reached the chat: a run is recorded before its lane starts it.
+	e.waitTurnIn(t, e.alphaHome, "[Orca event: GitHub")
 	w2 := watch()
 	mu.Lock()
 	state.comments = []map[string]any{comment(41, "owner1", "On it, fixing.", time.Now())}
