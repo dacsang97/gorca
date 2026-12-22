@@ -72,8 +72,10 @@ type Callbacks struct {
 	OnHostMcp            func(bot Bot, on bool)
 	OnPause              func(bot Bot, paused bool)
 	OnItemsStale         func(bot Bot, days string)
-	OnOpenFile           func(bot Bot, file string)
-	OnCloseFile          func()
+	// RenderRoom draws the open group's chat.
+	RenderRoom  func(c *ui.Context, group Group)
+	OnOpenFile  func(bot Bot, file string)
+	OnCloseFile func()
 }
 
 const listWidth = float32(248)
@@ -83,6 +85,10 @@ func Render(c *ui.Context, s *State, cb Callbacks) {
 	p := cb.Palette
 	ui.Column(c).Grow(1).FillHeight().MinWidth(0).Background(p.BgChrome).Children(func() {
 		if s.HasDetail() {
+			if s.GroupID != "" {
+				renderGroupDetail(c, s, cb)
+				return
+			}
 			renderDetail(c, s, *s.Selected(), cb)
 			return
 		}
@@ -107,10 +113,6 @@ func Render(c *ui.Context, s *State, cb Callbacks) {
 				theme.VDivider(c, p.BorderSubtle)
 			}
 			ui.Column(c).Grow(1).FillHeight().MinWidth(0).Children(func() {
-				if s.GroupID != "" {
-					renderRoom(c, s, p, cb)
-					return
-				}
 				if b := s.Selected(); b != nil {
 					if b.Status == "home_missing" {
 						uikit.EmptyState(c, icons.Bot, "Home folder missing", "Restore the local folder before continuing.", "Restore home", p, func() {

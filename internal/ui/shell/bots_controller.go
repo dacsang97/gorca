@@ -53,9 +53,13 @@ type botsMeta struct {
 	editorDoc   *editorpane.DocState
 	// machineName is this computer's name as its own runtime reports it.
 	machineName atomic.Pointer[string]
-	drafts      map[botFileKey]botFileDraft
-	permCancel  map[string]context.CancelFunc // bot id -> its permission request still waiting
-	forks       map[string]*botForkIntent     // "source session|reply id" -> its fork, until it is settled
+	// rooms are the group chats opened, by group and thread: each keeps its draft and place.
+	// room is the one last drawn.
+	rooms      map[string]*chatpane.SessionState
+	room       string
+	drafts     map[botFileKey]botFileDraft
+	permCancel map[string]context.CancelFunc // bot id -> its permission request still waiting
+	forks      map[string]*botForkIntent     // "source session|reply id" -> its fork, until it is settled
 }
 
 func (a *App) botsLocal() (*orcarpc.LocalClient, error) {
@@ -450,6 +454,7 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 		},
 		OnTab:       func(tab int) { a.botsMeta.editorSeq++; a.Bots.ClearKeys(); a.Bots.Tab = tab; a.InvalidateViews() },
 		RenderFiles: func(c *ui.Context, b bots.Bot) { a.renderBotFiles(c, b, pal) },
+		RenderRoom:  func(c *ui.Context, g bots.Group) { a.renderBotRoom(c, g, pal) },
 		RenderChat: func(c *ui.Context, b bots.Bot) {
 			a.renderBotChat(c, b, pal)
 		},

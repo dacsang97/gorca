@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/botavatar"
-	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/ui/apprail"
 	"github.com/dacsang97/gorca/internal/ui/bots"
 )
@@ -249,24 +248,17 @@ func (a *App) localBotActions() bots.LocalActions {
 			})
 		},
 		OnRoom: a.openBotRoom,
-		OnGroupSend: func(g bots.Group, thread, text string) {
-			id, err := orcad.NewUUIDv4()
-			if err != nil {
-				s.ActionError = err.Error()
-				return
+		OnGroupReplyMode: func(g bots.Group, kind, botID string) {
+			mode := map[string]any{"kind": kind}
+			if botID != "" {
+				mode["botId"] = botID
 			}
-			run("send", "bots.groups.send", map[string]any{"groupId": g.ID, "threadId": thread, "revision": g.Revision, "messageId": id, "text": strings.TrimSpace(text)}, func(_ map[string]any) {
-				delete(s.Drafts, g.ID+"/"+thread)
-				if s.GroupID == g.ID && s.ThreadID == thread {
-					a.openBotRoom(g.ID, thread, 0)
+			run("replies", "bots.groups.update", map[string]any{"groupId": g.ID, "revision": g.Revision, "replyMode": mode}, func(map[string]any) {
+				if s.GroupID == g.ID {
+					a.openBotRoom(g.ID, s.ThreadID, 0)
 				}
+				a.refreshBotsList()
 			})
-		},
-		OnGroupStop: func(id, thread string) {
-			run("stop", "bots.groups.stop", map[string]any{"groupId": id, "threadId": thread}, nil)
-		},
-		OnRoomLink: func(g bots.Group, link string) {
-			a.openChatLink("folder:"+g.FolderWorkspaceID, link)
 		},
 		OnThread: func(g bots.Group) {
 			run("thread", "bots.groups.newThread", map[string]any{"groupId": g.ID, "revision": g.Revision}, func(out map[string]any) {

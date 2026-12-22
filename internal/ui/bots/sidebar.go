@@ -166,25 +166,26 @@ func renderList(c *ui.Context, s *State, p theme.Palette, cb Callbacks, active b
 		}
 		query := strings.ToLower(strings.TrimSpace(s.Search))
 		matches := 0
-		for _, g := range s.Groups {
-			if !strings.Contains(strings.ToLower(g.Name), query) {
-				continue
-			}
-			matches++
-			if action(c, "room-"+g.ID, g.Name+" · Group", p, false) && cb.OnRoom != nil {
-				s.Page = ""
-				cb.OnRoom(g.ID, "", 0)
-				if cb.OnOpen != nil {
-					cb.OnOpen()
-				}
-			}
-		}
 		entries := s.sidebarEntries(cb, active)
 		visible := make([]string, len(entries))
 		for i, entry := range entries {
 			visible[i] = entry.bot.ID
 		}
-		for _, entry := range entries {
+		var groups []Group
+		for _, g := range s.Groups {
+			if strings.Contains(strings.ToLower(g.Name), query) {
+				groups = append(groups, g)
+				matches++
+			}
+		}
+		slots := s.groupSlots(entries, groups)
+		groupRows := func(at int) {
+			for _, g := range slots[at] {
+				renderGroupRow(c, s, g, cb, active && s.Page == "" && s.GroupID == g.ID)
+			}
+		}
+		for i, entry := range entries {
+			groupRows(i)
 			b, chats := entry.bot, entry.chats
 			match := strings.Contains(strings.ToLower(b.Name+" "+b.Agent+" "+b.Specialty), query)
 			if !match && !slices.ContainsFunc(chats, func(ch Chat) bool { return !ch.Closed && chatMatches(b, ch, query) }) {
@@ -201,6 +202,7 @@ func renderList(c *ui.Context, s *State, p theme.Palette, cb Callbacks, active b
 				renderChats(c, s, b, chats, cb, current, query, match)
 			}
 		}
+		groupRows(len(entries))
 		if matches == 0 {
 			if s.view.hidePaused || s.view.hideSleeping {
 				if uikit.Button(c, "Clear bot filters", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM}).Clicked() {

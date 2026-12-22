@@ -31,8 +31,14 @@ type DetailPanel struct {
 }
 
 func (s *State) HasDetail() bool {
+	if s.Page != "" || s.Unavailable != "" {
+		return false
+	}
+	if s.GroupID != "" {
+		return true
+	}
 	b := s.Selected()
-	return b != nil && s.GroupID == "" && s.Page == "" && s.Unavailable == "" && b.Status != "imported" && b.Status != "home_missing"
+	return b != nil && b.Status != "imported" && b.Status != "home_missing"
 }
 
 func renderDetail(c *ui.Context, s *State, b Bot, cb Callbacks) {
@@ -42,18 +48,26 @@ func renderDetail(c *ui.Context, s *State, b Bot, cb Callbacks) {
 		*d = DetailPanel{owner: b.ID, Hidden: d.Hidden, split: d.split}
 	}
 	p := cb.Palette
+	renderSplit(c, d, p, func() {
+		renderDetailTabs(c, s, b, cb)
+	}, func() {
+		if err := strings.TrimSpace(s.ActionError + " " + s.Err); err != "" {
+			uikit.Alert(c, err, p, uikit.AlertProps{Tone: uikit.ToneDanger})
+		}
+		renderBotPage(c, s, b, p, cb)
+	}, func() { renderRightPanel(c, s, b, cb) })
+}
+
+// renderSplit is a bot's or a group's place in the window: its tabs over its page, and its
+// right panel beside them.
+func renderSplit(c *ui.Context, d *DetailPanel, p theme.Palette, tabs, page, panel func()) {
 	if d.split == 0 {
 		d.split = 68
 	}
 	center := func() {
 		ui.Column(c).Fill().MinWidth(0).Background(p.BgBase).Children(func() {
-			renderDetailTabs(c, s, b, cb)
-			ui.Column(c).Fill().MinHeight(0).MinWidth(0).Background(p.BgPanel).Radius(theme.RadiusSheet, 0, 0, 0).Clip().Children(func() {
-				if err := strings.TrimSpace(s.ActionError + " " + s.Err); err != "" {
-					uikit.Alert(c, err, p, uikit.AlertProps{Tone: uikit.ToneDanger})
-				}
-				renderBotPage(c, s, b, p, cb)
-			})
+			tabs()
+			ui.Column(c).Fill().MinHeight(0).MinWidth(0).Background(p.BgPanel).Radius(theme.RadiusSheet, 0, 0, 0).Clip().Children(page)
 		})
 	}
 	if d.Hidden {
@@ -61,7 +75,7 @@ func renderDetail(c *ui.Context, s *State, b Bot, cb Callbacks) {
 		return
 	}
 	c.Key("bot-right-split")
-	p.PaneSplit(c, ui.SplitPercent, &d.split, center, func() { renderRightPanel(c, s, b, cb) }).SplitLimits(ui.SplitLimits{FirstMin: 280, SecondMin: 280, SecondMax: 520}).Fill().MinWidth(0)
+	p.PaneSplit(c, ui.SplitPercent, &d.split, center, panel).SplitLimits(ui.SplitLimits{FirstMin: 280, SecondMin: 280, SecondMax: 520}).Fill().MinWidth(0)
 }
 
 func renderDetailTabs(c *ui.Context, s *State, b Bot, cb Callbacks) {

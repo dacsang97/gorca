@@ -2,16 +2,12 @@ package bots
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 
-	"github.com/dacsang97/gorca/internal/orcarpc"
-	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/markdown"
 )
 
 type Chat struct {
@@ -34,16 +30,30 @@ type Group struct {
 	Revision          int
 	Members           []struct{ BotID string }
 	Threads           []struct{ ID, Title string }
+	// Folder is the group's folder on its computer.
+	Folder    string
+	ReplyMode struct{ Kind, BotID string }
+	// Latest is the room's newest post, on the groups list.
+	Latest *struct {
+		AuthorName *string
+		Text       string
+		At         int64
+	}
 }
 type Message struct {
 	ID, Text   string
 	Sequence   int
+	CreatedAt  int64
 	Author     struct{ Kind, Name string }
 	ServeState string
 	Turns      []Turn
 }
 type (
-	Turn struct{ BotName, Reply, Answer, Error, Outcome, State string }
+	Turn struct {
+		OperationID, BotID, BotName          string
+		Reply, Answer, Error, Outcome, State string
+		DurationMs                           int64
+	}
 	Room struct {
 		Group    Group
 		Messages []Message
@@ -73,6 +83,7 @@ type LocalState struct {
 	EditGroup                       Group
 	Schedule                        Schedule
 	PendingAsk, AskFor, OpenFailure string
+	ReplyMenu                       bool // the group composer's Replies menu is open
 
 	Search, Page, DraftName string
 
@@ -80,7 +91,6 @@ type LocalState struct {
 	Sources                                         []Source
 	Groups                                          []Group
 	Room                                            Room
-	RoomList                                        ui.ListState // the room transcript's place
 	GroupID, ThreadID, ChatID, Confirm, ActionError string
 	Drafts                                          map[string]string
 }
@@ -92,24 +102,22 @@ type LocalActions struct {
 	SaveTool     func(Bot, *ToolEditor)
 	OnItemChange func(Bot, Item, string, string)
 
-	OnLook         func(b Bot, avatar, color, outfit string)
-	GenerateAvatar func(context.Context, string, string, func([]byte, error))
-	UploadAvatar   func(Bot, []byte)
-	OnUndo         func(Bot, string)
-	OnLookNow      func(Bot)
-	OnCreate       func(NewBotRequest)
-	OnImport       func()
-	OnNewChat      func(Bot)
-	OnDelete       func(Bot)
-	OnRestore      func(Bot)
-	OnGroupCreate  func(string, []string)
-	OnRoom         func(group, thread string, before int)
-	OnGroupSend    func(Group, string, string)
-	OnGroupStop    func(string, string)
-	OnRoomLink     func(group Group, link string)
-	OnThread       func(Group)
-	OnSuggestion   func(Bot, string, string)
-	OnStopWorker   func(Bot, Work)
+	OnLook           func(b Bot, avatar, color, outfit string)
+	GenerateAvatar   func(context.Context, string, string, func([]byte, error))
+	UploadAvatar     func(Bot, []byte)
+	OnUndo           func(Bot, string)
+	OnLookNow        func(Bot)
+	OnCreate         func(NewBotRequest)
+	OnImport         func()
+	OnNewChat        func(Bot)
+	OnDelete         func(Bot)
+	OnRestore        func(Bot)
+	OnGroupCreate    func(string, []string)
+	OnRoom           func(group, thread string, before int)
+	OnGroupReplyMode func(group Group, kind, botID string)
+	OnThread         func(Group)
+	OnSuggestion     func(Bot, string, string)
+	OnStopWorker     func(Bot, Work)
 }
 
 func (s *State) openPage(name string) {
@@ -159,141 +167,20 @@ func renderGroupForm(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 	})
 }
 
-func renderRoom(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
-	g := s.Room.Group
-	if g.ID != s.GroupID && s.ActionError != "" {
-		uikit.EmptyState(c, icons.Bot, "Unable to load group", s.ActionError, "Retry", p, func() { cb.OnRoom(s.GroupID, s.ThreadID, 0) })
-		return
-	}
-	if g.ID != s.GroupID {
-		uikit.EmptyState(c, icons.LoaderCircle, "Opening group…", "", "", p, nil)
-		return
-	}
-	ui.Row(c).FillWidth().Padding(10, 16).AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
-		ui.Text(c, g.Name).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
-		if action(c, "main-thread", "Main chat", p, s.ThreadID == "") {
-			cb.OnRoom(g.ID, "", 0)
-		}
-		for i, t := range g.Threads {
-			label := t.Title
-			if label == "" {
-				label = fmt.Sprintf("Chat %d", i+1)
-			}
-			if action(c, t.ID, label, p, t.ID == s.ThreadID) {
-				cb.OnRoom(g.ID, t.ID, 0)
-			}
-		}
-		if action(c, "edit-group", "Edit group", p, false) {
-			s.openPage("group")
-			s.EditGroup = g
-			s.DraftName = g.Name
-			for _, m := range g.Members {
-				s.Members[m.BotID] = true
-			}
-		}
-		if action(c, "add-thread", "+ New chat", p, s.Busy["thread"]) {
-			cb.OnThread(g)
-		}
-	})
-	theme.HDivider(c, p.BorderSubtle)
-	renderRoomMessages(c, s, p, cb)
-	ui.Row(c).FillWidth().Padding(12).Gap(8).AlignItems(ui.Center).Children(func() {
-		key := g.ID + "/" + s.ThreadID
-		draft := s.Drafts[key]
-		send := uikit.Input(c.Key("message-"+key), &draft, p, uikit.InputProps{Label: "Message group", Placeholder: "Message " + g.Name, Grow: true, Disabled: s.Busy["send"]}).Submitted()
-		s.Drafts[key] = draft
-		if roomWorking(s.Room.Messages) && action(c, "stop-group", "Stop", p, s.Busy["stop"]) {
-			cb.OnGroupStop(g.ID, s.ThreadID)
-		}
-		if (uikit.Button(c.Key("send-group"), "Send", p, uikit.ButtonProps{Variant: uikit.BtnPrimary, Loading: s.Busy["send"], Disabled: strings.TrimSpace(draft) == ""}).Clicked() || send) && strings.TrimSpace(draft) != "" && !s.Busy["send"] {
-			cb.OnGroupSend(g, s.ThreadID, draft)
-		}
-	})
-}
-
-// renderRoomMessages is the room's transcript. It opens at the newest message and follows the
-// end while it shows it; rows are known by message, so older ones load in above the reader.
-func renderRoomMessages(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
-	g, msgs := s.Room.Group, s.Room.Messages
-	ui.Column(c.Key("room-" + g.ID + s.ThreadID)).FillWidth().Grow(1).MinHeight(0).Children(func() {
-		if len(msgs) == 0 {
-			ui.Text(c, "Mention a bot with @ or ask the group a question.").Padding(20).TextColor(p.TextMuted).Wrap()
-			return
-		}
-		list := &s.RoomList
-		list.FollowEnd = true
-		list.Key = func(i int) any { return msgs[i].ID }
-		replies := &markdown.Options{Theme: p.MarkdownTheme(), WrapCode: true, OnLink: func(link string) { cb.OnRoomLink(g, link) }}
-		top := float32(20)
-		if s.Room.HasOlder {
-			top = 44 // Room for the button over the first message.
-		}
-		ui.List(c, list, len(msgs), func(i int) {
-			ui.Column(c).FillWidth().PaddingX(20).Gap(14).Children(func() {
-				renderRoomMessage(c, msgs[i], replies, p)
-			})
-		}).Fill().Gap(14).Padding(top, 0, 20, 0)
-		if first, last := list.Visible(); s.Room.HasOlder && first == 0 && last >= first {
-			ui.Row(c).Absolute().Top(8).Left(0).Right(0).Justify(ui.Center).PassThrough().Children(func() {
-				if action(c, "older", "Load older messages", p, false) {
-					cb.OnRoom(g.ID, s.ThreadID, msgs[0].Sequence)
-				}
-			})
-		}
-	})
-}
-
-// EnterRoom points the pane at a group's chat. Another group or thread starts empty, and at
-// its newest message.
+// EnterRoom points the pane at a group's chat. Another group or thread starts empty.
 func (s *State) EnterRoom(group, thread string) {
 	if s.GroupID != group || s.ThreadID != thread {
-		s.Room, s.RoomList = Room{}, ui.ListState{}
+		s.Room = Room{}
 	}
 	s.GroupID, s.ThreadID = group, thread
 }
 
-func renderRoomMessage(c *ui.Context, msg Message, replies *markdown.Options, p theme.Palette) {
-	// A bot's post is a hand-off caption ("Ada asked Bo"), not something said to the room.
-	if msg.Author.Kind == "bot" {
-		ui.Row(c).FillWidth().Justify(ui.Center).Children(func() {
-			ui.Text(c, msg.Text).FontSize(theme.FontSM).TextColor(p.TextMuted).Wrap()
-		})
-	} else {
-		name := msg.Author.Name
-		if name == "" {
-			name = "You"
-		}
-		roomText(c, name, p, func() {
-			ui.Text(c, msg.Text).FontSize(theme.FontBase).TextColor(p.TextPrimary).Wrap()
-		})
-	}
-	for _, turn := range msg.Turns {
-		roomText(c, turn.BotName, p, func() {
-			parts := orcarpc.GroupReplyParts(turn.Reply, turn.Answer)
-			if len(parts) == 0 {
-				ui.Text(c, turnNote(turn)).FontSize(theme.FontBase).TextColor(p.TextMuted).Wrap()
-				return
-			}
-			for i, part := range parts {
-				markdown.View(c.Key(i), part, replies).FillWidth()
-			}
-		})
-	}
-}
-
-func roomText(c *ui.Context, name string, p theme.Palette, body func()) {
-	ui.Column(c).FillWidth().Gap(4).Children(func() {
-		ui.Text(c, name).FontSize(theme.FontSM).FontWeight(theme.WeightSemibold).TextColor(p.TextSecondary)
-		body()
-	})
-}
-
-// turnNote is what a turn without a reply shows in its place.
-func turnNote(t Turn) string {
+// TurnNote is what a turn without a reply shows in its place.
+func TurnNote(t Turn) string {
 	switch {
 	case t.Error != "":
 		return "Failed: " + t.Error
-	case turnWorking(t) || (t.State == "" && t.Outcome == ""):
+	case TurnWorking(t) || (t.State == "" && t.Outcome == ""):
 		return "Waiting for a reply…"
 	case t.State == "failed" || t.Outcome == "failed" || t.Outcome == "failure":
 		return "Failed before replying"
@@ -306,13 +193,14 @@ func turnNote(t Turn) string {
 	return "Ended without a reply"
 }
 
-func turnWorking(t Turn) bool { return t.State == "queued" || t.State == "running" }
+// TurnWorking reports whether a turn is still queued or running.
+func TurnWorking(t Turn) bool { return t.State == "queued" || t.State == "running" }
 
-// roomWorking reports whether Stop has anything to stop: a post still being served, or a turn
+// RoomWorking reports whether Stop has anything to stop: a post still being served, or a turn
 // still queued or running.
-func roomWorking(msgs []Message) bool {
+func RoomWorking(msgs []Message) bool {
 	for _, msg := range msgs {
-		if msg.ServeState == "pending" || msg.ServeState == "serving" || slices.ContainsFunc(msg.Turns, turnWorking) {
+		if msg.ServeState == "pending" || msg.ServeState == "serving" || slices.ContainsFunc(msg.Turns, TurnWorking) {
 			return true
 		}
 	}
