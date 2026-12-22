@@ -307,8 +307,6 @@ func NormalizeClaudePayload(raw []byte, targetRuntimeID string, agentPID int) *E
 	case "PreToolUse", "PostToolUse", "PermissionRequest":
 		// Orca's extractClaudeToolFields (claude-tool-fields.ts:22-38).
 		ev.ToolInput = DeriveToolInputPreview(toolName, m["tool_input"])
-	}
-	switch eventName {
 	case "Stop":
 		// Claude's Stop carries the final reply; older builds only have it in the transcript.
 		msg, _ := m["last_assistant_message"].(string)
@@ -326,10 +324,9 @@ func NormalizeClaudePayload(raw []byte, targetRuntimeID string, agentPID int) *E
 
 func readStringField(m map[string]any, keys ...string) string {
 	for _, k := range keys {
-		if v, ok := m[k]; ok {
-			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
-				return strings.TrimSpace(s)
-			}
+		s, _ := m[k].(string)
+		if text := strings.TrimSpace(s); text != "" {
+			return text
 		}
 	}
 	return ""
@@ -337,29 +334,24 @@ func readStringField(m map[string]any, keys ...string) string {
 
 func extractPromptString(m map[string]any) string {
 	for _, key := range []string{"prompt", "user_prompt", "userPrompt", "initial_prompt", "initialPrompt", "user_message"} {
-		v, ok := m[key]
-		if !ok || v == nil {
-			continue
-		}
-		if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
-			return strings.TrimSpace(s)
-		}
-		if arr, ok := v.([]any); ok {
+		switch v := m[key].(type) {
+		case string:
+			if text := strings.TrimSpace(v); text != "" {
+				return text
+			}
+		case []any:
 			var parts []string
-			for _, item := range arr {
-				switch elem := item.(type) {
-				case string:
-					if strings.TrimSpace(elem) != "" {
-						parts = append(parts, strings.TrimSpace(elem))
-					}
-				case map[string]any:
-					if txt, ok := elem["text"].(string); ok && strings.TrimSpace(txt) != "" {
-						parts = append(parts, strings.TrimSpace(txt))
-					}
+			for _, item := range v {
+				if obj, ok := item.(map[string]any); ok {
+					item = obj["text"]
+				}
+				s, _ := item.(string)
+				if text := strings.TrimSpace(s); text != "" {
+					parts = append(parts, text)
 				}
 			}
-			if joined := strings.Join(parts, " "); strings.TrimSpace(joined) != "" {
-				return strings.TrimSpace(joined)
+			if len(parts) > 0 {
+				return strings.Join(parts, " ")
 			}
 		}
 	}

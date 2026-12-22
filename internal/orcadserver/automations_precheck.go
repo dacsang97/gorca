@@ -53,7 +53,7 @@ func (b *tailRingBuffer) Write(p []byte) (int, error) {
 
 func (b *tailRingBuffer) Snapshot() (string, bool) {
 	b.mu.Lock()
-	raw := append([]byte(nil), b.buf...)
+	raw := string(b.buf)
 	trunc := b.truncated
 	b.mu.Unlock()
 
@@ -62,7 +62,7 @@ func (b *tailRingBuffer) Snapshot() (string, bool) {
 		raw = raw[1:]
 		trunc = true
 	}
-	s := strings.ToValidUTF8(string(raw), "\ufffd")
+	s := strings.ToValidUTF8(raw, "\ufffd")
 	if utf16CodeUnitLen(s) > precheckTailMaxCodeUnits {
 		// Keep the TAIL 4,000 UTF-16 code units.
 		s = sliceTailUTF16CodeUnits(s, precheckTailMaxCodeUnits)

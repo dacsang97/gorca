@@ -110,14 +110,7 @@ var browserRPCMethods = map[string]string{
 }
 
 func browserRoute(key string, parsed ParsedArgs, p map[string]any) (string, bool) {
-	key = strings.TrimSpace(key)
-	if key == "browser" {
-		key = "tabs"
-	} else if strings.HasPrefix(key, "browser ") {
-		if _, ok := browserRPCMethods[key]; !ok {
-			key = strings.TrimPrefix(key, "browser ")
-		}
-	}
+	key = browserRuntimeKey(key)
 	if key == "tab profile use-default" {
 		if parsed.HasFlag("page") && !parsed.HasFlag("worktree") {
 			delete(p, "worktree")
@@ -137,25 +130,22 @@ func browserRoute(key string, parsed ParsedArgs, p map[string]any) (string, bool
 			}
 		}
 	}
+	copyWorktree := func() {
+		copyBrowserParams("worktree")
+		if worktree, _ := params["worktree"].(string); worktree == "all" && key != "tab list" && key != "tab current" {
+			delete(params, "worktree")
+		}
+	}
 	copyTarget := func(allowExpectURL bool) {
 		copyBrowserParams("page")
 		if parsed.HasFlag("worktree") || params["page"] == nil {
-			copyBrowserParams("worktree")
-		}
-		if worktree, _ := params["worktree"].(string); worktree == "all" && key != "tab list" && key != "tab current" {
-			delete(params, "worktree")
+			copyWorktree()
 		}
 		if page, isString := params["page"].(string); isString {
 			params["page"] = normalizeBrowserPageReference(page)
 		}
 		if allowExpectURL {
 			copyBrowserParams("expectUrl")
-		}
-	}
-	copyWorktree := func() {
-		copyBrowserParams("worktree")
-		if worktree, _ := params["worktree"].(string); worktree == "all" && key != "tab list" && key != "tab current" {
-			delete(params, "worktree")
 		}
 	}
 	copyNumber := func(name string) {
@@ -344,25 +334,7 @@ func browserRoute(key string, parsed ParsedArgs, p map[string]any) (string, bool
 		copyBrowserParams("name", "domain", "url")
 		copyTarget(false)
 	case "cookie sources":
-	case "cookie import":
-		profileID, hasProfile := p["profileId"]
-		if !hasProfile || strings.TrimSpace(browserString(profileID)) == "" {
-			if parsed.HasFlag("page") && !parsed.HasFlag("worktree") {
-				delete(p, "worktree")
-			}
-			return "", false
-		}
-		copyBrowserParams("profileId", "browserProfile")
-		domains := parsed.StringSliceFlag("domain")
-		if len(domains) == 0 {
-			domains = browserRepeated(p["domain"])
-		}
-		params["browserFamily"] = p["from"]
-		params["sites"] = domains
-		if page, exists := p["page"]; exists {
-			params["browserPageId"] = normalizeBrowserPageReference(browserString(page))
-		}
-	case "cookie refresh":
+	case "cookie import", "cookie refresh":
 		profileID, hasProfile := p["profileId"]
 		if !hasProfile || strings.TrimSpace(browserString(profileID)) == "" {
 			if parsed.HasFlag("page") && !parsed.HasFlag("worktree") {
@@ -374,7 +346,17 @@ func browserRoute(key string, parsed ParsedArgs, p map[string]any) (string, bool
 		if page, exists := p["page"]; exists {
 			params["browserPageId"] = normalizeBrowserPageReference(browserString(page))
 		}
-		copyBoolTo(params, "includeChanged", p["includeChanged"])
+		if key == "cookie refresh" {
+			copyBoolTo(params, "includeChanged", p["includeChanged"])
+			break
+		}
+		copyBrowserParams("browserProfile")
+		domains := parsed.StringSliceFlag("domain")
+		if len(domains) == 0 {
+			domains = browserRepeated(p["domain"])
+		}
+		params["browserFamily"] = p["from"]
+		params["sites"] = domains
 	case "intercept enable":
 		if patterns, ok := p["patterns"]; ok {
 			if patternText, isString := patterns.(string); isString && patternText != "" {
@@ -450,12 +432,7 @@ func browserRoute(key string, parsed ParsedArgs, p map[string]any) (string, bool
 		copyBool("reset")
 	}
 
-	for name := range p {
-		delete(p, name)
-	}
-	for name, value := range params {
-		p[name] = value
-	}
+	replaceParams(p, params)
 	return method, true
 }
 

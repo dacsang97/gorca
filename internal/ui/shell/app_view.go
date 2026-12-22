@@ -1026,13 +1026,11 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 			return tab.GeneratedTitle
 		case st.generated != "":
 			return st.generated
-		case orcarpc.ConversationTitleOrEmpty(tab.Title, provider) != "":
-			return orcarpc.ConversationTitleOrEmpty(tab.Title, provider)
-		case orcarpc.ConversationTitleOrEmpty(st.title, provider) != "":
-			return orcarpc.ConversationTitleOrEmpty(st.title, provider)
-		default:
-			return ""
 		}
+		if title := orcarpc.ConversationTitleOrEmpty(tab.Title, provider); title != "" {
+			return title
+		}
+		return orcarpc.ConversationTitleOrEmpty(st.title, provider)
 	}
 	a.mu.RLock()
 	activeMachineID := a.activeMachineID

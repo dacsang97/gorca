@@ -322,6 +322,16 @@ func (h *orchestrationHub) subscribeDock(ctx context.Context, c *paired.Connecti
 	return c.SendText(ctx, env)
 }
 
+func workerSelector(raw json.RawMessage) string {
+	var p struct {
+		Worker   string `json:"worker"`
+		WorkerID string `json:"workerId"`
+		Dispatch string `json:"dispatch"`
+	}
+	_ = json.Unmarshal(raw, &p)
+	return firstNonempty(p.Dispatch, p.Worker, p.WorkerID)
+}
+
 func (s *runtimeServer) dispatchOrchestration(ctx context.Context, principal *paired.Principal, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
 	if !strings.HasPrefix(req.Method, "orchestration.") {
 		return nil, nil, false
@@ -650,14 +660,8 @@ func (s *runtimeServer) dispatchOrchestration(ctx context.Context, principal *pa
 		}
 		return map[string]any{"workers": workers}, nil, true
 
-	case "orchestration.workerShow", "orchestration.dispatchShow":
-		var p struct {
-			Worker   string `json:"worker"`
-			WorkerID string `json:"workerId"`
-			Dispatch string `json:"dispatch"`
-		}
-		_ = json.Unmarshal(req.Params, &p)
-		want := firstNonempty(p.Dispatch, p.Worker, p.WorkerID)
+	case "orchestration.workerShow", "orchestration.dispatchShow", "orchestration.workerRead":
+		want := workerSelector(req.Params)
 		h.mu.Lock()
 		var found *orchWorker
 		for _, w := range h.state.Workers {
@@ -671,28 +675,8 @@ func (s *runtimeServer) dispatchOrchestration(ctx context.Context, principal *pa
 		if found == nil {
 			return nil, rpcError("not_found", "Worker not found: "+want), true
 		}
-		return map[string]any{"worker": found, "dispatch": found}, nil, true
-
-	case "orchestration.workerRead":
-		var p struct {
-			Worker   string `json:"worker"`
-			WorkerID string `json:"workerId"`
-			Dispatch string `json:"dispatch"`
-		}
-		_ = json.Unmarshal(req.Params, &p)
-		want := firstNonempty(p.Dispatch, p.Worker, p.WorkerID)
-		h.mu.Lock()
-		var found *orchWorker
-		for _, w := range h.state.Workers {
-			if w.ID == want || w.DispatchID == want {
-				cp := *w
-				found = &cp
-				break
-			}
-		}
-		h.mu.Unlock()
-		if found == nil {
-			return nil, rpcError("not_found", "Worker not found: "+want), true
+		if req.Method != "orchestration.workerRead" {
+			return map[string]any{"worker": found, "dispatch": found}, nil, true
 		}
 		if found.TerminalHandle != "" && s.terminal != nil {
 			readReq := localrpc.Request{
@@ -707,13 +691,7 @@ func (s *runtimeServer) dispatchOrchestration(ctx context.Context, principal *pa
 		return map[string]any{"worker": found, "lines": []string{}}, nil, true
 
 	case "orchestration.workerAbandon", "orchestration.workerRelease", "orchestration.workerRetain":
-		var p struct {
-			Worker   string `json:"worker"`
-			WorkerID string `json:"workerId"`
-			Dispatch string `json:"dispatch"`
-		}
-		_ = json.Unmarshal(req.Params, &p)
-		want := firstNonempty(p.Dispatch, p.Worker, p.WorkerID)
+		want := workerSelector(req.Params)
 		h.mu.Lock()
 		for _, w := range h.state.Workers {
 			if w.ID == want || w.DispatchID == want {

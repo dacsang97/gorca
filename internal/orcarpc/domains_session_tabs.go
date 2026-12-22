@@ -394,36 +394,20 @@ type AgentLaunchPicks struct {
 
 // SessionTabsCreateAgent opens a terminal tab running the agent's CLI on picks.
 func (c *Client) SessionTabsCreateAgent(ctx context.Context, worktreeID, targetGroupID, agentID string, picks AgentLaunchPicks) (*SessionTabItem, error) {
-	params := map[string]any{
-		"worktree": WorktreeSelector(worktreeID),
-		"activate": true,
-		"select":   true,
-		"agent":    agentID,
-	}
+	params := map[string]any{"agent": agentID}
 	if targetGroupID != "" {
 		params["targetGroupId"] = targetGroupID
 	}
 	if picks != (AgentLaunchPicks{}) {
 		params["launch"] = picks
 	}
-	var res struct {
-		Tab *SessionTabItem `json:"tab"`
-	}
-	if err := c.Call(ctx, "session.tabs.createTerminal", params, &res); err != nil {
-		return nil, err
-	}
-	return res.Tab, nil
+	return c.createTerminalTab(ctx, worktreeID, params)
 }
 
 // SessionTabsResumeAutomationRun focuses the run's live terminal tab if still alive,
 // or spawns a resumed interactive agent terminal tab in worktreeID for a completed/exited run.
 func (c *Client) SessionTabsResumeAutomationRun(ctx context.Context, worktreeID, runID, agentID, title string) (*SessionTabItem, error) {
-	params := map[string]any{
-		"worktree":              WorktreeSelector(worktreeID),
-		"resumeAutomationRunId": runID,
-		"activate":              true,
-		"select":                true,
-	}
+	params := map[string]any{"resumeAutomationRunId": runID}
 	if agentID != "" {
 		params["launchAgent"] = agentID
 		params["agent"] = agentID
@@ -431,13 +415,7 @@ func (c *Client) SessionTabsResumeAutomationRun(ctx context.Context, worktreeID,
 	if title != "" {
 		params["title"] = title
 	}
-	var res struct {
-		Tab *SessionTabItem `json:"tab"`
-	}
-	if err := c.Call(ctx, "session.tabs.createTerminal", params, &res); err != nil {
-		return nil, err
-	}
-	return res.Tab, nil
+	return c.createTerminalTab(ctx, worktreeID, params)
 }
 
 // SessionTabsSplitTerminal starts a terminal beside the group containing sourceTabID.
@@ -465,11 +443,7 @@ func (c *Client) SessionTabsSplitPane(ctx context.Context, worktreeID, parentTab
 }
 
 func (c *Client) sessionTabsCreateTerminal(ctx context.Context, worktreeID, targetGroupID, shell, splitDirection, afterLeafID string) (*SessionTabItem, error) {
-	params := map[string]any{
-		"worktree": WorktreeSelector(worktreeID),
-		"activate": true,
-		"select":   true,
-	}
+	params := map[string]any{}
 	if splitDirection != "" {
 		params["splitDirection"] = splitDirection
 		params["afterTabId"] = targetGroupID
@@ -479,9 +453,16 @@ func (c *Client) sessionTabsCreateTerminal(ctx context.Context, worktreeID, targ
 	} else if targetGroupID != "" {
 		params["targetGroupId"] = targetGroupID
 	}
-	if strings.TrimSpace(shell) != "" {
-		params["shell"] = strings.TrimSpace(shell)
+	if shell := strings.TrimSpace(shell); shell != "" {
+		params["shell"] = shell
 	}
+	return c.createTerminalTab(ctx, worktreeID, params)
+}
+
+func (c *Client) createTerminalTab(ctx context.Context, worktreeID string, params map[string]any) (*SessionTabItem, error) {
+	params["worktree"] = WorktreeSelector(worktreeID)
+	params["activate"] = true
+	params["select"] = true
 	var res struct {
 		Tab *SessionTabItem `json:"tab"`
 	}

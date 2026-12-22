@@ -445,20 +445,23 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 
 	jsonOut := parsed.BoolFlag("json")
 	fullFlag := parsed.BoolFlag("full")
+	fail := func(err *CLIError) int {
+		ReportCLIError(stdout, stderr, err, jsonOut, parsed.CommandPath, fullFlag)
+		return CLIExitCode(err, parsed.CommandPath)
+	}
 
 	if vErr := ValidateCommandAndFlags(specs, parsed); vErr != nil {
-		ReportCLIError(stdout, stderr, vErr, jsonOut, parsed.CommandPath, fullFlag)
-		return CLIExitCode(vErr, parsed.CommandPath)
+		return fail(vErr)
 	}
 
-	if strings.Join(parsed.CommandPath, " ") == "agent-context" {
+	key := strings.Join(parsed.CommandPath, " ")
+	if key == "agent-context" {
 		return printAgentContext(stdout, jsonOut)
 	}
-	if strings.Join(parsed.CommandPath, " ") == "automations trigger-options" && !parsed.HasFlag("bot") {
+	if key == "automations trigger-options" && !parsed.HasFlag("bot") {
 		options, err := triggerOptions(firstFlagOr(parsed, "source", ""))
 		if err != nil {
-			ReportCLIError(stdout, stderr, err, jsonOut, parsed.CommandPath, fullFlag)
-			return CLIExitCode(err, parsed.CommandPath)
+			return fail(err)
 		}
 		if jsonOut {
 			raw, _ := json.Marshal(options)
@@ -468,10 +471,9 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 		}
 		return 0
 	}
-	if code, lErr, handled := runLocalSkillsCommand(strings.Join(parsed.CommandPath, " "), parsed, jsonOut, stdout); handled {
+	if code, lErr, handled := runLocalSkillsCommand(key, parsed, jsonOut, stdout); handled {
 		if lErr != nil {
-			ReportCLIError(stdout, stderr, lErr, jsonOut, parsed.CommandPath, fullFlag)
-			return CLIExitCode(lErr, parsed.CommandPath)
+			return fail(lErr)
 		}
 		return code
 	}
@@ -488,12 +490,10 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 		_ = os.Unsetenv("ORCA_TERMINAL_HANDLE")
 	}
 
-	key := strings.Join(parsed.CommandPath, " ")
 	if key == "agent hooks prepare-codex" || key == "agent hooks on" || key == "agent hooks off" {
 		if parsed.HasFlag("environment") || parsed.HasFlag("pairing-code") {
 			err := newCLIError("invalid_argument", "Change agent hooks on the local host.", nil)
-			ReportCLIError(stdout, stderr, err, jsonOut, parsed.CommandPath, fullFlag)
-			return CLIExitCode(err, parsed.CommandPath)
+			return fail(err)
 		}
 		if key == "agent hooks prepare-codex" {
 			// Older wrappers call this on every launch. Only WSL needs preparation.
@@ -509,15 +509,13 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 	if isLocalEnvironmentCommand(key) {
 		if code, lErr, handled := runLocalEnvironmentCommand(ctx, key, parsed, userDataPath, jsonOut, stdout); handled {
 			if lErr != nil {
-				ReportCLIError(stdout, stderr, lErr, jsonOut, parsed.CommandPath, fullFlag)
-				return CLIExitCode(lErr, parsed.CommandPath)
+				return fail(lErr)
 			}
 			return code
 		}
 	}
 	if vErr := validateEnvironmentCommand(key, parsed); vErr != nil {
-		ReportCLIError(stdout, stderr, vErr, jsonOut, parsed.CommandPath, fullFlag)
-		return CLIExitCode(vErr, parsed.CommandPath)
+		return fail(vErr)
 	}
 	if key == "status" {
 		return runStatusCommand(ctx, userDataPath, parsed, jsonOut, stdout, stderr)
@@ -526,8 +524,7 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 	ignoreRemote := key == "agent hooks on" || key == "agent hooks off" || key == "open" || key == "host list" || key == "host rm" || strings.HasPrefix(key, "serve") || strings.HasPrefix(key, "pair") || strings.HasPrefix(key, "environment") || strings.HasPrefix(key, "profile") || (strings.HasPrefix(key, "mcp ") && key != "mcp list")
 	tr, cErr := openCLITransport(ctx, userDataPath, parsed, ignoreRemote)
 	if cErr != nil {
-		ReportCLIError(stdout, stderr, cErr, jsonOut, parsed.CommandPath, fullFlag)
-		return CLIExitCode(cErr, parsed.CommandPath)
+		return fail(cErr)
 	}
 	defer tr.close()
 
@@ -542,16 +539,14 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 			raw, _, tErr := tr.callFn(ctx, "agentSession.toolCaller", map[string]any{"token": toolTok})
 			if tErr != nil {
 				cliErr := newCLIError("session_tool_caller_unavailable", "Could not verify agent session tool token: "+tErr.Message, nil)
-				ReportCLIError(stdout, stderr, cliErr, jsonOut, parsed.CommandPath, fullFlag)
-				return CLIExitCode(cliErr, parsed.CommandPath)
+				return fail(cliErr)
 			}
 			var adopted struct {
 				Env map[string]string `json:"env"`
 			}
 			if json.Unmarshal(raw, &adopted) != nil || len(adopted.Env) == 0 {
 				cliErr := newCLIError("session_tool_caller_ended", "The agent session that issued this tool token is no longer active.", nil)
-				ReportCLIError(stdout, stderr, cliErr, jsonOut, parsed.CommandPath, fullFlag)
-				return CLIExitCode(cliErr, parsed.CommandPath)
+				return fail(cliErr)
 			}
 			for k, v := range adopted.Env {
 				_ = os.Setenv(k, v)
@@ -564,8 +559,7 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 	readOnlyRun := callerToolToken != "" && os.Getenv(readOnlyRunEnv) == "1"
 	if readOnlyRun && !readOnlyRunCommands[key] {
 		cliErr := newCLIError("read_only_run", "Looking around can only read. Suggest this as a next step instead.", nil)
-		ReportCLIError(stdout, stderr, cliErr, jsonOut, parsed.CommandPath, fullFlag)
-		return CLIExitCode(cliErr, parsed.CommandPath)
+		return fail(cliErr)
 	}
 	if key == "bot import read" {
 		// Read here, on this computer, and only in the folder the calling bot was made to take
@@ -586,15 +580,13 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 			return runBotImportRead(strings.TrimSpace(path), cwd, stdin, stdout, scope)
 		}()
 		if lErr != nil {
-			ReportCLIError(stdout, stderr, lErr, jsonOut, parsed.CommandPath, fullFlag)
-			return CLIExitCode(lErr, parsed.CommandPath)
+			return fail(lErr)
 		}
 		return 0
 	}
 	if code, lErr, handled := runEnvironmentRuntimeCommand(ctx, tr, key, parsed, userDataPath, jsonOut, stdout); handled {
 		if lErr != nil {
-			ReportCLIError(stdout, stderr, lErr, jsonOut, parsed.CommandPath, fullFlag)
-			return CLIExitCode(lErr, parsed.CommandPath)
+			return fail(lErr)
 		}
 		return code
 	}
@@ -605,8 +597,7 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 
 	rpcMethod, rpcParams, localResult, mapErr := mapCLICommandToRPC(key, parsed, cwd, stdin)
 	if mapErr != nil {
-		ReportCLIError(stdout, stderr, mapErr, jsonOut, parsed.CommandPath, fullFlag)
-		return CLIExitCode(mapErr, parsed.CommandPath)
+		return fail(mapErr)
 	}
 	if readOnlyRun && rpcParams == nil {
 		rpcParams = map[string]any{}
@@ -618,8 +609,7 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 			params["callerToolToken"] = callerToolToken
 		}
 		if pErr := prepareRuntimeParams(ctx, tr, key, params, cwd); pErr != nil {
-			ReportCLIError(stdout, stderr, pErr, jsonOut, parsed.CommandPath, fullFlag)
-			return CLIExitCode(pErr, parsed.CommandPath)
+			return fail(pErr)
 		}
 	}
 	if localResult != nil {
@@ -722,9 +712,6 @@ func runStatusCommand(ctx context.Context, userDataPath string, parsed ParsedArg
 		rtID := tr.runtimeID
 		if tr.cachedStatus != nil {
 			st = *tr.cachedStatus
-			if rtID == "" {
-				rtID = st.RuntimeID
-			}
 		} else {
 			var raw json.RawMessage
 			var cErr *CLIError
@@ -734,9 +721,9 @@ func runStatusCommand(ctx context.Context, userDataPath string, parsed ParsedArg
 				return 1
 			}
 			_ = json.Unmarshal(raw, &st)
-			if rtID == "" {
-				rtID = st.RuntimeID
-			}
+		}
+		if rtID == "" {
+			rtID = st.RuntimeID
 		}
 		proj := map[string]any{
 			"target": map[string]any{"kind": "remote"},
@@ -763,14 +750,14 @@ func runStatusCommand(ctx context.Context, userDataPath string, parsed ParsedArg
 		if mErr == nil {
 			state = "stale_bootstrap"
 		}
-		offline := map[string]any{
-			"target":  map[string]any{"kind": "local"},
-			"app":     map[string]any{"running": false, "pid": nil},
-			"runtime": map[string]any{"state": state, "reachable": false, "runtimeId": nil},
-			"graph":   map[string]any{"state": "not_running"},
-		}
-		rawOff, _ := jsonMarshalNoEscape(offline)
 		if jsonOut {
+			offline := map[string]any{
+				"target":  map[string]any{"kind": "local"},
+				"app":     map[string]any{"running": false, "pid": nil},
+				"runtime": map[string]any{"state": state, "reachable": false, "runtimeId": nil},
+				"graph":   map[string]any{"state": "not_running"},
+			}
+			rawOff, _ := jsonMarshalNoEscape(offline)
 			writeCLISuccess(stdout, "local-status", "none", rawOff, true)
 			return 0
 		}
@@ -795,26 +782,26 @@ func runStatusCommand(ctx context.Context, userDataPath string, parsed ParsedArg
 	if meta != nil && meta.PID > 0 {
 		pid = meta.PID
 	}
-	proj := map[string]any{
-		"target": map[string]any{"kind": "local"},
-		"app":    map[string]any{"running": true, "pid": pid},
-		"runtime": map[string]any{
-			"state":           rtState,
-			"reachable":       true,
-			"connectionState": "ready",
-			"runtimeId":       st.RuntimeID,
-			"appVersion":      st.AppVersion,
-			"capabilities":    st.Capabilities,
-		},
-		"graph": map[string]any{"state": graphState},
-	}
-	if termH := os.Getenv("ORCA_TERMINAL_HANDLE"); termH != "" {
-		proj["caller"] = map[string]any{"kind": "terminal", "terminal": termH}
-	} else if sessID := os.Getenv("ORCA_AGENT_SESSION_ID"); sessID != "" {
-		proj["caller"] = map[string]any{"kind": "agent-session", "sessionId": sessID}
-	}
-	rawProj, _ := jsonMarshalNoEscape(proj)
 	if jsonOut {
+		proj := map[string]any{
+			"target": map[string]any{"kind": "local"},
+			"app":    map[string]any{"running": true, "pid": pid},
+			"runtime": map[string]any{
+				"state":           rtState,
+				"reachable":       true,
+				"connectionState": "ready",
+				"runtimeId":       st.RuntimeID,
+				"appVersion":      st.AppVersion,
+				"capabilities":    st.Capabilities,
+			},
+			"graph": map[string]any{"state": graphState},
+		}
+		if termH := os.Getenv("ORCA_TERMINAL_HANDLE"); termH != "" {
+			proj["caller"] = map[string]any{"kind": "terminal", "terminal": termH}
+		} else if sessID := os.Getenv("ORCA_AGENT_SESSION_ID"); sessID != "" {
+			proj["caller"] = map[string]any{"kind": "agent-session", "sessionId": sessID}
+		}
+		rawProj, _ := jsonMarshalNoEscape(proj)
 		writeCLISuccess(stdout, "local-status", rtID, rawProj, true)
 	} else {
 		fmt.Fprintf(stdout, "Orca runtime: %s (pid=%v, runtimeId=%s, version=%s)\n", rtState, pid, st.RuntimeID, st.AppVersion)
@@ -917,7 +904,7 @@ func runAgentTeamsTmuxShim(ctx context.Context, args []string, stdout, stderr io
 	}
 }
 
-func flagsToCamelParams(parsed ParsedArgs, cwd string, stdin io.Reader) map[string]any {
+func flagsToCamelParams(parsed ParsedArgs, _ string, stdin io.Reader) map[string]any {
 	out := make(map[string]any)
 	for name, fv := range parsed.Flags {
 		if name == "json" || name == "help" || name == "environment" || name == "pairing-code" {
@@ -932,9 +919,12 @@ func flagsToCamelParams(parsed ParsedArgs, cwd string, stdin io.Reader) map[stri
 			out[key] = strings.Split(fv.Str, RepeatedFlagSeparator)
 			continue
 		}
-		if iv, err := strconv.Atoi(fv.Str); err == nil && (key == "cols" || key == "rows" || key == "port" || key == "limit" || key == "offset" || key == "timeoutMs" || key == "maxBytes" || key == "scrollbackRows") {
-			out[key] = iv
-			continue
+		switch key {
+		case "cols", "rows", "port", "limit", "offset", "timeoutMs", "maxBytes", "scrollbackRows":
+			if iv, err := strconv.Atoi(fv.Str); err == nil {
+				out[key] = iv
+				continue
+			}
 		}
 		out[key] = fv.Str
 	}
@@ -956,11 +946,13 @@ func flagsToCamelParams(parsed ParsedArgs, cwd string, stdin io.Reader) map[stri
 			}
 		}
 	}
-	_ = cwd
 	return out
 }
 
 func kebabToCamel(s string) string {
+	if !strings.Contains(s, "-") {
+		return s
+	}
 	parts := strings.Split(s, "-")
 	for i := 1; i < len(parts); i++ {
 		if len(parts[i]) > 0 {
@@ -992,9 +984,9 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 	var selectors []string
 	switch key {
 	case "tab profile delete":
-		profileID := firstFlagOr(parsed, "profile", "")
-		if strings.TrimSpace(profileID) == "" {
-			return "", nil, nil, newCLIError("invalid_argument", "Missing required --profile", nil)
+		profileID, err := requiredCLIFlag(parsed, "profile")
+		if err != nil {
+			return "", nil, nil, err
 		}
 		return "browser.profileDelete", map[string]any{"profileId": profileID}, nil, nil
 	case "browser tab close", "tab close":
@@ -1086,8 +1078,6 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 		return "pairing.getEndpoints", map[string]any{}, nil, nil
 	case "environment list":
 		return "remotes.list", map[string]any{}, nil, nil
-	case "environment doctor":
-		return "environment.doctor", p, nil, nil
 
 	// Repo / Project / Worktree / Workspace / Reference
 	case "repo list":
@@ -1097,17 +1087,9 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 		if !ok {
 			return "repo.add", map[string]any{}, nil, nil
 		}
-		if pathStr == "." || pathStr == ".." || strings.HasPrefix(pathStr, "./") || strings.HasPrefix(pathStr, "../") {
-			pathStr = filepath.Join(effectiveCWD(cwd), pathStr)
-		} else if !filepath.IsAbs(pathStr) && !isWindowsAbsolutePathLike(pathStr) {
-			pathStr = filepath.Join(effectiveCWD(cwd), pathStr)
-		}
-		params := map[string]any{"path": filepath.Clean(pathStr)}
-		if kind, ok := parsed.StringFlag("kind"); ok {
-			if kind != "git" && kind != "folder" {
-				return "", nil, nil, newCLIError("invalid_argument", "--kind must be git or folder", nil)
-			}
-			params["kind"] = kind
+		params := map[string]any{"path": filepath.Clean(resolveCLIPath(pathStr, cwd))}
+		if err := addOptionalRepoKind(params, parsed); err != nil {
+			return "", nil, nil, err
 		}
 		return "repo.add", params, nil, nil
 	case "repo rm":
@@ -1291,14 +1273,8 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 		return "ssh.listTargets", p, nil, nil
 	case "host add":
 		return "ssh.addTarget", p, nil, nil
-	case "host rm":
-		return "ssh.removeTarget", p, nil, nil
 	case "host connect":
 		return "ssh.connect", p, nil, nil
-	case "profile list":
-		return "profile.list", p, nil, nil
-	case "profile use", "profile select":
-		return "profile.setActive", map[string]any{"profileId": firstFlagOr(parsed, "profile", firstFlagOr(parsed, "id", ""))}, nil, nil
 	case "automations list":
 		return "automation.list", p, nil, nil
 	case "automations show":
@@ -1347,24 +1323,12 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 		return "webhooks.check", wp, nil, nil
 	case "automations watch-pr":
 		return "automation.watchPr", p, nil, nil
-	case "mcp list":
-		return "mcpServers.list", p, nil, nil
 	case "mcp add":
 		return "mcpServers.add", p, nil, nil
 	case "mcp rm":
 		return "mcpServers.remove", p, nil, nil
 	case "skills list", "skills discover":
 		return "skills.discover", p, nil, nil
-	case "plugin list":
-		return "plugins.list", p, nil, nil
-	case "plugin install":
-		return "plugins.install", p, nil, nil
-	case "plugin update":
-		return "plugins.update", p, nil, nil
-	case "plugin uninstall", "plugin rm":
-		return "plugins.uninstall", p, nil, nil
-	case "plugin open":
-		return "plugins.open", p, nil, nil
 	case "plugin consent":
 		return "plugins.consent", p, nil, nil
 	case "diagnostics memory":
@@ -1405,7 +1369,7 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 		return method, p, nil, nil
 	}
 	if len(parts) >= 2 && parts[0] == "orchestration" {
-		return mapOrchestrationCommand(parts[1:], p), p, nil, nil
+		return mapOrchestrationCommand(parts[1:]), p, nil, nil
 	}
 	if len(parts) >= 1 && (parts[0] == "browser" || isTopLevelBrowserVerb(parts[0])) {
 		sub := parts
@@ -1440,18 +1404,18 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 			// --import <app> names where the old bot lives; a folder (--import-path) or --import-agent
 			// alone is an Orca bot's home.
 			app, hasApp := p["import"].(string)
-			_, hasPath := p["importPath"].(string)
-			_, hasAgent := p["importAgent"].(string)
-			if !hasApp && (hasPath || hasAgent) {
-				app, hasApp = "orca", true
-			}
-			if hasApp {
-				from := map[string]any{"app": app}
-				if v, ok := p["importPath"].(string); ok {
-					from["path"] = v
+			path, hasPath := p["importPath"].(string)
+			agent, hasAgent := p["importAgent"].(string)
+			if hasApp || hasPath || hasAgent {
+				if !hasApp {
+					app = "orca"
 				}
-				if v, ok := p["importAgent"].(string); ok {
-					from["agent"] = v
+				from := map[string]any{"app": app}
+				if hasPath {
+					from["path"] = path
+				}
+				if hasAgent {
+					from["agent"] = agent
 				}
 				delete(p, "import")
 				delete(p, "importPath")
@@ -1507,21 +1471,6 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 		return "bots." + joinCamelTail(parts[1:]), p, nil, nil
 	}
 	switch key {
-	case "webhooks list":
-		return "webhooks.list", p, nil, nil
-	case "webhooks show", "webhooks calls", "webhooks check":
-		p["hookId"] = p["hook"]
-		delete(p, "hook")
-		method := "webhooks." + parts[1]
-		if key == "webhooks show" {
-			method = "webhooks.card"
-		}
-		if key == "webhooks calls" && parsed.HasFlag("call") {
-			method = "webhooks.call"
-			p["callId"] = p["call"]
-			delete(p, "call")
-		}
-		return method, p, nil, nil
 	case "emulator devices":
 		return "emulator.listDevices", p, nil, nil
 	case "computer wait":
@@ -1542,20 +1491,11 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 	case "speech openai-key status", "speech openai-key set", "speech openai-key clear":
 		return "speech.openAiKey." + parts[2], map[string]any{}, nil, nil
 	}
-	if len(parts) >= 2 && parts[0] == "artifacts" {
-		return "artifacts." + joinCamelTail(parts[1:]), p, nil, nil
-	}
 	if len(parts) >= 2 && parts[0] == "plugin" {
 		return "plugins." + joinCamelTail(parts[1:]), p, nil, nil
 	}
 	if len(parts) >= 2 && parts[0] == "mcp" {
 		return "mcpServers." + joinCamelTail(parts[1:]), p, nil, nil
-	}
-	if len(parts) >= 2 && parts[0] == "skills" {
-		return "skills." + joinCamelTail(parts[1:]), p, nil, nil
-	}
-	if len(parts) >= 2 && (parts[0] == "linear" || parts[0] == "jira" || parts[0] == "github" || parts[0] == "gitlab" || parts[0] == "bitbucket") {
-		return parts[0] + "." + joinCamelTail(parts[1:]), p, nil, nil
 	}
 	if len(parts) >= 1 && parts[0] == "vm" {
 		return "runtimeEnvironment.wakeRecipeVm", p, nil, nil
@@ -1571,7 +1511,7 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 	return kebabToCamel(parts[0]), p, nil, nil
 }
 
-func mapOrchestrationCommand(tail []string, p map[string]any) string {
+func mapOrchestrationCommand(tail []string) string {
 	joined := strings.Join(tail, " ")
 	switch joined {
 	case "run create":
@@ -1623,7 +1563,6 @@ func mapOrchestrationCommand(tail []string, p map[string]any) string {
 	case "request show":
 		return "orchestration.requestShow"
 	default:
-		_ = p
 		return "orchestration." + joinCamelTail(tail)
 	}
 }

@@ -47,13 +47,14 @@ var (
 	keyStart      = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]+-----`)
 	keyEnd        = regexp.MustCompile(`-----END [A-Z0-9 ]+-----`)
 	camel         = regexp.MustCompile(`([a-z0-9])([A-Z])`)
+	wordBreaks    = strings.NewReplacer("_", " ", "-", " ")
 )
 
 // LeftOut replaces a line that looked like it held a secret.
 const LeftOut = "[line left out: it looked like it held a secret]"
 
 func words(line string) string {
-	return strings.NewReplacer("_", " ", "-", " ").Replace(camel.ReplaceAllString(line, "$1 $2"))
+	return wordBreaks.Replace(camel.ReplaceAllString(line, "$1 $2"))
 }
 
 // LooksSecret reports whether one line looks like it holds a secret.
@@ -78,17 +79,18 @@ func indentOf(line string) int {
 // whole, to the end if it never ends.
 func Redact(text string) (string, int) {
 	lines := strings.Split(text, "\n")
-	out := make([]string, 0, len(lines))
+	out := lines[:0] // Each input line emits at most one output line.
 	left := 0
 	inBlock := false
 	yamlIndent := -1 // inside a YAML block under a secret-named key: lines indented past this go
 	inTOML := false  // inside a TOML table named like a secret: lines up to the next table go
 	for _, raw := range lines {
 		if yamlIndent >= 0 {
-			if strings.TrimSpace(raw) == "" || indentOf(raw) > yamlIndent {
-				if strings.TrimSpace(raw) != "" {
-					left++
-				}
+			if strings.TrimSpace(raw) == "" {
+				continue
+			}
+			if indentOf(raw) > yamlIndent {
+				left++
 				continue
 			}
 			yamlIndent = -1
@@ -137,19 +139,23 @@ var secretParamWords = map[string]bool{"key": true, "apikey": true, "token": tru
 
 // hasSecretParam: a URL query parameter whose name says it carries a key (api_key=, accessToken=).
 func hasSecretParam(line string) bool {
-	for _, w := range strings.Fields(line) {
-		i := strings.Index(w, "://")
-		if i <= 0 {
+	for w := range strings.FieldsSeq(line) {
+		scheme, rest, ok := strings.Cut(w, "://")
+		if !ok || scheme == "" {
 			continue
 		}
-		q := strings.Index(w[i:], "?")
-		if q < 0 {
+		_, query, ok := strings.Cut(rest, "?")
+		if !ok {
 			continue
 		}
-		vals, _ := url.ParseQuery(strings.SplitN(w[i+q+1:], "#", 2)[0])
+		query, _, _ = strings.Cut(query, "#")
+		vals, _ := url.ParseQuery(query)
 		for name, vs := range vals {
-			for _, part := range strings.Fields(strings.ToLower(strings.ReplaceAll(words(name), ".", " "))) {
-				if secretParamWords[part] && len(vs) > 0 && vs[0] != "" {
+			if len(vs) == 0 || vs[0] == "" {
+				continue
+			}
+			for part := range strings.FieldsSeq(strings.ToLower(strings.ReplaceAll(words(name), ".", " "))) {
+				if secretParamWords[part] {
 					return true
 				}
 			}
@@ -250,12 +256,12 @@ func valueIsStandIn(v string) bool {
 }
 
 // tokenMatchIsStandIn: m, a token shape's match, is a made-up key. A private key block never is.
-func tokenMatchIsStandIn(m string) bool {
+func tokenMatchIsStandIn(m string, tail []byte) bool {
 	if strings.Contains(m, "-----BEGIN") {
 		return false
 	}
 	if kv := keywordValue.FindStringSubmatch(m); kv != nil {
-		return valueIsStandIn(kv[1])
+		return valueIsStandIn(kv[1]) && !(envReaderValue.MatchString(kv[1]) && envDefaultHoldsSecret(tail))
 	}
 	t := strings.TrimLeft(m, " \t\r\n\"'`([{<=:,;")
 	t = strings.TrimRight(t, " \t\r\n")
@@ -268,7 +274,7 @@ func tokenMatchIsStandIn(m string) bool {
 	}
 	body := t[loc[1]:]
 	if strings.HasPrefix(t, "eyJ") {
-		body = strings.NewReplacer(".", "").Replace(body)
+		body = strings.ReplaceAll(body, ".", "")
 	}
 	// The AWS shape owns the character after the key; it is no part of the body.
 	if strings.HasPrefix(t, "AKIA") || strings.HasPrefix(t, "ASIA") {
@@ -286,15 +292,9 @@ var (
 
 // envDefaultHoldsSecret: the rest of the line after an env reader has a quoted literal of eight
 // or more characters that mixes letters and digits.
-func envDefaultHoldsSecret(data []byte, start int) bool {
-	end := start + 240
-	if nl := bytes.IndexByte(data[start:], '\n'); nl >= 0 && start+nl < end {
-		end = start + nl
-	}
-	if end > len(data) {
-		end = len(data)
-	}
-	for _, m := range quotedLiteral.FindAllSubmatch(data[start:end], -1) {
+func envDefaultHoldsSecret(tail []byte) bool {
+	line, _, _ := bytes.Cut(tail[:min(len(tail), 240)], []byte("\n"))
+	for _, m := range quotedLiteral.FindAllSubmatch(line, -1) {
 		hasLetter, hasDigit := false, false
 		for _, c := range m[1] {
 			switch {
@@ -323,12 +323,11 @@ func FindSecret(data []byte) int {
 		}
 		start, end := off+loc[0], off+loc[1]
 		m := string(data[start:end])
-		kv := keywordValue.FindStringSubmatch(m)
-		if !tokenMatchIsStandIn(m) || (kv != nil && envReaderValue.MatchString(kv[1]) && envDefaultHoldsSecret(data, start)) {
+		if !tokenMatchIsStandIn(m, data[start:]) {
 			if data[start] == '\n' && start+1 < len(data) {
 				start++ // the character before the key shape was the line break
 			}
-			return 1 + strings.Count(string(data[:start]), "\n")
+			return 1 + bytes.Count(data[:start], []byte("\n"))
 		}
 		off = start + 1
 	}

@@ -1082,15 +1082,27 @@ func (m *agentSessionManager) reattachBotChat(sessionID string) {
 	}
 }
 
+func (s *runtimeServer) openBotChatCount(botID string) int {
+	m := s.agentSessions
+	if m == nil {
+		return 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	open := 0
+	for _, rec := range m.sessions {
+		if rec.Bot != nil && rec.Bot.BotID == botID && !rec.Bot.Retired {
+			open++
+		}
+	}
+	return open
+}
+
 // botForChatLocked checks a bot may have a chat now. Callers hold s.botsMu.
 func (s *runtimeServer) botForChatLocked(ctx context.Context, id string) (botRecord, error) {
-	bots, err := s.normalizedBotsLocked(ctx)
+	b, err := s.normalizedBotLocked(ctx, id)
 	if err != nil {
 		return nil, err
-	}
-	_, b := findBot(bots, id)
-	if b == nil {
-		return nil, botErr("not_found", "Bot not found")
 	}
 	if botString(b, "status") == botStatusImported {
 		return nil, botErr("bot_imported_needs_home", "This bot came from Orca. Import its files first (bots.import.orca).")

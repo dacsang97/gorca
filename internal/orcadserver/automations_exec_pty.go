@@ -89,114 +89,11 @@ func BuildShellSafePTYLaunchPlan(
 	wtPath string,
 	orcadRoot string,
 ) (ptyLaunchPlan, error) {
-	normAgent, err := NormalizeAutomationAgentID(agentID)
-	if err != nil {
-		return ptyLaunchPlan{}, err
-	}
-	if strings.TrimSpace(execPath) == "" {
-		return ptyLaunchPlan{}, fmt.Errorf("The %s CLI executable was not found on PATH.", normAgent)
-	}
-
-	rawArgs := auto.ExtraAgentArgs
-	if auto.AgentArgs != nil && strings.TrimSpace(*auto.AgentArgs) != "" {
-		rawArgs = *auto.AgentArgs
-	}
-	parsedExtras, err := ParseAndValidateExtraAgentArgs(normAgent, rawArgs, wtPath, orcadRoot)
-	if err != nil {
-		return ptyLaunchPlan{}, err
-	}
-
-	var flagTokens []string
-	// Structured LaunchPreferences (`model`, `effort`, owner-approved `permissionMode`)
-	if auto.LaunchPreferences != nil {
-		if auto.LaunchPreferences.Model != "" && !parsedExtras.HasModel {
-			flagTokens = append(flagTokens, "--model", auto.LaunchPreferences.Model)
-		}
-		if eff := auto.LaunchPreferences.Options["effort"]; eff != "" && !parsedExtras.HasEffort {
-			switch normAgent {
-			case "codex":
-				flagTokens = append(flagTokens, "-c", "model_reasoning_effort="+eff)
-			case "pi":
-				flagTokens = append(flagTokens, "--thinking", eff)
-			case "claude", "antigravity", "codebuddy", "grok":
-				flagTokens = append(flagTokens, "--effort", eff)
-			}
-		}
-		if pm := strings.TrimSpace(auto.LaunchPreferences.PermissionMode); pm != "" && pm != "default" {
-			flagTokens = append(flagTokens, mapOwnerPermissionModeToProviderFlags(normAgent, pm)...)
-		}
-	}
-	flagTokens = append(flagTokens, parsedExtras.Tokens...)
-
-	resolvedShell, dialect := ResolvePTYStartupShell(shellOverride)
-	env := map[string]string{
-		automationExecPathEnvVar: execPath,
-	}
-
-	// Build quoted argv tokens and verify zero control chars + round-trip tokenization!
-	quotedFlags := make([]string, len(flagTokens))
-	for i, tok := range flagTokens {
-		if hasExtraAgentControlChar(tok) {
-			return ptyLaunchPlan{}, fmt.Errorf("Startup flag %q contains forbidden control characters.", tok)
-		}
-		quotedFlags[i] = QuoteStartupArg(tok, dialect)
-		if dialect == StartupShellPosix {
-			reparsed, spans, tErr := TokenizePosixCommandTemplate(quotedFlags[i])
-			if tErr != nil || len(reparsed) != 1 || reparsed[0] != tok || (len(spans) == 1 && spans[0].divergesFromShell) {
-				return ptyLaunchPlan{}, fmt.Errorf("Failed to safely quote startup flag %q.", tok)
-			}
-		}
-	}
-
-	var execExpr string
-	switch dialect {
-	case StartupShellPowerShell:
-		execExpr = `& $env:` + automationExecPathEnvVar
-	case StartupShellCmd:
-		execExpr = `"%` + automationExecPathEnvVar + `%"`
-	default:
-		execExpr = `"$` + automationExecPathEnvVar + `"`
-	}
-
-	parts := []string{execExpr}
-	parts = append(parts, quotedFlags...)
-
-	promptSpec, supportsArgvPrompt := agentPromptArgs[normAgent]
-	// On `cmd.exe`, `%VAR%` cannot safely carry multiline prompts; fall back to post-spawn PTY stdin delivery!
-	if supportsArgvPrompt && dialect != StartupShellCmd {
-		env[automationPromptEnvVar] = auto.Prompt
-		if promptSpec.before != "" {
-			parts = append(parts, QuoteStartupArg(promptSpec.before, dialect))
-		}
-		if promptSpec.after != "" {
-			parts = append(parts, QuoteStartupArg(promptSpec.after, dialect))
-		}
-		if dialect == StartupShellPowerShell {
-			parts = append(parts, "$env:"+automationPromptEnvVar)
-		} else {
-			parts = append(parts, `"$`+automationPromptEnvVar+`"`)
-		}
-		return ptyLaunchPlan{
-			Command:      strings.Join(parts, " "),
-			Shell:        resolvedShell,
-			ShellDialect: dialect,
-			Env:          env,
-		}, nil
-	}
-
-	// Interactive-only TUI (`antigravity`/`agy`, `aider`, `amp`) or `cmd.exe`: deliver prompt via PTY stdin post-spawn!
-	return ptyLaunchPlan{
-		Command:           strings.Join(parts, " "),
-		Shell:             resolvedShell,
-		ShellDialect:      dialect,
-		Env:               env,
-		PostSpawnStdinTxt: auto.Prompt,
-	}, nil
+	return buildShellSafePTYPlan(agentID, execPath, shellOverride, &auto, wtPath, orcadRoot, nil)
 }
 
-// BuildShellSafePTYResumePlan constructs a shell-dialect-quoted interactive CLI resume command
-// for an executed automation run (`--resume <id>`, `resume <id>`, `--conversation <id>`, `--session <id>`,
-// or workspace-scoped `--continue` / `resume --last` when no provider session ID was recorded).
+// BuildShellSafePTYResumePlan resumes a provider session, or the workspace's
+// last conversation when no provider session ID was recorded.
 func BuildShellSafePTYResumePlan(
 	agentID string,
 	execPath string,
@@ -206,85 +103,111 @@ func BuildShellSafePTYResumePlan(
 	orcadRoot string,
 	providerSessionID string,
 ) (ptyLaunchPlan, error) {
-	normAgent, err := NormalizeAutomationAgentID(agentID)
+	return buildShellSafePTYPlan(agentID, execPath, shellOverride, &auto, wtPath, orcadRoot, &providerSessionID)
+}
+
+func ptyLaunchFlags(agent string, prefs *AutomationLaunchPreferences, extras ParsedExtraAgentArgs) []string {
+	var flags []string
+	if prefs != nil {
+		if prefs.Model != "" && !extras.HasModel {
+			flags = append(flags, "--model", prefs.Model)
+		}
+		if eff := prefs.Options["effort"]; eff != "" && !extras.HasEffort {
+			switch agent {
+			case "codex":
+				flags = append(flags, "-c", "model_reasoning_effort="+eff)
+			case "pi":
+				flags = append(flags, "--thinking", eff)
+			case "claude", "antigravity", "codebuddy", "grok":
+				flags = append(flags, "--effort", eff)
+			}
+		}
+		if pm := strings.TrimSpace(prefs.PermissionMode); pm != "" && pm != "default" {
+			flags = append(flags, mapOwnerPermissionModeToProviderFlags(agent, pm)...)
+		}
+	}
+	return append(flags, extras.Tokens...)
+}
+
+// A nil resumeID starts a run; an empty ID still requests a resume.
+func buildShellSafePTYPlan(agentID, execPath, shellOverride string, auto *Automation, wtPath, orcadRoot string, resumeID *string) (ptyLaunchPlan, error) {
+	agent, err := NormalizeAutomationAgentID(agentID)
 	if err != nil {
 		return ptyLaunchPlan{}, err
 	}
 	if strings.TrimSpace(execPath) == "" {
-		return ptyLaunchPlan{}, fmt.Errorf("The %s CLI executable was not found on PATH.", normAgent)
+		return ptyLaunchPlan{}, fmt.Errorf("The %s CLI executable was not found on PATH.", agent)
 	}
 
-	var flagTokens []string
-	rawArgs := auto.ExtraAgentArgs
-	if auto.AgentArgs != nil && strings.TrimSpace(*auto.AgentArgs) != "" {
-		rawArgs = *auto.AgentArgs
+	var flags []string
+	extras, err := auto.parseLaunchArgs(agent, wtPath, orcadRoot)
+	if err == nil {
+		flags = ptyLaunchFlags(agent, auto.LaunchPreferences, extras)
+	} else if resumeID == nil {
+		return ptyLaunchPlan{}, err
 	}
-	if parsedExtras, pErr := ParseAndValidateExtraAgentArgs(normAgent, rawArgs, wtPath, orcadRoot); pErr == nil {
-		if auto.LaunchPreferences != nil {
-			if auto.LaunchPreferences.Model != "" && !parsedExtras.HasModel {
-				flagTokens = append(flagTokens, "--model", auto.LaunchPreferences.Model)
-			}
-			if eff := auto.LaunchPreferences.Options["effort"]; eff != "" && !parsedExtras.HasEffort {
-				switch normAgent {
-				case "codex":
-					flagTokens = append(flagTokens, "-c", "model_reasoning_effort="+eff)
-				case "pi":
-					flagTokens = append(flagTokens, "--thinking", eff)
-				case "claude", "antigravity", "codebuddy", "grok":
-					flagTokens = append(flagTokens, "--effort", eff)
-				}
-			}
-			if pm := strings.TrimSpace(auto.LaunchPreferences.PermissionMode); pm != "" && pm != "default" {
-				flagTokens = append(flagTokens, mapOwnerPermissionModeToProviderFlags(normAgent, pm)...)
-			}
+	// Resume can proceed without the original launch flags if they are no longer valid.
+	action := "Startup"
+	if resumeID != nil {
+		action = "Resume"
+		sid := strings.TrimSpace(*resumeID)
+		if hasExtraAgentControlChar(sid) {
+			sid = ""
 		}
-		flagTokens = append(flagTokens, parsedExtras.Tokens...)
+		flags = append(flags, providerCLIResumeTokens(agent, sid)...)
 	}
 
-	sid := strings.TrimSpace(providerSessionID)
-	if hasExtraAgentControlChar(sid) {
-		sid = ""
+	shell, dialect := ResolvePTYStartupShell(shellOverride)
+	plan := ptyLaunchPlan{
+		Shell:        shell,
+		ShellDialect: dialect,
+		Env:          map[string]string{automationExecPathEnvVar: execPath},
 	}
-	flagTokens = append(flagTokens, providerCLIResumeTokens(normAgent, sid)...)
-
-	resolvedShell, dialect := ResolvePTYStartupShell(shellOverride)
-	env := map[string]string{
-		automationExecPathEnvVar: execPath,
-	}
-
-	quotedFlags := make([]string, len(flagTokens))
-	for i, tok := range flagTokens {
-		if hasExtraAgentControlChar(tok) {
-			return ptyLaunchPlan{}, fmt.Errorf("Resume flag %q contains forbidden control characters.", tok)
-		}
-		quotedFlags[i] = QuoteStartupArg(tok, dialect)
-		if dialect == StartupShellPosix {
-			reparsed, spans, tErr := TokenizePosixCommandTemplate(quotedFlags[i])
-			if tErr != nil || len(reparsed) != 1 || reparsed[0] != tok || (len(spans) == 1 && spans[0].divergesFromShell) {
-				return ptyLaunchPlan{}, fmt.Errorf("Failed to safely quote resume flag %q.", tok)
-			}
-		}
-	}
-
-	var execExpr string
+	parts := make([]string, 1, 1+len(flags)+3)
 	switch dialect {
 	case StartupShellPowerShell:
-		execExpr = `& $env:` + automationExecPathEnvVar
+		parts[0] = `& $env:` + automationExecPathEnvVar
 	case StartupShellCmd:
-		execExpr = `"%` + automationExecPathEnvVar + `%"`
+		parts[0] = `"%` + automationExecPathEnvVar + `%"`
 	default:
-		execExpr = `"$` + automationExecPathEnvVar + `"`
+		parts[0] = `"$` + automationExecPathEnvVar + `"`
+	}
+	for _, tok := range flags {
+		if hasExtraAgentControlChar(tok) {
+			return ptyLaunchPlan{}, fmt.Errorf("%s flag %q contains forbidden control characters.", action, tok)
+		}
+		quoted := QuoteStartupArg(tok, dialect)
+		if dialect == StartupShellPosix {
+			reparsed, spans, err := TokenizePosixCommandTemplate(quoted)
+			if err != nil || len(reparsed) != 1 || reparsed[0] != tok || (len(spans) == 1 && spans[0].divergesFromShell) {
+				return ptyLaunchPlan{}, fmt.Errorf("Failed to safely quote %s flag %q.", strings.ToLower(action), tok)
+			}
+		}
+		parts = append(parts, quoted)
 	}
 
-	parts := make([]string, 0, 1+len(quotedFlags))
-	parts = append(parts, execExpr)
-	parts = append(parts, quotedFlags...)
-	return ptyLaunchPlan{
-		Command:      strings.Join(parts, " "),
-		Shell:        resolvedShell,
-		ShellDialect: dialect,
-		Env:          env,
-	}, nil
+	if resumeID == nil {
+		spec, supportsArgvPrompt := agentPromptArgs[agent]
+		if !supportsArgvPrompt || dialect == StartupShellCmd {
+			// Interactive TUIs and cmd.exe cannot safely carry the prompt in argv.
+			plan.PostSpawnStdinTxt = auto.Prompt
+		} else {
+			plan.Env[automationPromptEnvVar] = auto.Prompt
+			if spec.before != "" {
+				parts = append(parts, QuoteStartupArg(spec.before, dialect))
+			}
+			if spec.after != "" {
+				parts = append(parts, QuoteStartupArg(spec.after, dialect))
+			}
+			if dialect == StartupShellPowerShell {
+				parts = append(parts, "$env:"+automationPromptEnvVar)
+			} else {
+				parts = append(parts, `"$`+automationPromptEnvVar+`"`)
+			}
+		}
+	}
+	plan.Command = strings.Join(parts, " ")
+	return plan, nil
 }
 
 func providerCLIResumeTokens(normAgent, sid string) []string {

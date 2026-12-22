@@ -55,6 +55,9 @@ var (
 	referenceBitbucketPR = regexp.MustCompile(`^(/.+)/pull-requests/([0-9]+)(?:/.*)?$`)
 	referenceGitRoute    = regexp.MustCompile(`^(/[^/]+/[^/]+)/(pull|pulls|issues)/([0-9]+)(?:/.*)?$`)
 	referenceIssueKey    = regexp.MustCompile(`(?i)^[A-Z][A-Z0-9_]*-[0-9]+$`)
+	referenceIssueRoute  = regexp.MustCompile(`^(/[^/]+/[^/]+)/issues/([0-9]+)(?:/.*)?$`)
+	gitLabWorkItem       = regexp.MustCompile(`/-/work_items/([0-9]+)$`)
+	bitbucketRepoPath    = regexp.MustCompile(`/(?:projects|users)/[^/]+/repos/[^/]+$`)
 )
 
 func (s *runtimeServer) referenceList(ctx context.Context, raw json.RawMessage) (any, *orcarpc.RPCError) {
@@ -702,10 +705,23 @@ func mergeReferenceAttachment(previous, item referenceAttachment) referenceAttac
 	return previous
 }
 
+func (item referenceAttachment) identifierOrNumber() string {
+	if id := firstNonempty(item.Identifier, item.LinearIdentifier, item.JiraIdentifier); id != "" {
+		return id
+	}
+	return strconv.FormatInt(item.Number, 10)
+}
+
 func slicesContainsMatchingAttachment(items []referenceAttachment, target referenceAttachment) bool {
+	if len(items) == 0 {
+		return false
+	}
+	identity := referenceIdentity(target)
 	for _, item := range items {
-		if referenceIdentity(item) == referenceIdentity(target) ||
-			(item.Provider == target.Provider && item.Type == target.Type && firstNonempty(item.Identifier, item.LinearIdentifier, item.JiraIdentifier, fmt.Sprint(item.Number)) == firstNonempty(target.Identifier, target.LinearIdentifier, target.JiraIdentifier, fmt.Sprint(target.Number))) {
+		if referenceIdentity(item) == identity {
+			return true
+		}
+		if item.Provider == target.Provider && item.Type == target.Type && item.identifierOrNumber() == target.identifierOrNumber() {
 			return true
 		}
 	}
@@ -731,36 +747,34 @@ func referenceIdentity(item referenceAttachment) string {
 	if identity := provenReferenceIdentity(item); identity != "" {
 		return identity
 	}
+	return legacyReferenceIdentity(item)
+}
+
+func referenceContext(raw json.RawMessage) string {
+	var normalized any
+	if len(raw) == 0 || json.Unmarshal(raw, &normalized) != nil {
+		return ""
+	}
+	data, _ := json.Marshal(normalized)
+	return string(data)
+}
+
+func legacyReferenceIdentity(item referenceAttachment) string {
+	// Legacy keys distinguish a numeric issue number from a string identifier.
 	identifier := any(item.Number)
 	if value := firstNonempty(item.Identifier, item.LinearIdentifier, item.JiraIdentifier); value != "" {
 		identifier = value
 	}
-	context := ""
-	if len(item.TaskSourceContext) > 0 {
-		var normalized any
-		if json.Unmarshal(item.TaskSourceContext, &normalized) == nil {
-			data, _ := json.Marshal(normalized)
-			context = string(data)
-		}
-	}
-	data, _ := json.Marshal([]any{"legacy", item.Provider, item.Type, identifier, context, item.RepoID, item.LinearWorkspaceID, item.LinearOrganizationURLKey, item.URL})
+	data, _ := json.Marshal([]any{"legacy", item.Provider, item.Type, identifier, referenceContext(item.TaskSourceContext), item.RepoID, item.LinearWorkspaceID, item.LinearOrganizationURLKey, item.URL})
 	return string(data)
 }
 
 func referenceDedupeKey(item referenceAttachment) string {
-	context := ""
-	if len(item.TaskSourceContext) > 0 {
-		var normalized any
-		if json.Unmarshal(item.TaskSourceContext, &normalized) == nil {
-			data, _ := json.Marshal(normalized)
-			context = string(data)
-		}
-	}
 	if proven := provenReferenceIdentity(item); proven != "" {
-		data, _ := json.Marshal([]string{proven, context})
+		data, _ := json.Marshal([]string{proven, referenceContext(item.TaskSourceContext)})
 		return string(data)
 	}
-	return referenceIdentity(item)
+	return legacyReferenceIdentity(item)
 }
 
 func provenReferenceIdentity(item referenceAttachment) string {
@@ -787,7 +801,7 @@ func provenReferenceIdentity(item referenceAttachment) string {
 		path = strings.ToLower(path)
 	}
 	if item.Provider == "gitlab" {
-		path = regexp.MustCompile(`/\-/work_items/([0-9]+)$`).ReplaceAllString(path, "/-/issues/$1")
+		path = gitLabWorkItem.ReplaceAllString(path, "/-/issues/$1")
 	}
 	data, _ := json.Marshal([]string{item.Provider, item.Type, strings.ToLower(u.Host), path})
 	return string(data)
@@ -859,7 +873,7 @@ func parseReferenceURL(value, providerHint string) (referenceAttachment, error) 
 		item.URL = u.String()
 		return item, nil
 	}
-	if match := referenceBitbucketPR.FindStringSubmatch(path); match != nil && (host == "bitbucket.org" || regexp.MustCompile(`/projects/[^/]+/repos/[^/]+$`).MatchString(match[1]) || regexp.MustCompile(`/users/[^/]+/repos/[^/]+$`).MatchString(match[1]) || providerHint == "bitbucket") {
+	if match := referenceBitbucketPR.FindStringSubmatch(path); match != nil && (host == "bitbucket.org" || bitbucketRepoPath.MatchString(match[1]) || providerHint == "bitbucket") {
 		number, ok := referenceNumber(match[2])
 		if !ok {
 			return referenceAttachment{}, fmt.Errorf("Reference numbers must be positive safe integers.")
@@ -936,7 +950,7 @@ func parseReferenceQuery(value string) (referenceQuery, error) {
 	u, err := url.Parse(value)
 	if err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
 		path := u.EscapedPath()
-		match := regexp.MustCompile(`^(/[^/]+/[^/]+)/issues/([0-9]+)(?:/.*)?$`).FindStringSubmatch(path)
+		match := referenceIssueRoute.FindStringSubmatch(path)
 		if match != nil {
 			if _, ok := referenceNumber(match[2]); !ok {
 				return referenceQuery{}, fmt.Errorf("Reference numbers must be positive safe integers.")

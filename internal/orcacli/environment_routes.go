@@ -19,21 +19,20 @@ import (
 // whose behavior is backed by a runtime RPC. Commands that read or update the
 // local saved-environment catalog are handled separately.
 func environmentRoute(key string, parsed ParsedArgs, params map[string]any) (string, bool) {
-	switch key {
-	case "environment doctor":
-		return "environment.doctor", true
-	case "environment status", "environment update", "environment rollback", "environment recover", "environment stop", "environment forget", "environment cancel-stop":
+	if method := managedEnvironmentMethod(key); method != "" {
 		if selector, ok := parsed.StringFlag("environment"); ok {
 			params["selector"] = selector
 		}
 		delete(params, "environment")
 		delete(params, "yes")
-		if key == "environment update" {
-			if parsed.BoolFlag("force") && parsed.BoolFlag("yes") {
-				params["endInProcessTerminals"] = true
-			}
+		if key == "environment update" && parsed.BoolFlag("force") && parsed.BoolFlag("yes") {
+			params["endInProcessTerminals"] = true
 		}
-		return managedEnvironmentMethod(key), true
+		return method, true
+	}
+	switch key {
+	case "environment doctor":
+		return "environment.doctor", true
 	case "host name":
 		if name, ok := parsed.StringFlag("name"); ok {
 			delete(params, "name")
@@ -114,10 +113,10 @@ func runLocalEnvironmentCommand(ctx context.Context, key string, parsed ParsedAr
 			fmt.Fprintln(stdout, formatEnvironmentSummaries(environments))
 		}
 		return 0, nil, true
-	case "environment show":
-		selector, ok := parsed.StringFlag("environment")
-		if !ok || strings.TrimSpace(selector) == "" {
-			return 1, newCLIError("invalid_argument", "Missing required --environment", nil), true
+	case "environment show", "environment rm":
+		selector, flagErr := requiredCLIFlag(parsed, "environment")
+		if flagErr != nil {
+			return 1, flagErr, true
 		}
 		if isLocalEnvironmentSelector(selector) {
 			return 1, newCLIError("invalid_argument", "--environment local names this machine's own Orca, not a saved environment.", nil), true
@@ -130,27 +129,13 @@ func runLocalEnvironmentCommand(ctx context.Context, key string, parsed ParsedAr
 		if !ok {
 			return 1, newCLIError("selector_not_found", "Saved environment not found: "+selector, nil), true
 		}
-		if jsonOut {
-			writeCLISuccess(stdout, "local", "local", mustJSON(map[string]any{"environment": environment}), true)
-		} else {
-			fmt.Fprintln(stdout, formatEnvironmentSummary(environment))
-		}
-		return 0, nil, true
-	case "environment rm":
-		selector, ok := parsed.StringFlag("environment")
-		if !ok || strings.TrimSpace(selector) == "" {
-			return 1, newCLIError("invalid_argument", "Missing required --environment", nil), true
-		}
-		if isLocalEnvironmentSelector(selector) {
-			return 1, newCLIError("invalid_argument", "--environment local names this machine's own Orca, not a saved environment.", nil), true
-		}
-		catalog, err := readEnvironmentCatalog(userDataPath)
-		if err != nil {
-			return 1, environmentCatalogError(err), true
-		}
-		environment, ok := findSavedEnvironment(catalog.Summaries(), selector)
-		if !ok {
-			return 1, newCLIError("selector_not_found", "Saved environment not found: "+selector, nil), true
+		if key == "environment show" {
+			if jsonOut {
+				writeCLISuccess(stdout, "local", "local", mustJSON(map[string]any{"environment": environment}), true)
+			} else {
+				fmt.Fprintln(stdout, formatEnvironmentSummary(environment))
+			}
+			return 0, nil, true
 		}
 		if err := orcarpc.RemoveSavedRemote(userDataPath, environment.ID); err != nil {
 			return 1, environmentCatalogError(err), true
@@ -162,16 +147,16 @@ func runLocalEnvironmentCommand(ctx context.Context, key string, parsed ParsedAr
 		}
 		return 0, nil, true
 	case "environment add":
-		name, ok := parsed.StringFlag("name")
-		if !ok || strings.TrimSpace(name) == "" {
-			return 1, newCLIError("invalid_argument", "Missing required --name", nil), true
+		name, flagErr := requiredCLIFlag(parsed, "name")
+		if flagErr != nil {
+			return 1, flagErr, true
 		}
 		if isLocalEnvironmentSelector(name) {
 			return 1, newCLIError("invalid_argument", "`local` is reserved: --environment local always means this machine's own Orca. Save the environment under another name.", nil), true
 		}
-		pairingCode, ok := parsed.StringFlag("pairing-code")
-		if !ok || strings.TrimSpace(pairingCode) == "" {
-			return 1, newCLIError("invalid_argument", "Missing required --pairing-code", nil), true
+		pairingCode, flagErr := requiredCLIFlag(parsed, "pairing-code")
+		if flagErr != nil {
+			return 1, flagErr, true
 		}
 		if err := os.MkdirAll(userDataPath, 0o700); err != nil {
 			return 1, newCLIError("runtime_error", err.Error(), nil), true
@@ -200,18 +185,18 @@ func runLocalEnvironmentCommand(ctx context.Context, key string, parsed ParsedAr
 }
 
 func validateEnvironmentCommand(key string, parsed ParsedArgs) *CLIError {
-	switch key {
-	case "environment status", "environment update", "environment rollback", "environment recover", "environment stop", "environment forget", "environment cancel-stop":
-		selector, ok := parsed.StringFlag("environment")
-		if !ok || strings.TrimSpace(selector) == "" {
-			return newCLIError("invalid_argument", "Missing required --environment", nil)
+	if managedEnvironmentMethod(key) != "" {
+		selector, err := requiredCLIFlag(parsed, "environment")
+		if err != nil {
+			return err
 		}
 		if isLocalEnvironmentSelector(selector) {
 			return newCLIError("invalid_argument", "--environment local names this machine's own Orca, not a managed server.", nil)
 		}
-	case "host rm":
-		host, ok := parsed.StringFlag("host")
-		if !ok || !strings.HasPrefix(strings.TrimSpace(host), "ssh:") || strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(host), "ssh:")) == "" {
+	} else if key == "host rm" {
+		host, _ := parsed.StringFlag("host")
+		target, ok := strings.CutPrefix(strings.TrimSpace(host), "ssh:")
+		if !ok || strings.TrimSpace(target) == "" {
 			return newCLIError("invalid_argument", "host rm requires --host ssh:<target-id>.", nil)
 		}
 	}
@@ -267,8 +252,8 @@ func runEnvironmentRuntimeCommand(ctx context.Context, tr *cliTransport, key str
 		MachineName string `json:"machineName,omitempty"`
 		Platform    string `json:"platform,omitempty"`
 	}{MachineName: status.MachineName, Platform: status.HostPlatform}
-	encoded, _ := json.Marshal(result)
 	if jsonOut {
+		encoded, _ := json.Marshal(result)
 		writeCLISuccess(stdout, "status.get", runtimeID, encoded, true)
 	} else {
 		name := result.MachineName

@@ -204,23 +204,14 @@ func (s *Suite) RemoveAll() ([]ProviderStatus, error) {
 	if err != nil {
 		return nil, err
 	}
-	var errs []error
-	if rErr := RemoveCodexHooks(home, goos, s.backups); rErr != nil {
-		errs = append(errs, rErr)
-	}
-	if rErr := RemoveClaudeHooks(home, goos, s.backups); rErr != nil {
-		errs = append(errs, rErr)
-	}
-	if rErr := RemovePiFamilyExtension(ProviderPi, home); rErr != nil {
-		errs = append(errs, rErr)
-	}
-	if rErr := RemovePiFamilyExtension(ProviderOmp, home); rErr != nil {
-		errs = append(errs, rErr)
-	}
-	if rErr := RemoveAntigravityHooks(home, goos, s.backups); rErr != nil {
-		errs = append(errs, rErr)
-	}
-	return s.InspectAll(false), errors.Join(errs...)
+	err = errors.Join(
+		RemoveCodexHooks(home, goos, s.backups),
+		RemoveClaudeHooks(home, goos, s.backups),
+		RemovePiFamilyExtension(ProviderPi, home),
+		RemovePiFamilyExtension(ProviderOmp, home),
+		RemoveAntigravityHooks(home, goos, s.backups),
+	)
+	return s.InspectAll(false), err
 }
 
 // InspectAll returns current per-provider setup status in canonical UI display order.

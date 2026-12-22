@@ -75,7 +75,9 @@ var (
 	ghRunLink     = regexp.MustCompile(`^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/actions/runs/([0-9]+)/?(?:[#?].*)?$`)
 	ghLoginText   = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
 	// A word, or key="quoted value" where \" and \\ stand for themselves (Orca's TOKEN).
-	onToken = regexp.MustCompile(`([a-z-]+)="((?:[^"\\]|\\.)*)"|(\S+)`)
+	onToken        = regexp.MustCompile(`([a-z-]+)="((?:[^"\\]|\\.)*)"|(\S+)`)
+	onQuotedStart  = regexp.MustCompile(`^[a-z-]+="`)
+	onQuotedEscape = regexp.MustCompile(`\\(.)`)
 )
 
 // githubRepoOf is "owner/name" from that or a repository link; "" when it is neither.
@@ -133,7 +135,7 @@ func parseGithubOnSpec(spec string) (githubTrigger, *orcarpc.RPCError) {
 		}
 		if loc[6] >= 0 {
 			word := spec[loc[6]:loc[7]]
-			if regexp.MustCompile(`^[a-z-]+="`).MatchString(word) {
+			if onQuotedStart.MatchString(word) {
 				return t, onInvalid(fmt.Sprintf("--on %q needs a closing double quote for its filter value.", spec))
 			}
 			if i == 0 {
@@ -150,7 +152,7 @@ func parseGithubOnSpec(spec string) (githubTrigger, *orcarpc.RPCError) {
 		if i == 0 {
 			return t, onInvalid(fmt.Sprintf("--on needs an event such as github.pr_merged, not %q.", spec))
 		}
-		v := regexp.MustCompile(`\\(.)`).ReplaceAllString(spec[loc[4]:loc[5]], "$1")
+		v := onQuotedEscape.ReplaceAllString(spec[loc[4]:loc[5]], "$1")
 		entries = append(entries, entry{spec[loc[2]:loc[3]], v, spec[loc[2]:loc[3]]})
 	}
 	source, event, _ := strings.Cut(head, ".")

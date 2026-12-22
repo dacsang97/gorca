@@ -235,8 +235,12 @@ func WorktreeSelector(worktreeID string) string {
 }
 
 func (c *Client) WorktreeShow(ctx context.Context, worktreeID string) (*WorktreeInfo, error) {
+	return c.callWorktree(ctx, "worktree.show", map[string]any{"worktree": WorktreeSelector(worktreeID)})
+}
+
+func (c *Client) callWorktree(ctx context.Context, method string, params any) (*WorktreeInfo, error) {
 	var raw json.RawMessage
-	if err := c.Call(ctx, "worktree.show", map[string]any{"worktree": WorktreeSelector(worktreeID)}, &raw); err != nil {
+	if err := c.Call(ctx, method, params, &raw); err != nil {
 		return nil, err
 	}
 	var wrapped struct {
@@ -267,21 +271,7 @@ type WorktreeCreateParams struct {
 }
 
 func (c *Client) WorktreeCreate(ctx context.Context, params WorktreeCreateParams) (*WorktreeInfo, error) {
-	var raw json.RawMessage
-	if err := c.Call(ctx, "worktree.create", params, &raw); err != nil {
-		return nil, err
-	}
-	var wrapped struct {
-		Worktree *WorktreeInfo `json:"worktree"`
-	}
-	if json.Unmarshal(raw, &wrapped) == nil && wrapped.Worktree != nil && wrapped.Worktree.ID != "" {
-		return wrapped.Worktree, nil
-	}
-	var res WorktreeInfo
-	if err := json.Unmarshal(raw, &res); err != nil {
-		return nil, err
-	}
-	return &res, nil
+	return c.callWorktree(ctx, "worktree.create", params)
 }
 
 // WorkspaceCreate creates a separate session in the project directory unless a Git worktree is requested.

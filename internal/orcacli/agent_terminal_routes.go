@@ -11,14 +11,12 @@ import (
 
 func agentTerminalRoute(key string, parsed ParsedArgs, p map[string]any) (string, bool) {
 	switch key {
-	case "agent installed":
+	case "agent installed", "agent models":
 		if wt, ok := p["worktree"].(string); ok && wt != "" {
 			p["worktreeId"] = strings.TrimPrefix(wt, "id:")
 		}
-		return "preflight.installedAgents", true
-	case "agent models":
-		if wt, ok := p["worktree"].(string); ok && wt != "" {
-			p["worktreeId"] = strings.TrimPrefix(wt, "id:")
+		if key == "agent installed" {
+			return "preflight.installedAgents", true
 		}
 		return "preflight.agentModels", true
 	case "agent list":
@@ -55,7 +53,11 @@ func agentTerminalRoute(key string, parsed ParsedArgs, p map[string]any) (string
 	case "orchestration dispatch":
 		return "orchestration.dispatch", true
 	case "orchestration approve", "orchestration deny":
-		p["decision"] = map[bool]string{true: "allow", false: "deny"}[key == "orchestration approve"]
+		decision := "deny"
+		if key == "orchestration approve" {
+			decision = "allow"
+		}
+		p["decision"] = decision
 		return "orchestration.approvalAnswer", true
 	case "orchestration worker-keep-open", "orchestration worker-retain":
 		return "orchestration.workerRetain", true
@@ -72,27 +74,24 @@ func agentTerminalRoute(key string, parsed ParsedArgs, p map[string]any) (string
 		setTerminalHandle(p, parsed)
 		p["navigation"] = "host"
 		return "terminal.focus", true
-	case "terminal list", "terminal create", "terminal split", "terminal send", "terminal read", "terminal wait", "terminal rename", "terminal set-pane-title", "terminal show":
-		if key != "terminal list" && key != "terminal create" {
-			setTerminalHandle(p, parsed)
-		}
-		if key == "terminal create" && parsed.BoolFlag("focus") {
+	case "terminal list":
+		return "terminal.list", true
+	case "terminal create":
+		if parsed.BoolFlag("focus") {
 			p["presentation"] = "focused"
 			p["activate"] = true
 		}
-		if key == "terminal create" {
-			if paneKey := strings.TrimSpace(os.Getenv("ORCA_PANE_KEY")); paneKey != "" {
-				p["callerPaneKey"] = paneKey
-			}
+		if paneKey := strings.TrimSpace(os.Getenv("ORCA_PANE_KEY")); paneKey != "" {
+			p["callerPaneKey"] = paneKey
 		}
-		if key == "terminal send" {
-			p["client"] = map[string]string{"id": "orca-cli", "type": "desktop"}
-		}
-		return map[string]string{
-			"terminal list": "terminal.list", "terminal create": "terminal.create", "terminal split": "terminal.split",
-			"terminal send": "terminal.send", "terminal read": "terminal.read", "terminal wait": "terminal.wait",
-			"terminal rename": "terminal.rename", "terminal set-pane-title": "terminal.setPaneTitle", "terminal show": "terminal.show",
-		}[key], true
+		return "terminal.create", true
+	case "terminal send":
+		setTerminalHandle(p, parsed)
+		p["client"] = map[string]string{"id": "orca-cli", "type": "desktop"}
+		return "terminal.send", true
+	case "terminal split", "terminal read", "terminal wait", "terminal rename", "terminal set-pane-title", "terminal show":
+		setTerminalHandle(p, parsed)
+		return "terminal." + kebabToCamel(strings.TrimPrefix(key, "terminal ")), true
 	case "terminal close":
 		if parsed.BoolFlag("all") {
 			return "terminal.closeAll", true

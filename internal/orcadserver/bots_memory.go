@@ -86,12 +86,13 @@ func (s *runtimeServer) botMemoryDir() string {
 	if s.root == "" || store == nil || store.ActiveProfileID() == "" {
 		return ""
 	}
-	pid := regexp.MustCompile(`[^A-Za-z0-9_-]`).ReplaceAllString(store.ActiveProfileID(), "_")
-	return filepath.Join(s.root, "bot-memory", pid)
+	return filepath.Join(s.root, "bot-memory", safeFileID(store.ActiveProfileID()))
 }
 
+var invalidBotFileIDChar = regexp.MustCompile(`[^A-Za-z0-9_-]`)
+
 func safeFileID(id string) string {
-	return regexp.MustCompile(`[^A-Za-z0-9_-]`).ReplaceAllString(id, "_")
+	return invalidBotFileIDChar.ReplaceAllString(id, "_")
 }
 
 // ---------- lines ----------
@@ -100,7 +101,7 @@ func memoryKey(line string) string { return strings.Join(strings.Fields(line), "
 
 func memoryLines(text string) []string {
 	var out []string
-	for _, l := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+	for l := range strings.SplitSeq(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
 		if strings.TrimSpace(l) != "" {
 			out = append(out, strings.TrimRight(l, " \t"))
 		}
@@ -427,7 +428,7 @@ func (s *runtimeServer) botsMemoryForget(ctx context.Context, raw json.RawMessag
 		return nil, botErr("invalid_argument", "Missing fact")
 	}
 	var gone string
-	ch, rowID, err := s.editBotMemory(ctx, botID, by, func(lines []string) ([]string, error) {
+	_, rowID, err := s.editBotMemory(ctx, botID, by, func(lines []string) ([]string, error) {
 		m := memoryMatches(lines, p.Fact)
 		switch {
 		case len(m) == 0:
@@ -445,7 +446,6 @@ func (s *runtimeServer) botsMemoryForget(ctx context.Context, raw json.RawMessag
 	if err != nil {
 		return nil, err
 	}
-	_ = ch
 	return map[string]any{"forgot": gone, "rowId": rowID}, nil
 }
 
@@ -457,7 +457,7 @@ func (s *runtimeServer) botsMemoryEdit(ctx context.Context, raw json.RawMessage)
 	if err != nil {
 		return nil, err
 	}
-	text := strings.TrimSpace(strings.Join(strings.Fields(p.Text), " "))
+	text := memoryKey(p.Text)
 	if text == "" || len(text) > 2000 {
 		return nil, botErr("invalid_argument", "A memory line is one line of at most 2,000 characters")
 	}
@@ -466,7 +466,7 @@ func (s *runtimeServer) botsMemoryEdit(ctx context.Context, raw json.RawMessage)
 	}
 	ch, rowID, err := s.editBotMemory(ctx, botID, by, func(lines []string) ([]string, error) {
 		if strings.TrimSpace(p.Fact) == "" {
-			return append(append([]string(nil), lines...), text), nil
+			return append(lines, text), nil
 		}
 		m := memoryMatches(lines, p.Fact)
 		if len(m) != 1 {

@@ -319,38 +319,50 @@ func (svc *AutomationService) handleList(ctx context.Context, rawParams json.Raw
 	}, nil
 }
 
-func (svc *AutomationService) handleShow(ctx context.Context, principal *paired.Principal, rawParams json.RawMessage) (any, *orcarpc.RPCError) {
+func parseAutomationRef(rawParams json.RawMessage, method string) (string, *AutomationOwnerPrecondition, *orcarpc.RPCError) {
 	var p struct {
 		ID            string                       `json:"id"`
 		Automation    string                       `json:"automation"`
 		ExpectedOwner *AutomationOwnerPrecondition `json:"expectedOwner"`
 	}
 	if len(bytes.TrimSpace(rawParams)) > 0 && json.Unmarshal(rawParams, &p) != nil {
-		return nil, rpcError("invalid_argument", "Invalid automation.show parameters")
+		return "", nil, rpcError("invalid_argument", "Invalid automation."+method+" parameters")
 	}
 	id := strings.TrimSpace(firstNonempty(p.ID, p.Automation))
 	if id == "" {
-		return nil, rpcError("invalid_argument", "Missing automation id")
+		return "", nil, rpcError("invalid_argument", "Missing automation id")
+	}
+	return id, p.ExpectedOwner, nil
+}
+
+func automationByID(autos []Automation, id string) *Automation {
+	for i := range autos {
+		if autos[i].ID == id {
+			return &autos[i]
+		}
+	}
+	return nil
+}
+
+func (svc *AutomationService) handleShow(ctx context.Context, principal *paired.Principal, rawParams json.RawMessage) (any, *orcarpc.RPCError) {
+	id, expected, parseErr := parseAutomationRef(rawParams, "show")
+	if parseErr != nil {
+		return nil, parseErr
 	}
 	autos, _, err := loadAutomationSnapshotFromStore(ctx, svc.s.catalog.currentStore())
 	if err != nil {
 		return nil, rpcError("runtime_error", err.Error())
 	}
-	for _, a := range autos {
-		if a.ID == id {
-			if fenceErr := svc.assertOwnerFence(ctx, principal, a, p.ExpectedOwner, "read"); fenceErr != nil {
-				return nil, fenceErr
-			}
-			sel := svc.projectItemSelector(ctx, a)
-			owner := toOwnerPrecondition(sel)
-			refreshAutomationLaunchSetupView(&a)
-			return map[string]any{
-				"automation": a,
-				"owner":      owner,
-			}, nil
-		}
+	a := automationByID(autos, id)
+	if a == nil {
+		return nil, rpcError("not_found", "Automation not found")
 	}
-	return nil, rpcError("not_found", "Automation not found")
+	if fenceErr := svc.assertOwnerFence(ctx, principal, *a, expected, "read"); fenceErr != nil {
+		return nil, fenceErr
+	}
+	owner := toOwnerPrecondition(svc.projectItemSelector(ctx, *a))
+	refreshAutomationLaunchSetupView(a)
+	return map[string]any{"automation": *a, "owner": owner}, nil
 }
 
 type resolvedAutomationTarget struct {
@@ -598,6 +610,16 @@ func parseAndNormalizePrecheck(raw json.RawMessage, hasField bool, current *Auto
 	}, nil
 }
 
+func validateAutomationRunLimits(grace, timeout *int) *orcarpc.RPCError {
+	if grace != nil && *grace < 1 {
+		return rpcError("invalid_argument", "missedRunGraceMinutes must be a positive integer")
+	}
+	if timeout != nil && (*timeout < MinAutomationRunTimeoutMinutes || *timeout > MaxAutomationRunTimeoutMinutes) {
+		return rpcError("invalid_argument", fmt.Sprintf("runTimeoutMinutes must be between %d and %d.", MinAutomationRunTimeoutMinutes, MaxAutomationRunTimeoutMinutes))
+	}
+	return nil
+}
+
 func (svc *AutomationService) handleCreate(ctx context.Context, principal *paired.Principal, rawParams json.RawMessage) (any, *orcarpc.RPCError) {
 	store := svc.s.catalog.currentStore()
 	if store == nil {
@@ -803,33 +825,15 @@ func (svc *AutomationService) handleCreate(ctx context.Context, principal *paire
 		return nil, rpcError("invalid_argument", nErr.Error())
 	}
 
-	enabled := true
-	if p.Enabled != nil {
-		enabled = *p.Enabled
+	if err := validateAutomationRunLimits(p.MissedRunGraceMinutes, p.RunTimeoutMinutes); err != nil {
+		return nil, err
 	}
 	graceMins := DefaultAutomationMissedRunGraceMins
 	if p.MissedRunGraceMinutes != nil {
-		if *p.MissedRunGraceMinutes < 1 {
-			return nil, rpcError("invalid_argument", "missedRunGraceMinutes must be a positive integer")
-		}
 		graceMins = *p.MissedRunGraceMinutes
 	}
-
-	var runTimeout *int
-	if p.RunTimeoutMinutes != nil {
-		if *p.RunTimeoutMinutes < MinAutomationRunTimeoutMinutes || *p.RunTimeoutMinutes > MaxAutomationRunTimeoutMinutes {
-			return nil, rpcError("invalid_argument", fmt.Sprintf("runTimeoutMinutes must be between %d and %d.", MinAutomationRunTimeoutMinutes, MaxAutomationRunTimeoutMinutes))
-		}
-		v := *p.RunTimeoutMinutes
-		runTimeout = &v
-	}
-	var keepClean *int
-	if p.KeepCleanWorkspaces != nil {
-		if *p.KeepCleanWorkspaces < MinAutomationKeepCleanWorkspaces || *p.KeepCleanWorkspaces > MaxAutomationKeepCleanWorkspaces {
-			return nil, rpcError("invalid_argument", fmt.Sprintf("keepCleanWorkspaces must be between %d and %d.", MinAutomationKeepCleanWorkspaces, MaxAutomationKeepCleanWorkspaces))
-		}
-		v := *p.KeepCleanWorkspaces
-		keepClean = &v
+	if n := p.KeepCleanWorkspaces; n != nil && (*n < MinAutomationKeepCleanWorkspaces || *n > MaxAutomationKeepCleanWorkspaces) {
+		return nil, rpcError("invalid_argument", fmt.Sprintf("keepCleanWorkspaces must be between %d and %d.", MinAutomationKeepCleanWorkspaces, MaxAutomationKeepCleanWorkspaces))
 	}
 
 	created := Automation{
@@ -859,12 +863,12 @@ func (svc *AutomationService) handleCreate(ctx context.Context, principal *paire
 		TimezoneExplicit:      p.TimezoneExplicit,
 		RRule:                 canonSchedule,
 		DTStart:               dtstart,
-		Enabled:               enabled,
+		Enabled:               p.Enabled == nil || *p.Enabled,
 		NextRunAt:             nextRunAt,
 		MissedRunPolicy:       "run_once_within_grace",
 		MissedRunGraceMinutes: graceMins,
-		RunTimeoutMinutes:     runTimeout,
-		KeepCleanWorkspaces:   keepClean,
+		RunTimeoutMinutes:     p.RunTimeoutMinutes,
+		KeepCleanWorkspaces:   p.KeepCleanWorkspaces,
 		CreatedAt:             nowMS,
 		UpdatedAt:             nowMS,
 	}
@@ -986,18 +990,11 @@ func (svc *AutomationService) handleUpdate(ctx context.Context, principal *paire
 	if lErr != nil {
 		return nil, rpcError("runtime_error", lErr.Error())
 	}
-	idx := -1
-	for i := range autos {
-		if autos[i].ID == id {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
+	current := automationByID(autos, id)
+	if current == nil {
 		return nil, rpcError("not_found", "Automation not found")
 	}
-	current := autos[idx]
-	if fenceErr := svc.assertOwnerFence(ctx, principal, current, env.ExpectedOwner, "mutate"); fenceErr != nil {
+	if fenceErr := svc.assertOwnerFence(ctx, principal, *current, env.ExpectedOwner, "mutate"); fenceErr != nil {
 		return nil, fenceErr
 	}
 	if env.ExpectedWorkspaceMode != "" && current.WorkspaceMode != env.ExpectedWorkspaceMode {
@@ -1006,28 +1003,20 @@ func (svc *AutomationService) handleUpdate(ctx context.Context, principal *paire
 
 	// Prevent paired non-owner callers (`principal != nil`) from modifying execution targets, prompts,
 	// precheck commands, or launch flags on an owner-approved autonomous-permission automation (`C4`).
-	if principal != nil {
-		curPerm := ""
-		if current.LaunchPreferences != nil {
-			curPerm = current.LaunchPreferences.PermissionMode
-		} else if current.LaunchSetup != nil && current.LaunchSetup.LaunchPreferences != nil {
-			curPerm = current.LaunchSetup.LaunchPreferences.PermissionMode
-		}
-		if autonomousPermissionModes[curPerm] {
-			for _, forbiddenKey := range []string{
-				"prompt", "agentId", "provider", "workspace", "workspaceId", "repo", "projectId",
-				"runContext", "workspaceMode", "baseBranch", "setupDecision", "setupTrustHash",
-				"precheck", "surface", "extraAgentArgs", "agentArgs", "launchSetupPatch",
-				"launchPreferences", "reuseSession",
-			} {
-				if _, touched := patchFields[forbiddenKey]; touched {
-					return nil, rpcError("permission_denied", "Paired callers cannot modify prompts, targets, or launch options on an owner-approved unattended automation.")
-				}
+	if principal != nil && autonomousPermissionModes[current.effectivePermissionMode()] {
+		for _, forbiddenKey := range []string{
+			"prompt", "agentId", "provider", "workspace", "workspaceId", "repo", "projectId",
+			"runContext", "workspaceMode", "baseBranch", "setupDecision", "setupTrustHash",
+			"precheck", "surface", "extraAgentArgs", "agentArgs", "launchSetupPatch",
+			"launchPreferences", "reuseSession",
+		} {
+			if _, touched := patchFields[forbiddenKey]; touched {
+				return nil, rpcError("permission_denied", "Paired callers cannot modify prompts, targets, or launch options on an owner-approved unattended automation.")
 			}
 		}
 	}
 
-	beforeSel := svc.projectItemSelector(ctx, current)
+	beforeSel := svc.projectItemSelector(ctx, *current)
 	next := current.Clone()
 
 	if patch.Name != nil {
@@ -1081,7 +1070,7 @@ func (svc *AutomationService) handleUpdate(ctx context.Context, principal *paire
 	if _, hasRC := patchFields["runContext"]; hasRC {
 		runCtxParam = patch.RunContext
 	}
-	target, tErr := svc.resolveCreateOrUpdateTarget(ctx, repoSel, wsSel, projSel, runCtxParam, wsMode, &current)
+	target, tErr := svc.resolveCreateOrUpdateTarget(ctx, repoSel, wsSel, projSel, runCtxParam, wsMode, current)
 	if tErr != nil {
 		return nil, tErr
 	}
@@ -1153,7 +1142,7 @@ func (svc *AutomationService) handleUpdate(ctx context.Context, principal *paire
 	launchSetup, lsErr := ApplyAndValidateLaunchSetup(
 		next.AgentID,
 		principal,
-		&current,
+		current,
 		surfIn,
 		hasExtraArgsField,
 		extraArgsVal,
@@ -1225,22 +1214,22 @@ func (svc *AutomationService) handleUpdate(ctx context.Context, principal *paire
 		next.NextRunAt = nextAt
 	}
 
-	if patch.MissedRunGraceMinutes != nil {
-		if *patch.MissedRunGraceMinutes < 1 {
-			return nil, rpcError("invalid_argument", "missedRunGraceMinutes must be a positive integer")
+	var timeout *int
+	if raw, ok := patchFields["runTimeoutMinutes"]; ok {
+		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			next.RunTimeoutMinutes = nil
+		} else {
+			timeout = patch.RunTimeoutMinutes
 		}
+	}
+	if err := validateAutomationRunLimits(patch.MissedRunGraceMinutes, timeout); err != nil {
+		return nil, err
+	}
+	if patch.MissedRunGraceMinutes != nil {
 		next.MissedRunGraceMinutes = *patch.MissedRunGraceMinutes
 	}
-	if rawRT, hasRT := patchFields["runTimeoutMinutes"]; hasRT {
-		if bytes.Equal(bytes.TrimSpace(rawRT), []byte("null")) {
-			next.RunTimeoutMinutes = nil
-		} else if patch.RunTimeoutMinutes != nil {
-			if *patch.RunTimeoutMinutes < MinAutomationRunTimeoutMinutes || *patch.RunTimeoutMinutes > MaxAutomationRunTimeoutMinutes {
-				return nil, rpcError("invalid_argument", fmt.Sprintf("runTimeoutMinutes must be between %d and %d.", MinAutomationRunTimeoutMinutes, MaxAutomationRunTimeoutMinutes))
-			}
-			v := *patch.RunTimeoutMinutes
-			next.RunTimeoutMinutes = &v
-		}
+	if timeout != nil {
+		next.RunTimeoutMinutes = timeout
 	}
 	if rawKC, hasKC := patchFields["keepCleanWorkspaces"]; hasKC {
 		if bytes.Equal(bytes.TrimSpace(rawKC), []byte("null")) {
@@ -1249,8 +1238,7 @@ func (svc *AutomationService) handleUpdate(ctx context.Context, principal *paire
 			if *patch.KeepCleanWorkspaces < MinAutomationKeepCleanWorkspaces || *patch.KeepCleanWorkspaces > MaxAutomationKeepCleanWorkspaces {
 				return nil, rpcError("invalid_argument", fmt.Sprintf("keepCleanWorkspaces must be between %d and %d.", MinAutomationKeepCleanWorkspaces, MaxAutomationKeepCleanWorkspaces))
 			}
-			v := *patch.KeepCleanWorkspaces
-			next.KeepCleanWorkspaces = &v
+			next.KeepCleanWorkspaces = patch.KeepCleanWorkspaces
 		}
 	}
 
@@ -1283,17 +1271,9 @@ func (svc *AutomationService) handleDelete(ctx context.Context, principal *paire
 	if store == nil {
 		return nil, rpcError("migration_required", "Profile store is read-only until migration completes")
 	}
-	var p struct {
-		ID            string                       `json:"id"`
-		Automation    string                       `json:"automation"`
-		ExpectedOwner *AutomationOwnerPrecondition `json:"expectedOwner"`
-	}
-	if len(bytes.TrimSpace(rawParams)) > 0 && json.Unmarshal(rawParams, &p) != nil {
-		return nil, rpcError("invalid_argument", "Invalid automation.delete parameters")
-	}
-	id := strings.TrimSpace(firstNonempty(p.ID, p.Automation))
-	if id == "" {
-		return nil, rpcError("invalid_argument", "Missing automation id")
+	id, expected, parseErr := parseAutomationRef(rawParams, "delete")
+	if parseErr != nil {
+		return nil, parseErr
 	}
 
 	svc.mu.Lock()
@@ -1303,18 +1283,11 @@ func (svc *AutomationService) handleDelete(ctx context.Context, principal *paire
 	if err != nil {
 		return nil, rpcError("runtime_error", err.Error())
 	}
-	var target *Automation
-	for i := range autos {
-		if autos[i].ID == id {
-			cp := autos[i]
-			target = &cp
-			break
-		}
-	}
+	target := automationByID(autos, id)
 	if target == nil {
 		return nil, rpcError("not_found", "Automation not found")
 	}
-	if fenceErr := svc.assertOwnerFence(ctx, principal, *target, p.ExpectedOwner, "mutate"); fenceErr != nil {
+	if fenceErr := svc.assertOwnerFence(ctx, principal, *target, expected, "mutate"); fenceErr != nil {
 		return nil, fenceErr
 	}
 	sel := svc.projectItemSelector(ctx, *target)
@@ -1366,17 +1339,9 @@ func (svc *AutomationService) handleRunNow(ctx context.Context, principal *paire
 	if store == nil {
 		return nil, rpcError("migration_required", "Profile store is read-only until migration completes")
 	}
-	var p struct {
-		ID            string                       `json:"id"`
-		Automation    string                       `json:"automation"`
-		ExpectedOwner *AutomationOwnerPrecondition `json:"expectedOwner"`
-	}
-	if len(bytes.TrimSpace(rawParams)) > 0 && json.Unmarshal(rawParams, &p) != nil {
-		return nil, rpcError("invalid_argument", "Invalid automation.runNow parameters")
-	}
-	id := strings.TrimSpace(firstNonempty(p.ID, p.Automation))
-	if id == "" {
-		return nil, rpcError("invalid_argument", "Missing automation id")
+	id, expected, parseErr := parseAutomationRef(rawParams, "runNow")
+	if parseErr != nil {
+		return nil, parseErr
 	}
 
 	svc.mu.Lock()
@@ -1385,19 +1350,12 @@ func (svc *AutomationService) handleRunNow(ctx context.Context, principal *paire
 		svc.mu.Unlock()
 		return nil, rpcError("runtime_error", err.Error())
 	}
-	var target *Automation
-	for i := range autos {
-		if autos[i].ID == id {
-			cp := autos[i]
-			target = &cp
-			break
-		}
-	}
+	target := automationByID(autos, id)
 	if target == nil {
 		svc.mu.Unlock()
 		return nil, rpcError("not_found", "Automation not found")
 	}
-	if fenceErr := svc.assertOwnerFence(ctx, principal, *target, p.ExpectedOwner, "execute"); fenceErr != nil {
+	if fenceErr := svc.assertOwnerFence(ctx, principal, *target, expected, "execute"); fenceErr != nil {
 		svc.mu.Unlock()
 		return nil, fenceErr
 	}
@@ -1411,29 +1369,12 @@ func (svc *AutomationService) handleRunNow(ctx context.Context, principal *paire
 	}
 
 	nowMS := time.Now().UnixMilli()
-	runNum := nextAutomationRunNumber(runs, id)
-	run := AutomationRun{
-		ID:            newAutomationUUID(),
-		AutomationID:  id,
-		RunContext:    target.RunContext,
-		SourceContext: target.SourceContext,
-		Title:         fmt.Sprintf("%s #%d", target.Name, runNum),
-		ScheduledFor:  nowMS,
-		Status:        "pending",
-		Trigger:       "manual",
-		WorkspaceID:   target.WorkspaceID,
-		SessionKind:   firstNonempty(target.Surface, "terminal"),
-		CreatedAt:     nowMS,
-		RunNumber:     runNum,
-	}
+	run := newPendingAutomationRun(target, runs, "manual", nowMS, nowMS)
 
 	activeProf := store.ActiveProfileID()
 	if err := mutateAutomationsInStore(ctx, store, activeProf, true, true, func(curAutos []Automation, curRuns []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
-		for i := range curAutos {
-			if curAutos[i].ID == id {
-				curAutos[i].LastRunAt = &nowMS
-				break
-			}
+		if current := automationByID(curAutos, id); current != nil {
+			current.LastRunAt = &nowMS
 		}
 		curRuns = append([]AutomationRun{run}, curRuns...)
 		return curAutos, curRuns, true, true, nil
@@ -1493,12 +1434,9 @@ func (svc *AutomationService) handleRuns(ctx context.Context, principal *paired.
 	}
 
 	if autoID != "" {
-		for _, a := range autos {
-			if a.ID == autoID {
-				if fenceErr := svc.assertOwnerFence(ctx, principal, a, p.ExpectedOwner, "read"); fenceErr != nil {
-					return nil, fenceErr
-				}
-				break
+		if a := automationByID(autos, autoID); a != nil {
+			if fenceErr := svc.assertOwnerFence(ctx, principal, *a, p.ExpectedOwner, "read"); fenceErr != nil {
+				return nil, fenceErr
 			}
 		}
 	}
@@ -1597,14 +1535,7 @@ func (svc *AutomationService) handleCancelRun(ctx context.Context, principal *pa
 	if err != nil {
 		return nil, rpcError("runtime_error", err.Error())
 	}
-	var targetAuto *Automation
-	for i := range autos {
-		if autos[i].ID == autoID {
-			cp := autos[i]
-			targetAuto = &cp
-			break
-		}
-	}
+	targetAuto := automationByID(autos, autoID)
 	if targetAuto == nil {
 		return nil, rpcError("not_found", "Automation not found")
 	}
@@ -1615,8 +1546,7 @@ func (svc *AutomationService) handleCancelRun(ctx context.Context, principal *pa
 	var targetRun *AutomationRun
 	for i := range runs {
 		if runs[i].AutomationID == autoID && runs[i].ID == runID {
-			cp := runs[i]
-			targetRun = &cp
+			targetRun = &runs[i]
 			break
 		}
 	}

@@ -429,6 +429,14 @@ func (l *InstanceLock) StillOwned() bool {
 	return cur.Nonce == l.nonce
 }
 
+func requestHolderStop(root string, pid int, startMS int64) (os.FileInfo, error) {
+	target := &RuntimeMetadata{PID: pid, StartedAt: startMS}
+	if meta, err := ReadRuntimeMetadata(root); err == nil && meta.PID == pid && meta.StartedAt == startMS {
+		target.RuntimeID = meta.RuntimeID
+	}
+	return writeTargetedStopRequest(root, target)
+}
+
 // CompleteManagedStop requests a graceful stop and waits for the incumbent.
 // Cancellation and timeout never force-terminate the process.
 func CompleteManagedStop(ctx context.Context, root string, timeout time.Duration) error {
@@ -445,30 +453,18 @@ func CompleteManagedStop(ctx context.Context, root string, timeout time.Duration
 	if holderPID <= 0 || holderPID == os.Getpid() {
 		return nil
 	}
-	target := &RuntimeMetadata{PID: holderPID, StartedAt: holderStartMS}
-	if meta, err := ReadRuntimeMetadata(root); err == nil && meta.PID == holderPID &&
-		meta.StartedAt == holderStartMS {
-		target.RuntimeID = meta.RuntimeID
-	}
-	created, err := writeTargetedStopRequest(root, target)
+	created, err := requestHolderStop(root, holderPID, holderStartMS)
 	if err != nil {
 		return err
 	}
 	defer removeStopRequestIfSame(StopRequestPath(root), created)
-	isStillHolder := func() bool {
-		if holderStartMS > 0 {
-			return IsSameLiveProcess(holderPID, holderStartMS)
-		}
-		alive, _ := ProbeProcessAlive(holderPID)
-		return alive
-	}
 
 	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	ticker := time.NewTicker(40 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		if !isStillHolder() {
+		if !IsSameLiveProcess(holderPID, holderStartMS) {
 			return nil
 		}
 		select {
@@ -522,12 +518,7 @@ func RetireDetachedOrcadIfPresent(ctx context.Context, root string) (bool, error
 		return false, nil
 	}
 
-	target := &RuntimeMetadata{PID: holderPID, StartedAt: holderStartMS}
-	if meta, err := ReadRuntimeMetadata(root); err == nil && meta.PID == holderPID &&
-		meta.StartedAt == holderStartMS {
-		target.RuntimeID = meta.RuntimeID
-	}
-	created, err := writeTargetedStopRequest(root, target)
+	created, err := requestHolderStop(root, holderPID, holderStartMS)
 	if err != nil {
 		return false, err
 	}
@@ -538,13 +529,7 @@ func RetireDetachedOrcadIfPresent(ctx context.Context, root string) (bool, error
 	defer ticker.Stop()
 
 	for {
-		stillAlive := false
-		if holderStartMS > 0 {
-			stillAlive = IsSameLiveProcess(holderPID, holderStartMS)
-		} else {
-			stillAlive, _ = ProbeProcessAlive(holderPID)
-		}
-		if !stillAlive {
+		if !IsSameLiveProcess(holderPID, holderStartMS) {
 			return true, nil
 		}
 		select {
