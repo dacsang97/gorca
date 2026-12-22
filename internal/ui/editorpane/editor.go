@@ -256,6 +256,7 @@ func Render(c *ui.Context, doc *DocState, cb Callbacks) {
 		if doc.MarkdownPreview && IsMarkdownPath(doc.FilePath) {
 			ui.Scroll(c).Fill().Children(func() {
 				ui.Column(c).FillWidth().Padding(20, 28).Children(func() {
+					doc.MD.Theme = p.MarkdownTheme()
 					markdown.View(c, doc.State.Buffer.String(), &doc.MD).FillWidth()
 				})
 			})

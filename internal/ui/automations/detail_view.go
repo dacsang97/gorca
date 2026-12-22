@@ -848,6 +848,7 @@ func renderRunDetailsPage(c *ui.Context, s *State, row HostAutomationRow, showHo
 								ui.Text(c, run.OutputSnapshot.Content).FontSize(theme.FontBase).TextColor(p.TextPrimary).Wrap()
 							} else {
 								markdown.View(c, run.OutputSnapshot.Content, &markdown.Options{
+									Theme:    p.MarkdownTheme(),
 									WrapCode: true,
 									OnLink: func(link string) {
 										cb.OnOpenRunLink(row.MachineID, *run.WorkspaceID, link)

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 )
@@ -872,4 +873,10 @@ func (s *SessionState) SidebarActivity() (ask string, at int64, working, live bo
 		}
 	}
 	return ask, at, s.journal.Working, true
+}
+
+// mdOpts is the Markdown options of the chat's prose, themed for the palette now in use.
+func (s *SessionState) mdOpts(pal theme.Palette) *markdown.Options {
+	s.MDOpts.Theme = pal.MarkdownTheme()
+	return &s.MDOpts
 }

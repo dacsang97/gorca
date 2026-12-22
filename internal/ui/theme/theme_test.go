@@ -203,3 +203,35 @@ func TestOrcaTerminalDefaults(t *testing.T) {
 		t.Error("light terminal should use Orca's contrast-adjusted Tango Light")
 	}
 }
+
+func relLuminance(c ui.Color) float64 {
+	lin := func(v uint8) float64 {
+		x := float64(v) / 255
+		if x <= 0.03928 {
+			return x / 12.92
+		}
+		return math.Pow((x+0.055)/1.055, 2.4)
+	}
+	return 0.2126*lin(c.R) + 0.7152*lin(c.G) + 0.0722*lin(c.B)
+}
+
+func contrastRatio(a, b ui.Color) float64 {
+	la, lb := relLuminance(a), relLuminance(b)
+	if la < lb {
+		la, lb = lb, la
+	}
+	return (la + 0.05) / (lb + 0.05)
+}
+
+// A link was drawn in the window theme's Accent, a selected-row fill: 1.76:1 on the dark chat and
+// 1.09:1 on the light one. It must read on the canvas and on the user's bubble in both themes.
+func TestMarkdownLinksReadOnTheChatInBothThemes(t *testing.T) {
+	for name, pal := range map[string]Palette{"dark": Dark, "light": Light} {
+		link := pal.MarkdownTheme().Link
+		for surface, bg := range map[string]ui.Color{"canvas": pal.ChatCanvas, "user bubble": pal.ChatUser, "panel": pal.BgPanel} {
+			if r := contrastRatio(link, bg); r < 4.5 {
+				t.Errorf("%s link on %s: %.2f:1, want at least 4.5:1", name, surface, r)
+			}
+		}
+	}
+}

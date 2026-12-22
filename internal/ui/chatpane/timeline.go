@@ -562,9 +562,9 @@ func renderAssistant(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, row i
 		// Stream and View take the same place, so the parse carries on
 		// when the reply completes.
 		if body.State == "running" && s.f.working {
-			markdown.Stream(c, body.MessageText(), &s.MDOpts).FillWidth()
+			markdown.Stream(c, body.MessageText(), s.mdOpts(cb.Palette)).FillWidth()
 		} else {
-			markdown.View(c, body.MessageText(), &s.MDOpts).FillWidth()
+			markdown.View(c, body.MessageText(), s.mdOpts(cb.Palette)).FillWidth()
 		}
 		if acts {
 			renderMessageActions(c, s, it, row, false, shown, cb)
@@ -757,9 +757,9 @@ func renderReasoning(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, p the
 			ui.Scroll(c).FillWidth().MaxHeight(reasoningMaxHeight).MarginTop(theme.Space1).Children(func() {
 				ui.Column(c).FillWidth().PaddingLeft(rowIndent).Opacity(0.72).Children(func() {
 					if live {
-						markdown.Stream(c, text, &s.MDOpts).FillWidth()
+						markdown.Stream(c, text, s.mdOpts(p)).FillWidth()
 					} else {
-						markdown.View(c, text, &s.MDOpts).FillWidth()
+						markdown.View(c, text, s.mdOpts(p)).FillWidth()
 					}
 				})
 			})
