@@ -3,12 +3,14 @@ package bots
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
 )
 
 type Chat struct {
@@ -33,16 +35,21 @@ type Group struct {
 	Threads           []struct{ ID, Title string }
 }
 type Message struct {
-	Text     string
-	Sequence int
-	Author   struct{ Name string }
-	Turns    []struct{ BotName, Reply, Error, Outcome, State string }
+	ID, Text   string
+	Sequence   int
+	Author     struct{ Kind, Name string }
+	ServeState string
+	Turns      []Turn
 }
-type Room struct {
-	Group    Group
-	Messages []Message
-	HasOlder bool
-}
+type (
+	Turn struct{ BotName, Reply, Error, Outcome, State string }
+	Room struct {
+		Group    Group
+		Messages []Message
+		HasOlder bool
+	}
+)
+
 type (
 	Suggestion struct{ ID, Title, Why string }
 	Work       struct{ DispatchID, ChatID, TaskID, WorkerStatus, PR, Title string }
@@ -97,6 +104,7 @@ type LocalActions struct {
 	OnRoom         func(group, thread string, before int)
 	OnGroupSend    func(Group, string, string)
 	OnGroupStop    func(string, string)
+	OnRoomLink     func(group Group, link string)
 	OnThread       func(Group)
 	OnSuggestion   func(Bot, string, string)
 	OnStopWorker   func(Bot, Work)
@@ -194,28 +202,11 @@ func renderRoom(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 			if len(s.Room.Messages) == 0 {
 				ui.Text(c, "Mention a bot with @ or ask the group a question.").TextColor(p.TextMuted).Wrap()
 			}
+			replies := &markdown.Options{Theme: p.MarkdownTheme(), WrapCode: true, OnLink: func(link string) { cb.OnRoomLink(g, link) }}
 			for _, msg := range s.Room.Messages {
-				name := msg.Author.Name
-				if name == "" {
-					name = "You"
-				}
-				roomText(c, name, msg.Text, p)
-				for _, turn := range msg.Turns {
-					text := turn.Reply
-					if text == "" {
-						text = turn.Error
-					}
-					if text == "" {
-						text = turn.Outcome
-					}
-					if text == "" {
-						text = turn.State
-					}
-					if text == "" {
-						text = "Waiting for a reply…"
-					}
-					roomText(c, turn.BotName, text, p)
-				}
+				ui.Column(c.Key(msg.ID)).FillWidth().Gap(14).Children(func() {
+					renderRoomMessage(c, msg, replies, p)
+				})
 			}
 		})
 	})
@@ -224,7 +215,7 @@ func renderRoom(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 		draft := s.Drafts[key]
 		send := uikit.Input(c.Key("message-"+key), &draft, p, uikit.InputProps{Label: "Message group", Placeholder: "Message " + g.Name, Grow: true, Disabled: s.Busy["send"]}).Submitted()
 		s.Drafts[key] = draft
-		if action(c, "stop-group", "Stop", p, s.Busy["stop"]) {
+		if roomWorking(s.Room.Messages) && action(c, "stop-group", "Stop", p, s.Busy["stop"]) {
 			cb.OnGroupStop(g.ID, s.ThreadID)
 		}
 		if (uikit.Button(c.Key("send-group"), "Send", p, uikit.ButtonProps{Variant: uikit.BtnPrimary, Loading: s.Busy["send"], Disabled: strings.TrimSpace(draft) == ""}).Clicked() || send) && strings.TrimSpace(draft) != "" && !s.Busy["send"] {
@@ -233,9 +224,66 @@ func renderRoom(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 	})
 }
 
-func roomText(c *ui.Context, name, text string, p theme.Palette) {
+func renderRoomMessage(c *ui.Context, msg Message, replies *markdown.Options, p theme.Palette) {
+	// A bot's post is a hand-off caption ("Ada asked Bo"), not something said to the room.
+	if msg.Author.Kind == "bot" {
+		ui.Row(c).FillWidth().Justify(ui.Center).Children(func() {
+			ui.Text(c, msg.Text).FontSize(theme.FontSM).TextColor(p.TextMuted).Wrap()
+		})
+	} else {
+		name := msg.Author.Name
+		if name == "" {
+			name = "You"
+		}
+		roomText(c, name, p, func() {
+			ui.Text(c, msg.Text).FontSize(theme.FontBase).TextColor(p.TextPrimary).Wrap()
+		})
+	}
+	for _, turn := range msg.Turns {
+		roomText(c, turn.BotName, p, func() {
+			if turn.Reply != "" {
+				markdown.View(c, turn.Reply, replies).FillWidth()
+			} else {
+				ui.Text(c, turnNote(turn)).FontSize(theme.FontBase).TextColor(p.TextMuted).Wrap()
+			}
+		})
+	}
+}
+
+func roomText(c *ui.Context, name string, p theme.Palette, body func()) {
 	ui.Column(c).FillWidth().Gap(4).Children(func() {
 		ui.Text(c, name).FontSize(theme.FontSM).FontWeight(theme.WeightSemibold).TextColor(p.TextSecondary)
-		ui.Text(c, text).FontSize(theme.FontBase).TextColor(p.TextPrimary).Wrap()
+		body()
 	})
+}
+
+// turnNote is what a turn without a reply shows in its place.
+func turnNote(t Turn) string {
+	switch {
+	case t.Error != "":
+		return "Failed: " + t.Error
+	case turnWorking(t) || (t.State == "" && t.Outcome == ""):
+		return "Waiting for a reply…"
+	case t.State == "failed" || t.Outcome == "failed" || t.Outcome == "failure":
+		return "Failed before replying"
+	}
+	switch {
+	case t.State == "stopped", t.Outcome == "cancelled", t.Outcome == "cancellation",
+		t.Outcome == "superseded", t.Outcome == "interrupted", t.Outcome == "interruption":
+		return "Stopped before replying"
+	}
+	return "Ended without a reply"
+}
+
+func turnWorking(t Turn) bool { return t.State == "queued" || t.State == "running" }
+
+// roomWorking reports whether Stop has anything to stop: a post still being served, or a turn
+// still queued or running.
+func roomWorking(msgs []Message) bool {
+	for _, msg := range msgs {
+		if msg.ServeState == "pending" || msg.ServeState == "serving" || slices.ContainsFunc(msg.Turns, turnWorking) {
+			return true
+		}
+	}
+	return false
 }

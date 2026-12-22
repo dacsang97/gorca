@@ -265,6 +265,9 @@ func (a *App) localBotActions() bots.LocalActions {
 		OnGroupStop: func(id, thread string) {
 			run("stop", "bots.groups.stop", map[string]any{"groupId": id, "threadId": thread}, nil)
 		},
+		OnRoomLink: func(g bots.Group, link string) {
+			a.openChatLink("folder:"+g.FolderWorkspaceID, link)
+		},
 		OnThread: func(g bots.Group) {
 			run("thread", "bots.groups.newThread", map[string]any{"groupId": g.ID, "revision": g.Revision}, func(out map[string]any) {
 				thread, _ := out["threadId"].(string)
