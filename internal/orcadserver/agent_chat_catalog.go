@@ -22,9 +22,10 @@ import (
 
 const (
 	// modelCatalogTTL is how long a CLI's listing is trusted, as in Orca.
-	modelCatalogTTL     = 15 * time.Minute
-	modelProbeTimeout   = 25 * time.Second
-	modelCatalogMaxWait = 12 * time.Second
+	modelCatalogTTL        = 15 * time.Minute
+	modelCatalogFailureTTL = time.Minute
+	modelProbeTimeout      = 25 * time.Second
+	modelCatalogMaxWait    = 12 * time.Second
 )
 
 // modelCatalogEntry is one agent's last listing.
@@ -37,7 +38,8 @@ type modelCatalogEntry struct {
 	// Unavailable says why the CLI could not list: "cliMissing" or "notSignedIn".
 	Unavailable string `json:"unavailable,omitempty"`
 
-	probing chan struct{}
+	probing    chan struct{}
+	retryAfter time.Time
 }
 
 // modelCatalogs remembers each agent's models across restarts. A listing
@@ -85,6 +87,7 @@ func (c *modelCatalogs) noteLive(agent string, catalog agentwire.Catalog) {
 	entry.FetchedAt = time.Now().UnixMilli()
 	entry.Origin = "live-session"
 	entry.Unavailable = ""
+	entry.retryAfter = time.Time{}
 	c.saveLocked()
 	c.mu.Unlock()
 }
@@ -144,8 +147,9 @@ func (c *modelCatalogs) read(m *agentSessionManager, spec *chatAgent, wait, reli
 		entry = &modelCatalogEntry{}
 		c.entries[spec.id] = entry
 	}
-	stale := entry.FetchedAt == 0 || time.Since(time.UnixMilli(entry.FetchedAt)) > modelCatalogTTL
-	if (stale || relist) && entry.probing == nil {
+	now := time.Now()
+	stale := entry.FetchedAt == 0 || now.Sub(time.UnixMilli(entry.FetchedAt)) >= modelCatalogTTL
+	if (relist || stale && !now.Before(entry.retryAfter)) && entry.probing == nil {
 		entry.probing = make(chan struct{})
 		go c.probe(m, spec, entry)
 	}
@@ -179,17 +183,19 @@ func (c *modelCatalogs) read(m *agentSessionManager, spec *chatAgent, wait, reli
 func (c *modelCatalogs) probe(m *agentSessionManager, spec *chatAgent, entry *modelCatalogEntry) {
 	catalog, unavailable, err := runModelProbe(m, spec)
 	c.mu.Lock()
-	switch {
-	case err == nil:
+	now := time.Now()
+	if err == nil {
 		entry.Catalog = catalog
 		entry.Origin = "probe"
 		entry.Unavailable = ""
-		entry.FetchedAt = time.Now().UnixMilli()
+		entry.FetchedAt = now.UnixMilli()
+		entry.retryAfter = time.Time{}
 		c.saveLocked()
-	case unavailable != "":
+	} else {
+		// Keep the last successful listing and its age. Automatic reads
+		// share the retry hold; an explicit refresh can bypass it.
 		entry.Unavailable = unavailable
-		// A missing or signed-out CLI is asked again soon, not after the TTL.
-		entry.FetchedAt = 0
+		entry.retryAfter = now.Add(modelCatalogFailureTTL)
 	}
 	close(entry.probing)
 	entry.probing = nil

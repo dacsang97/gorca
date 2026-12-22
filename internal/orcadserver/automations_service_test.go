@@ -96,6 +96,56 @@ func TestAutomationServiceKeepsScheduledAndManualRunsSeparate(t *testing.T) {
 	}
 }
 
+func TestAutomationServicePreservesFinalRunOutcome(t *testing.T) {
+	srv, _ := setupAutomationTestServer(t, "absent")
+	ctx := context.Background()
+	store := srv.catalog.currentStore()
+	profileID := store.ActiveProfileID()
+
+	for _, status := range []string{"completed", "dispatch_failed", "skipped_precheck"} {
+		t.Run(status, func(t *testing.T) {
+			run := AutomationRun{ID: status, AutomationID: "auto-1", Status: "running"}
+			save := func(run AutomationRun) {
+				t.Helper()
+				if err := srv.automations.saveRunMutation(ctx, store, profileID, run); err != nil {
+					t.Fatal(err)
+				}
+			}
+			assertSaved := func(want AutomationRun) {
+				t.Helper()
+				_, runs, err := loadAutomationSnapshotFromStore(ctx, store)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, got := range runs {
+					if got.ID == want.ID {
+						if got.Status != want.Status || got.ErrorCode != want.ErrorCode {
+							t.Fatalf("saved outcome = (%q, %q), want (%q, %q)", got.Status, got.ErrorCode, want.Status, want.ErrorCode)
+						}
+						return
+					}
+				}
+				t.Fatalf("run %q not found", want.ID)
+			}
+			save(run)
+			run.Status = status
+			save(run)
+			run.ErrorCode = "metadata"
+			save(run)
+			assertSaved(run)
+
+			for _, lateStatus := range []string{"running", "completed", "dispatch_failed", "skipped_precheck"} {
+				if lateStatus != status {
+					late := run
+					late.Status, late.ErrorCode = lateStatus, ""
+					save(late)
+					assertSaved(run)
+				}
+			}
+		})
+	}
+}
+
 func TestAutomationServiceDedupesFoldedScheduledSkips(t *testing.T) {
 	const first int64 = 1000
 	last := int64(3000)
