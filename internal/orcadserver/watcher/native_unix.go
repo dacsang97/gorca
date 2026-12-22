@@ -50,6 +50,8 @@ func startNativeSubscription(ctx context.Context, sub *Subscription) error {
 			log.Printf("orcad: watching %s by scanning: %s stopped covering it", sub.path, treeBackend)
 			deliverNativeBatch(sub, []Event{{Kind: EventOverflow, Path: sub.path}})
 			if prev, _, err := timedSnapshot(ctx, sub.done, cf); err == nil {
+				// What changed since the reload is already in prev.
+				deliverNativeBatch(sub, []Event{{Kind: EventOverflow, Path: sub.path}})
 				pollTree(ctx, sub, cf, prev, minPollInterval)
 			}
 		}()

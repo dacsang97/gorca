@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
-	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -28,7 +27,7 @@ const (
 		unix.IN_ONLYDIR | unix.IN_DONT_FOLLOW | unix.IN_EXCL_UNLINK
 )
 
-func bornBefore(os.FileInfo, time.Time) bool { return false }
+func respelled(string, os.FileInfo) bool { return false }
 
 var errTooManyDirs = fmt.Errorf("more than %d directories", maxInotifyDirs)
 

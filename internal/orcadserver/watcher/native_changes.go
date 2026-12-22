@@ -3,7 +3,10 @@
 package watcher
 
 import (
+	"maps"
 	"os"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -29,17 +32,16 @@ const (
 // delivered as one batch. Reporting never blocks, so it may be done from a
 // system callback.
 type changeQueue struct {
-	filter  compiledFilter
-	started time.Time
-	limit   int
-	wake    chan struct{}
+	filter compiledFilter
+	limit  int
+	wake   chan struct{}
 
 	mu       sync.Mutex
 	paths    map[string]changeFlags
 	overflow bool
 	lost     bool
 
-	// reported holds paths delivered as created. Only deliver uses it.
+	// reported holds files delivered as created. Only deliver uses it.
 	reported map[string]struct{}
 }
 
@@ -49,7 +51,7 @@ func newChangeQueue(cf compiledFilter) *changeQueue {
 		limit = min(limit, cf.maxBatch)
 	}
 	return &changeQueue{
-		filter: cf, started: time.Now(), limit: limit, wake: make(chan struct{}, 1),
+		filter: cf, limit: limit, wake: make(chan struct{}, 1),
 		paths: make(map[string]changeFlags), reported: make(map[string]struct{}),
 	}
 }
@@ -120,6 +122,7 @@ func (q *changeQueue) deliver(sub *Subscription) (lost bool) {
 			return true
 		}
 		if overflow {
+			clear(q.reported) // deletions may be among what was missed
 			deliverNativeBatch(sub, []Event{{Kind: EventOverflow, Path: sub.path}})
 			continue
 		}
@@ -131,21 +134,31 @@ func (q *changeQueue) deliver(sub *Subscription) (lost bool) {
 
 func (q *changeQueue) classify(paths map[string]changeFlags) []Event {
 	events := make([]Event, 0, len(paths))
-	for path, flags := range paths {
+	// Sorted, a directory comes before what is in it.
+	for _, path := range slices.Sorted(maps.Keys(paths)) {
+		flags := paths[path]
 		event := Event{Path: path}
 		isDir := flags&changeIsDir != 0
 		info, err := os.Lstat(path)
 		switch {
-		case err != nil:
+		case err != nil || flags&changeMoved != 0 && respelled(path, info):
 			event.Kind = EventDelete
 			delete(q.reported, path)
-		case flags&(changeCreated|changeMoved) != 0 && q.isNew(path, flags, info):
-			event.Kind = EventCreate
-			isDir = info.IsDir()
+			if isDir {
+				q.forgetBelow(path)
+			}
 		case info.IsDir():
 			// A directory's own time changes with its entries, which are
 			// reported themselves.
-			continue
+			if flags&(changeCreated|changeMoved) == 0 {
+				continue
+			}
+			event.Kind = EventCreate
+			isDir = true
+			q.forgetBelow(path)
+		case flags&(changeCreated|changeMoved) != 0 && q.isNew(path):
+			event.Kind = EventCreate
+			isDir = false
 		default:
 			event.Kind = EventUpdate
 			isDir = false
@@ -158,15 +171,14 @@ func (q *changeQueue) classify(paths map[string]changeFlags) []Event {
 	return events
 }
 
-// isNew tells a creation from a later write to a file the system still calls
-// created, as FSEvents does for some time after the fact. What was moved here
-// can be older than the watch, and a moved directory brings other entries.
-func (q *changeQueue) isNew(path string, flags changeFlags, info os.FileInfo) bool {
-	moved := flags&changeMoved != 0
-	if !createdIsSticky || moved && info.IsDir() {
+// isNew tells the creation of a file from a later write to one the system
+// still calls created, as FSEvents does for some time after the fact. Birth
+// times cannot tell: tools that preserve times move them back.
+func (q *changeQueue) isNew(path string) bool {
+	if !createdIsSticky {
 		return true
 	}
-	if _, ok := q.reported[path]; ok || !moved && bornBefore(info, q.started) {
+	if _, ok := q.reported[path]; ok {
 		return false
 	}
 	if len(q.reported) >= maxReportedCreates {
@@ -174,4 +186,12 @@ func (q *changeQueue) isNew(path string, flags changeFlags, info os.FileInfo) bo
 	}
 	q.reported[path] = struct{}{}
 	return true
+}
+
+// forgetBelow drops the files reported in dir, which are not reported as
+// deleted when dir itself is moved away.
+func (q *changeQueue) forgetBelow(dir string) {
+	maps.DeleteFunc(q.reported, func(path string, _ struct{}) bool {
+		return strings.HasPrefix(path, dir+"/")
+	})
 }

@@ -5,11 +5,10 @@ package watcher
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
-	"syscall"
-	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -277,7 +276,12 @@ func (s *fseStream) event(path string, flags uint32) {
 	s.changes.add(s.root+"/"+rel, change)
 }
 
-func bornBefore(info os.FileInfo, t time.Time) bool {
-	st, ok := info.Sys().(*syscall.Stat_t)
-	return ok && time.Unix(st.Birthtimespec.Unix()).Before(t)
+// respelled reports whether path only exists under a name that differs in
+// case, as the old name does after such a rename on most volumes.
+func respelled(path string, info os.FileInfo) bool {
+	if info.Mode()&os.ModeSymlink != 0 {
+		return false // diskPath would resolve it
+	}
+	name, onDisk := filepath.Base(path), filepath.Base(diskPath(path))
+	return name != onDisk && strings.EqualFold(name, onDisk)
 }

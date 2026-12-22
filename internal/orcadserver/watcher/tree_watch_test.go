@@ -90,7 +90,7 @@ func TestTreeWatchClassifiesChanges(t *testing.T) {
 	w.settle()
 
 	write(t, old, "22")
-	w.wants(EventUpdate, old)
+	w.until("write to a file from before the watch", func(e Event) bool { return e.Path == old && e.Kind != EventDelete })
 
 	fresh := filepath.Join(root, "fresh")
 	write(t, fresh, "1")
@@ -145,6 +145,53 @@ func TestTreeWatchFollowsRenames(t *testing.T) {
 	w.settle()
 	write(t, inside, "1")
 	w.wants(EventCreate, inside)
+}
+
+func TestTreeWatchReportsDirectoriesWithOldTimes(t *testing.T) {
+	root := t.TempDir()
+	w := watchForTest(t, root, Filter{})
+	dir := filepath.Join(root, "copied")
+	must(t, os.Mkdir(dir, 0o700))
+	past := time.Now().Add(-24 * time.Hour)
+	must(t, os.Chtimes(dir, past, past))
+	w.wants(EventCreate, dir)
+}
+
+func TestTreeWatchReportsRecreatedEntries(t *testing.T) {
+	root, trash := t.TempDir(), filepath.Join(t.TempDir(), "gone")
+	dir := filepath.Join(root, "gen")
+	sub, file := filepath.Join(dir, "sub"), filepath.Join(dir, "file")
+	w := watchForTest(t, root, Filter{})
+	must(t, os.Mkdir(dir, 0o700))
+	w.wants(EventCreate, dir)
+	must(t, os.Mkdir(sub, 0o700))
+	w.wants(EventCreate, sub)
+	write(t, file, "1")
+	w.wants(EventCreate, file)
+
+	must(t, os.Rename(dir, trash))
+	w.wants(EventDelete, dir)
+	must(t, os.Mkdir(dir, 0o700))
+	w.wants(EventCreate, dir)
+	must(t, os.Mkdir(sub, 0o700))
+	w.wants(EventCreate, sub)
+	write(t, file, "1")
+	w.wants(EventCreate, file)
+}
+
+func TestTreeWatchReportsCaseOnlyRenames(t *testing.T) {
+	root := t.TempDir()
+	before, after := filepath.Join(root, "Name"), filepath.Join(root, "name")
+	write(t, before, "1")
+	w := watchForTest(t, root, Filter{})
+	w.settle()
+	must(t, os.Rename(before, after))
+	var deleted, created bool
+	w.until("both halves of a case-only rename", func(e Event) bool {
+		deleted = deleted || e.Path == before && e.Kind == EventDelete
+		created = created || e.Path == after && e.Kind == EventCreate
+		return deleted && created
+	})
 }
 
 func TestTreeWatchSpellsPathsLikeTheRoot(t *testing.T) {
