@@ -28,8 +28,11 @@ type Group struct {
 	FolderWorkspaceID string `json:"folderWorkspaceId"`
 	ID, Name          string
 	Revision          int
-	Members           []struct{ BotID string }
-	Threads           []struct{ ID, Title string }
+	Members           []GroupMember
+	Threads           []struct {
+		ID, Title string
+		Members   []GroupMember
+	}
 	// Folder is the group's folder on its computer.
 	Folder    string
 	ReplyMode struct{ Kind, BotID string }

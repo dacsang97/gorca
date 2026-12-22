@@ -8,6 +8,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/bots"
 	"github.com/dacsang97/gorca/internal/ui/chatpane"
+	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
 )
@@ -49,8 +50,24 @@ func (a *App) renderBotRoom(c *ui.Context, g bots.Group, p theme.Palette) {
 			}
 		})
 	}
+	// Model and permission belong to one bot: they show while exactly one would answer.
+	member, bot, one := s.Responder(g, thread, sess.Draft())
+	var picker *chatpane.MemberPicker
+	a.botsMeta.responder = ""
+	if one {
+		a.botsMeta.responder = bot.ID
+		a.ensureChatSession(splittree.Tab{SessionID: member.SessionID, WorktreeID: g.FolderWorkspaceID, Agent: bot.Agent}, 0)
+		picker = &chatpane.MemberPicker{Chat: a.chatSession(member.SessionID), OnSetOption: func(id, key, value string) {
+			a.setChatOption(id, key, value, func(_ *chatpane.SessionState, err error) {
+				if err != nil {
+					sess.Fail("Could not change " + bot.Name + "'s setting: " + chatReason(err))
+				}
+			})
+		}}
+	}
 	chatpane.RenderGroup(c, sess, room, chatpane.Callbacks{
 		Palette:     p,
+		Member:      picker,
 		Offline:     a.Client() == nil,
 		Placeholder: "Message the group, @ to mention a bot",
 		Context:     chatpane.Context{Machine: a.localMachineName(), Folder: g.Name, FolderPath: g.Folder},
@@ -76,6 +93,9 @@ func (a *App) renderBotRoom(c *ui.Context, g bots.Group, p theme.Palette) {
 			s.RenderReplyPicker(c, g, p, enabled && !s.Busy["replies"], func(kind, botID string) {
 				a.localBotActions().OnGroupReplyMode(g, kind, botID)
 			})
+			if one {
+				bots.RenderPermissionPicker(c, s, bot, s.PermPending[bot.ID], enabled, p, func(mode string) { a.setBotPermission(bot, mode) })
+			}
 		},
 	})
 }

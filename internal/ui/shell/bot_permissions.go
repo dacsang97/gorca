@@ -3,6 +3,7 @@ package shell
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/dacsang97/gorca/internal/ui/bots"
 )
@@ -60,9 +61,9 @@ func (a *App) setBotPermission(b bots.Bot, mode string) {
 }
 
 // cancelOtherBotPermissions ends a permission request still waiting for a bot the owner has left.
-func (a *App) cancelOtherBotPermissions(selected string) {
+func (a *App) cancelOtherBotPermissions(shown ...string) {
 	for id, cancel := range a.botsMeta.permCancel {
-		if id != selected {
+		if !slices.Contains(shown, id) {
 			cancel()
 			delete(a.botsMeta.permCancel, id)
 		}

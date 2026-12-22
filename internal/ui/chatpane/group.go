@@ -224,6 +224,9 @@ func nameButton(c *ui.Context, label string, clickable bool, p theme.Palette) ui
 	return b
 }
 
+// Draft is the message being written.
+func (s *SessionState) Draft() string { return s.composer.String() }
+
 // mention adds "@name " to the message being written.
 func (s *SessionState) mention(name string) {
 	text := s.composer.String()

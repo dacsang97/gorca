@@ -11,7 +11,7 @@ func groupState() *State {
 	s := NewState()
 	s.SetBots([]Bot{{ID: "a", Name: "Ada", Agent: "claude"}, {ID: "z", Name: "Zed", Agent: "claude"}})
 	g := Group{ID: "g", Name: "Platform"}
-	g.Members = []struct{ BotID string }{{"a"}, {"z"}}
+	g.Members = []GroupMember{{BotID: "a", SessionID: "sa"}, {BotID: "z", SessionID: "sz"}}
 	g.ReplyMode.Kind = "mentions"
 	author := "Ada"
 	g.Latest = &struct {
@@ -162,5 +162,25 @@ func TestAGroupPanelShowsAMembersDetails(t *testing.T) {
 	s.EnterRoom("g", "other")
 	if s.PanelBotID() != "" {
 		t.Fatalf("another chat still shows %q", s.PanelBotID())
+	}
+}
+
+// The composer's model belongs to the one member a post would ask; several members have none.
+func TestGroupResponderFollowsMentionsAndReplyMode(t *testing.T) {
+	s := groupState()
+	g := s.Groups[0]
+	for _, tc := range []struct{ mode, bot, draft, want string }{
+		{"bot", "z", "hi", "sz"},
+		{"bot", "z", "@Ada look", "sa"},
+		{"bot", "z", "@Ada @Zed look", ""},
+		{"all", "", "hi", ""},
+		{"all", "", "@Zed hi", "sz"},
+		{"mentions", "", "hi", "sa"},
+	} {
+		g.ReplyMode.Kind, g.ReplyMode.BotID = tc.mode, tc.bot
+		m, _, ok := s.Responder(g, "", tc.draft)
+		if m.SessionID != tc.want || ok != (tc.want != "") {
+			t.Errorf("%s/%s %q: %q %v, want %q", tc.mode, tc.bot, tc.draft, m.SessionID, ok, tc.want)
+		}
 	}
 }

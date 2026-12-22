@@ -175,6 +175,9 @@ func renderPicker(c *ui.Context, s *SessionState, bar optionBar, cb Callbacks) {
 		tip += "\n" + switchNotice(s.stagedName())
 	}
 	glyph, colored := icons.AgentSpec(ch.agent)
+	if cb.bareModel {
+		glyph, colored = nil, false
+	}
 	props := uikit.ButtonProps{
 		Variant:      uikit.BtnGhost,
 		Size:         theme.SizeSM,
@@ -190,7 +193,7 @@ func renderPicker(c *ui.Context, s *SessionState, bar optionBar, cb Callbacks) {
 		Disabled: !f.reachable,
 	}
 	text := ch.model
-	if bar.compact {
+	if bar.compact && !cb.bareModel {
 		// The agent's mark alone: the tooltip says what the words did.
 		text, props.TrailingIcon, props.Detail = "", nil, ""
 	}
@@ -312,10 +315,12 @@ func (s *SessionState) renderPickerPanel(c *ui.Context, opened bool, cb Callback
 		bodyH -= uikit.ModelRowFlushH
 	}
 	ui.Row(c).FillWidth().Height(bodyH).Shrink(0).Children(func() {
-		if s.pickerRail(c, agents, matched, searching, toRail, p) {
-			toSearch = true
+		if !cb.bareModel {
+			if s.pickerRail(c, agents, matched, searching, toRail, p) {
+				toSearch = true
+			}
+			theme.VDivider(c, p.BorderSubtle)
 		}
-		theme.VDivider(c, p.BorderSubtle)
 		if at := s.pickerList(c, rows, note, busy, searching, p); at >= 0 {
 			chosen = at
 		}

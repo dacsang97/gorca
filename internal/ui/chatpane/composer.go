@@ -290,7 +290,13 @@ func renderComposerCard(c *ui.Context, s *SessionState, cb Callbacks) (barWidth 
 				renderModeOptions(c, s, bar, cb)
 			}
 			ui.Box(c.Key("gap")).Grow(1)
-			renderPicker(c, s, bar, cb)
+			if m := cb.Member; m != nil {
+				m.Chat.sync(cb.Offline)
+				m.Chat.bounds = s.bounds
+				renderPicker(c, m.Chat, bar, Callbacks{Palette: cb.Palette, OnSetOption: m.OnSetOption, bareModel: true})
+			} else {
+				renderPicker(c, s, bar, cb)
+			}
 			renderContextRing(c, s, bar.p)
 			// The filled circle is its own edge: it stands a little apart.
 			ui.Box(c.Key("apart")).Width(2)

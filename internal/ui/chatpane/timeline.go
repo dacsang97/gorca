@@ -61,6 +61,18 @@ type Callbacks struct {
 	RenderBarStart func(c *ui.Context, p theme.Palette, enabled bool)
 	// Placeholder, when set, is what the empty composer says.
 	Placeholder string
+	// Member, when set, is whose model the composer shows and changes in place of the pane's
+	// own: a group's, for the one member that would answer.
+	Member *MemberPicker
+
+	// bareModel draws the picker for one agent: no agent mark and no rail of agents.
+	bareModel bool
+}
+
+// MemberPicker is a group member's chat, as far as choosing its model goes.
+type MemberPicker struct {
+	Chat        *SessionState
+	OnSetOption func(sessionID, key, value string)
 }
 
 // contentWidth bounds the column of the timeline and the composer, so

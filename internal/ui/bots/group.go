@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/tabstrip"
@@ -78,6 +79,58 @@ func (s *State) PanelBotID() string {
 	return s.SelectedID
 }
 
+// GroupMember is a bot in a group, with its chat there.
+type GroupMember struct{ BotID, SessionID string }
+
+// Responder is the one member a post saying draft in thread would ask, picked as the daemon
+// picks: those @named, else by the reply mode, else the first. False when several would answer.
+func (s *State) Responder(g Group, thread, draft string) (GroupMember, Bot, bool) {
+	members := g.Members
+	if thread != "" {
+		members = nil
+		if i := slices.IndexFunc(g.Threads, func(t struct {
+			ID, Title string
+			Members   []GroupMember
+		},
+		) bool {
+			return t.ID == thread
+		}); i >= 0 {
+			members = g.Threads[i].Members
+		}
+	}
+	names := make([]orcarpc.MentionName, 0, len(members))
+	for _, m := range members {
+		if i := slices.IndexFunc(s.Bots, func(b Bot) bool { return b.ID == m.BotID }); i >= 0 {
+			names = append(names, orcarpc.MentionName{ID: m.BotID, Name: s.Bots[i].Name})
+		}
+	}
+	id := ""
+	for _, mention := range orcarpc.FindMentions(draft, names) {
+		for _, named := range mention.IDs {
+			if id != "" && id != named {
+				return GroupMember{}, Bot{}, false
+			}
+			id = named
+		}
+	}
+	if id == "" {
+		switch {
+		case g.ReplyMode.Kind == "all" && len(members) > 1:
+			return GroupMember{}, Bot{}, false
+		case g.ReplyMode.Kind == "bot" && slices.ContainsFunc(members, func(m GroupMember) bool { return m.BotID == g.ReplyMode.BotID }):
+			id = g.ReplyMode.BotID
+		case len(members) > 0:
+			id = members[0].BotID
+		}
+	}
+	m := slices.IndexFunc(members, func(m GroupMember) bool { return m.BotID == id })
+	b := slices.IndexFunc(s.Bots, func(b Bot) bool { return b.ID == id })
+	if m < 0 || b < 0 {
+		return GroupMember{}, Bot{}, false
+	}
+	return members[m], s.Bots[b], true
+}
+
 // renderMemberPanel is a member's own right panel, inside the group. What would open in the
 // centre goes to the bot's chat, as the group has no place for it.
 func renderMemberPanel(c *ui.Context, s *State, cb Callbacks) {
@@ -120,7 +173,7 @@ func renderMemberCrumb(c *ui.Context, s *State, b Bot, cb Callbacks) {
 			openBot(s, cb, b.ID)
 		}
 	})
-	if b.ID != "" && !slices.ContainsFunc(g.Members, func(m struct{ BotID string }) bool { return m.BotID == b.ID }) {
+	if b.ID != "" && !slices.ContainsFunc(g.Members, func(m GroupMember) bool { return m.BotID == b.ID }) {
 		panelNote(c, "No longer in this group.", p)
 	}
 }

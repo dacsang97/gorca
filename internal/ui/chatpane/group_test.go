@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
 )
@@ -119,5 +120,26 @@ func TestGroupNamesOpenDetails(t *testing.T) {
 	}
 	if !slices.Equal(opened, []string{"a1", "title"}) {
 		t.Fatalf("opened %q", opened)
+	}
+}
+
+// A group's composer shows the answering member's model and changes it in that member's chat.
+func TestGroupPicksTheRespondersModel(t *testing.T) {
+	member := NewSessionState("sess_ada", "", "claude")
+	member.SetOptions(&orcarpc.ChatSessionOptions{Agent: "claude", Models: []orcarpc.ChatModel{{ID: "opus", Label: "Opus", IsDefault: true}, {ID: "haiku", Label: "Haiku"}}})
+	member.link = linkLive
+	var picked []string
+	cb := Callbacks{Member: &MemberPicker{Chat: member, OnSetOption: func(id, key, value string) { picked = []string{id, key, value} }}}
+	tt, frames := groupTester(NewSessionState("group:g/", "", ""), &GroupRoom{Name: "Eco"}, cb)
+	if err := tt.Click("Model: Opus"); err != nil {
+		t.Fatal(err, tt.Texts())
+	}
+	frames()
+	if err := tt.Click("Haiku"); err != nil {
+		t.Fatal(err, tt.Texts())
+	}
+	frames()
+	if !slices.Equal(picked, []string{"sess_ada", "model", "haiku"}) {
+		t.Fatalf("picked %q", picked)
 	}
 }

@@ -59,6 +59,7 @@ type botsMeta struct {
 	room       string
 	drafts     map[botFileKey]botFileDraft
 	permCancel map[string]context.CancelFunc // bot id -> its permission request still waiting
+	responder  string                        // bot the open group's composer shows model and permission for
 	forks      map[string]*botForkIntent     // "source session|reply id" -> its fork, until it is settled
 }
 
@@ -378,7 +379,7 @@ func (a *App) botsDo(what, bot, busyKey string, timeout time.Duration, method st
 }
 
 func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks {
-	a.cancelOtherBotPermissions(a.Bots.PanelBotID())
+	a.cancelOtherBotPermissions(a.Bots.PanelBotID(), a.botsMeta.responder)
 	upd := func(b bots.Bot, updates map[string]any) {
 		a.Bots.ActionError = ""
 		a.botsDo("Saving "+b.Name, b.ID, "", botsCallTimeout, "bots.update", map[string]any{"botId": b.ID, "updates": updates}, nil)
