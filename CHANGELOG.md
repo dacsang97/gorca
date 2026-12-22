@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.22.3](https://github.com/dacsang97/gorca/compare/v0.22.2...v0.22.3) (2026-12-22)
+
+
+### Bug Fixes
+
+* **ui:** follow dark theme in code editor and center spinner ([#259](https://github.com/dacsang97/gorca/issues/259)) ([261fcef](https://github.com/dacsang97/gorca/commit/261fcefb060eb1b3125e58800780288c083b9433))
+
 ## [0.22.2](https://github.com/dacsang97/gorca/compare/v0.22.1...v0.22.2) (2026-12-22)
 
 
