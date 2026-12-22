@@ -688,26 +688,32 @@ func (s *SessionState) sync(offline bool) {
 		s.pending = nil
 	}
 	if restore != nil {
-		text, rest := restore.text, ""
-		if restore.reply != nil {
-			if s.reply == nil {
-				s.reply = restore.reply
-			} else {
-				text = restore.reply.message(text)
-			}
+		s.putBack(restore)
+	}
+}
+
+// putBack returns a message the host did not take to the composer, ahead of what was typed
+// since. s.mu is held.
+func (s *SessionState) putBack(restore *draft) {
+	text, rest := restore.text, ""
+	if restore.reply != nil {
+		if s.reply == nil {
+			s.reply = restore.reply
+		} else {
+			text = restore.reply.message(text)
 		}
-		if typed := s.composer.String(); strings.TrimSpace(typed) != "" {
-			text, rest = text+"\n"+typed, typed
-		}
-		s.composer.Set(text)
-		s.caretToEnd = true
-		s.attachments = append(restore.attachments, s.attachments...)
-		s.pending = nil
-		if restore.unconfirmed {
-			s.pending = &unconfirmedDraft{
-				reply: restore.reply, id: restore.id, full: text, rest: rest,
-				files: len(restore.attachments), total: len(s.attachments),
-			}
+	}
+	if typed := s.composer.String(); strings.TrimSpace(typed) != "" {
+		text, rest = text+"\n"+typed, typed
+	}
+	s.composer.Set(text)
+	s.caretToEnd = true
+	s.attachments = append(restore.attachments, s.attachments...)
+	s.pending = nil
+	if restore.unconfirmed {
+		s.pending = &unconfirmedDraft{
+			reply: restore.reply, id: restore.id, full: text, rest: rest,
+			files: len(restore.attachments), total: len(s.attachments),
 		}
 	}
 }

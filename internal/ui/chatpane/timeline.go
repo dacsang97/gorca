@@ -56,8 +56,11 @@ type Callbacks struct {
 	OnPickFiles func(sessionID string)
 	// RenderFork draws the Fork action under a bot's finished reply, when the host offers it.
 	RenderFork func(c *ui.Context, sessionID string, it *orcarpc.ChatItem, p theme.Palette)
-	// RenderBotPermission draws a bot chat's permission control in the composer's bar.
-	RenderBotPermission func(c *ui.Context, p theme.Palette, enabled bool)
+	// RenderBarStart draws the host's own control after Attach, in place of the agent's modes:
+	// a bot chat's permission, a group's reply mode.
+	RenderBarStart func(c *ui.Context, p theme.Palette, enabled bool)
+	// Placeholder, when set, is what the empty composer says.
+	Placeholder string
 }
 
 // contentWidth bounds the column of the timeline and the composer, so

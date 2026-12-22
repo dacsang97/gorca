@@ -724,7 +724,7 @@ func (a *App) renderBotChat(c *ui.Context, b bots.Bot, pal theme.Palette) {
 	cb.Context = chatpane.Context{Machine: a.localMachineName(), Folder: b.Name, FolderPath: cb.Context.FolderPath}
 	cb.OnPickFiles = a.pickChatFiles
 	cb.RenderFork = a.renderBotFork(b)
-	cb.RenderBotPermission = func(c *ui.Context, p theme.Palette, enabled bool) {
+	cb.RenderBarStart = func(c *ui.Context, p theme.Palette, enabled bool) {
 		bots.RenderPermissionPicker(c, a.Bots, b, a.Bots.PermPending[b.ID], enabled, p, func(mode string) { a.setBotPermission(b, mode) })
 	}
 	cb.OnRetryKickoff = func(string) {

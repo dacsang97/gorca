@@ -1,0 +1,104 @@
+package chatpane
+
+import (
+	"fmt"
+	"slices"
+	"testing"
+
+	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/egoist/mygo/ui"
+)
+
+func groupPosts(from, to int) []GroupPost {
+	var out []GroupPost
+	for i := from; i <= to; i++ {
+		out = append(out, GroupPost{ID: fmt.Sprint("p", i), Text: fmt.Sprint("post ", i)})
+	}
+	return out
+}
+
+func groupTester(s *SessionState, room *GroupRoom, cb Callbacks) (*ui.Tester, func()) {
+	cb.Palette = theme.Dark
+	tt := ui.NewTester(func(c *ui.Context) {
+		c.SetTheme(theme.Dark.UITheme())
+		RenderGroup(c, s, *room, cb)
+	}, 800, 700)
+	frames := func() { tt.Frame(); tt.Frame(); tt.Frame() }
+	frames()
+	return tt, frames
+}
+
+func TestGroupOpensAtTheNewestPostAndLeavesAReaderWhereTheyAre(t *testing.T) {
+	s := NewSessionState("group:g/", "", "")
+	s.ScrollToLatest()
+	room := &GroupRoom{Name: "Eco", Posts: groupPosts(31, 90), HasOlder: true, OnOlder: func() {}}
+	tt, frames := groupTester(s, room, Callbacks{})
+	if !tt.HasText("post 90") || tt.HasText("post 31") {
+		t.Fatalf("did not open at the newest post: %q", tt.Texts())
+	}
+	room.Posts = append(room.Posts, groupPosts(91, 91)...)
+	frames()
+	if !tt.HasText("post 91") {
+		t.Fatalf("did not follow a new post: %q", tt.Texts())
+	}
+	tt.Scroll(400, 300, 0, -100000)
+	frames()
+	before, ok := tt.Find("post 31")
+	if !ok || !tt.HasText("Load earlier messages") {
+		t.Fatalf("scrolling up did not reach the first post: %q", tt.Texts())
+	}
+	room.Posts = append(room.Posts, groupPosts(92, 92)...)
+	frames()
+	if at, ok := tt.Find("post 31"); !ok || at != before {
+		t.Fatalf("a new post moved the reader from %v to %v", before, at)
+	}
+	room.Posts = append(groupPosts(1, 30), room.Posts...)
+	frames()
+	if at, ok := tt.Find("post 31"); !ok || at.Y != before.Y {
+		t.Fatalf("older posts moved the reading position from %v to %v", before, at)
+	}
+	s.ScrollToLatest()
+	frames()
+	if !tt.HasText("post 92") {
+		t.Fatalf("reopening did not show the newest post: %q", tt.Texts())
+	}
+}
+
+func TestGroupTurnShowsItsPartsAndItsBotCanBeMentioned(t *testing.T) {
+	s := NewSessionState("group:g/", "", "")
+	room := &GroupRoom{Name: "Eco", Posts: []GroupPost{
+		{ID: "c", Text: "Ada asked Bo", Caption: true},
+		{ID: "a", BotID: "a", Bot: "Ada", Parts: []string{"Sent it.", "The build is green."}, Worked: 10_000_000_000},
+		{ID: "b", BotID: "b", Bot: "Bo", Note: "Ended without a reply"},
+	}}
+	var sent string
+	tt, frames := groupTester(s, room, Callbacks{OnSend: func(_, _, text string, _ []PendingAttachment) { sent = text }})
+	for _, want := range []string{"Ada asked Bo", "Sent it.", "The build is green.", "Worked for 10s", "Ended without a reply"} {
+		if !tt.HasText(want) {
+			t.Errorf("%q missing: %q", want, tt.Texts())
+		}
+	}
+	if tt.HasText("Stop") || tt.HasText("Attach file") {
+		t.Errorf("a control with nothing to act on shows: %q", tt.Texts())
+	}
+	if err := tt.Click("Reply to Bo"); err != nil {
+		t.Fatal(err, tt.Texts())
+	}
+	frames()
+	if s.composer.String() != "@Bo " {
+		t.Fatalf("composer %q", s.composer.String())
+	}
+	if err := tt.Click("Send"); err != nil {
+		t.Fatal(err, tt.Texts())
+	}
+	if sent != "@Bo" {
+		t.Fatalf("sent %q", sent)
+	}
+	room.Working = true
+	s.SendReplied(nil)
+	stopped := false
+	busy, _ := groupTester(s, room, Callbacks{OnStop: func(string) { stopped = true }})
+	if err := busy.Click("Stop"); err != nil || !stopped {
+		t.Fatal(err, slices.Clone(busy.Texts()))
+	}
+}

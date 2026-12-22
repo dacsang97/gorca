@@ -222,6 +222,9 @@ func renderComposerCard(c *ui.Context, s *SessionState, cb Callbacks) (barWidth 
 		if f.working {
 			placeholder = "Send a message to run after this turn…"
 		}
+		if cb.Placeholder != "" {
+			placeholder = cb.Placeholder
+		}
 		svc := c.Services()
 		field := ui.TextAreaBufferBase(c.Key("message"), s.composer).Label("Message").Placeholder(placeholder).
 			FillWidth().PaddingX(6).PaddingY(2).Lines(2, 10).FocusRing(false).
@@ -281,10 +284,10 @@ func renderComposerCard(c *ui.Context, s *SessionState, cb Callbacks) (barWidth 
 			// Start: what the message carries and how freely the agent runs.
 			// End: the model, how full its context is, then Send or Stop.
 			renderAttachButton(c, s, bar, cb)
-			if cb.BotName == "" {
+			if cb.RenderBarStart != nil {
+				cb.RenderBarStart(c, bar.p, bar.enabled)
+			} else if cb.BotName == "" {
 				renderModeOptions(c, s, bar, cb)
-			} else if cb.RenderBotPermission != nil {
-				cb.RenderBotPermission(c, bar.p, bar.enabled)
 			}
 			ui.Box(c.Key("gap")).Grow(1)
 			renderPicker(c, s, bar, cb)
