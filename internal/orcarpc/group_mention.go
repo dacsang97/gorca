@@ -15,10 +15,16 @@ type MentionName struct{ ID, Name string }
 type Mention struct {
 	Start, End int
 	IDs        []string
+	// Everyone marks "@everyone", which addresses the whole room and has no IDs; with IDs a
+	// member is named exactly "everyone" too, and the address is ambiguous.
+	Everyone bool
 }
 
-// FindMentions finds every @Name of a member in text, in order (Orca's botGroupMentions). The
-// longest name wins, so "@Sage Bot" never names "Sage"; case and Unicode composition don't matter.
+const everyone = "everyone"
+
+// FindMentions finds every @Name of a member and every @everyone in text, in order (Orca's
+// botGroupMentions). The longest name wins, so "@Sage Bot" never names "Sage"; case and Unicode
+// composition don't matter.
 // Code, block quotes, quoted strings and quoted room history are data and name no one. Who a
 // bot's own reply leaves out (itself) is the caller's to filter.
 func FindMentions(text string, members []MentionName) []Mention {
@@ -44,6 +50,9 @@ func FindMentions(text string, members []MentionName) []Mention {
 			continue
 		}
 		var found Mention
+		if length := namePrefix(masked[at+1:], everyone, len(everyone)); length > 0 && mentionMayEnd(masked[at+1+length:]) {
+			found = Mention{Start: at, End: at + 1 + length, Everyone: true}
+		}
 		for n, name := range names {
 			length := namePrefix(masked[at+1:], name, runes[n])
 			if length == 0 {

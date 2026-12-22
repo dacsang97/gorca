@@ -106,6 +106,9 @@ func (s *State) Responder(g Group, thread, draft string) (GroupMember, Bot, bool
 	}
 	id := ""
 	for _, mention := range orcarpc.FindMentions(draft, names) {
+		if mention.Everyone && (len(members) > 1 || len(mention.IDs) > 0) {
+			return GroupMember{}, Bot{}, false
+		}
 		for _, named := range mention.IDs {
 			if id != "" && id != named {
 				return GroupMember{}, Bot{}, false

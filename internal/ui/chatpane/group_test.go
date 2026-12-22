@@ -32,7 +32,7 @@ func groupTester(s *SessionState, room *GroupRoom, cb Callbacks) (*ui.Tester, fu
 func TestGroupOpensAtTheNewestPostAndLeavesAReaderWhereTheyAre(t *testing.T) {
 	s := NewSessionState("group:g/", "", "")
 	s.ScrollToLatest()
-	room := &GroupRoom{Name: "Eco", Posts: groupPosts(31, 90), HasOlder: true, OnOlder: func() {}}
+	room := &GroupRoom{Name: "Crew", Posts: groupPosts(31, 90), HasOlder: true, OnOlder: func() {}}
 	tt, frames := groupTester(s, room, Callbacks{})
 	if !tt.HasText("post 90") || tt.HasText("post 31") {
 		t.Fatalf("did not open at the newest post: %q", tt.Texts())
@@ -67,7 +67,7 @@ func TestGroupOpensAtTheNewestPostAndLeavesAReaderWhereTheyAre(t *testing.T) {
 
 func TestGroupTurnShowsItsPartsAndItsBotCanBeMentioned(t *testing.T) {
 	s := NewSessionState("group:g/", "", "")
-	room := &GroupRoom{Name: "Eco", Posts: []GroupPost{
+	room := &GroupRoom{Name: "Crew", Posts: []GroupPost{
 		{ID: "c", Text: "Ada asked Bo", Caption: true},
 		{ID: "a", BotID: "a", Bot: "Ada", Parts: []string{"Sent it.", "The build is green."}, Worked: 10_000_000_000},
 		{ID: "b", BotID: "b", Bot: "Bo", Note: "Ended without a reply"},
@@ -108,11 +108,11 @@ func TestGroupNamesOpenDetails(t *testing.T) {
 	s := NewSessionState("group:g/", "", "")
 	var opened []string
 	room := &GroupRoom{
-		Name: "Eco", Posts: []GroupPost{{ID: "a", BotID: "a1", Bot: "Ada", Parts: []string{"done"}}},
+		Name: "Crew", Posts: []GroupPost{{ID: "a", BotID: "a1", Bot: "Ada", Parts: []string{"done"}}},
 		OnBot: func(id string) { opened = append(opened, id) }, OnTitle: func() { opened = append(opened, "title") },
 	}
 	tt, frames := groupTester(s, room, Callbacks{})
-	for _, label := range []string{"Show Ada", "Show Eco details"} {
+	for _, label := range []string{"Show Ada", "Show Crew details"} {
 		if err := tt.Click(label); err != nil {
 			t.Fatal(err, tt.Texts())
 		}
@@ -130,7 +130,7 @@ func TestGroupPicksTheRespondersModel(t *testing.T) {
 	member.link = linkLive
 	var picked []string
 	cb := Callbacks{Member: &MemberPicker{Chat: member, OnSetOption: func(id, key, value string) { picked = []string{id, key, value} }}}
-	tt, frames := groupTester(NewSessionState("group:g/", "", ""), &GroupRoom{Name: "Eco"}, cb)
+	tt, frames := groupTester(NewSessionState("group:g/", "", ""), &GroupRoom{Name: "Crew"}, cb)
 	if err := tt.Click("Model: Opus"); err != nil {
 		t.Fatal(err, tt.Texts())
 	}
@@ -148,19 +148,19 @@ func TestGroupPicksTheRespondersModel(t *testing.T) {
 // and a markdown link's words are left alone.
 func TestGroupMentionsAreMarked(t *testing.T) {
 	s := NewSessionState("group:g/", "", "")
-	s.mentions = []orcarpc.MentionName{{ID: "e", Name: "Agent Platform Engineer"}}
+	s.mentions = []orcarpc.MentionName{{ID: "e", Name: "Release Notes Writer"}}
 	for in, want := range map[string]string{
-		"ask @Agent Platform Engineer now": "ask [**@Agent Platform Engineer**](mention:e) now",
-		"`@Agent Platform Engineer`":       "`@Agent Platform Engineer`",
-		"[@Agent Platform Engineer](u)":    "[@Agent Platform Engineer](u)",
-		"nobody here":                      "nobody here",
+		"ask @Release Notes Writer now": "ask [**@Release Notes Writer**](mention:e) now",
+		"`@Release Notes Writer`":       "`@Release Notes Writer`",
+		"[@Release Notes Writer](u)":    "[@Release Notes Writer](u)",
+		"nobody here":                   "nobody here",
 	} {
 		if got := s.linkMentions(in); got != want {
 			t.Errorf("%q: %q, want %q", in, got, want)
 		}
 	}
-	spans := s.mentionSpans("hi @agent platform engineer!", theme.Dark.Accent)
-	if len(spans) != 3 || spans[1].Text != "@agent platform engineer" || spans[2].Text != "!" {
+	spans := s.mentionSpans("hi @release notes writer!", theme.Dark.Accent)
+	if len(spans) != 3 || spans[1].Text != "@release notes writer" || spans[2].Text != "!" {
 		t.Fatalf("spans %+v", spans)
 	}
 }

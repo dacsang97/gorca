@@ -59,6 +59,12 @@ type Message struct {
 	Turns      []Turn
 	// PausedAfter is how many hand-offs ran when a cap refused the next one.
 	PausedAfter int
+	// AutomationRun is set on a post an automation made, not one the owner wrote.
+	AutomationRun *struct {
+		Trigger    string
+		Wait       *struct{}
+		Automation struct{ Name string }
+	}
 }
 type (
 	Turn struct {

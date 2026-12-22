@@ -360,11 +360,11 @@ func TestGroupPreviewSkipsCaptionsForTheNewestWords(t *testing.T) {
 func TestGroupHandoffToASpacedName(t *testing.T) {
 	e := newMailEnv(t)
 	t.Cleanup(func() { e.settle() })
-	pe := e.mustCall(t, "bots.create", map[string]any{"name": "Agent Platform Engineer"})["bot"].(map[string]any)["id"].(string)
-	g := e.group(t, "Eco", e.alpha, pe)
+	pe := e.mustCall(t, "bots.create", map[string]any{"name": "Release Notes Writer"})["bot"].(map[string]any)["id"].(string)
+	g := e.group(t, "Crew", e.alpha, pe)
 	alpha, engineer := memberSession(g, e.alpha), memberSession(g, pe)
 	e.post(t, g, "ask the engineer")
-	e.answer(t, alpha, "ask the engineer", "@Agent Platform Engineer anh đang hỏi em đang làm gì.")
+	e.answer(t, alpha, "ask the engineer", "@Release Notes Writer what is in the draft?")
 	e.answer(t, engineer, "don't @ members you don't need", "Reviewing.")
 	waitFor(t, "the post served", func() bool { return e.groupMessages(t, g["id"].(string), "")[0].ServeState == "done" })
 	m := e.groupMessages(t, g["id"].(string), "")[0]
@@ -406,5 +406,27 @@ func TestBotChatPreviewsSkipOrcasNotes(t *testing.T) {
 	}
 	if seen != 2 {
 		t.Fatalf("chats: %+v", chats)
+	}
+}
+
+// Only the owner's "@everyone" wakes the whole room: a member's reply saying it hands nothing on,
+// and a member named "Everyone" makes the address ambiguous.
+func TestGroupEveryoneIsTheOwnersAlone(t *testing.T) {
+	e := newMailEnv(t)
+	t.Cleanup(func() { e.settle() })
+	g := e.group(t, "Crew", e.alpha, e.beta)
+	alpha, beta := memberSession(g, e.alpha), memberSession(g, e.beta)
+	e.post(t, g, "@everyone report in")
+	e.answer(t, alpha, "report in", "Here. @everyone should know.")
+	e.answer(t, beta, "report in", "Here too. @everyone")
+	waitFor(t, "the post served", func() bool { return e.groupMessages(t, g["id"].(string), "")[0].ServeState == "done" })
+	if m := e.groupMessages(t, g["id"].(string), "")[0]; len(m.Turns) != 2 || len(m.Turns[0].HandedOff)+len(m.Turns[1].HandedOff) != 0 || m.PausedAfter != 0 {
+		t.Fatalf("post: %+v", m)
+	}
+	named := e.mustCall(t, "bots.create", map[string]any{"name": "Everyone"})["bot"].(map[string]any)["id"].(string)
+	clash := e.group(t, "Clash", e.alpha, named)
+	_, err := e.call(t, "bots.groups.send", map[string]any{"groupId": clash["id"], "revision": clash["revision"], "messageId": newMsgID(), "text": "@everyone go"})
+	if err == nil || err.Code != "group_mention_ambiguous" || len(e.groupMessages(t, clash["id"].(string), "")) != 0 {
+		t.Fatalf("an ambiguous @everyone: %v", err)
 	}
 }

@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
 
@@ -39,5 +40,21 @@ func TestRoomPostsCaptionHandOffs(t *testing.T) {
 	}
 	if !slices.Equal(captions, []string{"Ada asked Zed", "Paused after 1 hand-offs. Reply to continue."}) || !posts[2].Caption || posts[3].BotID != "z" {
 		t.Fatalf("captions %q in %+v", captions, posts)
+	}
+}
+
+// Captions read as Orca words them, and an automation's post is never the owner's bubble.
+func TestRoomPostWordsCaptionsAndAutomationRuns(t *testing.T) {
+	items := bots.Message{ID: "i", Text: `Ada read a change to its items: Your owner updated (item 4 "Docs")`}
+	items.Author.Kind, items.Author.Name = "bot", "Ada"
+	if p := roomPost(items); !p.Caption || p.Text != "Ada read an update to its items" || p.Tip != items.Text {
+		t.Errorf("items caption: %+v", p)
+	}
+	var run bots.Message
+	if err := json.Unmarshal([]byte(`{"id":"r","author":{"kind":"owner"},"text":"Check the build.","automationRun":{"trigger":"scheduled","automation":{"name":"Nightly check"}}}`), &run); err != nil {
+		t.Fatal(err)
+	}
+	if p := roomPost(run); !p.Caption || p.Text != "Scheduled · Nightly check" || p.Tip != "Check the build." {
+		t.Errorf("automation post: %+v", p)
 	}
 }

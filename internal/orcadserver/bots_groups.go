@@ -125,6 +125,8 @@ type botGroupMessage struct {
 	// PausedAfter is how many hand-offs ran when a cap refused the next one (Orca's
 	// pausedAfter); 0 when none was refused.
 	PausedAfter int `json:"pausedAfter,omitempty"`
+	// AutomationRun marks a post an automation made (Orca's automationRun); kept as stored.
+	AutomationRun json.RawMessage `json:"automationRun,omitempty"`
 }
 
 // ---------- store ----------
@@ -399,21 +401,38 @@ func (s *runtimeServer) serveGroupRoom(groupID, threadID string, q *botGroupRoom
 	}
 }
 
-// mentionedMembers are the members an @Name in text names, in order, each once.
-func mentionedMembers(text string, members []botGroupMember, names map[string]string) []botGroupMember {
+func mentionNames(members []botGroupMember, names map[string]string) []orcarpc.MentionName {
 	named := make([]orcarpc.MentionName, len(members))
-	byID := make(map[string]botGroupMember, len(members))
 	for i, mem := range members {
 		named[i] = orcarpc.MentionName{ID: mem.BotID, Name: names[mem.BotID]}
+	}
+	return named
+}
+
+// mentionedMembers are the members an @Name in text names, in order, each once. broadcast lets
+// "@everyone" name the whole room: only the owner's post may, never a bot's reply.
+func mentionedMembers(text string, members []botGroupMember, names map[string]string, broadcast bool) []botGroupMember {
+	byID := make(map[string]botGroupMember, len(members))
+	for _, mem := range members {
 		byID[mem.BotID] = mem
 	}
 	var out []botGroupMember
 	seen := map[string]bool{}
-	for _, mention := range orcarpc.FindMentions(text, named) {
-		for _, id := range mention.IDs {
-			if !seen[id] {
-				seen[id] = true
-				out = append(out, byID[id])
+	add := func(id string) {
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, byID[id])
+		}
+	}
+	for _, mention := range orcarpc.FindMentions(text, mentionNames(members, names)) {
+		switch {
+		case !mention.Everyone:
+			for _, id := range mention.IDs {
+				add(id)
+			}
+		case broadcast && len(mention.IDs) == 0:
+			for _, mem := range members {
+				add(mem.BotID)
 			}
 		}
 	}
@@ -422,7 +441,7 @@ func mentionedMembers(text string, members []botGroupMember, names map[string]st
 
 // firstResponders are the members a post asks first: its @mentions, else the reply mode's.
 func firstResponders(g botGroup, members []botGroupMember, text string, names map[string]string) []botGroupMember {
-	if m := mentionedMembers(text, members, names); len(m) > 0 {
+	if m := mentionedMembers(text, members, names, true); len(m) > 0 {
 		return m
 	}
 	switch g.ReplyMode.Kind {
@@ -522,7 +541,7 @@ func (s *runtimeServer) serveGroupPost(ctx context.Context, groupID, threadID, m
 		// An @Name in the reply hands the post on, a few times at most.
 		var handed []string
 		refused := false
-		for _, m := range mentionedMembers(reply, members, names) {
+		for _, m := range mentionedMembers(reply, members, names, false) {
 			if m.BotID == cur.mem.BotID {
 				continue
 			}
@@ -1022,6 +1041,13 @@ func (s *runtimeServer) groupSend(ctx context.Context, p botGroupParams) (any, e
 	if !regexp.MustCompile(`^[0-9a-fA-F-]{36}$`).MatchString(p.MessageID) {
 		return nil, botErr("invalid_argument", "messageId is a UUID")
 	}
+	var bots []botRecord
+	if strings.Contains(text, "@") {
+		var err error
+		if bots, err = s.normalizedBots(ctx); err != nil {
+			return nil, err
+		}
+	}
 	var saved botGroupMessage
 	fresh := false
 	err := s.itemTx(ctx, func(tx *sql.Tx) error {
@@ -1050,8 +1076,19 @@ func (s *runtimeServer) groupSend(ctx context.Context, p botGroupParams) (any, e
 		if p.Revision != g.Revision {
 			return botErr("group_revision_changed", "The group changed; read it again")
 		}
-		if _, _, err := g.roomMembers(p.ThreadID); err != nil {
+		members, _, err := g.roomMembers(p.ThreadID)
+		if err != nil {
 			return err
+		}
+		names := map[string]string{}
+		for _, mem := range *members {
+			_, b := findBot(bots, mem.BotID)
+			names[mem.BotID] = botString(b, "name")
+		}
+		for _, mention := range orcarpc.FindMentions(text, mentionNames(*members, names)) {
+			if mention.Everyone && len(mention.IDs) > 0 {
+				return botErr("group_mention_ambiguous", "Correct the ambiguous bot mention before sending.")
+			}
 		}
 		var seq int
 		_ = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(sequence), 0) FROM bot_group_messages WHERE group_id = ? AND thread_id = ?`, p.GroupID, p.ThreadID).Scan(&seq)

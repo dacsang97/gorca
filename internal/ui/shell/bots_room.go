@@ -116,13 +116,34 @@ func (a *App) renderBotRoom(c *ui.Context, g bots.Group, p theme.Palette) {
 	})
 }
 
+// roomPost is a post's own row: the owner's words, or a caption in Orca's words for what a bot
+// or an automation posted.
+func roomPost(m bots.Message) chatpane.GroupPost {
+	post := chatpane.GroupPost{ID: m.ID, Text: m.Text, At: m.CreatedAt, Caption: m.Author.Kind == "bot"}
+	switch {
+	case m.AutomationRun != nil:
+		run, label := m.AutomationRun, "Scheduled"
+		switch {
+		case run.Wait != nil:
+			label = "Wait over"
+		case run.Trigger == "manual":
+			label = "Run now"
+		case run.Trigger == "event":
+			label = "Event"
+		}
+		post.Caption, post.Text, post.Tip = true, label+" · "+run.Automation.Name, m.Text
+	case post.Caption && strings.HasPrefix(m.Text, m.Author.Name+" read a change to its items:"):
+		post.Text, post.Tip = m.Author.Name+" read an update to its items", m.Text
+	}
+	return post
+}
+
 // roomPosts turns a room's saved posts into the chat's rows: the owner's words or a bot's
 // hand-off caption, then each turn that serves the post.
 func roomPosts(msgs []bots.Message) []chatpane.GroupPost {
 	var out []chatpane.GroupPost
 	for _, m := range msgs {
-		post := chatpane.GroupPost{ID: m.ID, Text: m.Text, At: m.CreatedAt, Caption: m.Author.Kind == "bot"}
-		out = append(out, post)
+		out = append(out, roomPost(m))
 		for i, t := range m.Turns {
 			if asker := slices.IndexFunc(m.Turns, func(a bots.Turn) bool { return t.HandedBy != "" && a.BotID == t.HandedBy }); asker >= 0 {
 				out = append(out, chatpane.GroupPost{ID: m.ID + "/asked" + strconv.Itoa(i), Text: m.Turns[asker].BotName + " asked " + t.BotName, At: m.CreatedAt, Caption: true})

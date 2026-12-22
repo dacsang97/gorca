@@ -19,9 +19,10 @@ type GroupPost struct {
 	ID string
 	// Bot names the member whose turn this is; BotID is its face. Both are empty otherwise.
 	BotID, Bot string
-	// Text is the owner's words, or the caption.
+	// Text is the owner's words, or the caption; Tip is what a shortened caption stands for.
 	Text    string
 	Caption bool
+	Tip     string
 	// Parts are what a turn said; Note stands for them when it said nothing.
 	Parts   []string
 	Note    string
@@ -170,7 +171,10 @@ func renderGroupPost(c *ui.Context, s *SessionState, room GroupRoom, row int, cb
 	switch {
 	case post.Caption:
 		ui.Row(c).FillWidth().PaddingY(8).Justify(ui.Center).Children(func() {
-			ui.Text(c, post.Text).FontSize(theme.FontXS).TextColor(p.TextMuted).TextAlign(ui.Center).Wrap()
+			line := ui.Text(c, post.Text).FontSize(theme.FontXS).TextColor(p.TextMuted).TextAlign(ui.Center).Wrap()
+			if post.Tip != "" {
+				line.Tooltip(post.Tip)
+			}
 		})
 	case post.Bot == "":
 		renderUser(c, s, it, row, p)
@@ -249,8 +253,12 @@ func (s *SessionState) linkMentions(text string) string {
 		if m.Start > 0 && text[m.Start-1] == '[' {
 			continue // already a link's words
 		}
+		id := "" // @everyone leads to the room's own panel
+		if !m.Everyone {
+			id = m.IDs[0]
+		}
 		out.WriteString(text[last:m.Start])
-		out.WriteString("[**" + mentionLabel.Replace(text[m.Start:m.End]) + "**](" + MentionScheme + m.IDs[0] + ")")
+		out.WriteString("[**" + mentionLabel.Replace(text[m.Start:m.End]) + "**](" + MentionScheme + id + ")")
 		last = m.End
 	}
 	linked := text
