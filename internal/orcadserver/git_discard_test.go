@@ -8,6 +8,38 @@ import (
 	"testing"
 )
 
+func TestDiscardGitPathsProtectsNestedWorktrees(t *testing.T) {
+	_, repo := setupAutomationTestServer(t, "absent")
+	nested := filepath.Join("scratch", "nested checkout")
+	cmd := exec.Command("git", "worktree", "add", "--detach", nested)
+	cmd.Dir = repo
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("add worktree: %v: %s", err, out)
+	}
+	root, err := os.OpenRoot(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := root.WriteFile("untracked", []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, selection := range []string{filepath.ToSlash(nested), "scratch"} {
+		t.Run(selection, func(t *testing.T) {
+			err := discardGitPaths(t.Context(), root, repo, []string{"untracked", selection})
+			if err == nil || !strings.Contains(err.Message, "Git worktree") {
+				t.Fatalf("discard error = %v", err)
+			}
+			if _, err := root.Stat(filepath.Join(nested, ".git")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := root.Stat("untracked"); err != nil {
+				t.Fatalf("bulk discard partially applied: %v", err)
+			}
+		})
+	}
+}
+
 func TestDiscardGitPathsProtectsReplacementContent(t *testing.T) {
 	for _, tc := range []struct {
 		name              string

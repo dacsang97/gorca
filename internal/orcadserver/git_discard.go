@@ -53,6 +53,9 @@ func discardGitPaths(ctx context.Context, root *os.Root, repo string, paths []st
 			return fileFailure(err)
 		}
 	}
+	if err := protectNestedDiscardWorktrees(ctx, root, repo, remove); err != nil {
+		return rpcError("runtime_error", err.Error())
+	}
 	for _, rel := range remove {
 		if err := removeInRoot(root, rel, true); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fileFailure(err)
@@ -62,6 +65,69 @@ func discardGitPaths(ctx context.Context, root *os.Root, repo string, paths []st
 		args := append([]string{"--literal-pathspecs", "checkout", "--"}, restore...)
 		if _, stderr, err := runGitCommand(ctx, repo, 10*time.Second, args...); err != nil {
 			return rpcError("runtime_error", firstNonempty(strings.TrimSpace(string(stderr)), err.Error()))
+		}
+	}
+	return nil
+}
+
+// Preflight the whole batch before recursively deleting any untracked directory.
+func protectNestedDiscardWorktrees(ctx context.Context, root *os.Root, repo string, remove []string) error {
+	var dirs map[string]string
+	for _, rel := range remove {
+		name := filepath.FromSlash(rel)
+		info, err := root.Lstat(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			continue // Removing a symlink does not remove its target.
+		}
+		real, err := filepath.EvalSymlinks(filepath.Join(repo, name))
+		if err != nil {
+			return err
+		}
+		if dirs == nil {
+			dirs = make(map[string]string)
+		}
+		dirs[rel] = real
+	}
+	if len(dirs) == 0 {
+		return nil
+	}
+	out, stderr, err := runGitCommand(ctx, repo, 5*time.Second, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return fmt.Errorf("cannot verify nested worktrees: %s", firstNonempty(strings.TrimSpace(string(stderr)), err.Error()))
+	}
+	for row := range strings.SplitSeq(string(out), "\x00") {
+		worktree, ok := strings.CutPrefix(row, "worktree ")
+		if !ok {
+			continue
+		}
+		real, err := filepath.EvalSymlinks(worktree)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		for rel, dir := range dirs {
+			child, err := filepath.Rel(dir, real)
+			if err != nil || child == ".." || strings.HasPrefix(child, ".."+string(filepath.Separator)) {
+				continue
+			}
+			marker, err := os.Lstat(filepath.Join(real, ".git"))
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if !marker.IsDir() {
+				return fmt.Errorf("cannot discard %q: Git worktree %q is checked out there", rel, worktree)
+			}
 		}
 	}
 	return nil
