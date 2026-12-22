@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -784,7 +785,23 @@ func dispatchWorkspaceCleanup(ctx context.Context, tr *cliTransport, key string)
 	}
 	if callErr != nil {
 		if method == "workspaceCleanup.runNow" && callErr.Code == "runtime_timeout" {
-			callErr.Message = "Timed out waiting for the cleanup run. It may still be going on the host; check `" + InvokedCLICommandName() + " workspace cleanup report`."
+			command := InvokedCLICommandName() + " workspace cleanup report"
+			message := "Timed out waiting for the cleanup run. It may still be running on the host. "
+			switch {
+			case tr.environmentID != "":
+				selector := "--environment=" + tr.environmentID
+				escapeQuote := `'"'"'`
+				if runtime.GOOS == "windows" {
+					escapeQuote = "''" // PowerShell single-quoted argument.
+				}
+				command += " '" + strings.ReplaceAll(selector, "'", escapeQuote) + "'"
+			case tr.isRemote:
+				callErr.Message = message + "Check `" + command + "` using the same pairing, or select the same host from your saved environments."
+				return true, method, nil, runtimeID, callErr
+			default:
+				command += " --environment=local"
+			}
+			callErr.Message = message + "Check `" + command + "`."
 		}
 		return true, method, nil, runtimeID, callErr
 	}
