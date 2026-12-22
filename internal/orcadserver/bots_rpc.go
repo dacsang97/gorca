@@ -1027,9 +1027,11 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 	// The record first: it is what every later read goes by. The home's generated files follow it
 	// and are rewritten from the record on the next write if this one fails.
 	err = s.mutateBotDomains(ctx, func(d *botDomains) error {
-		if err := d.replaceBot(id, next); err != nil {
-			return err
+		i, _ := findBot(d.Bots, id)
+		if i < 0 {
+			return botErr("not_found", "Bot not found")
 		}
+		d.Bots[i] = next
 		if fw := folderWorkspaceByID(d, botString(next, "folderWorkspaceId")); fw != nil {
 			fw["name"] = next["name"]
 		}
