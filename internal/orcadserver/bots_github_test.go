@@ -138,6 +138,24 @@ func eventRuns(e *mailEnv, t *testing.T, id string) []githubRunEvent {
 	return out
 }
 
+func TestAutomationOnPreservesQuotedBackslashes(t *testing.T) {
+	for _, tt := range []struct{ written, want string }{
+		{`"C:\Build Logs\deploy.txt"`, `C:\Build Logs\deploy.txt`},
+		{`"C:\Build Logs\\"`, `C:\Build Logs\`},
+		{`"\\\\server\Build Logs"`, `\\server\Build Logs`},
+		{`"ship it\! \"now\""`, `ship it! "now"`},
+	} {
+		github, ghErr := parseGithubOnSpec(`github.comment in=o/r contains=` + tt.written)
+		if ghErr != nil || github.TextContains != tt.want {
+			t.Errorf("GitHub %s: got %q, error %v; want %q", tt.written, github.TextContains, ghErr, tt.want)
+		}
+		webhook, hookErr := parseWebhookOnSpec(`webhook.call contains=` + tt.written)
+		if hookErr != nil || webhook.TextContains != tt.want {
+			t.Errorf("webhook %s: got %q, error %v; want %q", tt.written, webhook.TextContains, hookErr, tt.want)
+		}
+	}
+}
+
 func TestGithubOnRulesParseAndCheck(t *testing.T) {
 	ok := func(spec string) githubTrigger {
 		t.Helper()
