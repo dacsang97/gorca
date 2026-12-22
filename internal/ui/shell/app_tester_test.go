@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -17,16 +18,37 @@ type appTester struct {
 	pending atomic.Bool
 }
 
-func newAppTester(app *App, view func(), width, height float32) *appTester {
-	t := &appTester{app: app}
-	asked := app.Invalidate
+// lateRefreshes holds, by App, the tester that refreshes go to once there is one.
+var lateRefreshes sync.Map
+
+// refreshLater readies an App whose goroutines start before its tester exists:
+// like the app itself, it sets Invalidate before any of them can read it.
+func refreshLater(t *testing.T, app *App) {
+	tester := new(atomic.Pointer[appTester])
+	lateRefreshes.Store(app, tester)
+	t.Cleanup(func() { lateRefreshes.Delete(app) })
 	app.Invalidate = func() {
-		t.pending.Store(true)
-		if asked != nil {
-			asked()
+		if to := tester.Load(); to != nil {
+			to.pending.Store(true)
 		}
 	}
 	app.Store.SetInvalidate(app.InvalidateViews)
+}
+
+func newAppTester(app *App, view func(), width, height float32) *appTester {
+	t := &appTester{app: app}
+	if late, ok := lateRefreshes.Load(app); ok {
+		late.(*atomic.Pointer[appTester]).Store(t)
+	} else {
+		asked := app.Invalidate
+		app.Invalidate = func() {
+			t.pending.Store(true)
+			if asked != nil {
+				asked()
+			}
+		}
+		app.Store.SetInvalidate(app.InvalidateViews)
+	}
 	app.touch() // What the test set up so far.
 	app.refreshing.Store(true)
 	t.Tester = ui.NewTester(view, width, height)

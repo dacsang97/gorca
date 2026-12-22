@@ -322,6 +322,7 @@ func newMigrationFixture(t *testing.T, ptyBinary, seed string, orcaRunning bool)
 	}
 	client := &orcarpc.Client{Local: local}
 	app := NewApp(state.NewStore(nil), nil, "")
+	refreshLater(t, app)
 	app.replaceClient(client)
 	app.refreshProfilesAndSettings(ctx, client)
 	waitMigration(t, func() bool {
@@ -618,6 +619,7 @@ func TestQuitOrcaButtonTerminatesBackgroundProcessAndCompletesTakeover(t *testin
 	}
 	client := &orcarpc.Client{Local: local}
 	app := NewApp(state.NewStore(nil), nil, "")
+	refreshLater(t, app)
 	app.replaceClient(client)
 	app.refreshProfilesAndSettings(ctx, client)
 	waitMigration(t, func() bool {
