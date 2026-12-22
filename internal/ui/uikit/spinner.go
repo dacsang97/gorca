@@ -9,11 +9,8 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// A spinner turns once a spinTurn in spinSteps steps, as system spinners do.
-const (
-	spinTurn  = 900 * time.Millisecond
-	spinSteps = 12
-)
+// A spinner turns once a spinTurn.
+const spinTurn = 900 * time.Millisecond
 
 var animationsActive = ui.NewSignal(true)
 
@@ -31,20 +28,45 @@ func Spinner(size float32, col s.Color) ui.Element {
 	c := ui.Current()
 	turning := ui.NewMemo(func() bool { return animationsActive.Get() && !c.Preferences().ReduceMotion })
 	el := ui.Box().Style(s.Width(size), s.Height(size), s.NoShrink(true))
+	var path ui.Path
 	el.Draw(func(p *ui.Painter, r ui.Rect) {
 		if !turning.Peek() {
 			p.Icon(icons.LoaderCircle, r, col)
 			return
 		}
-		step := spinTurn / spinSteps
-		into := time.Duration(p.Now().UnixNano()) % spinTurn
-		p.RepaintAfter(step - into%step)
-		angle := float32(math.Floor(float64(into)/float64(step))) * 360 / spinSteps
-		p.Transform(ui.Rotation(angle).Around(r.X+r.W/2, r.Y+r.H/2), func() { p.Icon(icons.LoaderCircle, r, col) })
+		p.AnimationFrame()
+		turn := float64(p.Now().UnixNano()%int64(spinTurn)) / float64(spinTurn)
+		loaderArc(&path, r, float32(turn*2*math.Pi))
+		p.StrokePath(&path, min(r.W, r.H)*2/24, col)
 	})
 	ui.Effect(func() {
 		turning.Get()
 		el.Repaint()
 	})
 	return el
+}
+
+// loaderArc lays LoaderCircle's 288° round-capped arc in r, turned by start
+// radians clockwise around r's center. It is drawn as geometry rather than
+// turning the icon's cached bitmap, which drifts off-center on a box that
+// does not sit on whole pixels and blurs the strokes between angles.
+func loaderArc(path *ui.Path, r ui.Rect, start float32) {
+	const segments = 6
+	const sweep = 288 * math.Pi / 180
+	step := float32(sweep / segments)
+	k := float32(4.0 / 3.0 * math.Tan(sweep/(4*segments)))
+	cx, cy := r.X+r.W/2, r.Y+r.H/2
+	rad := min(r.W, r.H) * 9 / 24
+	path.Reset()
+	a := start
+	x0, y0 := cx+rad*float32(math.Cos(float64(a))), cy+rad*float32(math.Sin(float64(a)))
+	path.MoveTo(x0, y0)
+	for range segments {
+		a1 := a + step
+		x1, y1 := cx+rad*float32(math.Cos(float64(a1))), cy+rad*float32(math.Sin(float64(a1)))
+		c1x, c1y := x0-k*rad*float32(math.Sin(float64(a))), y0+k*rad*float32(math.Cos(float64(a)))
+		c2x, c2y := x1+k*rad*float32(math.Sin(float64(a1))), y1-k*rad*float32(math.Cos(float64(a1)))
+		path.CubeTo(c1x, c1y, c2x, c2y, x1, y1)
+		x0, y0, a = x1, y1, a1
+	}
 }

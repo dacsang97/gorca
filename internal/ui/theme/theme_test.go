@@ -146,6 +146,40 @@ func TestSmallChromeTextContrast(t *testing.T) {
 	}
 }
 
+// Colors is the adaptive palette views use; native widgets it themes must
+// follow the window's theme, not the zero dark flag of an adaptive copy.
+func TestAdaptivePaletteNativeThemesFollowWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		window   *ui.Theme
+		wantDark bool
+		wantBg   s.Color
+	}{
+		{"dark", Dark.UITheme(), true, Dark.BgEditor},
+		{"light", Light.UITheme(), false, Light.BgEditor},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, size := range []int{0, DefaultCodeFontSize, 17} {
+				tt := ui.NewTester(func() {
+					c := ui.Current()
+					c.SetTheme(tc.window)
+					if got := Colors.UITheme(); got.Dark != tc.wantDark {
+						t.Errorf("UITheme dark = %v, want %v", got.Dark, tc.wantDark)
+					}
+					code := Colors.UIThemeForCode(size)
+					if code.Dark != tc.wantDark {
+						t.Errorf("UIThemeForCode(%d) dark = %v, want %v", size, code.Dark, tc.wantDark)
+					}
+					if code.Background != tc.wantBg {
+						t.Errorf("UIThemeForCode(%d) background = %v, want %v", size, code.Background, tc.wantBg)
+					}
+				}, 10, 10)
+				tt.Frame()
+			}
+		})
+	}
+}
+
 func TestOrcaInverseTooltipsAndDarkMenuHovers(t *testing.T) {
 	dt := Dark.UITheme()
 	for name, col := range map[string]s.Color{

@@ -30,6 +30,7 @@ const DefaultCodeFontSize = 14
 // made once needs no binding to change with the theme.
 type Palette struct {
 	dark                                                        bool
+	adaptive                                                    bool // Colors: dark follows the window theme
 	GitAdded, GitModified, GitDeleted, GitRenamed, GitUntracked style.Color
 
 	// Orca uses separate app canvas, shell frame and pane backgrounds.
@@ -229,6 +230,7 @@ var Colors = adaptivePalette(Light, Dark)
 
 func adaptivePalette(light, dark Palette) Palette {
 	var out Palette
+	out.adaptive = true
 	l, d, o := reflect.ValueOf(light), reflect.ValueOf(dark), reflect.ValueOf(&out).Elem()
 	for i := range o.NumField() {
 		if o.Field(i).Type() == reflect.TypeFor[style.Color]() {
@@ -466,7 +468,7 @@ func themedSplit(build SplitBuilder, size *ui.Signal[float32], first, second fun
 // UITheme returns the matching MyGo *ui.Theme so built-in widgets
 // (Command Palette, Editor, DiffView, Toast, Menus, Scrollbars) strictly follow GOrca's tokens.
 func (p Palette) UITheme() *ui.Theme {
-	if p.dark {
+	if p.isDark() {
 		return darkUITheme
 	}
 	return lightUITheme
@@ -474,13 +476,26 @@ func (p Palette) UITheme() *ui.Theme {
 
 // UIThemeForCode returns a *ui.Theme with the user's configured Editor/Diff font size applied.
 func (p Palette) UIThemeForCode(fontSize int) *ui.Theme {
+	dark := p.isDark()
 	if fontSize <= 0 || fontSize == DefaultCodeFontSize {
-		if p.dark {
+		if dark {
 			return darkCodeTheme
 		}
 		return lightCodeTheme
 	}
-	return buildUITheme(p, float32(fontSize))
+	if dark {
+		return buildUITheme(Dark, float32(fontSize))
+	}
+	return buildUITheme(Light, float32(fontSize))
+}
+
+// isDark reports whether the palette is dark now: an adaptive palette
+// follows the window theme, a concrete one keeps its own.
+func (p Palette) isDark() bool {
+	if p.adaptive {
+		return IsDark()
+	}
+	return p.dark
 }
 
 // TerminalThemes follows Orca shared/terminal-themes/defaults.ts.
