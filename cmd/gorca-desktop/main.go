@@ -369,6 +369,18 @@ func main() {
 		return paths[0], nil
 	}
 
+	app.BrowseFiles = func() ([]string, error) {
+		winMu.Lock()
+		w := win
+		winMu.Unlock()
+		return mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:      w,
+			Title:       "Attach Files",
+			ButtonLabel: "Attach",
+			Multiple:    true,
+		})
+	}
+
 	termMgr := terminalpane.NewManager(nil, terminalpane.ManagerCallbacks{
 		OnAppShortcut:  app.HandleAppShortcut,
 		OnOpenURL:      app.OpenAgentURL,

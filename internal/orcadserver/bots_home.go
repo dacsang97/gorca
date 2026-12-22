@@ -315,13 +315,13 @@ func generatedBotHomeFiles(b botRecord) map[string][]byte {
 	agents := strings.Join([]string{
 		"# " + name,
 		"",
-		"You are " + name + ", a bot that runs in Orca. This folder is your home.",
+		"You are " + name + ", a bot that runs in GOrca. This folder is your home.",
 		"",
 		"- SOUL.md says who you are and how you work. Change it only when your owner asks.",
 		"- MEMORY.md is your memory: one line per fact, details in memory/<topic>.md.",
 		"- Keep it current: date new lines, never store secrets.",
 		"",
-		"Orca writes this file, CLAUDE.md and bot.json; edits to them are replaced.",
+		"GOrca writes this file, CLAUDE.md and bot.json; edits to them are replaced.",
 		"",
 	}, "\n")
 	meta := map[string]any{

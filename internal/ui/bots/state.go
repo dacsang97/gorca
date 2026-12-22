@@ -38,6 +38,7 @@ type Bot struct {
 	Agent                                string
 	ChatSessionID                        string
 	PermissionMode                       string
+	PermissionRevision                   int64 // orcad's count of agent and mode changes
 	Paused                               bool
 	FirstRun                             bool
 	Notifications                        map[string]bool
@@ -54,6 +55,9 @@ type Bot struct {
 func BotFromRecord(r map[string]any) Bot {
 	str := func(k string) string { v, _ := r[k].(string); return v }
 	b := Bot{Avatar: str("avatar"), AvatarColor: str("avatarColor"), Status: str("status"), Specialty: str("specialty"), ID: str("id"), Name: str("name"), Agent: str("agent"), ChatSessionID: str("chatSessionId"), PermissionMode: str("permissionMode")}
+	if rev, ok := r["permissionRevision"].(float64); ok {
+		b.PermissionRevision = int64(rev)
+	}
 	if rev, ok := r["avatarRevision"].(float64); ok {
 		b.AvatarRevision = int(rev)
 	}
@@ -206,6 +210,9 @@ type State struct {
 	ListenerDraft  string
 	PrecheckDrafts map[string]string // automation id -> command
 	Editing        string            // "SOUL.md" or "MEMORY.md" while its editor is open
+	// PermPending is bot id -> the permission mode asked for and not yet saved.
+	PermPending map[string]string
+	PermMenus   map[string]*bool // bot id -> its composer permission menu is open
 }
 
 func NewState() *State {

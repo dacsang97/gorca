@@ -23,13 +23,19 @@ func renderRightPanel(c *ui.Context, s *State, b Bot, cb Callbacks) {
 		ui.Row(c).FillWidth().Height(theme.HeaderH).PaddingLeft(6).PaddingRight(6 + c.TitleBar().Right).Gap(2).Shrink(0).AlignItems(ui.Center).DragWindow().Children(func() {
 			for i, label := range []string{"Home", "Chats", "Files"} {
 				icon := []*ui.SVG{icons.House, icons.MessageSquare, icons.Folder}[i]
-				text := label
+				// Only the open tab carries its title; the others are their glyph, with the
+				// title as tooltip and name. Home's count of what waits shows either way.
+				text, tip := "", label
+				if d.tab == i {
+					text = label
+				}
 				if i == panelHome {
 					if n := s.NeedsYou(b.ID) + s.PendingTools(b.ID); n > 0 {
-						text += fmt.Sprintf(" %d", n)
+						text = strings.TrimSpace(fmt.Sprintf("%s %d", text, n))
+						tip = fmt.Sprintf("%s: %d waiting", label, n)
 					}
 				}
-				if uikit.Button(c.Key("bot-panel-"+label), text, p, uikit.ButtonProps{Icon: icon, Variant: uikit.BtnGhost, Size: theme.SizeSM, Active: d.tab == i, Label: "Bot " + label}).Clicked() {
+				if uikit.Button(c.Key("bot-panel-"+label), text, p, uikit.ButtonProps{Icon: icon, Variant: uikit.BtnGhost, Size: theme.SizeSM, Active: d.tab == i, Label: "Bot " + label, Tooltip: tip}).Clicked() {
 					s.ClearKeys()
 					d.tab = i
 					d.home()

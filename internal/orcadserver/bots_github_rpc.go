@@ -159,7 +159,7 @@ func (svc *AutomationService) handleTriggerOptions(ctx context.Context, raw json
 		b.WriteString("  from=<@login,...>  only these people; from=me on github.pr_opened: pull requests your owner opens\n")
 		b.WriteString("  except=<@login,...>  never these people\n")
 		b.WriteString("  Who: GitHub's own reports (CI, conflicts, merges, closes, runs) always count. Someone's comment, review or issue starts a run only if they are on your Who can ask list or have write access to the repository; your owner's own actions don't (you act as them through gh), except on a pull request you watch. Anyone else's does nothing (in tell-owner mode, Orca leaves your owner a note; you are not woken). On a pull request you watch, your owner's own review or comment does wake you, unless it carries your marker or came while that watch's run was under way.\n")
-		b.WriteString("  To follow one pull request's next step, use `orca automations watch-pr <owner/repo#n> --bot <you> --prompt '...'` instead of writing these rules by hand.\n")
+		b.WriteString(svc.s.botCLIText("  To follow one pull request's next step, use `orca automations watch-pr <owner/repo#n> --bot <you> --prompt '...'` instead of writing these rules by hand.\n"))
 	}
 	if p.Source == "" {
 		b.WriteString(webhookHelp)

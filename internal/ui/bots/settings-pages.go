@@ -81,17 +81,13 @@ func settingsPage(c *ui.Context, s *State, b Bot, cb Callbacks) {
 			}
 		})
 	case "Permissions":
-		descriptions := []string{"Ask before making changes.", "Allow file edits. Other actions may still need approval.", "Read and plan without making changes."}
-		if b.Agent == "omp" {
-			descriptions[1] = "Oh My Pi asks before each tool call, including file edits."
-		}
 		inset(c, p, "", func() {
-			for i, id := range permModes {
+			for i, ch := range PermissionChoices(b.Agent, b.PermissionMode) {
 				if i > 0 {
 					theme.HDivider(c, p.BorderSubtle)
 				}
-				if choose(modeNames[i], descriptions[i], id == b.PermissionMode, false, "") {
-					cb.OnSetPermMode(b, id)
+				if choose(ch.Name, ch.Detail, ch.ID == b.PermissionMode, false, "") && ch.ID != b.PermissionMode {
+					cb.OnSetPermMode(b, ch.ID)
 					d.page = ""
 				}
 			}

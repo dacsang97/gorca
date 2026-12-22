@@ -60,12 +60,16 @@ type agentRenderItem struct {
 	// SendReceipt is the admission record of a message sent by `agent.send`.
 	SendReceipt *agentChatAdmission `json:"sendReceipt,omitempty"`
 
-	ID       string `json:"id"`
-	TurnID   string `json:"turnId,omitempty"`
-	Kind     string `json:"kind"`
-	ParentID string `json:"parentId,omitempty"`
-	Title    string `json:"title,omitempty"`
-	Text     string `json:"text,omitempty"`
+	ID     string `json:"id"`
+	TurnID string `json:"turnId,omitempty"`
+	// ProviderTurnID is the provider's id of a turn row's turn, where the provider names it, in
+	// the provider conversation ProviderThreadID.
+	ProviderTurnID   string `json:"providerTurnId,omitempty"`
+	ProviderThreadID string `json:"providerThreadId,omitempty"`
+	Kind             string `json:"kind"`
+	ParentID         string `json:"parentId,omitempty"`
+	Title            string `json:"title,omitempty"`
+	Text             string `json:"text,omitempty"`
 	// Streaming marks a reply or reasoning row that may still gain text.
 	Streaming bool     `json:"streaming,omitempty"`
 	Tone      string   `json:"tone,omitempty"`
@@ -260,6 +264,9 @@ func journalWireBody(rec *persistedAgentSession, it *agentRenderItem, whole bool
 		return body
 	case rowAssistant, rowReasoning:
 		body := map[string]any{"kind": "message", "role": it.Kind, "blocks": journalTextBlocks(it.Text)}
+		if it.BotReply {
+			body["botReply"] = true
+		}
 		if it.Streaming {
 			body["state"] = "running"
 		} else {
@@ -515,6 +522,7 @@ func agentSessionHistoryPageLocked(rec *persistedAgentSession, direction string,
 		"latestTurn":          latestTurnWire(rec),
 		"actionablePromptIds": wireActionablePromptIDsLocked(rec),
 		"working":             sessionWorking(rec),
+		"contextUsage":        contextUsageWire(rec),
 	}
 }
 
@@ -749,6 +757,7 @@ func (m *agentSessionManager) publishLocked(sessionID string) {
 		"agent":        rec.Agent,
 		"stagedTarget": stagedTargetWire(rec),
 		"working":      sessionWorking(rec),
+		"contextUsage": contextUsageWire(rec),
 		"hostNow":      time.Now().UnixMilli(),
 	}
 	if b.queueChanged {

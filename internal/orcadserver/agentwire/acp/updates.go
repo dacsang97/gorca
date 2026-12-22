@@ -35,6 +35,10 @@ type update struct {
 
 	ConfigOptions json.RawMessage `json:"configOptions"`
 	CurrentModeID string          `json:"currentModeId"`
+
+	// usage_update: the context the conversation fills (Used) of the window (Size).
+	Used *float64 `json:"used"`
+	Size *float64 `json:"size"`
 }
 
 func (d *driver) sessionUpdate(o *out, params json.RawMessage) {
@@ -67,6 +71,15 @@ func (d *driver) sessionUpdate(o *out, params json.RawMessage) {
 		if title := strings.TrimSpace(u.Title); title != "" && title != st.Title {
 			st.Title = title
 			o.event(agentwire.Event{Kind: agentwire.TitleChanged, Text: title})
+		}
+		return
+	case "usage_update":
+		// How full the context is now (Orca's acp-context-usage): the turn's
+		// final totalTokens counts cached reads and is spend, not context.
+		if u.Used != nil && u.Size != nil {
+			if c := agentwire.NewContextUsage(int64(*u.Used), int64(*u.Size)); c != nil {
+				o.event(agentwire.Event{Kind: agentwire.ContextUsageChanged, Context: c})
+			}
 		}
 		return
 	}

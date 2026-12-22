@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcadserver/workspace"
@@ -334,24 +333,16 @@ func (a *App) chatCallbacks(snap state.Snapshot, worktreeID string, p theme.Pale
 			// asked says the send request went out: from there on only the
 			// host knows whether it holds the message.
 			asked := false
+			hostKey := a.chatHostKey()
 			a.chatChange(sessionID, func(ctx context.Context, cl *orcarpc.Client, _ *chatpane.SessionState, fence int) error {
-				paths := make([]string, 0, len(attachments))
-				for _, att := range attachments {
-					data := att.Data
-					if data == nil {
-						var err error
-						if data, err = os.ReadFile(att.Path); err != nil {
-							return err
-						}
-					}
-					path, err := cl.AgentSessionUploadAttachment(ctx, sessionID, att.Name, att.MimeType, data)
-					if err != nil {
-						return err
-					}
-					paths = append(paths, path)
+				paths, err := uploadChatAttachments(hostKey, sessionID, attachments, func(att chatpane.PendingAttachment, data []byte) (string, error) {
+					return cl.AgentSessionUploadAttachment(ctx, sessionID, att.Name, att.MimeType, data)
+				})
+				if err != nil {
+					return err
 				}
 				asked = true
-				_, err := cl.AgentSessionSend(ctx, sessionID, fence, messageID, text, paths)
+				_, err = cl.AgentSessionSend(ctx, sessionID, fence, messageID, text, paths)
 				return err
 			}, func(sess *chatpane.SessionState, err error) {
 				if asked {

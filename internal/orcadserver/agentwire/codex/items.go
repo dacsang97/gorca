@@ -27,12 +27,21 @@ func (d *driver) notification(method string, p obj) ([]agentwire.Event, []string
 	switch method {
 	case "turn/started":
 		// Normally the turn/start response names the turn first.
-		return nil, d.bindTurn(p.obj("turn").str("id"))
+		return d.bindTurn(p.obj("turn").str("id"))
 	case "turn/completed":
 		return d.turnCompleted(t, p.obj("turn")), nil
 	case "thread/tokenUsage/updated":
-		if u := usage(p.obj("tokenUsage").obj("last")); u != nil {
+		tokens := p.obj("tokenUsage")
+		if u := usage(tokens.obj("last")); u != nil {
 			t.Usage = u
+		}
+		// last.totalTokens is the context the latest request read (it shrinks
+		// after compaction); total is the thread's spend. The window sits
+		// beside them, not inside last.
+		used, _ := tokens.obj("last").num("totalTokens")
+		window, _ := tokens.num("modelContextWindow")
+		if c := agentwire.NewContextUsage(used, window); c != nil && c.Used > 0 {
+			return []agentwire.Event{{Kind: agentwire.ContextUsageChanged, Context: c}}, nil
 		}
 		return nil, nil
 	}

@@ -173,3 +173,42 @@ func TestBotToolListAndEditor(t *testing.T) {
 		t.Fatal(login, tt.Texts())
 	}
 }
+
+// Only the open tab of the bot panel carries its title, at any width; the others keep their glyph,
+// their name and tooltip, and Home its count of what waits.
+func TestNestedBotPanelTitlesOnlyTheOpenTab(t *testing.T) {
+	b := Bot{ID: "a", Name: "Scout", Agent: "claude", WorkspaceID: "folder:a", ChatSessionID: "main"}
+	s := NewState()
+	s.SetBots([]Bot{b})
+	s.Details[b.ID] = &Detail{Chats: []Chat{{ID: "main", Home: true}}, Tools: []Tool{{Name: "fetch", Pending: true}}}
+	cb := Callbacks{Palette: theme.Light}
+	for _, width := range []int{320, 1100} {
+		s.Panel.tab = panelHome
+		tt := ui.NewTester(func(c *ui.Context) { c.SetTheme(cb.Palette.UITheme()); renderRightPanel(c, s, b, cb) }, width, 700)
+		tt.Frame()
+		texts := func() map[string]bool {
+			m := map[string]bool{}
+			for _, x := range tt.Texts() {
+				m[x] = true
+			}
+			return m
+		}
+		got := texts()
+		if !got["Home 1"] || got["Chats"] || got["Files"] {
+			t.Fatalf("%dpx, Home open: %v", width, tt.Texts())
+		}
+		for _, name := range []string{"Bot Home", "Bot Chats", "Bot Files"} {
+			if _, ok := tt.Find(name); !ok {
+				t.Fatalf("%dpx: no %q", width, name)
+			}
+		}
+		if err := tt.Click("Bot Chats"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		got = texts()
+		if !got["Chats"] || got["Home"] || got["Home 1"] || !got["1"] || got["Files"] {
+			t.Fatalf("%dpx, Chats open: %v", width, tt.Texts())
+		}
+	}
+}
