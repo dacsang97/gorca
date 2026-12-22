@@ -105,8 +105,8 @@ func (s *runtimeServer) botChatTreeRows(ctx context.Context, b botRecord, includ
 					}
 				}
 			}
-			preview := lastItemText(rec, "assistant")
-			if isQuietBotReply(preview) || preview == "" {
+			preview := botLastAnswer(rec)
+			if preview == "" {
 				preview = botLastAsk(rec)
 			}
 			origin := "side"

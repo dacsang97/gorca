@@ -145,12 +145,12 @@ func TestGroupHandoffsStopAtTheirCap(t *testing.T) {
 	// Each names the other back; each member takes at most 2 turns for one post.
 	e.answer(t, alpha, "@Alpha start", "@Beta your turn")
 	e.answer(t, beta, "your turn", "@Alpha back to you")
-	e.answer(t, alpha, "back to you", "@Beta again")
-	e.answer(t, beta, "again", "@Alpha and again")
-	time.Sleep(300 * time.Millisecond)
+	e.answer(t, alpha, "back to you", "@Beta zulu-relay")
+	e.answer(t, beta, "zulu-relay", "@Alpha and once more")
+	waitFor(t, "the post served", func() bool { return e.groupMessages(t, g["id"].(string), "")[0].ServeState == "done" })
 	m := e.groupMessages(t, g["id"].(string), "")[0]
-	if len(m.Turns) != 2*botGroupTurnsPerMember {
-		t.Fatalf("the loop ran %d turns", len(m.Turns))
+	if len(m.Turns) != 2*botGroupTurnsPerMember || m.PausedAfter != 3 || len(m.Turns[3].HandedOff) != 0 {
+		t.Fatalf("the loop ran %d turns, paused after %d: %+v", len(m.Turns), m.PausedAfter, m.Turns)
 	}
 }
 
@@ -353,5 +353,58 @@ func TestGroupPreviewSkipsCaptionsForTheNewestWords(t *testing.T) {
 	})
 	if got == nil || got.Text != "Shipped." || got.AuthorName == nil || *got.AuthorName != "Ada" || got.At != 1 {
 		t.Fatalf("%+v", got)
+	}
+}
+
+// A name with spaces is one mention: exactly one hand-off, recorded with who handed it.
+func TestGroupHandoffToASpacedName(t *testing.T) {
+	e := newMailEnv(t)
+	t.Cleanup(func() { e.settle() })
+	pe := e.mustCall(t, "bots.create", map[string]any{"name": "Agent Platform Engineer"})["bot"].(map[string]any)["id"].(string)
+	g := e.group(t, "Eco", e.alpha, pe)
+	alpha, engineer := memberSession(g, e.alpha), memberSession(g, pe)
+	e.post(t, g, "ask the engineer")
+	e.answer(t, alpha, "ask the engineer", "@Agent Platform Engineer anh đang hỏi em đang làm gì.")
+	e.answer(t, engineer, "don't @ members you don't need", "Reviewing.")
+	waitFor(t, "the post served", func() bool { return e.groupMessages(t, g["id"].(string), "")[0].ServeState == "done" })
+	m := e.groupMessages(t, g["id"].(string), "")[0]
+	if len(m.Turns) != 2 || !slices.Equal(m.Turns[0].HandedOff, []string{pe}) || m.Turns[1].HandedBy != e.alpha || m.PausedAfter != 0 {
+		t.Fatalf("post: %+v", m)
+	}
+}
+
+// Previews never show Orca's own notes: a quiet answer falls back to the last real one, a note
+// previews nothing, and a group member chat says which room it serves.
+func TestBotChatPreviewsSkipOrcasNotes(t *testing.T) {
+	e := newMailEnv(t)
+	t.Cleanup(func() { e.settle() })
+	g := e.group(t, "Room", e.alpha)
+	e.m.mu.Lock()
+	rec := e.m.sessions[e.alphaHome]
+	rec.Items = []*agentRenderItem{
+		{Kind: "assistant", Text: "## Done\n\n| a | b |\nTests `pass`"},
+		{Kind: rowUser, Text: "──── From: ORCA:ITEMS (orca:items) (status) ────"},
+		{Kind: "assistant", Text: "NO_REPLY"},
+	}
+	e.m.mu.Unlock()
+	chats := e.mustCall(t, "bots.chats", map[string]any{"botId": e.alpha})["chats"].([]any)
+	seen := 0
+	for _, raw := range chats {
+		ch := raw.(map[string]any)
+		switch ch["id"] {
+		case e.alphaHome:
+			seen++
+			if ch["lastAnswer"] != "Done Tests pass" || ch["lastAsk"] != "" || ch["groupId"] != nil {
+				t.Errorf("home: %+v", ch)
+			}
+		case memberSession(g, e.alpha):
+			seen++
+			if ch["groupId"] != g["id"] {
+				t.Errorf("member chat: %+v", ch)
+			}
+		}
+	}
+	if seen != 2 {
+		t.Fatalf("chats: %+v", chats)
 	}
 }

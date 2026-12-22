@@ -1301,6 +1301,35 @@ func lastItemText(rec *persistedAgentSession, kind string) string {
 	return ""
 }
 
+// botLastAnswer is the newest thing the bot said in a chat, as one line of plain words; quiet
+// answers said nothing. Table rows and the marks of Markdown drop (Orca's botChatPreviewText).
+func botLastAnswer(rec *persistedAgentSession) string {
+	for i := len(rec.Items) - 1; i >= 0; i-- {
+		it := rec.Items[i]
+		if it == nil || it.Kind != "assistant" || isQuietBotReply(it.Text) {
+			continue
+		}
+		var words []string
+		for line := range strings.Lines(it.Text) {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "|") || strings.HasPrefix(line, "```") {
+				continue
+			}
+			line = strings.TrimLeft(line, "#>-*+ \t")
+			words = append(words, strings.Fields(strings.NewReplacer("`", "", "**", "").Replace(line))...)
+		}
+		if len(words) == 0 {
+			continue
+		}
+		text := strings.Join(words, " ")
+		if r := []rune(text); len(r) > 280 {
+			text = string(r[:280]) + "…"
+		}
+		return text
+	}
+	return ""
+}
+
 func (s *runtimeServer) botsChats(ctx context.Context, raw json.RawMessage) (any, error) {
 	b, callerSession, err := s.botTarget(ctx, raw)
 	if err != nil {
@@ -1318,16 +1347,17 @@ func (s *runtimeServer) botsChats(ctx context.Context, raw json.RawMessage) (any
 			if rec.Bot == nil || rec.Bot.BotID != id || (rec.Bot.Retired && !p.All) {
 				continue
 			}
-			answer := lastItemText(rec, "assistant")
-			if isQuietBotReply(answer) {
-				answer = ""
-			}
-			chats = append(chats, map[string]any{
+			row := map[string]any{
 				"id": sid, "title": rec.Title, "agent": rec.Agent, "home": rec.Bot.Home,
 				"closed": rec.Bot.Retired, "status": rec.Status, "asking": sid == callerSession,
-				"lastAsk": botLastAsk(rec), "lastAnswer": answer,
+				"lastAsk": botLastAsk(rec), "lastAnswer": botLastAnswer(rec),
 				"createdAt": rec.CreatedAt, "updatedAt": rec.UpdatedAt,
-			})
+			}
+			// A group member chat is the room's, not one of the bot's own conversations.
+			if rec.Bot.GroupID != "" {
+				row["groupId"] = rec.Bot.GroupID
+			}
+			chats = append(chats, row)
 		}
 		m.mu.Unlock()
 	}
