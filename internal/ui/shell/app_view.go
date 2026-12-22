@@ -54,20 +54,22 @@ const (
 
 // App owns Gorca's pure-MyGo desktop state and wires every surface to internal/state and internal/orcarpc.
 type App struct {
-	Store               *state.Store
-	Supervisor          *orcad.Supervisor
-	Layout              *splittree.Layout
-	LayoutPath          string
-	BaseLayoutPath      string
-	Invalidate          func()
-	PostUI              func(fn func())
-	SetDockBadge        func(label string)
-	CloudRoot           string
-	OpenCloudURL        func(string) error
-	cloud               *cloudProfile
-	OpenSafeURL         func(url string)
-	CopyText            func(text string)
-	BrowseFolder        func() (string, error)
+	Store          *state.Store
+	Supervisor     *orcad.Supervisor
+	Layout         *splittree.Layout
+	LayoutPath     string
+	BaseLayoutPath string
+	Invalidate     func()
+	PostUI         func(fn func())
+	SetDockBadge   func(label string)
+	CloudRoot      string
+	OpenCloudURL   func(string) error
+	cloud          *cloudProfile
+	OpenSafeURL    func(url string)
+	CopyText       func(text string)
+	BrowseFolder   func() (string, error)
+	// BrowseFiles opens the system's picker for files to attach; nil when there is none.
+	BrowseFiles         func() ([]string, error)
 	OnSwitchRemote      func(id string)
 	ListRemoteServers   func(context.Context) ([]orcarpc.SavedRemoteSummary, error)
 	AddRemoteServer     func(context.Context, string) error

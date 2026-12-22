@@ -81,7 +81,7 @@ func running(t *testing.T, o agentwire.Options) agentwire.Driver {
 	if start["method"] != "turn/start" || start["id"] != float64(3) {
 		t.Fatalf("turn/start = %v", start)
 	}
-	if ev, out := d.Apply([]byte(`{"id":3,"result":{"turn":{"id":"turn-1","status":"inProgress","items":[]}}}`)); ev != nil || out != nil {
+	if ev, out := d.Apply([]byte(`{"id":3,"result":{"turn":{"id":"turn-1","status":"inProgress","items":[]}}}`)); len(ev) != 1 || ev[0].Kind != agentwire.TurnBound || ev[0].ProviderTurnID != "turn-1" || out != nil {
 		t.Fatalf("turn/start response: %v %v", ev, out)
 	}
 	return d
@@ -518,7 +518,11 @@ func TestTurnCompletedOfAnotherTurnIsIgnored(t *testing.T) {
 		`{"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn-0","status":"interrupted","error":null}}}`,
 		`{"method":"turn/completed","params":{"threadId":"thr_other","turn":{"id":"turn-1","status":"failed"}}}`,
 	)
-	wantKinds(t, events)
+	// Only the context reading: last.totalTokens of modelContextWindow, which sits beside last.
+	wantKinds(t, events, agentwire.ContextUsageChanged)
+	if c := events[0].Context; c == nil || c.Used != 1234 || c.Window != 258400 {
+		t.Fatalf("context reading %+v", c)
+	}
 	events, _ = d.Apply([]byte(`{"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn-1","status":"completed","error":null,"durationMs":900}}}`))
 	wantKinds(t, events, agentwire.TurnEnded)
 	end := events[0]
@@ -545,7 +549,7 @@ func TestInterruptBeforeTurnIDIsKnown(t *testing.T) {
 		t.Fatalf("interrupt without a turn id: %q", out)
 	}
 	events, out := d.Apply([]byte(`{"id":3,"result":{"turn":{"id":"turn-1","status":"inProgress"}}}`))
-	wantKinds(t, events)
+	wantKinds(t, events, agentwire.TurnBound)
 	wantJSON(t, one(t, out), `{"method":"turn/interrupt","id":4,"params":{"threadId":"thr_1","turnId":"turn-1"}}`)
 
 	// A later stop names the turn at once.
@@ -591,9 +595,9 @@ func TestTurnFailures(t *testing.T) {
 		`{"id":5,"result":{"turn":{"id":"turn-3"}}}`,
 		`{"method":"turn/completed","params":{"turn":{"id":"turn-3","status":"failed","error":{"message":"unexpected status","codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":401}}}}}}`,
 	)
-	wantKinds(t, events, agentwire.TurnEnded)
-	if events[0].Error != "Codex isn't signed in. Run `codex login` in a terminal." {
-		t.Fatalf("sign-in error = %q", events[0].Error)
+	wantKinds(t, events, agentwire.TurnBound, agentwire.TurnEnded)
+	if events[1].Error != "Codex isn't signed in. Run `codex login` in a terminal." {
+		t.Fatalf("sign-in error = %q", events[1].Error)
 	}
 }
 

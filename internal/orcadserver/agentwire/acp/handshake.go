@@ -63,6 +63,7 @@ func (d *driver) initialized(o *out, m message) {
 			} `json:"promptCapabilities"`
 			SessionCapabilities struct {
 				Resume json.RawMessage `json:"resume"`
+				Fork   json.RawMessage `json:"fork"`
 			} `json:"sessionCapabilities"`
 		} `json:"agentCapabilities"`
 		AuthMethods []struct {
@@ -82,6 +83,7 @@ func (d *driver) initialized(o *out, m message) {
 	st.Caps = capabilities{
 		LoadSession: r.AgentCapabilities.LoadSession,
 		Resume:      present(r.AgentCapabilities.SessionCapabilities.Resume),
+		Fork:        present(r.AgentCapabilities.SessionCapabilities.Fork),
 		Image:       r.AgentCapabilities.PromptCapabilities.Image,
 	}
 	for _, method := range r.AuthMethods {
@@ -106,8 +108,28 @@ func (d *driver) openSession(o *out) {
 			return
 		}
 		d.sessionLost(o)
+	} else if f := st.Launch.Fork; f != nil && f.SessionID != "" && !st.ForkFailed {
+		if st.Caps.Fork {
+			// The copy is of the whole conversation; the source is left as it is.
+			params.SessionID = f.SessionID
+			o.frame(d.call(call{Kind: callFork}, callFork, params))
+			return
+		}
+		d.forkFailed(o, d.dialect.name()+" cannot copy a conversation")
 	}
 	o.frame(d.call(call{Kind: callNew}, callNew, params))
+}
+
+// forkFailed gives up the copy of Launch.Fork: a new conversation starts,
+// and the held turn tells the earlier one in words.
+func (d *driver) forkFailed(o *out, why string) {
+	st := &d.st
+	st.ForkFailed = true
+	if t := st.Turn; t != nil && !t.Sent && t.ForkFallback != "" {
+		t.Text = strings.TrimSpace(t.ForkFallback + "\n\n" + t.Text)
+	}
+	o.event(agentwire.Event{Kind: agentwire.ForkFailed, Text: why})
+	d.notice(o, "fork-failed", agentwire.ToneWarning, why+", so its messages were sent with yours instead.")
 }
 
 // reopenCall is the method that continues a conversation, none when the
@@ -144,6 +166,13 @@ func (d *driver) sessionOpened(o *out, kind string, m message) {
 				return
 			}
 			d.failStart(o, d.dialect.signInText())
+		case kind == callFork:
+			why := d.dialect.name() + " could not copy the earlier conversation"
+			if detail := errorText(e); detail != "" {
+				why += ": " + detail
+			}
+			d.forkFailed(o, why)
+			d.openSession(o)
 		case kind != callNew:
 			d.sessionLost(o)
 			d.openSession(o)
@@ -159,8 +188,13 @@ func (d *driver) sessionOpened(o *out, kind string, m message) {
 	}
 	decode(m.Result, &r)
 	id := r.SessionID
-	if kind != callNew {
+	if kind != callNew && kind != callFork {
 		id = st.Launch.ResumeID
+	}
+	if kind == callFork && (id == "" || id == st.Launch.Fork.SessionID) {
+		d.forkFailed(o, d.dialect.name()+" did not name the copied conversation")
+		d.openSession(o)
+		return
 	}
 	if id == "" {
 		d.failStart(o, d.dialect.name()+" did not name the conversation it started.")

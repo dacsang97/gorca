@@ -51,6 +51,13 @@ type Callbacks struct {
 	OnDismissPrompt func(sessionID, itemID string, revision int)
 	// OnRetryKickoff sends a bot's kickoff again after its first turn ended without a word.
 	OnRetryKickoff func(sessionID string)
+	// OnPickFiles opens the system's file picker for the chat; what is chosen comes back
+	// through AttachPicked. Nil hides the composer's Attach file.
+	OnPickFiles func(sessionID string)
+	// RenderFork draws the Fork action under a bot's finished reply, when the host offers it.
+	RenderFork func(c *ui.Context, sessionID string, it *orcarpc.ChatItem, p theme.Palette)
+	// RenderBotPermission draws a bot chat's permission control in the composer's bar.
+	RenderBotPermission func(c *ui.Context, p theme.Palette, enabled bool)
 }
 
 // contentWidth bounds the column of the timeline and the composer, so
@@ -412,7 +419,7 @@ func renderItem(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, row int, c
 			}
 			renderUser(c, s, it, row, p)
 		case "assistant":
-			renderAssistant(c, s, it, row, p)
+			renderAssistant(c, s, it, row, cb)
 		case "reasoning":
 			renderReasoning(c, s, it, p)
 		default:
@@ -497,7 +504,7 @@ func renderUser(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, row int, p
 			}
 		})
 		if row >= 0 {
-			renderMessageActions(c, s, it, row, true, shown, p)
+			renderMessageActions(c, s, it, row, true, shown, Callbacks{Palette: p})
 		}
 	})
 }
@@ -545,7 +552,7 @@ func renderUserText(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, row in
 	}
 }
 
-func renderAssistant(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, row int, p theme.Palette) {
+func renderAssistant(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, row int, cb Callbacks) {
 	body := &it.Body
 	// A reply the agent may still add to takes no actions yet.
 	acts := row >= 0 && s.tl.closes[row] && (row != s.tl.latest || !s.f.working)
@@ -560,7 +567,7 @@ func renderAssistant(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, row i
 			markdown.View(c, body.MessageText(), &s.MDOpts).FillWidth()
 		}
 		if acts {
-			renderMessageActions(c, s, it, row, false, shown, p)
+			renderMessageActions(c, s, it, row, false, shown, cb)
 		}
 	})
 }
@@ -570,8 +577,12 @@ const copiedFor = 1500 * time.Millisecond
 
 // renderMessageActions is the line under a message: copy it, bring it to
 // the top of the chat, and when it came. A line not shown keeps its room,
-// so that showing it moves nothing. mine puts it under a user's bubble.
-func renderMessageActions(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, row int, mine, shown bool, p theme.Palette) {
+// so that showing it moves nothing. mine puts it under a user's bubble. A
+// bot's reply goes as Orca's: Copy, Reply, Fork when offered, Scroll this
+// message to top, then the time.
+func renderMessageActions(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, row int, mine, shown bool, cb Callbacks) {
+	p := cb.Palette
+	bot := !mine && cb.BotName != ""
 	// The glyph of the outer button sits on the edge of the message.
 	const inset = -5
 	line := ui.Row(c).Height(theme.ControlXS).Gap(theme.Space1)
@@ -597,10 +608,23 @@ func renderMessageActions(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, 
 		if mine {
 			came()
 		}
-		// A message of pictures alone has no words to copy.
-		if text := it.Body.MessageText(); text != "" {
-			if s.f.canSend && uikit.ActionIcon(c.Key("reply"), icons.ChatReply, p, uikit.ActionIconProps{Size: theme.SizeSM, Title: "Reply to message", Tooltip: "Reply"}).Clicked() {
+		// A message of pictures alone has no words to copy. An agent's visual
+		// lines mean nothing outside the chat: copy and quote leave them out.
+		text := it.Body.MessageText()
+		if !mine {
+			text = withoutVisualDirectiveLines(text)
+		}
+		reply := func() {
+			if text != "" && it.ItemID != "" && s.f.canSend && uikit.ActionIcon(c.Key("reply"), icons.ChatReply, p, uikit.ActionIconProps{Size: theme.SizeSM, Title: "Reply to message", Tooltip: "Reply"}).Clicked() {
 				s.startReply(row, mine)
+				if bot && s.reply != nil {
+					s.reply.agent = cb.BotName
+				}
+			}
+		}
+		copyText := func() {
+			if text == "" {
+				return
 			}
 			glyph, title := icons.Copy, "Copy message"
 			if s.copied == it.ItemID && c.Now().Before(s.copiedUntil) {
@@ -615,6 +639,16 @@ func renderMessageActions(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, 
 					}
 				})
 			}
+		}
+		if bot {
+			copyText()
+			reply()
+			if cb.RenderFork != nil {
+				cb.RenderFork(c, s.SessionID, it, p)
+			}
+		} else {
+			reply()
+			copyText()
 		}
 		if mine {
 			return

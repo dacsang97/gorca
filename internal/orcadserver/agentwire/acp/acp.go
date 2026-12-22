@@ -85,6 +85,7 @@ const (
 	callNew          = "session/new"
 	callLoad         = "session/load"
 	callResume       = "session/resume"
+	callFork         = "session/fork"
 	callAuthenticate = "authenticate"
 	callConfig       = "session/set_config_option"
 	callSetModel     = "session/set_model"
@@ -101,10 +102,12 @@ type call struct {
 
 // launch is what the process was started with.
 type launch struct {
-	BotMode       string
-	BotModel      string
-	Cwd           string
-	ResumeID      string
+	BotMode  string
+	BotModel string
+	Cwd      string
+	ResumeID string
+	// Fork is the conversation a new one copies, while ResumeID is empty.
+	Fork          *agentwire.Fork
 	ClientVersion string
 	FullAccess    bool
 	AddDirs       []string
@@ -133,7 +136,9 @@ type attempt struct {
 type capabilities struct {
 	LoadSession bool
 	Resume      bool
-	Image       bool
+	// Fork says the agent copies a conversation (session/fork).
+	Fork  bool
+	Image bool
 	// AuthMethod is the first method the agent offers.
 	AuthMethod string
 }
@@ -151,12 +156,14 @@ type state struct {
 	Initialized bool
 	AuthTried   bool
 	// Lost says the conversation of Launch.ResumeID could not be reopened.
-	Lost      bool
-	SessionID string
-	Title     string
-	Options   []option
-	Models    *modelList
-	Tried     map[string]attempt
+	Lost bool
+	// ForkFailed says Launch.Fork could not be copied, so a new one started.
+	ForkFailed bool
+	SessionID  string
+	Title      string
+	Options    []option
+	Models     *modelList
+	Tried      map[string]attempt
 	// CfgStep is the choice being written, an index into choiceSteps.
 	CfgStep int
 	// CfgRestart says a turn changed the wanted choices under a pending write.
@@ -172,10 +179,12 @@ type state struct {
 type turn struct {
 	MessageID string
 	// Text and Images are kept until the prompt is written.
-	Text        string
-	Images      []agentwire.Image
-	Sent        bool
-	Interrupted bool
+	Text   string
+	Images []agentwire.Image
+	// ForkFallback opens Text if the conversation cannot be copied.
+	ForkFallback string
+	Sent         bool
+	Interrupted  bool
 	// Failure is an Antigravity failure notice no model output followed.
 	Failure string
 	// Segment numbers the prose rows; a tool call or plan starts the next.
@@ -272,6 +281,7 @@ func (d *driver) Start(o agentwire.Options) []string {
 		BotMode: o.BotMode, BotModel: o.Model,
 		Cwd:           o.Cwd,
 		ResumeID:      o.ResumeID,
+		Fork:          o.Fork,
 		ClientVersion: o.ClientVersion,
 		FullAccess:    o.Permission == agentwire.PermissionFullAccess,
 		AddDirs:       slices.Clone(o.AddDirs),
@@ -293,7 +303,7 @@ func (d *driver) Turn(t agentwire.Turn, o agentwire.Options) []string {
 		return nil
 	}
 	st.Want = choicesOf(o)
-	st.Turn = &turn{MessageID: t.MessageID, Text: t.Text, Images: t.Images}
+	st.Turn = &turn{MessageID: t.MessageID, Text: t.Text, Images: t.Images, ForkFallback: t.ForkFallback}
 	var res out
 	switch st.Phase {
 	case phaseReady:
@@ -302,6 +312,8 @@ func (d *driver) Turn(t agentwire.Turn, o agentwire.Options) []string {
 	case phaseConfig:
 		st.CfgRestart = true
 	case phaseFailed:
+		// A copy is asked for by the first turn only: this one carries the excerpt.
+		st.ForkFailed = st.Launch.Fork != nil
 		st.AuthTried = false
 		if st.Initialized {
 			d.openSession(&res)
@@ -496,7 +508,7 @@ func (d *driver) response(o *out, m message) {
 	switch c.Kind {
 	case callInitialize:
 		d.initialized(o, m)
-	case callNew, callLoad, callResume:
+	case callNew, callLoad, callResume, callFork:
 		d.sessionOpened(o, c.Kind, m)
 	case callAuthenticate:
 		d.authenticated(o, m)

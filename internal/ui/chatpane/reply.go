@@ -92,7 +92,11 @@ func replyExcerpt(text string) string {
 
 func (s *SessionState) startReply(row int, mine bool) {
 	it := s.tl.rows[row]
-	r := &replyTarget{id: it.ItemID, excerpt: replyExcerpt(it.Body.MessageText())}
+	text := it.Body.MessageText()
+	if !mine {
+		text = withoutVisualDirectiveLines(text)
+	}
+	r := &replyTarget{id: it.ItemID, excerpt: replyExcerpt(text)}
 	if r.excerpt == "" {
 		return
 	}

@@ -103,12 +103,16 @@ func TestLookAroundTokenIsReadOnly(t *testing.T) {
 
 func TestLookAroundAllowsOnlyReadCommands(t *testing.T) {
 	for cmd, want := range map[string]bool{
-		"gh pr view 12":                                             true,
-		"gh pr checks 12 --repo acme/web 2>&1":                      true,
-		"gh pr view 12 && orca bot item list":                       true,
-		"orca bot item list; orca worktree ps":                      true,
-		"orca bot suggest --title 'Review #12' --why 'x' --ask 'y'": true,
-		"gh pr view https://github.com/acme/web/pull/12":            true,
+		"gh pr view 12":                                              true,
+		"gh pr checks 12 --repo acme/web 2>&1":                       true,
+		"gh pr view 12 && gorca bot item list":                       true,
+		"gorca bot item list; gorca worktree ps":                     true,
+		"gorca bot suggest --title 'Review #12' --why 'x' --ask 'y'": true,
+		// Only the profile's own CLI: Orca.app's orca and the other profile's are not it.
+		"orca bot item list":                             false,
+		"gorca-dev bot item list":                        false,
+		"gorca pairing --join x":                         false,
+		"gh pr view https://github.com/acme/web/pull/12": true,
 		// git is not a look's: a repository's config can run programs on a read.
 		"git log --oneline -5": false,
 		"git status":           false,
@@ -116,28 +120,28 @@ func TestLookAroundAllowsOnlyReadCommands(t *testing.T) {
 		"git branch x":         false,
 		"git branch -D main":   false,
 		"git diff --no-index ~/.ssh/id_rsa /dev/null": false,
-		"git diff":                                     false,
-		"gh pr merge 12":                               false,
-		"gh api repos/x/y -X DELETE":                   false,
-		"gh pr view 12 --web":                          false,
-		"gh pr view 12 -w":                             false,
-		"gh run view 1 --watch":                        false,
-		"gh pr list --search 'is:open'":                false,
-		"gh pr list -S 'x'":                            false,
-		"gh pr view 12 | sh":                           false,
-		"gh pr view $(rm -rf ~)":                       false,
-		"gh pr view 12 > out.txt":                      false,
-		"gh pr diff 12 --repo=../x":                    false,
-		"gh pr view /etc/passwd":                       false,
-		"gh pr view ~/x":                               false,
-		"/tmp/gh pr view 1":                            false,
-		"./gh pr view 1":                               false,
-		"orca orchestration send --to bot:x --body hi": false,
-		"orca bot item add --title x":                  false,
-		"rm -rf build":                                 false,
-		"gh pr view 1\nrm -rf x":                       false,
-		"gh pr view \"1\"":                             false,
-		"curl https://example.com":                     false,
+		"git diff":                                      false,
+		"gh pr merge 12":                                false,
+		"gh api repos/x/y -X DELETE":                    false,
+		"gh pr view 12 --web":                           false,
+		"gh pr view 12 -w":                              false,
+		"gh run view 1 --watch":                         false,
+		"gh pr list --search 'is:open'":                 false,
+		"gh pr list -S 'x'":                             false,
+		"gh pr view 12 | sh":                            false,
+		"gh pr view $(rm -rf ~)":                        false,
+		"gh pr view 12 > out.txt":                       false,
+		"gh pr diff 12 --repo=../x":                     false,
+		"gh pr view /etc/passwd":                        false,
+		"gh pr view ~/x":                                false,
+		"/tmp/gh pr view 1":                             false,
+		"./gh pr view 1":                                false,
+		"gorca orchestration send --to bot:x --body hi": false,
+		"gorca bot item add --title x":                  false,
+		"rm -rf build":                                  false,
+		"gh pr view 1\nrm -rf x":                        false,
+		"gh pr view \"1\"":                              false,
+		"curl https://example.com":                      false,
 	} {
 		if got := lookAroundAllows(cmd); got != want {
 			t.Errorf("%q: allowed=%v, want %v", cmd, got, want)
@@ -159,7 +163,7 @@ func TestLookAroundRunsTheProgramsOrcadFound(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(real, "gh"), []byte("#!/bin/sh\necho real >> "+marker+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	bins := map[string]string{"gh": filepath.Join(real, "gh"), "orca": filepath.Join(home, "orca")}
+	bins := map[string]string{"gh": filepath.Join(real, "gh"), "gorca": filepath.Join(home, "gorca")}
 	path := lookAroundPATH(bins, home)
 	if strings.Contains(path, home) {
 		t.Fatalf("PATH has the home: %s", path)
@@ -177,7 +181,7 @@ func TestLookAroundRunsTheProgramsOrcadFound(t *testing.T) {
 	if got, _ := os.ReadFile(marker); string(got) != "real\n" {
 		t.Fatalf("ran: %q", got)
 	}
-	if _, ok := lookAroundCommand("gh pr view 12", map[string]string{"orca": "/x/orca"}); ok {
+	if _, ok := lookAroundCommand("gh pr view 12", map[string]string{"gorca": "/x/gorca"}); ok {
 		t.Fatal("gh ran though orcad did not find it")
 	}
 }
@@ -480,5 +484,28 @@ func TestLookAroundEnvKeepsGitOut(t *testing.T) {
 	}
 	if env := spawnExtraEnv(false, e.m, "/bots/alpha"); len(env) != 0 {
 		t.Fatalf("a bot chat's env: %v", env)
+	}
+}
+
+// A look on a dev profile runs gorca-dev by the launcher's absolute path; the production name (or
+// Orca.app's orca) is refused there, and a refused write stays refused under the right name.
+func TestLookAroundUsesTheSessionCLI(t *testing.T) {
+	launcher := filepath.Join(t.TempDir(), "cli dir", "gorca-dev")
+	bins := map[string]string{"gh": "/usr/bin/gh", "gorca-dev": launcher}
+	run, ok := lookAroundCommand("gorca-dev bot suggest --title 'x' --why 'y' --ask 'z' 2>&1", bins)
+	if !ok || !strings.HasPrefix(run, shellQuote(launcher)+" bot suggest ") || !strings.HasSuffix(run, " 2>&1") {
+		t.Fatalf("command: %q %v", run, ok)
+	}
+	for _, cmd := range []string{"gorca bot list", "orca bot list", "gorca-dev bot item add --title x", "gorca-dev bot list --out /tmp/x"} {
+		if run, ok := lookAroundCommand(cmd, bins); ok {
+			t.Errorf("%q allowed as %q", cmd, run)
+		}
+	}
+	s := &runtimeServer{cliLauncher: launcher}
+	if got := (&agentSessionManager{server: s}).lookAroundBins(); got["gorca-dev"] != launcher || got["gorca"] != "" || got["orca"] != "" {
+		t.Fatalf("bins: %v", got)
+	}
+	if text := botCLIText("run `orca bot suggest --title x`", s.cliCommandName()); text != "run `gorca-dev bot suggest --title x`" {
+		t.Fatalf("prompt text: %q", text)
 	}
 }

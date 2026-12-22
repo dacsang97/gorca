@@ -1,0 +1,71 @@
+package bots
+
+import (
+	"reflect"
+	"testing"
+
+	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/egoist/mygo/ui"
+)
+
+func choiceIDs(cs []PermissionChoice) []string {
+	out := make([]string, len(cs))
+	for i, c := range cs {
+		out[i] = c.ID
+		if c.Retired {
+			out[i] += "*"
+		}
+	}
+	return out
+}
+
+func TestPermissionChoicesFollowTheAgent(t *testing.T) {
+	for _, tc := range []struct {
+		agent, current string
+		want           []string
+	}{
+		{"omp", "default", []string{"default", "full-access"}},
+		{"omp", "acceptEdits", []string{"acceptEdits*", "default", "full-access"}},
+		{"codex", "plan", []string{"plan*", "default", "full-access"}},
+		{"claude", "", []string{"default", "acceptEdits", "plan", "full-access"}},
+	} {
+		if got := choiceIDs(PermissionChoices(tc.agent, tc.current)); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s/%s: %v, want %v", tc.agent, tc.current, got, tc.want)
+		}
+	}
+	if PermissionName("default") != "Ask for approval" || PermissionName(FullAccess) != "Full access" {
+		t.Fatal("names")
+	}
+}
+
+// The composer's control is a glyph whose name says the mode; its menu offers the agent's modes, and
+// a request waiting on the owner's confirmation shows apart from the mode in force.
+func TestPermissionPickerInTheComposer(t *testing.T) {
+	s := NewState()
+	b := Bot{ID: "a", Name: "Scout", Agent: "omp", PermissionMode: "default"}
+	var picked, pending string
+	tt := ui.NewTester(func(c *ui.Context) {
+		c.SetTheme(theme.Light.UITheme())
+		RenderPermissionPicker(c, s, b, pending, true, theme.Light, func(m string) { picked = m })
+	}, 480, 420)
+	tt.Frame()
+	if err := tt.Click("Permissions: Ask for approval"); err != nil {
+		t.Fatal(err, tt.Texts())
+	}
+	tt.Frame()
+	if !tt.HasText("Permissions for Scout") || !tt.HasText("Full access") || tt.HasText("Accept edits") {
+		t.Fatal(tt.Texts())
+	}
+	if err := tt.Click("Full access"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if picked != FullAccess {
+		t.Fatalf("picked %q", picked)
+	}
+	pending = FullAccess
+	tt.Frame()
+	if _, ok := tt.Find("Permissions: Ask for approval (asking for Full access)"); !ok {
+		t.Fatal("no waiting state", tt.Texts())
+	}
+}

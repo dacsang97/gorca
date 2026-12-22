@@ -266,10 +266,23 @@ func lookAroundArgRefused(prog, w string) bool {
 	return true
 }
 
-// lookAroundAllows: a shell command a look may run, chained reads only.
+// lookAroundAllows: a shell command a look may run, chained reads only, on a profile whose CLI
+// is gorca.
 func lookAroundAllows(command string) bool {
-	_, ok := lookAroundCommand(command, map[string]string{"orca": "orca", "gh": "gh"})
+	_, ok := lookAroundCommand(command, map[string]string{"gorca": "gorca", "gh": "gh"})
 	return ok
+}
+
+// lookAroundRules is the allow-list group a program's name falls in: the profile's own CLI (gorca
+// or gorca-dev, whichever bins holds) reads as Orca's CLI did. Any other name has none.
+func lookAroundRules(prog string) string {
+	switch prog {
+	case "gorca", "gorca-dev":
+		return "orca"
+	case "gh":
+		return "gh"
+	}
+	return ""
 }
 
 // lookAroundCommand checks a look's shell command and returns it as it will run: each program by
@@ -314,7 +327,8 @@ func lookAroundCommand(command string, bins map[string]string) (string, bool) {
 			return "", false
 		}
 		prog := words[0]
-		allowed, known := lookAroundReadCommands[prog]
+		group := lookAroundRules(prog)
+		allowed, known := lookAroundReadCommands[group]
 		bin := bins[prog]
 		if !known || bin == "" {
 			return "", false // a path to a program, or one orcad did not find
@@ -330,7 +344,7 @@ func lookAroundCommand(command string, bins map[string]string) (string, bool) {
 			return "", false
 		}
 		for _, w := range args[matched:] {
-			if lookAroundArgRefused(prog, w) {
+			if lookAroundArgRefused(group, w) {
 				return "", false
 			}
 		}
@@ -362,11 +376,12 @@ var lookAroundGhPath = func() string {
 	return abs
 }
 
-// lookAroundBins: the programs a look may run, by absolute path (orca is this profile's launcher).
+// lookAroundBins: the programs a look may run, by absolute path, keyed by the name a look types:
+// gh, and this profile's launcher under its own name (gorca or gorca-dev, never the other one).
 func (m *agentSessionManager) lookAroundBins() map[string]string {
 	bins := map[string]string{"gh": lookAroundGhPath()}
-	if m.server != nil {
-		bins["orca"] = m.server.cliLauncher
+	if m.server != nil && m.server.cliLauncher != "" {
+		bins[m.server.cliCommandName()] = m.server.cliLauncher
 	}
 	return bins
 }
@@ -386,7 +401,7 @@ func lookAroundPATH(bins map[string]string, home string) string {
 		seen[d] = true
 		dirs = append(dirs, d)
 	}
-	for _, prog := range []string{"orca", "gh"} {
+	for _, prog := range []string{"gorca", "gorca-dev", "gh"} {
 		if bins[prog] != "" {
 			add(filepath.Dir(bins[prog]))
 		}
@@ -777,7 +792,7 @@ func (s *runtimeServer) lookAroundPrompt(ctx context.Context, b botRecord) strin
 		}
 		return heading + "\n" + quotePersonText("- "+strings.Join(titles, "\n- ")) + "\n"
 	}
-	return strings.Join([]string{
+	return s.botCLIText(strings.Join([]string{
 		fmt.Sprintf("[Orca: Look around: find what is waiting on your owner and suggest up to %d next steps for their Up next list.]", suggestionsPerRun),
 		"",
 		"[Orca: this run only reads. Read files in your home, run read-only commands (`gh pr view|list|checks|diff`, `gh issue|run view|list` (not --web, --watch or --search), `orca bot connectors|list|chats`, `orca bot item list|show`, `orca bot work list`, `orca automations list|show`, `orca repo list`, `orca worktree ps|list`), and suggest. Name no path outside your home (no /, ~ or ..); git is not available here. You may chain reads with `;`, `&&` or `||` and end one with `2>&1`; pipes, `$(...)`, other redirects and double quotes are refused. Anything else is refused: do not retry it, suggest it instead. Do not edit MEMORY.md or any other file.]",
@@ -791,7 +806,7 @@ func (s *runtimeServer) lookAroundPrompt(ctx context.Context, b botRecord) strin
 		fmt.Sprintf("For each suggestion run `orca bot suggest --title '...' --why '...' --ask '...' [--link <url>]`: title under %d characters, what to do; why, one sentence on why now; ask, the message your owner would send you to do it, written as them; link, the thread, issue or pull request it is about. Quote each value in straight single quotes, on one line, with no apostrophe inside. Suggest only things with a concrete next step; if nothing is worth it, suggest nothing.", suggestionTitleMax),
 		"",
 		fmt.Sprintf("When done, reply with only %s to stay silent.", botQuietMarker),
-	}, "\n")
+	}, "\n"))
 }
 
 // tickLookArounds starts each bot's look whose slot came (in its window, once per slot).
