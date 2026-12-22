@@ -285,34 +285,58 @@ func (s *State) ReplyLabel(g Group) string {
 	return "Only when mentioned"
 }
 
-// RenderReplyPicker is the group composer's "Replies:" control.
+// RenderReplyPicker is the group composer's "Replies:" control, laid out as Orca's: each
+// member with its face, then All bots and Only when mentioned, the choice checked at the end.
 func (s *State) RenderReplyPicker(c *ui.Context, g Group, p theme.Palette, enabled bool, onPick func(kind, botID string)) {
 	menu := ui.MenuBase(c.Key("group-replies"), &s.ReplyMenu)
-	label := "Replies: " + s.ReplyLabel(g)
-	uikit.StyleButton(c, menu.Trigger, label, p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, Active: s.ReplyMenu, Disabled: !enabled, Tooltip: "Who answers your messages"}).MaxWidth(220).Shrink(1)
+	label := s.ReplyLabel(g)
+	trigger := menu.Trigger.Label("Replies: " + label).Tooltip("Who answers your messages").Disabled(!enabled).
+		Height(theme.ControlSM).PaddingX(8).Gap(theme.Space1).Radius(theme.RadiusMD).AlignItems(ui.Center).
+		MaxWidth(256).MinWidth(0).Shrink(1).Cursor(ui.CursorPointer)
+	if s.ReplyMenu || trigger.Hovered() || trigger.FocusVisible() {
+		trigger.Background(p.FillTertiary)
+	}
+	trigger.Children(func() {
+		ui.Text(c, "Replies:").FontSize(theme.FontSM).TextColor(p.TextMuted).SingleLine().Shrink(0)
+		ui.Text(c, label).FontSize(theme.FontSM).TextColor(p.TextPrimary).SingleLine().Shrink(1).MinWidth(0).Ellipsis("…")
+		ui.Icon(c, icons.ChevronDown).Size(12, 12).TextColor(p.TextMuted).Shrink(0)
+	})
 	menu.Popup(func(panel ui.Element) {
 		uikit.StyleMenuPopup(panel, 224, p)
-		ui.Text(c, "Who answers your messages").FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).TextColor(p.TextMuted).Padding(4, 9)
-		row := func(label string, on bool) bool {
-			var glyph *ui.SVG
-			if on {
-				glyph = icons.Check
+		ui.Text(c, "Who answers your messages").FontSize(theme.FontSM).FontWeight(theme.WeightSemibold).TextColor(p.TextMuted).Padding(6, 8)
+		row := func(key, name, botID string, on bool) bool {
+			item := menu.RadioItem(on).Label(name).
+				Height(theme.ControlMD).Shrink(0).PaddingX(10).Gap(6).Radius(theme.RadiusMD).
+				AlignItems(ui.Center).AlignSelf(ui.Stretch).Transition(theme.MenuItemTransition)
+			if item.Hovered() || item.Highlighted() || item.FocusVisible() {
+				item.Background(p.BgMenuHover)
 			}
-			return uikit.MenuRow(c, menu, glyph, label, "", false, false, p).Clicked()
+			item.Children(func() {
+				if botID != "" {
+					s.Face(c.Key(key), botID, groupFacePickerSize, p)
+				}
+				ui.Text(c, name).FontSize(theme.FontBase).TextColor(p.TextPrimary).SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
+				if on {
+					ui.Icon(c, icons.Check).Size(16, 16).TextColor(p.TextPrimary).Shrink(0)
+				}
+			})
+			return item.Clicked()
 		}
 		for _, m := range g.Members {
 			if i := slices.IndexFunc(s.Bots, func(b Bot) bool { return b.ID == m.BotID }); i >= 0 {
-				if row(s.Bots[i].Name, g.ReplyMode.Kind == "bot" && g.ReplyMode.BotID == m.BotID) {
+				if row(m.BotID, s.Bots[i].Name, m.BotID, g.ReplyMode.Kind == "bot" && g.ReplyMode.BotID == m.BotID) {
 					onPick("bot", m.BotID)
 				}
 			}
 		}
-		theme.HDivider(c, p.BorderSubtle)
-		if row("All bots", g.ReplyMode.Kind == "all") {
+		if row("all", "All bots", "", g.ReplyMode.Kind == "all") {
 			onPick("all", "")
 		}
-		if row("Only when mentioned", g.ReplyMode.Kind == "mentions") {
+		if row("mentions", "Only when mentioned", "", g.ReplyMode.Kind == "mentions") {
 			onPick("mentions", "")
 		}
 	})
 }
+
+// groupFacePickerSize is a member's face in the Replies menu (Orca's size-5).
+const groupFacePickerSize float32 = 20

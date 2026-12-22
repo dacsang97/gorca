@@ -76,13 +76,14 @@ func TestSidebarShowsAGroupsNewestPostAmongTheBots(t *testing.T) {
 func TestReplyPickerSetsWhoAnswers(t *testing.T) {
 	s := groupState()
 	g := s.Groups[0]
+	g.ReplyMode.Kind, g.ReplyMode.BotID = "bot", "a"
 	var kind, bot string
 	tt := ui.NewTester(func(c *ui.Context) {
 		c.SetTheme(theme.Dark.UITheme())
 		s.RenderReplyPicker(c, g, theme.Dark, true, func(k, b string) { kind, bot = k, b })
 	}, 500, 500)
 	tt.Frame()
-	if err := tt.Click("Replies: Only when mentioned"); err != nil {
+	if err := tt.Click("Replies: Ada"); err != nil {
 		t.Fatal(err, tt.Texts())
 	}
 	tt.Frame()
@@ -94,5 +95,20 @@ func TestReplyPickerSetsWhoAnswers(t *testing.T) {
 	tt.Frame()
 	if kind != "bot" || bot != "z" {
 		t.Fatalf("picked %q %q", kind, bot)
+	}
+	for row, want := range map[string]string{"All bots": "all", "Only when mentioned": "mentions"} {
+		if err := tt.Click("Replies: Ada"); err != nil {
+			t.Fatal(err, tt.Texts())
+		}
+		tt.Frame()
+		if err := tt.ChooseMenuItem(row); err != nil {
+			if err := tt.Click(row); err != nil {
+				t.Fatal(err, tt.Texts())
+			}
+		}
+		tt.Frame()
+		if kind != want || bot != "" {
+			t.Errorf("%s picked %q %q", row, kind, bot)
+		}
 	}
 }
