@@ -80,7 +80,9 @@ var fse struct {
 // fseContext mirrors FSEventStreamContext; FSEvents copies it. info is a key
 // into fse.streams, not a Go pointer.
 type fseContext struct {
-	version, info, retain, release, copyDescription uintptr
+	_    uintptr // version, 0
+	info uintptr
+	_    [3]uintptr // retain, release and copyDescription callbacks
 }
 
 type fseStream struct {
