@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.22.2](https://github.com/dacsang97/gorca/compare/v0.22.1...v0.22.2) (2026-12-22)
+
+
+### Bug Fixes
+
+* **git:** preserve nested worktrees when discarding changes ([#254](https://github.com/dacsang97/gorca/issues/254)) ([c60172c](https://github.com/dacsang97/gorca/commit/c60172c56a71ed09f03c7e7c5b819463645fcafe))
+* **orcad:** retry runtime image publication on Windows ([#248](https://github.com/dacsang97/gorca/issues/248)) ([882540b](https://github.com/dacsang97/gorca/commit/882540bd6c837e3179d38fa0916fcadbb5a7f977))
+* **runtime:** preserve automation outcomes and back off model catalog retries ([#249](https://github.com/dacsang97/gorca/issues/249)) ([bc63a60](https://github.com/dacsang97/gorca/commit/bc63a609ff613f1ae3a97e42d2db5c8b515ed081))
+
+
+### Performance Improvements
+
+* **ui:** keep views between frames and redraw only what changed ([#255](https://github.com/dacsang97/gorca/issues/255)) ([e00f56c](https://github.com/dacsang97/gorca/commit/e00f56ce417316142b0aa167a41c1fb23da18ab2))
+
 ## [0.22.1](https://github.com/dacsang97/gorca/compare/v0.22.0...v0.22.1) (2026-12-22)
 
 
