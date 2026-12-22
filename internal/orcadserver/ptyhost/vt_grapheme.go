@@ -37,13 +37,53 @@ func runeDisplayWidth(r rune) int {
 	if r < 0x300 {
 		return 1
 	}
-	if inRuneRanges(ghosttyZeroWidthRanges, r) {
-		return 0
+	if r > utf8.MaxRune {
+		return 1
 	}
-	if inRuneRanges(ghosttyWideRanges, r) {
-		return 2
+	return int(runeWidths.pages[runeWidths.index[r>>8]][r&0xff])
+}
+
+// runeWidths is the zero-width and wide code point ranges as a table: a
+// page of 256 widths per block of code points. Blocks of a single width share one.
+var runeWidths = buildRuneWidths()
+
+type runeWidthTable struct {
+	index [(utf8.MaxRune + 1) >> 8]uint8
+	pages [][256]uint8
+}
+
+func buildRuneWidths() *runeWidthTable {
+	uniform := func(w uint8) (page [256]uint8) {
+		for i := range page {
+			page[i] = w
+		}
+		return page
 	}
-	return 1
+	t := &runeWidthTable{pages: [][256]uint8{uniform(1), uniform(2), uniform(0)}}
+	set := func(ranges []runeRange, width, uniformPage uint8) {
+		for _, rg := range ranges {
+			for lo := rg.lo; lo <= rg.hi; {
+				block := lo >> 8
+				hi := min(rg.hi, block<<8|0xff)
+				if hi-lo == 0xff {
+					t.index[block] = uniformPage
+				} else {
+					if t.index[block] <= 2 {
+						t.pages = append(t.pages, t.pages[t.index[block]])
+						t.index[block] = uint8(len(t.pages) - 1)
+					}
+					for r := lo; r <= hi; r++ {
+						t.pages[t.index[block]][r&0xff] = width
+					}
+				}
+				lo = hi + 1
+			}
+		}
+	}
+	// Zero width wins where the ranges overlap.
+	set(ghosttyWideRanges, 2, 1)
+	set(ghosttyZeroWidthRanges, 0, 2)
+	return t
 }
 
 func isRegionalIndicator(r rune) bool {
@@ -91,14 +131,14 @@ func (v *vtState) graphemeString(ch rune) string {
 	return v.graphemeTable[id]
 }
 
-func (v *vtState) cellText(ch rune) string {
+func (v *vtState) appendCellText(dst []byte, ch rune) []byte {
 	switch {
 	case ch < 0:
-		return v.graphemeString(ch)
+		return append(dst, v.graphemeString(ch)...)
 	case ch == 0:
-		return " "
+		return append(dst, ' ')
 	}
-	return string(ch)
+	return utf8.AppendRune(dst, ch)
 }
 
 func (v *vtState) writeCellText(sb *strings.Builder, ch rune) {
@@ -126,7 +166,7 @@ func (v *vtState) internGraphemeLocked(s string) rune {
 	if id, ok := v.graphemeIndex[s]; ok {
 		return -id
 	}
-	if len(v.graphemeTable) >= maxInternedGraphemes {
+	if len(v.graphemeTable) >= max(v.graphemeLimit, maxInternedGraphemes) {
 		v.compactGraphemeTableLocked()
 		if id, ok := v.graphemeIndex[s]; ok {
 			return -id
@@ -177,13 +217,10 @@ func (v *vtState) compactGraphemeTableLocked() {
 			translateRow(row)
 		}
 	}
-	for i := range v.scrollback.Len() {
-		row := v.scrollback.At(i).cells
-		translateRow(row)
-		v.scrollback.replaceRowCells(i, row)
-	}
+	v.scrollback.rewriteCells(translateRow)
 	v.graphemeTable = nextTable
 	v.graphemeIndex = nextIndex
+	v.graphemeLimit = nextInternLimit(len(nextTable))
 }
 
 // joinGrapheme adds r to the cluster in the cell drawn last when the client
@@ -204,26 +241,32 @@ func (v *vtState) joinGrapheme(g *vtGrid, r rune) bool {
 	case v.joinNext:
 		join = isExtendedPictographic(r)
 	case isRegionalIndicator(r):
-		prev := v.cellText(row[col].ch)
-		base, size := utf8.DecodeRuneInString(prev)
-		join = isRegionalIndicator(base) && size == len(prev)
+		join = isRegionalIndicator(row[col].ch) // a pair is a cluster, so negative
 	case isEmojiModifier(r):
-		base, _ := utf8.DecodeRuneInString(v.cellText(row[col].ch))
+		base := row[col].ch
+		if base < 0 {
+			base, _ = utf8.DecodeRuneInString(v.graphemeString(base))
+		}
 		join = isExtendedPictographic(base)
 	}
 	v.joinNext = join && r == 0x200d
 	if !join {
 		return false
 	}
-	prev := v.cellText(row[col].ch)
-	if len(prev)+utf8.RuneLen(r) > maxGraphemeBytes {
+	var buf [maxGraphemeBytes + utf8.UTFMax]byte
+	next := v.appendCellText(buf[:0], row[col].ch)
+	if len(next)+utf8.RuneLen(r) > maxGraphemeBytes {
 		return true
 	}
+	next = utf8.AppendRune(next, r)
 	oldW := v.cellWidth(row[col].ch)
-	next := prev + string(r)
-	row[col].ch = v.internGraphemeLocked(next)
+	if id, ok := v.graphemeIndex[string(next)]; ok {
+		row[col].ch = -id
+	} else {
+		row[col].ch = v.internGraphemeLocked(string(next))
+	}
 	v.lastGraphicRune = row[col].ch
-	newW := clusterDisplayWidth(next)
+	newW := v.cellWidth(row[col].ch)
 	switch {
 	case newW == 2 && oldW == 1 && col+1 < g.cols && !g.pendingWrap:
 		clearWideOverlap(row, col+1)

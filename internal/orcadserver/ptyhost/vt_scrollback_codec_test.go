@@ -5,19 +5,25 @@ import (
 	"testing"
 )
 
-func TestScrollbackCellWireRoundTrip(t *testing.T) {
-	var ring scrollbackRing
+func TestScrollbackRowRoundTrip(t *testing.T) {
 	want := []vtCell{
 		{ch: 'a', sgrID: 17, linkID: 3},
 		{ch: '世', sgrID: 42},
+		{sgrID: 42, wideCont: true},
 		{ch: -9, sgrID: 7, linkID: 11}, // interned grapheme cluster id
-		{ch: ' ', wideCont: true},
+		{ch: 0x10ffff},
+		{ch: 0x7f},
+		{ch: 0x80},
+		{ch: ' '},
+		{ch: ' ', sgrID: 1 << 20, linkID: 1 << 20}, // a styled blank is content
+		{ch: ' '},
+		{ch: ' '},
 	}
-	encoded := encodeVTCells(want, ring.encodeScratch)
-	if len(encoded) != len(want)*vtCellWireBytes {
-		t.Fatalf("encoded len = %d, want %d", len(encoded), len(want)*vtCellWireBytes)
+	used := usedCells(want)
+	if used != len(want)-2 {
+		t.Fatalf("used cells = %d, want %d", used, len(want)-2)
 	}
-	got := decodeVTCells(encoded, len(want))
+	got := decodeVTRowInto(appendVTRow(nil, want[:used]), len(want), nil)
 	if !slices.Equal(got, want) {
 		t.Fatalf("round trip mismatch:\ngot:  %#v\nwant: %#v", got, want)
 	}
@@ -62,19 +68,6 @@ func TestScrollbackCompressedRingKeepsEvictionOrder(t *testing.T) {
 	}
 }
 
-func TestScrollbackReplaceRowCellsPersistsMutation(t *testing.T) {
-	var ring scrollbackRing
-	row := makeBlankRow(4, 0)
-	row[0].sgrID = 9
-	ring.Push(row, false)
-	got := ring.At(0).cells
-	got[0].sgrID = 12
-	ring.replaceRowCells(0, got)
-	if reread := ring.At(0).cells; reread[0].sgrID != 12 {
-		t.Fatalf("pending mutation sgrID = %d, want 12", reread[0].sgrID)
-	}
-}
-
 func TestScrollbackCompressedPageAccessAndMutation(t *testing.T) {
 	var ring scrollbackRing
 	for i := range scrollbackPageRows + 3 {
@@ -97,34 +90,52 @@ func TestScrollbackCompressedPageAccessAndMutation(t *testing.T) {
 		}
 	}
 
-	row := ring.At(10).cells
-	row[2].sgrID = 77
-	ring.replaceRowCells(10, row)
-	if got := ring.At(10).cells; got[2].sgrID != 77 {
-		t.Fatalf("compressed mutation sgrID = %d, want 77", got[2].sgrID)
+	ring.rewriteCells(func(row []vtCell) { row[2].sgrID += 100 })
+	if ring.Len() != scrollbackPageRows+3 {
+		t.Fatalf("rows after rewrite = %d", ring.Len())
 	}
-	if got := ring.At(11).cells; got[2].sgrID != 12 {
-		t.Fatalf("neighbor row changed by mutation: sgrID = %d, want 12", got[2].sgrID)
+	for i := range ring.Len() {
+		got := ring.At(i)
+		if got.cells[2].sgrID != uint32(i+101) || got.wrapped != (i%2 == 0) {
+			t.Fatalf("row %d after rewrite: sgrID = %d wrapped = %v", i, got.cells[2].sgrID, got.wrapped)
+		}
 	}
 }
 
-func TestScrollbackReplaceRoundTripsPages(t *testing.T) {
-	var ring scrollbackRing
-	rows := make([][]vtCell, scrollbackPageRows+5)
-	wrapped := make([]bool, len(rows))
-	for i := range rows {
-		rows[i] = makeBlankRow(6, 0)
-		rows[i][0].ch = rune('A' + i%26)
-		wrapped[i] = i%4 == 0
-	}
-	ring.Replace(rows, wrapped)
-	if ring.Len() != len(rows) {
-		t.Fatalf("ring len = %d, want %d", ring.Len(), len(rows))
-	}
-	for i := range rows {
-		got := ring.At(i)
-		if !slices.Equal(got.cells, rows[i]) || got.wrapped != wrapped[i] {
-			t.Fatalf("row %d mismatch after replace", i)
+func TestScrollbackDropNewest(t *testing.T) {
+	const total = 3*scrollbackPageRows + 10
+	for _, evicted := range []int{0, 5, scrollbackPageRows, 2*scrollbackPageRows + 1} {
+		for drop := 0; drop <= total-evicted; drop++ {
+			var ring scrollbackRing
+			for i := range total {
+				row := makeBlankRow(3, 0)
+				row[0].ch = rune('A' + i)
+				ring.add(row, i%5 == 0)
+			}
+			for range evicted {
+				ring.dropOldest()
+			}
+			ring.dropNewest(drop)
+			// Rows added afterwards must follow the ones that are left.
+			row := makeBlankRow(3, 0)
+			row[0].ch = '!'
+			ring.add(row, false)
+			left := total - evicted - drop
+			if ring.Len() != left+1 {
+				t.Fatalf("evicted %d dropped %d: len = %d, want %d", evicted, drop, ring.Len(), left+1)
+			}
+			for _, i := range []int{0, left / 2, left - 1} {
+				if i < 0 || i >= left {
+					continue
+				}
+				got := ring.At(i)
+				if n := evicted + i; got.cells[0].ch != rune('A'+n) || got.wrapped != (n%5 == 0) {
+					t.Fatalf("evicted %d dropped %d: row %d = %q wrapped %v", evicted, drop, i, got.cells[0].ch, got.wrapped)
+				}
+			}
+			if got := ring.At(left).cells[0].ch; got != '!' {
+				t.Fatalf("evicted %d dropped %d: added row = %q", evicted, drop, got)
+			}
 		}
 	}
 }

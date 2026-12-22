@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -260,6 +261,12 @@ func (s *runtimeServer) dispatchWatch(ctx context.Context, c *paired.Connection,
 			_ = send(finalCtx, map[string]string{"type": "end"}, false, nil)
 		}()
 
+		opened := time.Now()
+		log.Printf("orcad: files.watch opened id=%s root=%s backend=%s", id, watchRoot, native.Backend())
+		defer func() {
+			log.Printf("orcad: files.watch closed id=%s root=%s after=%s", id, watchRoot, time.Since(opened).Round(time.Millisecond))
+		}()
+
 		mergedBatches := make(chan []watcher.Event, 128)
 
 		forwardSub := func(sub *watcher.Subscription, primary bool) {
@@ -285,6 +292,8 @@ func (s *runtimeServer) dispatchWatch(ctx context.Context, c *paired.Connection,
 		go forwardSub(native, true)
 
 		gitFilter := watcher.Filter{
+			// Any Git command run outside GOrca takes and drops these.
+			IgnoreGlobs:              []string{"*.lock"},
 			Mode:                     "shallow",
 			Include:                  shallowGitMetadataInclude,
 			IncludeDirectoryMetadata: true,
