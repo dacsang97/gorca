@@ -126,3 +126,14 @@ func TestRightPanelTabsKeepTheirNamesWhenThePaneIsNarrow(t *testing.T) {
 		t.Error("a narrow pane still spends its width on labels")
 	}
 }
+
+func TestRightPanelConnectorRowOpensConnectorsSettings(t *testing.T) {
+	var st ConnectorStatus
+	_ = json.Unmarshal([]byte(`{"services":[{"source":"discord","signedIn":false},{"source":"github","signedIn":false}],"connectors":[]}`), &st)
+	s, _, click := rightPanelTester(t, Bot{ID: "b", Name: "Scout"}, 380, Callbacks{LoadConnectors: func(_ Bot, _ bool, done func(ConnectorStatus, error)) { done(st, nil) }})
+	click("Bot Connectors")
+	click("Discord")
+	if s.Panel.tab != panelHome || !s.Panel.settings || s.Panel.prefs.page != "Connectors" {
+		t.Fatalf("the Discord row did not open the Connectors settings: tab=%d settings=%v page=%q", s.Panel.tab, s.Panel.settings, s.Panel.prefs.page)
+	}
+}
