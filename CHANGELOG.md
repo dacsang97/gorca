@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.22.4](https://github.com/dacsang97/gorca/compare/v0.22.3...v0.22.4) (2026-12-22)
+
+
+### Bug Fixes
+
+* **cli:** keep the selected host in cleanup timeout hints ([#261](https://github.com/dacsang97/gorca/issues/261)) ([42a6b22](https://github.com/dacsang97/gorca/commit/42a6b2237f375bfb7d5160c65ede23f4e2565ea5))
+* **ptyhost:** drop stale terminal replies after TUI exit ([#262](https://github.com/dacsang97/gorca/issues/262)) ([1f6ee32](https://github.com/dacsang97/gorca/commit/1f6ee325e8ab1dc18618a9872c5108cd6e3f731b))
+* **worktrees:** preserve the requested branch for remote-only bases ([#258](https://github.com/dacsang97/gorca/issues/258)) ([cda8f8a](https://github.com/dacsang97/gorca/commit/cda8f8a43176a134c89da6eb485c294e814d9273))
+
 ## [0.22.3](https://github.com/dacsang97/gorca/compare/v0.22.2...v0.22.3) (2026-12-22)
 
 
