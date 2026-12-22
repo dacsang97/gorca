@@ -378,7 +378,8 @@ func TestBotDetailPanelNavigation(t *testing.T) {
 	app.Bots.Details["b1"].Chats = []bots.Chat{{ID: "sess_alpha", Home: true}, {ID: "side", Title: "Review backlog"}}
 	app.Bots.Details["b1"].Work = []bots.Work{{DispatchID: "worker1", ChatID: "side", TaskID: "Check changelog", WorkerStatus: "working"}}
 	before := app.Layout.RightPanelVisible
-	tt := newAppTester(app, func() { app.View() }, 1024, 720)
+	// Tall enough for every settings row this test clicks, whatever the system font.
+	tt := newAppTester(app, func() { app.View() }, 1024, 900)
 	tt.Frame()
 	click := func(label string) {
 		t.Helper()
