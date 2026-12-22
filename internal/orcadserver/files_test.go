@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -62,6 +63,52 @@ func TestImportedWorktreeDirectoryAndFileBoundary(t *testing.T) {
 		if out, err := call("files.read", invalid); err == nil {
 			t.Fatalf("relative escape returned %+v", out)
 		}
+	}
+}
+
+func TestWorkspaceSearchPCRE2(t *testing.T) {
+	rg, ok := rgAvailable()
+	if !ok || exec.CommandContext(t.Context(), rg, "--pcre2-version").Run() != nil {
+		t.Skip("ripgrep with PCRE2 is unavailable")
+	}
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "text.txt"), []byte("foo_\r\nfoo\r\nbook\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cat := catalog{repos: []orcarpc.RepoInfo{{Path: root, ID: "folder", Kind: "folder"}}}
+	for _, tc := range []struct {
+		query string
+		line  int
+		col   int
+	}{
+		{`foo(?=_)`, 1, 1},
+		{`b(\w)\1k`, 3, 1},
+		{`foo\cM$`, 2, 1},
+		{`foo\015$`, 2, 1},
+		{`foo\o{15}$`, 2, 1},
+		{`foo\N{U+000D}$`, 2, 1},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			out, rpcErr, _ := cat.dispatchFileContentSearch(t.Context(), localrpc.Request{Params: mustJSON(map[string]any{
+				"worktree": "id:folder::" + root, "query": tc.query, "useRegex": true,
+			})})
+			if rpcErr != nil {
+				t.Fatal(rpcErr)
+			}
+			var result struct {
+				Matches []struct{ Line, Column int }
+			}
+			data, err := json.Marshal(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(data, &result); err != nil {
+				t.Fatal(err)
+			}
+			if len(result.Matches) != 1 || result.Matches[0].Line != tc.line || result.Matches[0].Column != tc.col {
+				t.Fatalf("matches = %+v, want one at %d:%d", result.Matches, tc.line, tc.col)
+			}
+		})
 	}
 }
 

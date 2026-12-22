@@ -12,27 +12,47 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
+// Both routing and runtime preparation must recognize the same connector commands.
+func connectorFamily(key string) string {
+	family, _, ok := strings.Cut(key, " ")
+	if !ok {
+		return ""
+	}
+	switch family {
+	case "linear", "jira", "slack":
+		return family
+	case "google", "drive", "docs", "sheets", "gmail", "calendar", "contacts":
+		return "google"
+	case "bot":
+		switch key {
+		case "bot post", "bot composio events", "bot composio setup",
+			"bot google-setup show", "bot google-setup start", "bot google-setup step", "bot google-setup need-user",
+			"bot google-setup set", "bot google-setup answer", "bot google-setup done", "bot google-setup fail":
+			return "bot"
+		}
+	}
+	return ""
+}
+
 // connectorRoute maps connector-facing Orca CLI commands to their real RPC methods. Commands
 // that need more than a route/field translation are completed by prepareConnectorParams.
 func connectorRoute(key string, parsed ParsedArgs, p map[string]any) (string, bool) {
-	switch {
-	case strings.HasPrefix(key, "linear "):
+	switch connectorFamily(key) {
+	case "linear":
 		return linearConnectorRoute(key, p)
-	case strings.HasPrefix(key, "jira "):
+	case "jira":
 		return jiraConnectorRoute(key, p)
-	case strings.HasPrefix(key, "slack "):
+	case "slack":
 		return slackConnectorRoute(key, parsed, p)
-	case strings.HasPrefix(key, "google "), strings.HasPrefix(key, "drive "),
-		strings.HasPrefix(key, "docs "), strings.HasPrefix(key, "sheets "),
-		strings.HasPrefix(key, "gmail "), strings.HasPrefix(key, "calendar "),
-		strings.HasPrefix(key, "contacts "):
+	case "google":
 		return googleConnectorRoute(key, parsed, p)
-	case strings.HasPrefix(key, "bot composio "), strings.HasPrefix(key, "bot google-setup "), key == "bot post":
+	case "bot":
 		return botConnectorRoute(key, parsed, p)
 	default:
 		return "", false
@@ -42,7 +62,7 @@ func connectorRoute(key string, parsed ParsedArgs, p map[string]any) (string, bo
 func linearConnectorRoute(key string, p map[string]any) (string, bool) {
 	switch key {
 	case "linear connect":
-		connectorParams(p)
+		clear(p)
 		return "linear.connect", true
 	case "linear save-issue":
 		copyConnectorParams(p, "id", "current", "workspace", "team", "title", "description", "body", "state", "assignee", "priority", "estimate", "dueDate", "label", "project", "parentId", "writeId")
@@ -147,7 +167,7 @@ func linearViewRoute(key string) string {
 func jiraConnectorRoute(key string, p map[string]any) (string, bool) {
 	switch key {
 	case "jira connection":
-		connectorParams(p)
+		clear(p)
 		return "jira.status", true
 	case "jira issue":
 		copyConnectorParams(p, "key", "site")
@@ -201,43 +221,33 @@ func jiraConnectorRoute(key string, p map[string]any) (string, bool) {
 }
 
 func slackConnectorRoute(key string, parsed ParsedArgs, p map[string]any) (string, bool) {
-	verb := map[string]string{
-		"slack find": "find", "slack check": "check", "slack read": "read", "slack post": "post",
-		"slack react": "react", "slack edit": "edit", "slack delete": "delete", "slack pin": "pin",
-		"slack canvas": "canvas", "slack list": "list", "slack scheduled": "scheduled",
-	}[key]
-	if verb == "" {
-		if key == "slack attach" {
-			connectorParams(p)
-			return "connector.act", true
-		}
+	switch key {
+	case "slack attach":
+		clear(p)
+		return "connector.act", true
+	case "slack find", "slack check", "slack read", "slack post", "slack react", "slack edit",
+		"slack delete", "slack pin", "slack canvas", "slack list", "slack scheduled":
+	default:
 		return "", false
 	}
+	verb := strings.TrimPrefix(key, "slack ")
 	args := map[string]any{}
-	var ref any
-	if key == "slack find" {
-		if query, ok := p["query"]; ok {
+	ref := p["ref"]
+	if verb == "find" {
+		query, hasQuery := p["query"]
+		if hasQuery {
 			ref = query
-			if search, present := p["search"]; present {
-				args["search"] = map[string]any{"text": search}
-			}
-			if workspace, present := p["workspace"]; present {
-				args["workspace"] = workspace
-			}
+			copyFromTo(args, p, "workspace")
 		} else {
-			if workspace, present := p["workspace"]; present {
-				ref = workspace
-			}
-			if search, present := p["search"]; present {
-				searchArgs := map[string]any{"text": search}
-				if limit, present := p["limit"]; present {
-					searchArgs["limit"] = limit
-				}
-				args["search"] = searchArgs
-			}
+			ref = p["workspace"]
 		}
-	} else if value, present := p["ref"]; present {
-		ref = value
+		if search, present := p["search"]; present {
+			searchArgs := map[string]any{"text": search}
+			if !hasQuery {
+				copyFromTo(searchArgs, p, "limit")
+			}
+			args["search"] = searchArgs
+		}
 	}
 	switch verb {
 	case "check":
@@ -320,7 +330,7 @@ func googleConnectorRoute(key string, parsed ParsedArgs, p map[string]any) (stri
 		if method == "google.default.set" {
 			copyConnectorParams(p, "account")
 		} else {
-			connectorParams(p)
+			clear(p)
 		}
 	case "google bot":
 		copyConnectorParams(p, "bot", "on", "off", "accounts")
@@ -395,7 +405,7 @@ func googleConnectorRoute(key string, parsed ParsedArgs, p map[string]any) (stri
 		copyConnectorParams(p, "ref", "add", "remove")
 	case "calendar list":
 		if method == "google.calendar.calendars" {
-			connectorParams(p)
+			clear(p)
 		} else {
 			copyConnectorParams(p, "calendar", "from", "to", "page")
 			moveConnectorParam(p, "page", "pageToken")
@@ -422,100 +432,16 @@ func googleConnectorRoute(key string, parsed ParsedArgs, p map[string]any) (stri
 }
 
 func botConnectorRoute(key string, parsed ParsedArgs, p map[string]any) (string, bool) {
-	methods := map[string]string{
-		"bot list": "bots.roster", "bot asks": "bots.asks", "bot chats": "bots.chats", "bot chats open": "bots.chats.open",
-		"bot new-chat": "bots.chat.reset", "bot memory forget": "bots.memory.forget", "bot connectors": "bots.connectors",
-		"bot create": "bots.createOffer", "bot set": "bots.update", "bot suggest": "bots.suggest", "bot look-around set": "bots.lookAround.set",
-		"bot work list": "bots.work.list", "bot work forget": "bots.work.forget",
-		"bot item add": "bots.items.add", "bot item set": "bots.items.set", "bot item comment": "bots.items.comment",
-		"bot item done": "bots.items.done", "bot item cancel": "bots.items.cancel", "bot item link": "bots.items.link",
-		"bot item reassign": "bots.items.reassign", "bot item list": "bots.items.list", "bot item show": "bots.items.show",
-		"bot import sources": "bots.import.sources", "bot import plan": "bots.import.plan", "bot import done": "bots.import.done",
-		"bot tools": "bots.tools.list", "bot tools add": "bots.tools.add", "bot tools rm": "bots.tools.remove",
-		"bot tools connect": "bots.tools.connect", "bot composio events": "bots.composio.events", "bot composio setup": "bots.composio.setup",
-		"bot google-setup show": "bots.googleSetup.read", "bot google-setup start": "bots.googleSetup.write",
-		"bot google-setup step": "bots.googleSetup.write", "bot google-setup need-user": "bots.googleSetup.write",
-		"bot google-setup set": "bots.googleSetup.write", "bot google-setup answer": "bots.googleSetup.write",
-		"bot google-setup done": "bots.googleSetup.write", "bot google-setup fail": "bots.googleSetup.write",
-		"bot reply": "connector.reply", "bot post": "connector.postOwner",
-	}
-	method, ok := methods[key]
-	if !ok {
-		if key == "bot import read" {
-			connectorParams(p)
-			return "", true // This command prints a local file; the reference CLI makes no RPC.
-		}
-		return "", false
-	}
 	switch key {
-	case "bot list":
-		connectorParams(p)
-	case "bot asks":
-		connectorParams(p)
-	case "bot chats":
-		copyConnectorParams(p, "bot", "all")
-	case "bot chats open":
-		copyConnectorParams(p, "bot", "chat", "focus")
-		moveConnectorParam(p, "chat", "chatId")
-	case "bot new-chat":
-		copyConnectorParams(p, "bot")
-	case "bot memory forget":
-		copyConnectorParams(p, "bot", "fact")
-	case "bot connectors":
-		copyConnectorParams(p, "offer", "workspace")
-		if source, has := p["offer"]; has {
-			p["source"] = source
-			delete(p, "offer")
-			method = "bots.connector.offer"
-		}
-	case "bot create":
-		copyConnectorParams(p, "agent", "does", "name", "offer", "on", "purpose", "reports", "template", "watches", "worktree")
-	case "bot set":
-		copyConnectorParams(p, "bot", "agent", "model", "effort")
-	case "bot suggest":
-		copyConnectorParams(p, "ask", "link", "title", "why")
-	case "bot look-around set":
-		copyConnectorParams(p, "bot", "every", "focus", "on", "off", "weekdaysOnly", "everyDay")
-	case "bot work list":
-		copyConnectorParams(p, "bot")
-	case "bot work forget", "bot import sources", "bot google-setup show":
-		connectorParams(p)
-	case "bot item add":
-		copyConnectorParams(p, "title", "description", "descriptionFile", "doneMeans", "doneMeansFile", "status", "link", "for", "chat")
-	case "bot item set":
-		copyConnectorParams(p, "id", "ask", "comment", "commentFile", "description", "descriptionFile", "doneMeans", "doneMeansFile", "expectedVersion", "file", "force", "multi", "note", "noteFile", "option", "reason", "reasonFile", "recommended", "status", "title")
-	case "bot item comment":
-		copyConnectorParams(p, "id", "file", "text", "textFile")
-	case "bot item done":
-		copyConnectorParams(p, "id", "force", "note", "noteFile", "reason", "reasonFile")
-	case "bot item cancel":
-		copyConnectorParams(p, "id", "force", "reason", "reasonFile")
-	case "bot item link":
-		copyConnectorParams(p, "id", "ref")
-	case "bot item reassign":
-		copyConnectorParams(p, "id", "to", "chat", "note", "noteFile", "expectedVersion")
-	case "bot item list":
-		copyConnectorParams(p, "bot", "all", "chat", "cursor", "here", "limit", "link", "status")
-	case "bot item show":
-		copyConnectorParams(p, "id", "after")
-	case "bot import plan", "bot import done":
-		copyConnectorParams(p, "file")
-	case "bot tools":
-		copyConnectorParams(p, "bot")
-	case "bot tools add":
-		copyConnectorParams(p, "bot", "name", "source")
-	case "bot tools rm":
-		copyConnectorParams(p, "bot", "name")
-	case "bot tools connect":
-		copyConnectorParams(p, "bot", "name", "finish")
-		if finish, has := p["finish"]; has {
-			method = "bots.tools.finishSignIn"
-			connectorReplace(p, map[string]any{"name": p["name"], "address": finish})
-		}
+	case "bot google-setup show":
+		clear(p)
+		return "bots.googleSetup.read", true
 	case "bot composio events":
 		copyConnectorParams(p, "config", "hook", "trigger")
+		return "bots.composio.events", true
 	case "bot composio setup":
 		copyConnectorParams(p, "app", "name")
+		return "bots.composio.setup", true
 	case "bot google-setup start":
 		change := map[string]any{"action": "start"}
 		copyTo(change, p, "mode", "browserPageId:page")
@@ -537,27 +463,17 @@ func botConnectorRoute(key string, parsed ParsedArgs, p map[string]any) (string,
 		connectorReplace(p, map[string]any{"change": map[string]any{"action": "done"}})
 	case "bot google-setup fail":
 		connectorReplace(p, map[string]any{"change": commandMap("action", "fail", "error", p["error"])})
-	case "bot reply":
-		copyConnectorParams(p, "text", "textFile", "react", "choice", "note", "leaveThread")
-		if parsed.BoolFlag("leave-thread") {
-			method = "connector.leaveThread"
-		}
 	case "bot post":
 		copyConnectorParams(p, "bot", "text", "textFile", "to")
+		return "connector.postOwner", true
 	default:
-		connectorParams(p)
+		return "", false
 	}
-	return method, true
-}
-
-func connectorParams(p map[string]any) {
-	for key := range p {
-		delete(p, key)
-	}
+	return "bots.googleSetup.write", true
 }
 
 func connectorReplace(p, next map[string]any) {
-	connectorParams(p)
+	clear(p)
 	for key, value := range next {
 		if value != nil {
 			p[key] = value
@@ -566,13 +482,11 @@ func connectorReplace(p, next map[string]any) {
 }
 
 func copyConnectorParams(p map[string]any, keys ...string) {
-	next := make(map[string]any, len(keys))
-	for _, key := range keys {
-		if value, ok := p[key]; ok {
-			next[key] = value
+	for key, value := range p {
+		if value == nil || !slices.Contains(keys, key) {
+			delete(p, key)
 		}
 	}
-	connectorReplace(p, next)
 }
 
 func copyFromTo(dst, src map[string]any, keys ...string) {
@@ -629,20 +543,17 @@ func commandMap(pairs ...any) map[string]any {
 // prepareConnectorParams finishes connector requests that need local files, caller identity, or a
 // lookup RPC. It is called after inlineFileFlags and before the mapped RPC is sent.
 func prepareConnectorParams(ctx context.Context, tr *cliTransport, key string, p map[string]any, cwd string) *CLIError {
-	switch {
-	case strings.HasPrefix(key, "linear "):
+	switch connectorFamily(key) {
+	case "linear":
 		return prepareLinearConnectorParams(ctx, tr, key, p, cwd)
-	case strings.HasPrefix(key, "jira "):
+	case "jira":
 		return prepareJiraConnectorParams(ctx, tr, key, p)
-	case strings.HasPrefix(key, "slack "):
+	case "slack":
 		return prepareSlackConnectorParams(key, p, cwd)
-	case strings.HasPrefix(key, "google "), strings.HasPrefix(key, "drive "),
-		strings.HasPrefix(key, "docs "), strings.HasPrefix(key, "sheets "),
-		strings.HasPrefix(key, "gmail "), strings.HasPrefix(key, "calendar "),
-		strings.HasPrefix(key, "contacts "):
+	case "google":
 		return prepareGoogleConnectorParams(key, p, cwd, tr)
-	case strings.HasPrefix(key, "bot composio "), strings.HasPrefix(key, "bot google-setup "), key == "bot post":
-		return prepareBotConnectorParams(ctx, tr, key, p, cwd)
+	case "bot":
+		return prepareBotConnectorParams(ctx, tr, key, p)
 	default:
 		return nil
 	}
@@ -663,7 +574,7 @@ func prepareLinearConnectorParams(ctx context.Context, tr *cliTransport, key str
 		}
 		p["workspaceId"] = workspace
 	}
-	if key == "linear view list" || strings.HasPrefix(key, "linear view ") {
+	if strings.HasPrefix(key, "linear view ") {
 		return prepareLinearViewParams(ctx, tr, key, p)
 	}
 	if isLinearWriteCommand(key) || key == "linear issue" {
@@ -700,14 +611,11 @@ func prepareLinearConnectorParams(ctx context.Context, tr *cliTransport, key str
 		}
 	}
 	if key == "linear list-issues" {
-		if value, ok := p["limit"]; ok {
-			p["limit"] = connectorIntParam(value, 0)
-		}
 		if value, ok := p["priority"]; ok {
 			p["priority"] = connectorIntParam(value, -1)
 		}
 	}
-	if key == "linear list" || key == "linear search" || key == "linear project list" {
+	if key == "linear list-issues" || key == "linear list" || key == "linear search" || key == "linear project list" {
 		if value, ok := p["limit"]; ok {
 			p["limit"] = connectorIntParam(value, 0)
 		}
@@ -792,11 +700,9 @@ func prepareLinearConnectorParams(ctx context.Context, tr *cliTransport, key str
 	if key == "linear comment edit" || key == "linear comment delete" || key == "linear comment rm" {
 		moveConnectorParam(p, "id", "commentId")
 	}
-	if key == "linear comment add" {
-		if tr != nil && !tr.isRemote {
-			if session := strings.TrimSpace(os.Getenv("ORCA_AGENT_SESSION_ID")); session != "" {
-				p["callerSessionId"] = session
-			}
+	if key == "linear comment add" && tr != nil && !tr.isRemote {
+		if session := strings.TrimSpace(os.Getenv("ORCA_AGENT_SESSION_ID")); session != "" {
+			p["callerSessionId"] = session
 		}
 	}
 	if key == "linear save-issue" {
@@ -807,6 +713,12 @@ func prepareLinearConnectorParams(ctx context.Context, tr *cliTransport, key str
 			p["description"] = body
 			delete(p, "body")
 		}
+	} else if key == "linear create" {
+		moveConnectorParam(p, "team", "teamInput")
+		moveConnectorParam(p, "project", "projectInput")
+		moveConnectorParam(p, "parent", "parentInput")
+	}
+	if key == "linear save-issue" || key == "linear create" {
 		if value, ok := p["priority"]; ok {
 			priority, valid := linearPriority(fmt.Sprint(value))
 			if !valid {
@@ -814,6 +726,8 @@ func prepareLinearConnectorParams(ctx context.Context, tr *cliTransport, key str
 			}
 			p["priority"] = priority
 		}
+	}
+	if key == "linear save-issue" {
 		if value, ok := p["estimate"]; ok {
 			if value == "null" {
 				p["estimate"] = nil
@@ -828,18 +742,9 @@ func prepareLinearConnectorParams(ctx context.Context, tr *cliTransport, key str
 		if value, ok := p["dueDate"]; ok && value == "null" {
 			p["dueDate"] = nil
 		}
-	}
-	if key == "linear create" {
-		moveConnectorParam(p, "team", "teamInput")
-		moveConnectorParam(p, "project", "projectInput")
-		moveConnectorParam(p, "parent", "parentInput")
-		if value, ok := p["priority"]; ok {
-			priority, valid := linearPriority(fmt.Sprint(value))
-			if !valid {
-				return newCLIError("invalid_argument", "--priority must be none, low, medium, high, or urgent", nil)
-			}
-			p["priority"] = priority
-		}
+		delete(p, "team")
+		delete(p, "parentId")
+	} else if key == "linear create" {
 		if value, ok := p["estimate"]; ok {
 			n := connectorIntParam(value, -1)
 			if n < 0 {
@@ -849,10 +754,6 @@ func prepareLinearConnectorParams(ctx context.Context, tr *cliTransport, key str
 		}
 		p["labels"] = stringSlice(p["label"])
 		delete(p, "label")
-	}
-	if key == "linear save-issue" {
-		moveConnectorParam(p, "team", "team")
-		moveConnectorParam(p, "parentId", "parentId")
 	}
 	if key == "linear attach" {
 		if raw, ok := p["url"].(string); ok {
@@ -1854,245 +1755,18 @@ func resolveBotID(ctx context.Context, tr *cliTransport, selector string) (strin
 	return "", newCLIError("invalid_argument", "No bot named "+selector, nil)
 }
 
-func prepareBotConnectorParams(ctx context.Context, tr *cliTransport, key string, p map[string]any, cwd string) *CLIError {
+func prepareBotConnectorParams(ctx context.Context, tr *cliTransport, key string, p map[string]any) *CLIError {
+	if key == "bot post" && stringValue(p["to"]) != "owner" {
+		return newCLIError("invalid_argument", "--to must be owner", nil)
+	}
 	callerSession := strings.TrimSpace(os.Getenv("ORCA_AGENT_SESSION_ID"))
-	botToken := strings.TrimSpace(os.Getenv("ORCA_BOT_TOOLS_TOKEN"))
-	addCaller := func() *CLIError {
-		if callerSession == "" {
-			return newCLIError("invalid_argument", "Run this command from a bot's chat.", nil)
-		}
-		p["callerSessionId"] = callerSession
-		return nil
+	if callerSession == "" {
+		return newCLIError("invalid_argument", "Run this command from a bot's chat.", nil)
 	}
-	addBotCaller := func() *CLIError {
-		if err := addCaller(); err != nil {
-			return err
-		}
-		if botToken != "" {
-			p["botToken"] = botToken
-		}
-		return nil
-	}
-	resolveTarget := func(flag string, required bool) *CLIError {
-		selector := stringValue(p[flag])
-		if selector == "" {
-			if required {
-				return newCLIError("invalid_argument", "Missing --"+camelToKebab(flag)+".", nil)
-			}
-			return nil
-		}
-		id, err := resolveBotID(ctx, tr, selector)
-		if err != nil {
-			return err
-		}
-		delete(p, flag)
-		p["botId"] = id
-		return nil
-	}
-	switch key {
-	case "bot import read":
-		return nil // Local output command; no RPC is made by the reference CLI.
-	case "bot asks":
-		if botToken != "" {
-			p["botToken"] = botToken
-		}
-		return nil
-	case "bot list":
-		if callerSession != "" {
-			p["callerSessionId"] = callerSession
-		}
-		if terminal := strings.TrimSpace(os.Getenv("ORCA_TERMINAL_HANDLE")); terminal != "" {
-			p["callerTerminalHandle"] = terminal
-		}
-		p["allComputers"] = true
-	case "bot chats":
-		if err := addCaller(); err != nil {
-			return err
-		}
-		if err := resolveTarget("bot", false); err != nil {
-			return err
-		}
-		if p["all"] == true {
-			p["all"] = true
-		} else {
-			delete(p, "all")
-		}
-	case "bot chats open":
-		if err := addCaller(); err != nil {
-			return err
-		}
-	case "bot new-chat", "bot memory forget", "bot work list", "bot work forget":
-		if err := addCaller(); err != nil {
-			return err
-		}
-		if key == "bot new-chat" || key == "bot memory forget" || key == "bot work list" {
-			if err := resolveTarget("bot", false); err != nil {
-				return err
-			}
-		}
-	case "bot connectors":
-		if err := addCaller(); err != nil {
-			return err
-		}
-		if source := stringValue(p["source"]); source != "" {
-			p["source"] = source
-		}
-	case "bot create":
-		if p["offer"] != true {
-			return newCLIError("invalid_argument", "A bot can’t create a bot. Propose one with --offer; your owner creates it from the card.", nil)
-		}
-		if err := addCaller(); err != nil {
-			return err
-		}
-		if hasParam(p, "template") {
-			return newCLIError("invalid_argument", "Template expansion for `bot create --offer` needs the bot template catalog.", nil)
-		}
-		if len(stringSlice(p["worktree"])) > 0 {
-			return newCLIError("invalid_argument", "`bot create --worktree` needs worktree selector lookups before the offer can be sent.", nil)
-		}
-		if !hasParam(p, "purpose") || !hasParam(p, "name") {
-			return newCLIError("invalid_argument", "`bot create --offer` needs --name and --purpose.", nil)
-		}
-		if model := stringValue(p["model"]); model != "" || stringValue(p["effort"]) != "" {
-			launch := map[string]any{}
-			if model != "" && model != "default" {
-				launch["model"] = model
-			}
-			if effort := stringValue(p["effort"]); effort != "" && effort != "default" {
-				launch["options"] = map[string]any{"effort": effort}
-			}
-			if len(launch) > 0 {
-				p["launch"] = launch
-			}
-		}
-		delete(p, "offer")
-	case "bot set":
-		selector := stringValue(p["bot"])
-		id, err := resolveBotID(ctx, tr, selector)
-		if err != nil {
-			return err
-		}
-		edit := map[string]any{}
-		if agent := stringValue(p["agent"]); agent != "" {
-			edit["agent"] = agent
-		}
-		if model := stringValue(p["model"]); model != "" {
-			if model == "default" {
-				edit["model"] = nil
-			} else {
-				edit["model"] = model
-			}
-		}
-		if effort := stringValue(p["effort"]); effort != "" {
-			if effort == "default" {
-				edit["effort"] = nil
-			} else {
-				edit["effort"] = effort
-			}
-		}
-		if len(edit) == 0 {
-			return newCLIError("invalid_argument", "Pass --agent, --model, --effort, or a combination.", nil)
-		}
-		if tr == nil || !tr.isRemote {
-			if botToken != "" {
-				p["botToken"] = botToken
-			}
-		}
-		connectorReplace(p, map[string]any{"botId": id, "updates": map[string]any{"setupEdit": edit}})
-	case "bot suggest":
-		if err := addCaller(); err != nil {
-			return err
-		}
-	case "bot look-around set":
-		if err := addCaller(); err != nil {
-			return err
-		}
-		if err := resolveTarget("bot", false); err != nil {
-			return err
-		}
-		on, off := p["on"] == true, p["off"] == true
-		if on && off {
-			return newCLIError("invalid_argument", "Use --on or --off, not both", nil)
-		}
-		if on || off {
-			p["on"] = on
-		} else {
-			delete(p, "on")
-		}
-		delete(p, "off")
-		days, everyDay := p["weekdaysOnly"] == true, p["everyDay"] == true
-		if days && everyDay {
-			return newCLIError("invalid_argument", "Use --weekdays-only or --every-day, not both", nil)
-		}
-		if days || everyDay {
-			p["weekdaysOnly"] = days
-		} else {
-			delete(p, "weekdaysOnly")
-		}
-		delete(p, "everyDay")
-	case "bot item add", "bot item set", "bot item comment", "bot item done", "bot item cancel", "bot item link", "bot item reassign", "bot item list", "bot item show":
-		if err := addCaller(); err != nil {
-			return err
-		}
-		if key == "bot item set" && (hasParam(p, "ask") || hasParam(p, "option") || hasParam(p, "recommended") || p["multi"] == true) {
-			return newCLIError("invalid_argument", "`bot item set --ask` groups --option/--recommended/--multi by command-line order; the normalized route does not retain that order.", nil)
-		}
-		if err := prepareBotItemParams(key, p, cwd); err != nil {
-			return err
-		}
-	case "bot import sources":
-		// No caller identity is sent by the reference command.
-	case "bot import plan", "bot import done":
-		if err := addBotCaller(); err != nil {
-			return err
-		}
-		file := stringValue(p["file"])
-		data, err := readConnectorFile(cwd, file)
-		if err != nil {
-			return err
-		}
-		var value map[string]any
-		if json.Unmarshal(data, &value) != nil || value == nil {
-			return newCLIError("invalid_argument", file+" is not valid JSON object data.", nil)
-		}
-		field := "plan"
-		if key == "bot import done" {
-			field = "done"
-		}
-		connectorReplace(p, map[string]any{"callerSessionId": callerSession, field: value})
-	case "bot tools", "bot tools add", "bot tools rm", "bot tools connect":
-		if err := addCaller(); err != nil {
-			return err
-		}
-		if err := resolveTarget("bot", false); err != nil {
-			return err
-		}
-		if key == "bot tools connect" && !hasParam(p, "finish") {
-			var tools struct {
-				Own []struct {
-					Name   string `json:"name"`
-					SignIn bool   `json:"signIn"`
-				} `json:"own"`
-			}
-			params := map[string]any{}
-			copyTo(params, p, "botId")
-			if err := connectorCall(ctx, tr, "bots.tools.list", params, &tools); err != nil {
-				return err
-			}
-			name := stringValue(p["name"])
-			for _, tool := range tools.Own {
-				if tool.Name == name && tool.SignIn {
-					return newCLIError("invalid_argument", "`bot tools connect` requires an interactive sign-in wait/paste flow for this tool.", nil)
-				}
-			}
-		}
-		if finish := stringValue(p["finish"]); finish != "" {
-			p["address"] = finish
-			delete(p, "finish")
-		}
-	case "bot composio events", "bot composio setup", "bot google-setup show", "bot google-setup start", "bot google-setup step", "bot google-setup need-user", "bot google-setup set", "bot google-setup answer", "bot google-setup done", "bot google-setup fail":
-		if err := addBotCaller(); err != nil {
-			return err
+	p["callerSessionId"] = callerSession
+	if key != "bot post" {
+		if token := strings.TrimSpace(os.Getenv("ORCA_BOT_TOOLS_TOKEN")); token != "" {
+			p["botToken"] = token
 		}
 		if strings.HasPrefix(key, "bot google-setup ") && key != "bot google-setup show" {
 			change := mapValue(p["change"])
@@ -2110,157 +1784,28 @@ func prepareBotConnectorParams(ctx context.Context, tr *cliTransport, key string
 			}
 			p["change"] = change
 		}
-	case "bot reply":
-		if p["leaveThread"] == true {
-			if callerSession == "" {
-				return newCLIError("invalid_argument", "--leave-thread works only in a bot's chat.", nil)
-			}
-			connectorReplace(p, map[string]any{"sessionId": callerSession})
-			return nil
-		}
-		if hasParam(p, "react") || hasParam(p, "choice") || hasParam(p, "note") || hasParam(p, "textFile") {
-			return newCLIError("invalid_argument", "This direct reply route supports only --text; reactions, choices, notes and text files need the full reply workflow.", nil)
-		}
-		if callerSession == "" {
-			if pane := strings.TrimSpace(os.Getenv("ORCA_AGENT_PANE")); pane != "" {
-				p["paneKey"] = pane
-			} else if pane := strings.TrimSpace(os.Getenv("ORCA_PANE_KEY")); pane != "" {
-				p["paneKey"] = pane
-			} else {
-				return newCLIError("invalid_argument", "Run this from an agent a Slack, GitHub or Linear message woke.", nil)
-			}
-		} else {
-			p["sessionId"] = callerSession
-		}
-		text, ok := p["text"].(string)
-		if !ok || strings.TrimSpace(text) == "" {
-			return newCLIError("invalid_argument", "Give --text for a reply.", nil)
-		}
-		id, err := connectorUUID()
-		if err != nil {
-			return newCLIError("runtime_error", "Could not create a reply ID.", nil)
-		}
-		p["replyId"] = id
-	case "bot post":
-		if stringValue(p["to"]) != "owner" {
-			return newCLIError("invalid_argument", "--to must be owner", nil)
-		}
-		if err := addCaller(); err != nil {
-			return err
-		}
-		if selector := stringValue(p["bot"]); selector != "" {
-			id, err := resolveBotID(ctx, tr, selector)
-			if err != nil {
-				return err
-			}
-			p["botId"] = id
-			delete(p, "bot")
-		}
-		if hasParam(p, "textFile") {
-			return newCLIError("invalid_argument", "`bot post --text-file` needs local text-file handling before the connector request.", nil)
-		}
-		text := stringValue(p["text"])
-		if strings.TrimSpace(text) == "" {
-			return newCLIError("invalid_argument", "Missing --text.", nil)
-		}
-		id, err := connectorUUID()
-		if err != nil {
-			return newCLIError("runtime_error", "Could not create a post ID.", nil)
-		}
-		p["postId"] = id
-		p["text"] = text
-	default:
 		return nil
 	}
-	return nil
-}
-
-func prepareBotItemParams(key string, p map[string]any, cwd string) *CLIError {
-	readNamedFile := func(valueKey, fileKey string, required bool) *CLIError {
-		path, hasFile := p[fileKey].(string)
-		value, hasValue := p[valueKey].(string)
-		if hasFile && hasValue {
-			return newCLIError("invalid_argument", "Use either --"+camelToKebab(valueKey)+" or --"+camelToKebab(fileKey)+", not both.", nil)
-		}
-		if hasFile {
-			text, err := readConnectorTextFile(cwd, path)
-			if err != nil {
-				return err
-			}
-			value, hasValue = text, true
-			delete(p, fileKey)
-		}
-		if required && (!hasValue || strings.TrimSpace(value) == "") {
-			return newCLIError("invalid_argument", "Missing --"+camelToKebab(valueKey)+".", nil)
-		}
-		if hasValue {
-			p[valueKey] = value
-		}
-		return nil
-	}
-	for _, pair := range [][2]string{{"description", "descriptionFile"}, {"doneMeans", "doneMeansFile"}, {"note", "noteFile"}, {"reason", "reasonFile"}, {"comment", "commentFile"}, {"text", "textFile"}} {
-		required := key == "bot item cancel" && pair[0] == "reason" || key == "bot item comment" && pair[0] == "text" && len(stringSlice(p["file"])) == 0
-		if err := readNamedFile(pair[0], pair[1], required); err != nil {
+	if selector := stringValue(p["bot"]); selector != "" {
+		id, err := resolveBotID(ctx, tr, selector)
+		if err != nil {
 			return err
 		}
+		p["botId"] = id
+		delete(p, "bot")
 	}
-	if status := stringValue(p["status"]); status != "" {
-		mapped := map[string]string{"planned": "planned", "in-progress": "working", "working": "working", "waiting": "waiting", "needs-you": "needs_you", "needs_you": "needs_you", "done": "done", "canceled": "canceled"}[status]
-		if mapped == "" {
-			return newCLIError("invalid_argument", "--status must be planned, in-progress, waiting, needs-you, done, or canceled.", nil)
-		}
-		p["status"] = mapped
+	if hasParam(p, "textFile") {
+		return newCLIError("invalid_argument", "`bot post --text-file` needs local text-file handling before the connector request.", nil)
 	}
-	if p["expectedVersion"] != nil {
-		n := connectorIntParam(p["expectedVersion"], 0)
-		if n < 1 {
-			return newCLIError("invalid_argument", "--expected-version needs a positive integer.", nil)
-		}
-		p["expectedVersion"] = n
+	text := stringValue(p["text"])
+	if strings.TrimSpace(text) == "" {
+		return newCLIError("invalid_argument", "Missing --text.", nil)
 	}
-	files := stringSlice(p["file"])
-	if len(files) > 0 {
-		paths := make([]string, 0, len(files))
-		for _, path := range files {
-			paths = append(paths, connectorPath(cwd, path))
-		}
-		p["files"] = paths
-		delete(p, "file")
+	id, err := connectorUUID()
+	if err != nil {
+		return newCLIError("runtime_error", "Could not create a post ID.", nil)
 	}
-	switch key {
-	case "bot item add":
-		if links := stringSlice(p["link"]); len(links) > 0 {
-			p["links"] = links
-		}
-		delete(p, "link")
-		moveConnectorParam(p, "for", "forBot")
-	case "bot item set":
-		moveConnectorParam(p, "id", "item")
-	case "bot item comment":
-		moveConnectorParam(p, "id", "item")
-		if _, ok := p["text"]; !ok {
-			p["text"] = ""
-		}
-	case "bot item done", "bot item cancel", "bot item reassign", "bot item link", "bot item show":
-		moveConnectorParam(p, "id", "item")
-		if key == "bot item link" {
-			p["refs"] = stringSlice(p["ref"])
-			delete(p, "ref")
-		}
-	case "bot item list":
-		moveConnectorParam(p, "bot", "botSelector")
-		if selector := stringValue(p["botSelector"]); selector != "" {
-			return newCLIError("invalid_argument", "bot item list's --bot lookup must be resolved before calling its RPC.", nil)
-		}
-		statuses := splitList(stringValue(p["status"]))
-		delete(p, "status")
-		if len(statuses) > 0 {
-			p["statuses"] = statuses
-		}
-		p["limit"] = connectorIntParam(p["limit"], 0)
-	}
-	if key == "bot item list" {
-		delete(p, "botSelector")
-	}
+	p["postId"] = id
+	p["text"] = text
 	return nil
 }

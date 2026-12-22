@@ -170,19 +170,14 @@ func (s *State) EffectivePageView() string {
 	switch s.PageView {
 	case "runs":
 		return "runs"
-	case "detail":
-		if s.FindRow(s.SelectedRowKey) != nil {
-			return "detail"
+	case "detail", "run":
+		if s.FindRow(s.SelectedRowKey) == nil {
+			return "automations"
 		}
-		return "automations"
-	case "run":
-		if s.FindRow(s.SelectedRowKey) != nil && s.SelectedRunID != "" {
+		if s.PageView == "run" && s.SelectedRunID != "" {
 			return "run"
 		}
-		if s.FindRow(s.SelectedRowKey) != nil {
-			return "detail"
-		}
-		return "automations"
+		return "detail"
 	case "automations":
 		return "automations"
 	default:
@@ -282,11 +277,7 @@ func (s *State) ResetForProfileSwitch() {
 	}
 	s.Rows = kept
 	if strings.HasPrefix(s.SelectedRowKey, "::") {
-		s.SelectedRowKey = ""
-		s.SelectedRunID = ""
-		if s.PageView == "detail" || s.PageView == "run" {
-			s.PageView = "automations"
-		}
+		s.clearSelection()
 	}
 	if strings.HasPrefix(s.RunsAutoFilterKey, "::") {
 		s.RunsAutoFilterKey = ""
@@ -451,20 +442,26 @@ func (s *State) UpsertSingleRun(machineID string, run orcarpc.AutomationRunItem)
 	}
 }
 
+func (s *State) clearSelection() {
+	s.SelectedRowKey = ""
+	s.SelectedRunID = ""
+	if s.PageView == "detail" || s.PageView == "run" {
+		s.PageView = "automations"
+	}
+}
+
 func (s *State) ensureValidSelection() {
-	if s.SelectedRowKey != "" && s.FindRow(s.SelectedRowKey) != nil {
-		if s.PageView == "run" {
-			s.ensureValidRunSelection(*s.FindRow(s.SelectedRowKey))
+	if s.SelectedRowKey != "" {
+		if row := s.FindRow(s.SelectedRowKey); row != nil {
+			if s.PageView == "run" {
+				s.ensureValidRunSelection(*row)
+			}
+			return
 		}
-		return
 	}
 	filtered := s.FilteredRows()
 	if len(filtered) == 0 {
-		s.SelectedRowKey = ""
-		s.SelectedRunID = ""
-		if s.PageView == "detail" || s.PageView == "run" {
-			s.PageView = "automations"
-		}
+		s.clearSelection()
 		return
 	}
 	s.SelectedRowKey = filtered[0].Key()
@@ -502,36 +499,41 @@ func (s *State) RowRuns(row HostAutomationRow) []orcarpc.AutomationRunItem {
 	return runs
 }
 
+func (s *State) matchesAutomationFilters(r *HostAutomationRow) bool {
+	if s.FilterMachine != "" && s.FilterMachine != "__all__" {
+		wantID := s.FilterMachine
+		if wantID == "__local__" {
+			wantID = ""
+		}
+		if r.MachineID != wantID {
+			return false
+		}
+	}
+	if s.FilterEnabled == "enabled" && !r.Automation.Enabled || s.FilterEnabled == "paused" && r.Automation.Enabled {
+		return false
+	}
+	return s.FilterAgent == "" || strings.EqualFold(r.Automation.AgentID, s.FilterAgent)
+}
+
+func containsAllTerms(hay string, terms []string) bool {
+	for _, term := range terms {
+		if !strings.Contains(hay, term) {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *State) FilteredRows() []HostAutomationRow {
 	terms := strings.Fields(norm.NFC.String(strings.ToLower(s.SearchQuery)))
 	out := make([]HostAutomationRow, 0, len(s.Rows))
-	for _, r := range s.Rows {
-		if s.FilterMachine != "" && s.FilterMachine != "__all__" {
-			wantID := s.FilterMachine
-			if wantID == "__local__" {
-				wantID = ""
-			}
-			if r.MachineID != wantID {
-				continue
-			}
-		}
-		switch s.FilterEnabled {
-		case "enabled":
-			if !r.Automation.Enabled {
-				continue
-			}
-		case "paused":
-			if r.Automation.Enabled {
-				continue
-			}
-		}
-		if s.FilterAgent != "" && !strings.EqualFold(r.Automation.AgentID, s.FilterAgent) {
+	for i := range s.Rows {
+		r := &s.Rows[i]
+		if !s.matchesAutomationFilters(r) {
 			continue
 		}
-		if s.FilterOutcome != "" {
-			if !matchesOutcomeFilter(r.LatestRun, s.FilterOutcome) {
-				continue
-			}
+		if s.FilterOutcome != "" && !matchesOutcomeFilter(r.LatestRun, s.FilterOutcome) {
+			continue
 		}
 		if len(terms) > 0 {
 			workspaceID, workspaceName := "", ""
@@ -551,18 +553,11 @@ func (s *State) FilteredRows() []HostAutomationRow {
 				workspaceID,
 				workspaceName,
 			}, "\x00")))
-			matched := true
-			for _, t := range terms {
-				if !strings.Contains(hay, t) {
-					matched = false
-					break
-				}
-			}
-			if !matched {
+			if !containsAllTerms(hay, terms) {
 				continue
 			}
 		}
-		out = append(out, r)
+		out = append(out, *r)
 	}
 
 	sort.SliceStable(out, func(i, j int) bool {
@@ -592,33 +587,15 @@ func (s *State) FilteredRows() []HostAutomationRow {
 func (s *State) FilteredRunEntries() []CrossHostRunEntry {
 	terms := strings.Fields(strings.ToLower(strings.TrimSpace(s.SearchQuery)))
 	var entries []CrossHostRunEntry
-	for _, r := range s.Rows {
+	for i := range s.Rows {
+		r := &s.Rows[i]
 		if s.RunsAutoFilterKey != "" && r.Key() != s.RunsAutoFilterKey {
 			continue
 		}
-		if s.FilterMachine != "" && s.FilterMachine != "__all__" {
-			wantID := s.FilterMachine
-			if wantID == "__local__" {
-				wantID = ""
-			}
-			if r.MachineID != wantID {
-				continue
-			}
-		}
-		switch s.FilterEnabled {
-		case "enabled":
-			if !r.Automation.Enabled {
-				continue
-			}
-		case "paused":
-			if r.Automation.Enabled {
-				continue
-			}
-		}
-		if s.FilterAgent != "" && !strings.EqualFold(r.Automation.AgentID, s.FilterAgent) {
+		if !s.matchesAutomationFilters(r) {
 			continue
 		}
-		for _, run := range s.RowRuns(r) {
+		for _, run := range s.RowRuns(*r) {
 			if s.FilterOutcome != "" && !matchesOutcomeFilter(&run, s.FilterOutcome) {
 				continue
 			}
@@ -637,18 +614,11 @@ func (s *State) FilteredRunEntries() []CrossHostRunEntry {
 					wsName,
 					fmt.Sprintf("#%d", run.RunNumber),
 				}, "\x00"))
-				matched := true
-				for _, t := range terms {
-					if !strings.Contains(hay, t) {
-						matched = false
-						break
-					}
-				}
-				if !matched {
+				if !containsAllTerms(hay, terms) {
 					continue
 				}
 			}
-			entries = append(entries, CrossHostRunEntry{Row: r, Run: run})
+			entries = append(entries, CrossHostRunEntry{Row: *r, Run: run})
 		}
 	}
 	sort.SliceStable(entries, func(i, j int) bool {

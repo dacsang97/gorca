@@ -40,6 +40,19 @@ func (c catalog) dispatchFiles(ctx context.Context, principal *paired.Principal,
 	}
 }
 
+// openWorktreeRoot returns a caller-owned root and the resolved worktree ID.
+func (c catalog) openWorktreeRoot(ctx context.Context, selector string) (*os.Root, string, *orcarpc.RPCError) {
+	tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(selector, "id:"))
+	if rpcErr != nil {
+		return nil, "", rpcErr
+	}
+	root, err := os.OpenRoot(tree.Path)
+	if err != nil {
+		return nil, "", fileFailure(err)
+	}
+	return root, tree.ID, nil
+}
+
 func (c catalog) dispatchFileReadOrList(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
 	directory := req.Method == "files.readDir"
 	var params struct {
@@ -67,13 +80,9 @@ func (c catalog) dispatchFileReadOrList(ctx context.Context, req localrpc.Reques
 	if !fs.ValidPath(path) || (!directory && path == ".") || (len(path) >= 2 && path[1] == ':') {
 		return nil, rpcError("invalid_argument", "invalid_relative_path")
 	}
-	tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(params.Worktree, "id:"))
+	root, treeID, rpcErr := c.openWorktreeRoot(ctx, params.Worktree)
 	if rpcErr != nil {
 		return nil, rpcErr
-	}
-	root, err := os.OpenRoot(tree.Path)
-	if err != nil {
-		return nil, fileFailure(err)
 	}
 	defer root.Close()
 	if directory {
@@ -102,7 +111,7 @@ func (c catalog) dispatchFileReadOrList(ctx context.Context, req localrpc.Reques
 		}
 		return rows, nil
 	}
-	preview, readErr := readWorkspaceFile(root, tree.ID, path)
+	preview, readErr := readWorkspaceFile(root, treeID, path)
 	if readErr != nil {
 		return nil, readErr
 	}
@@ -125,13 +134,9 @@ func (c catalog) dispatchFileWrite(ctx context.Context, req localrpc.Request) (a
 	if !fs.ValidPath(rel) || rel == "." || (len(rel) >= 2 && rel[1] == ':') {
 		return nil, rpcError("invalid_argument", "invalid_relative_path")
 	}
-	tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
+	root, _, rpcErr := c.openWorktreeRoot(ctx, p.Worktree)
 	if rpcErr != nil {
 		return nil, rpcErr
-	}
-	root, err := os.OpenRoot(tree.Path)
-	if err != nil {
-		return nil, fileFailure(err)
 	}
 	defer root.Close()
 
@@ -196,13 +201,9 @@ func (c catalog) dispatchFileCreate(ctx context.Context, req localrpc.Request, i
 	if !fs.ValidPath(rel) || rel == "." || (len(rel) >= 2 && rel[1] == ':') {
 		return nil, rpcError("invalid_argument", "invalid_relative_path")
 	}
-	tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
+	root, _, rpcErr := c.openWorktreeRoot(ctx, p.Worktree)
 	if rpcErr != nil {
 		return nil, rpcErr
-	}
-	root, err := os.OpenRoot(tree.Path)
-	if err != nil {
-		return nil, fileFailure(err)
 	}
 	defer root.Close()
 	nativeRel := filepath.FromSlash(rel)
@@ -269,13 +270,9 @@ func (c catalog) dispatchFileSearchPaths(ctx context.Context, req localrpc.Reque
 	if p.Limit <= 0 || p.Limit > 32 {
 		p.Limit = 32
 	}
-	tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
+	root, _, rpcErr := c.openWorktreeRoot(ctx, p.Worktree)
 	if rpcErr != nil {
 		return nil, rpcErr
-	}
-	root, err := os.OpenRoot(tree.Path)
-	if err != nil {
-		return nil, fileFailure(err)
 	}
 	defer root.Close()
 
@@ -288,7 +285,7 @@ func (c catalog) dispatchFileSearchPaths(ctx context.Context, req localrpc.Reque
 		score float64
 	}
 	var candidates []string
-	if rgPaths, ok := listWorkspacePathsRG(ctx, tree.Path, root, false, 20000); ok {
+	if rgPaths, ok := listWorkspacePathsRG(ctx, root.Name(), root, false, 20000); ok {
 		candidates = rgPaths
 	} else {
 		_ = fs.WalkDir(root.FS(), ".", func(relPath string, d fs.DirEntry, walkErr error) error {

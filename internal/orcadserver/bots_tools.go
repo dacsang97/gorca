@@ -517,6 +517,8 @@ func (s *runtimeServer) botsToolsList(ctx context.Context, raw json.RawMessage) 
 	return out, nil
 }
 
+var codexMCPServerHeader = regexp.MustCompile(`(?m)^\[mcp_servers\."?([A-Za-z0-9_-]+)"?\]`)
+
 // ownerMcpServerNames: the names (only) of the MCP servers the owner's own agent config holds.
 var ownerMcpServerNames = func(agent string) []string {
 	home, err := os.UserHomeDir()
@@ -537,10 +539,11 @@ var ownerMcpServerNames = func(agent string) []string {
 	case "codex":
 		if data, err := readBoundedFile(filepath.Join(home, ".codex", "config.toml"), 1<<20); err == nil {
 			seen := map[string]bool{}
-			for _, m := range regexp.MustCompile(`(?m)^\[mcp_servers\.("?)([A-Za-z0-9_-]+)("?)\]`).FindAllStringSubmatch(string(data), -1) {
-				if !seen[m[2]] {
-					seen[m[2]] = true
-					names = append(names, m[2])
+			for _, m := range codexMCPServerHeader.FindAllSubmatch(data, -1) {
+				name := string(m[1])
+				if !seen[name] {
+					seen[name] = true
+					names = append(names, name)
 				}
 			}
 		}

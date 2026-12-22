@@ -84,16 +84,23 @@ func mapRepoSetParams(parsed ParsedArgs) (string, any, any, *CLIError) {
 	return "repo.update", map[string]any{"repo": repo, "updates": updates}, nil, nil
 }
 
+func addOptionalRepoKind(params map[string]any, parsed ParsedArgs) *CLIError {
+	if kind, ok := parsed.StringFlag("kind"); ok {
+		if kind != "git" && kind != "folder" {
+			return newCLIError("invalid_argument", "--kind must be git or folder", nil)
+		}
+		params["kind"] = kind
+	}
+	return nil
+}
+
 func mapProjectSetupExistingFolder(parsed ParsedArgs, cwd string) (string, any, any, *CLIError) {
 	hostID := firstFlagOr(parsed, "host", "")
 	path := firstFlagOr(parsed, "path", "")
 	projectID := firstFlagOr(parsed, "project", "")
 	params := map[string]any{"hostId": hostID, "path": resolveCLIPath(path, cwd)}
-	if kind, ok := parsed.StringFlag("kind"); ok {
-		if kind != "git" && kind != "folder" {
-			return "", nil, nil, newCLIError("invalid_argument", "--kind must be git or folder", nil)
-		}
-		params["kind"] = kind
+	if err := addOptionalRepoKind(params, parsed); err != nil {
+		return "", nil, nil, err
 	}
 	addOptionalCLIString(params, parsed, "display-name", "displayName")
 	params["projectId"] = projectID
@@ -121,11 +128,8 @@ func mapProjectSetupCreate(parsed ParsedArgs, cwd string) (string, any, any, *CL
 	if path, ok := parsed.StringFlag("path"); ok && path != "" {
 		params["path"] = resolveCLIPath(path, cwd)
 	}
-	if kind, ok := parsed.StringFlag("kind"); ok {
-		if kind != "git" && kind != "folder" {
-			return "", nil, nil, newCLIError("invalid_argument", "--kind must be git or folder", nil)
-		}
-		params["kind"] = kind
+	if err := addOptionalRepoKind(params, parsed); err != nil {
+		return "", nil, nil, err
 	}
 	addOptionalCLIString(params, parsed, "display-name", "displayName")
 	addOptionalCLIStringAllowingEmpty(params, parsed, "worktree-base-path", "worktreeBasePath")
@@ -161,11 +165,8 @@ func mapProjectSetupUpdate(parsed ParsedArgs, cwd string) (string, any, any, *CL
 	}
 	addOptionalCLIStringAllowingEmpty(updates, parsed, "worktree-base-path", "worktreeBasePath")
 	addOptionalCLIStringAllowingEmpty(updates, parsed, "git-username", "gitUsername")
-	if kind, ok := parsed.StringFlag("kind"); ok {
-		if kind != "git" && kind != "folder" {
-			return "", nil, nil, newCLIError("invalid_argument", "--kind must be git or folder", nil)
-		}
-		updates["kind"] = kind
+	if err := addOptionalRepoKind(updates, parsed); err != nil {
+		return "", nil, nil, err
 	}
 	if state, ok := parsed.StringFlag("state"); ok {
 		if !validProjectSetupState(state) {
@@ -258,7 +259,7 @@ func validProjectSetupUpdateMethod(method string) bool {
 }
 
 func resolveCLIPath(path, cwd string) string {
-	if filepath.IsAbs(path) || isWindowsAbsolutePathLike(path) {
+	if pathIsAbsolute(path) {
 		return path
 	}
 	return filepath.Clean(filepath.Join(effectiveCWD(cwd), path))
@@ -276,11 +277,8 @@ func dispatchRepoProjectWorkspaceCommand(ctx context.Context, tr *cliTransport, 
 			return true, "repo.add", nil, tr.runtimeID, newCLIError("invalid_argument", "Remote repo add requires --path to be an absolute path on the remote server.", nil)
 		}
 		params := map[string]any{"path": resolveCLIPath(path, cwd)}
-		if kind, ok := parsed.StringFlag("kind"); ok {
-			if kind != "git" && kind != "folder" {
-				return true, "repo.add", nil, tr.runtimeID, newCLIError("invalid_argument", "--kind must be git or folder", nil)
-			}
-			params["kind"] = kind
+		if err := addOptionalRepoKind(params, parsed); err != nil {
+			return true, "repo.add", nil, tr.runtimeID, err
 		}
 		result, runtimeID, callErr := tr.callFn(ctx, "repo.add", params)
 		if callErr != nil && params["kind"] != "folder" && strings.HasPrefix(callErr.Message, "Not a valid git repository:") {
@@ -375,10 +373,6 @@ func pathIsAbsolute(path string) bool {
 	return filepath.IsAbs(path) || isWindowsAbsolutePathLike(path)
 }
 
-func callCLI(ctx context.Context, tr *cliTransport, method string, params any) (json.RawMessage, string, *CLIError) {
-	return tr.callFn(ctx, method, params)
-}
-
 func resolveCLIHost(ctx context.Context, tr *cliTransport, parsed ParsedArgs, required bool) (string, *CLIError) {
 	raw, ok := parsed.StringFlag("host")
 	if !ok || strings.TrimSpace(raw) == "" {
@@ -397,7 +391,7 @@ func resolveCLIHost(ctx context.Context, tr *cliTransport, parsed ParsedArgs, re
 		}
 		return value, nil
 	}
-	rawTargets, _, cErr := callCLI(ctx, tr, "ssh.listTargetSummaries", nil)
+	rawTargets, _, cErr := tr.callFn(ctx, "ssh.listTargetSummaries", nil)
 	if cErr != nil {
 		return "", cErr
 	}
@@ -438,7 +432,7 @@ func dispatchProjectSetupList(ctx context.Context, tr *cliTransport, parsed Pars
 	}
 	setups := listed.Setups
 	if project, ok := parsed.StringFlag("project"); ok && strings.TrimSpace(project) != "" {
-		projectsRaw, _, projectErr := callCLI(ctx, tr, "project.list", nil)
+		projectsRaw, _, projectErr := tr.callFn(ctx, "project.list", nil)
 		if projectErr == nil {
 			var projects struct {
 				Projects []struct {
@@ -503,9 +497,7 @@ func dispatchProjectSetupMutation(ctx context.Context, tr *cliTransport, key str
 		required = []string{"host", "url", "destination", "project"}
 	case "project setup-create":
 		required = []string{"host", "project"}
-	case "project setup-update":
-		required = []string{"setup"}
-	case "project setup-delete":
+	case "project setup-update", "project setup-delete":
 		required = []string{"setup"}
 	}
 	for _, name := range required {
@@ -539,12 +531,8 @@ func dispatchProjectSetupMutation(ctx context.Context, tr *cliTransport, key str
 		}
 		params["hostId"] = hostID
 	}
-	if key == "project setup-update" || key == "project setup-delete" {
-		if _, hasHost := parsed.Flags["host"]; hasHost {
-			if !supportsSetupHostTarget(ctx, tr) {
-				return true, method, nil, tr.runtimeID, newCLIError("incompatible_runtime", "This Orca server cannot pick a project setup by host yet. Update Orca on the server and try again.", nil)
-			}
-		}
+	if (key == "project setup-update" || key == "project setup-delete") && parsed.HasFlag("host") && !supportsSetupHostTarget(ctx, tr) {
+		return true, method, nil, tr.runtimeID, newCLIError("incompatible_runtime", "This Orca server cannot pick a project setup by host yet. Update Orca on the server and try again.", nil)
 	}
 	if project, hasProject := params["projectId"].(string); hasProject {
 		if resolved, resolveErr := resolveCLIProjectID(ctx, tr, project); resolveErr != nil {
@@ -690,7 +678,7 @@ func resolveSetupCLIPath(path, cwd string, clientRemote bool, hostID, subject st
 }
 
 func callProjectSetupRPC(ctx context.Context, tr *cliTransport, method string, params any) (json.RawMessage, string, *CLIError) {
-	result, runtimeID, callErr := callCLI(ctx, tr, method, params)
+	result, runtimeID, callErr := tr.callFn(ctx, method, params)
 	if callErr != nil && callErr.Code == "method_not_found" {
 		return nil, runtimeID, newCLIError("incompatible_runtime", "This Orca server does not support project host setup yet. Update Orca on the server and try again.", nil)
 	}
@@ -698,7 +686,7 @@ func callProjectSetupRPC(ctx context.Context, tr *cliTransport, method string, p
 }
 
 func resolveCLIProjectID(ctx context.Context, tr *cliTransport, selector string) (string, *CLIError) {
-	raw, _, callErr := callCLI(ctx, tr, "project.list", nil)
+	raw, _, callErr := tr.callFn(ctx, "project.list", nil)
 	if callErr != nil {
 		return selector, nil
 	}
@@ -758,7 +746,7 @@ func supportsSetupHostTarget(ctx context.Context, tr *cliTransport) bool {
 	if tr.cachedStatus != nil {
 		return contains(tr.cachedStatus.Capabilities, projectSetupHostTargetCapability)
 	}
-	raw, _, err := callCLI(ctx, tr, "status.get", nil)
+	raw, _, err := tr.callFn(ctx, "status.get", nil)
 	if err != nil {
 		return false
 	}
@@ -790,7 +778,7 @@ func dispatchWorkspaceCleanup(ctx context.Context, tr *cliTransport, key string)
 		callCtx, cancel = context.WithTimeout(ctx, cleanupEvaluationTimeout)
 		defer cancel()
 	}
-	result, runtimeID, callErr := callCLI(callCtx, tr, method, params)
+	result, runtimeID, callErr := tr.callFn(callCtx, method, params)
 	if callErr != nil && callErr.Code == "method_not_found" {
 		return true, method, nil, runtimeID, newCLIError("incompatible_runtime", "This Orca host does not support workspace cleanup commands yet. Update Orca on that host.", nil)
 	}
@@ -806,7 +794,7 @@ func dispatchWorkspaceCleanup(ctx context.Context, tr *cliTransport, key string)
 			Error string            `json:"error"`
 		}
 		if json.Unmarshal(result, &run) == nil && len(run.Rows) == 0 && run.Error == "" {
-			reportRaw, reportRuntimeID, reportErr := callCLI(ctx, tr, "workspaceCleanup.report", nil)
+			reportRaw, reportRuntimeID, reportErr := tr.callFn(ctx, "workspaceCleanup.report", nil)
 			if reportErr == nil {
 				var report struct {
 					NextRunAt any `json:"nextRunAt"`

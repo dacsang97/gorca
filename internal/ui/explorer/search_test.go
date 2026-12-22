@@ -51,6 +51,42 @@ func TestQuickOpenEnterUsesOnlyCurrentResults(t *testing.T) {
 	}
 }
 
+func TestRefreshContentSearchReplacesRenamedResults(t *testing.T) {
+	s := SearchState{ContentQuery: "needle"}
+	var requests []SearchRequest
+	tester := ui.NewTester(func(c *ui.Context) {
+		RenderContentSearchPanel(c, &s, SearchCallbacks{
+			Palette:         theme.Dark,
+			WorktreeID:      "workspace-a",
+			OnSearchContent: func(request SearchRequest) { requests = append(requests, request) },
+		})
+	}, 400, 500)
+	tester.Frame()
+	before := []orcarpc.SearchMatch{{Path: "before.go", Line: 1, Text: "needle"}}
+	s.CompleteContent(requests[0], before, nil)
+	tester.Frame()
+	if !tester.HasText("before.go") {
+		t.Fatalf("initial match missing: %v", tester.Texts())
+	}
+
+	for range 2 {
+		if err := tester.Click("Refresh search results"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(requests) != 3 || requests[2].WorktreeID != "workspace-a" || requests[2].Query != "needle" {
+		t.Fatalf("refresh did not repeat the current search: %v", requests)
+	}
+	if s.CompleteContent(requests[1], before, nil) {
+		t.Fatal("an earlier refresh overwrote the latest search")
+	}
+	s.CompleteContent(requests[2], []orcarpc.SearchMatch{{Path: "after.go", Line: 1, Text: "needle"}}, nil)
+	tester.Frame()
+	if tester.HasText("before.go") || !tester.HasText("after.go") {
+		t.Fatalf("refresh did not replace the renamed result: %v", tester.Texts())
+	}
+}
+
 func TestContentSearchRejectsLateRepliesAndDistinguishesStates(t *testing.T) {
 	s := SearchState{ContentQuery: "needle"}
 	worktreeID := "workspace-a"

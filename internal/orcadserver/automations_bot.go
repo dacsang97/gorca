@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -510,24 +511,12 @@ func (svc *AutomationService) handleBotCreate(ctx context.Context, principal *pa
 		}
 		nextRunAt = n
 	}
-	enabled := true
-	if p.Enabled != nil {
-		enabled = *p.Enabled
+	if err := validateAutomationRunLimits(p.MissedRunGraceMinutes, p.RunTimeoutMinutes); err != nil {
+		return nil, err
 	}
 	grace := DefaultAutomationMissedRunGraceMins
 	if p.MissedRunGraceMinutes != nil {
-		if *p.MissedRunGraceMinutes < 1 {
-			return nil, rpcError("invalid_argument", "missedRunGraceMinutes must be a positive integer")
-		}
 		grace = *p.MissedRunGraceMinutes
-	}
-	var runTimeout *int
-	if p.RunTimeoutMinutes != nil {
-		if *p.RunTimeoutMinutes < MinAutomationRunTimeoutMinutes || *p.RunTimeoutMinutes > MaxAutomationRunTimeoutMinutes {
-			return nil, rpcError("invalid_argument", fmt.Sprintf("runTimeoutMinutes must be between %d and %d.", MinAutomationRunTimeoutMinutes, MaxAutomationRunTimeoutMinutes))
-		}
-		v := *p.RunTimeoutMinutes
-		runTimeout = &v
 	}
 	botRaw, _ := json.Marshal(target)
 	created := Automation{
@@ -547,11 +536,11 @@ func (svc *AutomationService) handleBotCreate(ctx context.Context, principal *pa
 		TimezoneExplicit:      p.TimezoneExplicit,
 		RRule:                 rrule,
 		DTStart:               dtstart,
-		Enabled:               enabled,
+		Enabled:               p.Enabled == nil || *p.Enabled,
 		NextRunAt:             nextRunAt,
 		MissedRunPolicy:       "run_once_within_grace",
 		MissedRunGraceMinutes: grace,
-		RunTimeoutMinutes:     runTimeout,
+		RunTimeoutMinutes:     p.RunTimeoutMinutes,
 		CreatedAt:             nowMS,
 		UpdatedAt:             nowMS,
 	}
@@ -795,18 +784,14 @@ func (svc *AutomationService) handleBotUpdate(ctx context.Context, principal *pa
 	if p.Enabled != nil {
 		next.Enabled = *p.Enabled
 	}
+	if err := validateAutomationRunLimits(p.MissedRunGraceMinutes, p.RunTimeoutMinutes); err != nil {
+		return nil, err
+	}
 	if p.MissedRunGraceMinutes != nil {
-		if *p.MissedRunGraceMinutes < 1 {
-			return nil, rpcError("invalid_argument", "missedRunGraceMinutes must be a positive integer")
-		}
 		next.MissedRunGraceMinutes = *p.MissedRunGraceMinutes
 	}
 	if p.RunTimeoutMinutes != nil {
-		if *p.RunTimeoutMinutes < MinAutomationRunTimeoutMinutes || *p.RunTimeoutMinutes > MaxAutomationRunTimeoutMinutes {
-			return nil, rpcError("invalid_argument", fmt.Sprintf("runTimeoutMinutes must be between %d and %d.", MinAutomationRunTimeoutMinutes, MaxAutomationRunTimeoutMinutes))
-		}
-		v := *p.RunTimeoutMinutes
-		next.RunTimeoutMinutes = &v
+		next.RunTimeoutMinutes = p.RunTimeoutMinutes
 	}
 	next.UpdatedAt = nowMS
 	if err := mutateAutomationsInStore(ctx, store, store.ActiveProfileID(), true, false, func(cur []Automation, runs []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
@@ -990,10 +975,22 @@ func (svc *AutomationService) removeFinishedWait(ctx context.Context, store *pro
 
 // ---------- a run ----------
 
+var automationSlashCommand = regexp.MustCompile(`^/[^\s/]+(?:\s|$)`)
+
 // botRunPrompt is the run's message: Orca's preface, outside the fence, says which automation ran,
 // who made it, when, and for a wait which of its ends came; the prompt follows, fenced, labeled by
 // who wrote it (the owner, or the bot in the chat it was made in).
 func botRunPrompt(auto Automation, run AutomationRun, now time.Time, cli string) string {
+	ev := run.githubEvent()
+	hook := run.webhookEvent()
+	chat := run.discordEvent()
+	o := auto.onceWait()
+	hasEventTrigger := len(auto.githubTriggers()) > 0 || auto.webhookTrigger() != nil || len(auto.discordTriggers()) > 0
+	// A timing notice would become part of the slash command's arguments.
+	if run.Trigger != "manual" && o != nil && o.By != nil && ev == nil && hook == nil && chat == nil &&
+		!hasEventTrigger && automationSlashCommand.MatchString(auto.Prompt) {
+		return auto.Prompt
+	}
 	q := func(v string) string { b, _ := json.Marshal(v); return string(b) }
 	made, words := "made by your owner", "your owner's words"
 	if auto.MadeInChat != "" {
@@ -1002,10 +999,7 @@ func botRunPrompt(auto Automation, run AutomationRun, now time.Time, cli string)
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "[Orca: automation %s (%s) ran at %s", q(auto.Name), made, now.UTC().Format(time.RFC3339))
-	ev := run.githubEvent()
-	hook := run.webhookEvent()
-	chat := run.discordEvent()
-	switch o := auto.onceWait(); {
+	switch {
 	case run.Trigger == "manual":
 		b.WriteString(", started by hand")
 	case ev != nil || hook != nil || chat != nil:
@@ -1019,7 +1013,7 @@ func botRunPrompt(auto Automation, run AutomationRun, now time.Time, cli string)
 		switch {
 		case o.By == nil:
 			fmt.Fprintf(&b, ". Nothing you were waiting for came within 7 days (expired %s). This is the wait's only run — wait again, move the item, or close it", at)
-		case len(auto.githubTriggers()) > 0:
+		case hasEventTrigger:
 			fmt.Fprintf(&b, ". The deadline %s came before the event you were waiting for. This is the wait's only run", at)
 		default:
 			fmt.Fprintf(&b, ". It is %s, the time you were asked to act at (deadline %s). This is the only run", at, at)
@@ -1048,18 +1042,8 @@ func botRunPrompt(auto Automation, run AutomationRun, now time.Time, cli string)
 func (s *runtimeServer) botRunChat(ctx context.Context, b botRecord, t automationBotTarget, title string) (string, error) {
 	botID := botString(b, "id")
 	if t.RunsIn == "new" {
-		if m := s.agentSessions; m != nil {
-			m.mu.Lock()
-			open := 0
-			for _, rec := range m.sessions {
-				if rec.Bot != nil && rec.Bot.BotID == botID && !rec.Bot.Retired {
-					open++
-				}
-			}
-			m.mu.Unlock()
-			if open >= botOpenChatsMax {
-				return "", botErr("bot_chats_limit", fmt.Sprintf("The bot already has %d open chats, so this run's new chat was not opened; close some, or run it in a chat.", open))
-			}
+		if open := s.openBotChatCount(botID); open >= botOpenChatsMax {
+			return "", botErr("bot_chats_limit", fmt.Sprintf("The bot already has %d open chats, so this run's new chat was not opened; close some, or run it in a chat.", open))
 		}
 		s.botsMu.Lock()
 		defer s.botsMu.Unlock()
@@ -1155,26 +1139,6 @@ func (m *agentSessionManager) botRunTurnID(sid, msgID string) (turnID string, go
 		return "", false // taken off the queue, about to start
 	}
 	return "", true
-}
-
-// dropQueuedBotRun takes a run's message back off its chat's queue; false when it is no longer
-// queued (it is a turn, or about to start).
-func (m *agentSessionManager) dropQueuedBotRun(sid, msgID string) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	rec := m.sessions[sid]
-	if rec == nil {
-		return false
-	}
-	for i, q := range rec.QueuedMessages {
-		if q.MessageID == msgID {
-			rec.QueuedMessages = append(rec.QueuedMessages[:i:i], rec.QueuedMessages[i+1:]...)
-			rec.Sequence++
-			_ = m.saveSessionLocked(rec)
-			return true
-		}
-	}
-	return false
 }
 
 func botRunMessageID(runID string) string {
@@ -1481,7 +1445,7 @@ func (svc *AutomationService) reconcileStrandedBotRun(ctx context.Context, store
 		// queue and the run interrupted (a wait is tried again): the prompt then runs once, in the
 		// retry. A message already a turn (or about to be) cannot be taken back; the run follows it
 		// without the lane, so the prompt neither runs twice nor is left unwatched.
-		if m.dropQueuedBotRun(*r.ChatSessionID, botRunMessageID(r.ID)) {
+		if m.dropQueuedMessage(*r.ChatSessionID, botRunMessageID(r.ID)) {
 			runCancel()
 			interrupt("Orca restarted, and another run of this automation was already under way.")
 			return

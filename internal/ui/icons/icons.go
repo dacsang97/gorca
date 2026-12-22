@@ -264,6 +264,10 @@ func RenderAgentWithOpacity(c *ui.Context, provider string, size float32, tint u
 		return ui.Image(c, bitmap).Size(size, size).Shrink(0).Opacity(opacity)
 	}
 	svg, fullColor := AgentSpec(provider)
+	return renderMark(c, svg, fullColor, size, tint, opacity)
+}
+
+func renderMark(c *ui.Context, svg *ui.SVG, fullColor bool, size float32, tint ui.Color, opacity float32) ui.Element {
 	if fullColor {
 		el := ui.Image(c, svg).Size(size, size).Shrink(0)
 		if opacity > 0 && opacity < 1 {
@@ -306,10 +310,7 @@ func ProviderSpec(provider string) (svg *ui.SVG, fullColor bool) {
 // RenderProvider renders a model provider's mark, as RenderAgent does an agent's.
 func RenderProvider(c *ui.Context, provider string, size float32, tint ui.Color) ui.Element {
 	svg, fullColor := ProviderSpec(provider)
-	if fullColor {
-		return ui.Image(c, svg).Size(size, size).Shrink(0)
-	}
-	return ui.Icon(c, svg).Size(size, size).TextColor(tint).Shrink(0)
+	return renderMark(c, svg, fullColor, size, tint, 1)
 }
 
 // ShellSpec resolves a terminal shell identifier (e.g. pwsh, cmd.exe, wsl, git-bash, zsh)
@@ -338,14 +339,7 @@ func ShellSpec(shell string) (svg *ui.SVG, fullColor bool) {
 // RenderShell renders the leading icon for a non-agent terminal tab.
 func RenderShell(c *ui.Context, shell string, size float32, tint ui.Color, opacity float32) ui.Element {
 	svg, fullColor := ShellSpec(shell)
-	if fullColor {
-		el := ui.Image(c, svg).Size(size, size).Shrink(0)
-		if opacity > 0 && opacity < 1 {
-			el.Opacity(opacity)
-		}
-		return el
-	}
-	return ui.Icon(c, svg).Size(size, size).TextColor(tint).Shrink(0)
+	return renderMark(c, svg, fullColor, size, tint, opacity)
 }
 
 // InferAgentFromTitle conservatively extracts an agent provider ID when a raw or normalized

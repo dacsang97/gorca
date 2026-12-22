@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.22.0](https://github.com/dacsang97/gorca/compare/v0.21.1...v0.22.0) (2026-12-22)
+
+
+### Features
+
+* **bots:** match Orca bot chats, permissions and reply fork ([#243](https://github.com/dacsang97/gorca/issues/243)) ([9ac2e6f](https://github.com/dacsang97/gorca/commit/9ac2e6f5e5737065f5d6f2f5d117c4191b571efa))
+
+
+### Bug Fixes
+
+* **bots:** ignore linked handles when routing group chat ([#240](https://github.com/dacsang97/gorca/issues/240)) ([b167fa3](https://github.com/dacsang97/gorca/commit/b167fa3291ba6ad7e36dcd1fa8488eb0d1e57422))
+* support advanced file search and preserve scheduled slash commands ([#242](https://github.com/dacsang97/gorca/issues/242)) ([3774394](https://github.com/dacsang97/gorca/commit/3774394f574deaa1174c991047afe4688c53eddb))
+* **terminal:** keep the primary diagnostic location ([#244](https://github.com/dacsang97/gorca/issues/244)) ([4f384af](https://github.com/dacsang97/gorca/commit/4f384afec5117ec69a7517f410f7a6ac4023662d))
+
 ## [0.21.1](https://github.com/dacsang97/gorca/compare/v0.21.0...v0.21.1) (2026-12-21)
 
 

@@ -17,7 +17,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-type unixPTYSession struct {
+type nativePTYSession struct {
 	id      uint32
 	cmd     *exec.Cmd
 	ptmx    *os.File
@@ -29,31 +29,8 @@ type unixPTYSession struct {
 	exited   bool
 }
 
-// NativePTYBackend manages OS PTYs directly in-process using creack/pty (CGO_ENABLED=0).
-type NativePTYBackend struct {
-	onData  func(ptyID uint32, fgPgid int32, data []byte)
-	onEvent func(evt BridgeEvent)
-
-	mu       sync.Mutex
-	sessions map[uint32]*unixPTYSession
-	closed   bool
-	done     chan struct{}
-}
-
-// NewNativePTYBackend constructs an in-process Unix PTY backend.
-func NewNativePTYBackend(onData func(ptyID uint32, fgPgid int32, data []byte), onEvent func(evt BridgeEvent)) *NativePTYBackend {
-	return &NativePTYBackend{
-		onData:   onData,
-		onEvent:  onEvent,
-		sessions: make(map[uint32]*unixPTYSession),
-		done:     make(chan struct{}),
-	}
-}
-
 // SupportsKittyGraphics reports true on Unix PTYs, which pass APC sequences through verbatim.
 func SupportsKittyGraphics() bool { return true }
-
-func (b *NativePTYBackend) Done() <-chan struct{} { return b.done }
 
 func (b *NativePTYBackend) Spawn(_ context.Context, req BridgeSpawnRequest) (BridgeSpawnResponse, error) {
 	if req.File == "" {
@@ -100,7 +77,7 @@ func (b *NativePTYBackend) Spawn(_ context.Context, req BridgeSpawnRequest) (Bri
 
 	pid := uint32(cmd.Process.Pid)
 	ttyName := ptmx.Name()
-	sess := &unixPTYSession{
+	sess := &nativePTYSession{
 		id:      req.PtyID,
 		cmd:     cmd,
 		ptmx:    ptmx,
@@ -135,7 +112,7 @@ func (b *NativePTYBackend) Spawn(_ context.Context, req BridgeSpawnRequest) (Bri
 	return resp, nil
 }
 
-func (b *NativePTYBackend) pumpSession(sess *unixPTYSession) {
+func (b *NativePTYBackend) pumpSession(sess *nativePTYSession) {
 	buf := make([]byte, 32*1024)
 	for {
 		n, err := sess.ptmx.Read(buf)
@@ -206,9 +183,7 @@ func (b *NativePTYBackend) WriteFenced(ptyID uint32, expectedFgPgid int32, data 
 	if len(data) == 0 {
 		return nil
 	}
-	b.mu.Lock()
-	sess := b.sessions[ptyID]
-	b.mu.Unlock()
+	sess := b.session(ptyID)
 	if sess == nil {
 		return fmt.Errorf("pty: session %d not found", ptyID)
 	}
@@ -229,9 +204,7 @@ func (b *NativePTYBackend) WriteFenced(ptyID uint32, expectedFgPgid int32, data 
 }
 
 func (b *NativePTYBackend) Resize(_ context.Context, ptyID uint32, cols, rows uint16) error {
-	b.mu.Lock()
-	sess := b.sessions[ptyID]
-	b.mu.Unlock()
+	sess := b.session(ptyID)
 	if sess == nil {
 		return fmt.Errorf("pty: session %d not found", ptyID)
 	}
@@ -245,9 +218,7 @@ func (b *NativePTYBackend) Resize(_ context.Context, ptyID uint32, cols, rows ui
 }
 
 func (b *NativePTYBackend) Clear(_ context.Context, ptyID uint32) error {
-	b.mu.Lock()
-	sess := b.sessions[ptyID]
-	b.mu.Unlock()
+	sess := b.session(ptyID)
 	if sess == nil {
 		return fmt.Errorf("pty: session %d not found", ptyID)
 	}
@@ -255,9 +226,7 @@ func (b *NativePTYBackend) Clear(_ context.Context, ptyID uint32) error {
 }
 
 func (b *NativePTYBackend) Inspect(_ context.Context, ptyID uint32) (BridgeInspectResponse, error) {
-	b.mu.Lock()
-	sess := b.sessions[ptyID]
-	b.mu.Unlock()
+	sess := b.session(ptyID)
 	if sess == nil {
 		return BridgeInspectResponse{PtyID: ptyID, Alive: false}, nil
 	}
@@ -316,25 +285,5 @@ func (b *NativePTYBackend) Dispose(_ context.Context, ptyID uint32) error {
 		}
 	}()
 	_ = sess.ptmx.Close()
-	return nil
-}
-
-func (b *NativePTYBackend) Shutdown(ctx context.Context) error {
-	b.mu.Lock()
-	if b.closed {
-		b.mu.Unlock()
-		return nil
-	}
-	b.closed = true
-	ids := make([]uint32, 0, len(b.sessions))
-	for id := range b.sessions {
-		ids = append(ids, id)
-	}
-	b.mu.Unlock()
-
-	for _, id := range ids {
-		_ = b.Dispose(ctx, id)
-	}
-	close(b.done)
 	return nil
 }

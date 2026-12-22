@@ -436,6 +436,18 @@ func (s *runtimeServer) normalizedBots(ctx context.Context) ([]botRecord, error)
 	return s.normalizedBotsLocked(ctx)
 }
 
+func (s *runtimeServer) normalizedBotLocked(ctx context.Context, id string) (botRecord, error) {
+	bots, err := s.normalizedBotsLocked(ctx)
+	if err != nil {
+		return nil, err
+	}
+	_, b := findBot(bots, id)
+	if b == nil {
+		return nil, botErr("not_found", "Bot not found")
+	}
+	return b, nil
+}
+
 func (s *runtimeServer) normalizedBotsLocked(ctx context.Context) ([]botRecord, error) {
 	bots, err := s.readBots(ctx)
 	if err != nil {
@@ -451,6 +463,7 @@ func (s *runtimeServer) normalizedBotsLocked(ctx context.Context) ([]botRecord, 
 	for _, b := range bots {
 		if botNeedsImportNormalization(folders, b, root) && normalizeImportedBot(cloneBot(b)) {
 			needs = true
+			break
 		}
 	}
 	if !needs {
@@ -780,22 +793,12 @@ func (s *runtimeServer) homeAndSaveBotLocked(ctx context.Context, root string, b
 		return err
 	}
 	err = s.mutateBotDomains(ctx, func(d *botDomains) error {
-		groupID := ensureBotsProjectGroup(d, root)
-		d.FolderWorkspaces = append(d.FolderWorkspaces, map[string]any{
-			"id": fwID, "name": b["name"], "folderPath": home, "projectGroupId": groupID,
-			"addedAt": nowMillis(), "isArchived": false, "isPinned": false, "sortOrder": 0,
-			"executionHostId": "local", "createdBy": "bot",
-		})
+		d.addBotWorkspace(root, home, fwID, b)
 		if appendRecord {
 			d.Bots = append(d.Bots, b)
 			return nil
 		}
-		i, _ := findBot(d.Bots, botString(b, "id"))
-		if i < 0 {
-			return botErr("not_found", "Bot not found")
-		}
-		d.Bots[i] = b
-		return nil
+		return d.replaceBot(botString(b, "id"), b)
 	})
 	if err != nil {
 		_ = os.RemoveAll(home)
@@ -1131,13 +1134,9 @@ func (s *runtimeServer) botsDelete(ctx context.Context, raw json.RawMessage) (an
 	}()
 	s.botsMu.Lock()
 	defer s.botsMu.Unlock()
-	bots, err := s.normalizedBotsLocked(ctx)
+	b, err := s.normalizedBotLocked(ctx, id)
 	if err != nil {
 		return nil, err
-	}
-	_, b := findBot(bots, id)
-	if b == nil {
-		return nil, botErr("not_found", "Bot not found")
 	}
 	root, err := s.botsRoot()
 	if err != nil {
@@ -1220,13 +1219,9 @@ func (s *runtimeServer) botsImportOrca(ctx context.Context, raw json.RawMessage)
 	}
 	s.botsMu.Lock()
 	defer s.botsMu.Unlock()
-	bots, err := s.normalizedBotsLocked(ctx)
+	cur, err := s.normalizedBotLocked(ctx, id)
 	if err != nil {
 		return nil, err
-	}
-	_, cur := findBot(bots, id)
-	if cur == nil {
-		return nil, botErr("not_found", "Bot not found")
 	}
 	if botString(cur, "status") != botStatusImported {
 		return nil, botErr("invalid_argument", "This bot already has a GOrca home")
@@ -1283,14 +1278,8 @@ func checkBotHomeRemovable(botsRoot, home, botID string) error {
 // removeBotHome deletes a home only when it sits directly in the bots root, is not a link, and
 // its bot.json exists and names this bot. The removal goes through the bots root's os.Root.
 func removeBotHome(botsRoot, home, botID string) error {
-	r, err := openBotHomeRoot(botsRoot, home)
-	if err != nil {
+	if err := checkBotHomeRemovable(botsRoot, home, botID); err != nil {
 		return err
-	}
-	ownErr := assertRootOwnedBy(r, botID, true)
-	_ = r.Close()
-	if ownErr != nil {
-		return ownErr
 	}
 	br, err := os.OpenRoot(botsRoot)
 	if err != nil {
@@ -1318,13 +1307,9 @@ func (s *runtimeServer) botsHomeRestore(ctx context.Context, raw json.RawMessage
 	}
 	s.botsMu.Lock()
 	defer s.botsMu.Unlock()
-	bots, err := s.normalizedBotsLocked(ctx)
+	cur, err := s.normalizedBotLocked(ctx, id)
 	if err != nil {
 		return nil, err
-	}
-	_, cur := findBot(bots, id)
-	if cur == nil {
-		return nil, botErr("not_found", "Bot not found")
 	}
 	root, err := s.botsRoot()
 	if err != nil {
@@ -1344,18 +1329,8 @@ func (s *runtimeServer) botsHomeRestore(ctx context.Context, raw json.RawMessage
 			return nil, err
 		}
 		err = s.mutateBotDomains(ctx, func(d *botDomains) error {
-			groupID := ensureBotsProjectGroup(d, root)
-			d.FolderWorkspaces = append(d.FolderWorkspaces, map[string]any{
-				"id": fwID, "name": next["name"], "folderPath": home, "projectGroupId": groupID,
-				"addedAt": nowMillis(), "isArchived": false, "isPinned": false, "sortOrder": 0,
-				"executionHostId": "local", "createdBy": "bot",
-			})
-			i, _ := findBot(d.Bots, id)
-			if i < 0 {
-				return botErr("not_found", "Bot not found")
-			}
-			d.Bots[i] = next
-			return nil
+			d.addBotWorkspace(root, home, fwID, next)
+			return d.replaceBot(id, next)
 		})
 		if err != nil {
 			return nil, err

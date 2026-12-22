@@ -12,6 +12,55 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
+// Preview can present ambiguous roots to the owner; quit and import require a single source.
+func (c catalog) resolveProfileSource(explicit string) (string, []profile.DiscoveredRoot, *orcarpc.RPCError) {
+	src := strings.TrimSpace(explicit)
+	if src == "" {
+		c.state.mu.RLock()
+		src = c.state.defaultSource
+		c.state.mu.RUnlock()
+	}
+	if src != "" {
+		return src, nil, nil
+	}
+	roots, ambiguous, err := profile.DiscoverOrcaRoots("")
+	if err != nil {
+		return "", nil, rpcError("runtime_error", err.Error())
+	}
+	if ambiguous {
+		return "", roots, nil
+	}
+	if len(roots) == 0 {
+		return "", nil, rpcError("not_found", "No installed Orca profile directory found")
+	}
+	return roots[0].Path, nil, nil
+}
+
+func (c catalog) profileImportSource(explicit string) (string, *orcarpc.RPCError) {
+	src, ambiguous, rpcErr := c.resolveProfileSource(explicit)
+	if rpcErr != nil {
+		return "", rpcErr
+	}
+	if len(ambiguous) > 0 {
+		return "", rpcError("ambiguous_source_root", profile.ErrAmbiguousSourceRoot.Error())
+	}
+	if pathsOverlap(c.state.candidateRoot, src) || pathsOverlap(src, c.state.candidateRoot) {
+		return "", rpcError("invalid_argument", "Candidate profile must not overlap source Orca root")
+	}
+	return src, nil
+}
+
+func profileImportError(err error, fallback string) *orcarpc.RPCError {
+	var blockerErr *profile.BlockerError
+	if errors.As(err, &blockerErr) {
+		return rpcError("source_orca_busy", blockerErr.Error())
+	}
+	if errors.Is(err, profile.ErrSourcePtyBusy) {
+		return rpcError("source_terminals_busy", err.Error())
+	}
+	return rpcError(fallback, err.Error())
+}
+
 func (c catalog) dispatchProfile(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
 	if c.state == nil {
 		return nil, rpcError("runtime_error", "Profile store is not initialized")
@@ -37,33 +86,16 @@ func (c catalog) dispatchProfile(ctx context.Context, req localrpc.Request) (any
 		if len(req.Params) > 0 && json.Unmarshal(req.Params, &p) != nil {
 			return nil, rpcError("invalid_argument", "Invalid preview arguments")
 		}
-		src := strings.TrimSpace(p.SourceRoot)
-		var ambigRoots []profile.DiscoveredRoot
-		if src == "" {
-			c.state.mu.RLock()
-			src = c.state.defaultSource
-			c.state.mu.RUnlock()
+		src, ambiguous, rpcErr := c.resolveProfileSource(p.SourceRoot)
+		if rpcErr != nil {
+			return nil, rpcErr
 		}
-		if src == "" {
-			roots, ambiguous, err := profile.DiscoverOrcaRoots("")
-			if err != nil {
-				return nil, rpcError("runtime_error", err.Error())
-			}
-			if ambiguous {
-				return &profile.MigrationPreview{AmbiguousRoots: roots}, nil
-			}
-			if len(roots) == 0 {
-				return nil, rpcError("not_found", "No installed Orca profile directory found")
-			}
-			src = roots[0].Path
-			ambigRoots = roots
+		if len(ambiguous) > 0 {
+			return &profile.MigrationPreview{AmbiguousRoots: ambiguous}, nil
 		}
 		preview, err := profile.PreviewSourceRoot(ctx, src)
 		if err != nil {
 			return nil, rpcError("runtime_error", err.Error())
-		}
-		if len(ambigRoots) > 1 {
-			preview.AmbiguousRoots = ambigRoots
 		}
 		return preview, nil
 
@@ -78,38 +110,13 @@ func (c catalog) dispatchProfile(ctx context.Context, req localrpc.Request) (any
 		if len(req.Params) > 0 && json.Unmarshal(req.Params, &p) != nil {
 			return nil, rpcError("invalid_argument", "Invalid quitSourceOrca arguments")
 		}
-		src := strings.TrimSpace(p.SourceRoot)
-		if src == "" {
-			c.state.mu.RLock()
-			src = c.state.defaultSource
-			c.state.mu.RUnlock()
-		}
-		if src == "" {
-			roots, ambiguous, err := profile.DiscoverOrcaRoots("")
-			if err != nil {
-				return nil, rpcError("runtime_error", err.Error())
-			}
-			if ambiguous {
-				return nil, rpcError("ambiguous_source_root", profile.ErrAmbiguousSourceRoot.Error())
-			}
-			if len(roots) == 0 {
-				return nil, rpcError("not_found", "No installed Orca profile directory found")
-			}
-			src = roots[0].Path
-		}
-		if pathsOverlap(c.state.candidateRoot, src) || pathsOverlap(src, c.state.candidateRoot) {
-			return nil, rpcError("invalid_argument", "Candidate profile must not overlap source Orca root")
+		src, rpcErr := c.profileImportSource(p.SourceRoot)
+		if rpcErr != nil {
+			return nil, rpcErr
 		}
 		res, err := profile.QuitSourceOrca(ctx, src, p.CloseTerminals)
 		if err != nil {
-			var blockerErr *profile.BlockerError
-			if errors.As(err, &blockerErr) {
-				return nil, rpcError("source_orca_busy", blockerErr.Error())
-			}
-			if errors.Is(err, profile.ErrSourcePtyBusy) {
-				return nil, rpcError("source_terminals_busy", err.Error())
-			}
-			return nil, rpcError("runtime_error", err.Error())
+			return nil, profileImportError(err, "runtime_error")
 		}
 		return res, nil
 
@@ -124,27 +131,9 @@ func (c catalog) dispatchProfile(ctx context.Context, req localrpc.Request) (any
 		if len(req.Params) > 0 && json.Unmarshal(req.Params, &p) != nil {
 			return nil, rpcError("invalid_argument", "Invalid import arguments")
 		}
-		src := strings.TrimSpace(p.SourceRoot)
-		if src == "" {
-			c.state.mu.RLock()
-			src = c.state.defaultSource
-			c.state.mu.RUnlock()
-		}
-		if src == "" {
-			roots, ambiguous, err := profile.DiscoverOrcaRoots("")
-			if err != nil {
-				return nil, rpcError("runtime_error", err.Error())
-			}
-			if ambiguous {
-				return nil, rpcError("ambiguous_source_root", profile.ErrAmbiguousSourceRoot.Error())
-			}
-			if len(roots) == 0 {
-				return nil, rpcError("not_found", "No installed Orca profile directory found")
-			}
-			src = roots[0].Path
-		}
-		if pathsOverlap(c.state.candidateRoot, src) || pathsOverlap(src, c.state.candidateRoot) {
-			return nil, rpcError("invalid_argument", "Candidate profile must not overlap source Orca root")
+		src, rpcErr := c.profileImportSource(p.SourceRoot)
+		if rpcErr != nil {
+			return nil, rpcErr
 		}
 		// Quiesce background automations and close open persistent SQLite handles BEFORE import stages/publishes profile-state.db.
 		if c.server != nil && c.server.automations != nil {
@@ -159,14 +148,7 @@ func (c catalog) dispatchProfile(ctx context.Context, req localrpc.Request) (any
 			RequireExclusiveFence: p.ConfirmCutover,
 			ConfirmCutover:        p.ConfirmCutover,
 		}); err != nil {
-			var blockerErr *profile.BlockerError
-			if errors.As(err, &blockerErr) {
-				return nil, rpcError("source_orca_busy", blockerErr.Error())
-			}
-			if errors.Is(err, profile.ErrSourcePtyBusy) {
-				return nil, rpcError("source_terminals_busy", err.Error())
-			}
-			return nil, rpcError("migration_failed", err.Error())
+			return nil, profileImportError(err, "migration_failed")
 		}
 		return c.finishProfileSetup(ctx)
 

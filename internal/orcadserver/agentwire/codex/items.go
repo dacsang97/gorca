@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/dacsang97/gorca/internal/linediff"
 	"github.com/dacsang97/gorca/internal/orcadserver/agentwire"
 )
 
@@ -311,7 +312,15 @@ func setChanges(tool *agentwire.Tool, changes []json.RawMessage) {
 			continue
 		}
 		input.Changes = append(input.Changes, change{Path: path, Kind: c.raw("kind")})
-		if diff := c.str("diff"); diff != "" {
+		diff := c.str("diff")
+		// Codex sends whole file contents for adds and deletes, not hunks.
+		switch c.obj("kind").str("type") {
+		case "add":
+			diff = linediff.Unified(path, "", diff)
+		case "delete":
+			diff = linediff.Unified(path, diff, "")
+		}
+		if diff != "" {
 			tool.Diffs = append(tool.Diffs, agentwire.Diff{Path: path, Patch: diff})
 		}
 	}

@@ -192,6 +192,7 @@ func RenderQuickOpenModal(c *ui.Context, s *SearchState, cb SearchCallbacks) {
 
 func RenderContentSearchPanel(c *ui.Context, s *SearchState, cb SearchCallbacks) {
 	p := cb.Palette
+	var refresh bool
 	ui.Column(c).Fill().Background(p.BgBase).Children(func() {
 		ui.Row(c).FillWidth().Height(theme.ToolbarH).PaddingX(10).AlignItems(ui.Center).Shrink(0).Children(func() {
 			uikit.Input(c, &s.ContentQuery, p, uikit.InputProps{
@@ -201,6 +202,13 @@ func RenderContentSearchPanel(c *ui.Context, s *SearchState, cb SearchCallbacks)
 				Label:       "Search in workspace",
 				Clearable:   true,
 			}).Grow(1).MinWidth(0)
+			if cb.WorktreeID != "" && cb.OnSearchContent != nil && strings.TrimSpace(s.ContentQuery) != "" {
+				refresh = uikit.ActionIcon(c.Key("Refresh search results"), icons.Refresh, p, uikit.ActionIconProps{
+					BoxSize:   theme.ControlXS,
+					GlyphSize: 13.5,
+					Title:     "Refresh search results",
+				}).Clicked()
+			}
 			renderScopeToggle(c, p, cb)
 		})
 		theme.HDivider(c, p.BorderSubtle)
@@ -210,7 +218,11 @@ func RenderContentSearchPanel(c *ui.Context, s *SearchState, cb SearchCallbacks)
 		if query == "" {
 			search = nil
 		}
-		s.content.update(cb.WorktreeID, query, search)
+		if refresh {
+			s.content.start(cb.WorktreeID, query, search)
+		} else {
+			s.content.update(cb.WorktreeID, query, search)
+		}
 
 		title, description := "No matches found", "No lines matched the current search query."
 		switch {

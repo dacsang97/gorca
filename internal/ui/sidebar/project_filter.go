@@ -88,7 +88,10 @@ func (f projectFilter) filterSpaces(proj state.Project, spaces []state.Worktree)
 	if !f.active() {
 		return spaces, true
 	}
-	pf := projectFields(proj)
+	var pf []string
+	if len(f.terms) > 0 {
+		pf = projectFields(proj)
+	}
 	projectMatches := f.textMatch(pf...)
 	for _, wt := range spaces {
 		main := wt.IsMain && proj.Kind != "folder" && (wt.Branch != "" || wt.Detached)
@@ -97,7 +100,7 @@ func (f projectFilter) filterSpaces(proj state.Project, spaces []state.Worktree)
 			f.hideDefault && main || f.hideDetached && wt.Detached || !f.statusMatch(wt) {
 			continue
 		}
-		if projectMatches || f.textMatch(append(slices.Clone(pf), spaceFields(wt)...)...) {
+		if projectMatches || f.textMatch(append(pf, spaceFields(wt)...)...) {
 			kept = append(kept, wt)
 		}
 	}

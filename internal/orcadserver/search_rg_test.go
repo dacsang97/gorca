@@ -134,6 +134,10 @@ func TestRipgrepRegexCRLFLineAnchors(t *testing.T) {
 		{name: "escaped backslash", query: `\\x0d|TODO$`, want: both},
 		{name: "carriage return", query: `TODO\r$`, want: both[1:]},
 		{name: "hex carriage return", query: `TODO\x{0D}$`, want: both[1:]},
+		{name: "lookaround and line anchor", query: `TO(?<=TO)DO$`, want: both},
+		{name: "backreference", query: `T(O)D\1`, want: both},
+		{name: "PCRE2 control carriage return", query: `TODO\cM$`, want: both[1:]},
+		{name: "PCRE2 octal carriage return", query: `TODO\015$`, want: both[1:]},
 		{name: "end of input", query: `TODO\z|never$`, want: both[:1]},
 		{name: "negated multiline", query: `(?-m:TODO$)`, want: both[:1]},
 	} {

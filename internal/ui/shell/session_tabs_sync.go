@@ -3,6 +3,7 @@ package shell
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"path"
 	"strings"
 	"time"
@@ -27,16 +28,13 @@ func (a *App) currentSessionTabTitles() map[string]sessionTabTitleEntry {
 	if len(a.sessionTabTitles) == 0 {
 		return nil
 	}
-	cp := make(map[string]sessionTabTitleEntry, len(a.sessionTabTitles))
-	for k, v := range a.sessionTabTitles {
-		cp[k] = v
-	}
-	return cp
+	return maps.Clone(a.sessionTabTitles)
 }
 
-func (a *App) recordWorktreeSessionTabTitles(wtID string, snap *orcarpc.SessionTabsSnapshot, terms []orcarpc.TerminalInfo, localTitles map[string]string) {
-	if snap == nil {
-		return
+// Convert every host row once, including terminal leaves hidden by the active split.
+func convertSessionTabs(wtID string, snap *orcarpc.SessionTabsSnapshot, terms []orcarpc.TerminalInfo, localTitles map[string]string) (map[string]splittree.Tab, map[string]sessionTabTitleEntry) {
+	if len(snap.Tabs) == 0 {
+		return nil, nil
 	}
 	byLeafID := make(map[string]orcarpc.TerminalInfo, len(terms))
 	byPtyID := make(map[string]orcarpc.TerminalInfo, len(terms))
@@ -57,12 +55,11 @@ func (a *App) recordWorktreeSessionTabTitles(wtID string, snap *orcarpc.SessionT
 			byTabID[t.TabID] = t
 		}
 	}
+	converted := make(map[string]splittree.Tab, len(snap.Tabs))
 	entries := make(map[string]sessionTabTitleEntry, len(snap.Tabs))
 	for _, st := range snap.Tabs {
-		if st.Type != "terminal" {
-			continue
-		}
 		ct := convertSessionTab(wtID, st, byLeafID, byPtyID, byTabID, localTitles)
+		converted[st.ID] = ct
 		if ct.TerminalHandle == "" {
 			continue
 		}
@@ -73,6 +70,10 @@ func (a *App) recordWorktreeSessionTabTitles(wtID string, snap *orcarpc.SessionT
 			title:     ct.Title,
 		}
 	}
+	return converted, entries
+}
+
+func (a *App) recordWorktreeSessionTabTitles(wtID string, entries map[string]sessionTabTitleEntry) {
 	a.mu.Lock()
 	if a.sessionTabTitles == nil {
 		a.sessionTabTitles = make(map[string]sessionTabTitleEntry)
@@ -82,9 +83,7 @@ func (a *App) recordWorktreeSessionTabTitles(wtID string, snap *orcarpc.SessionT
 			delete(a.sessionTabTitles, k)
 		}
 	}
-	for k, v := range entries {
-		a.sessionTabTitles[k] = v
-	}
+	maps.Copy(a.sessionTabTitles, entries)
 	a.mu.Unlock()
 }
 
@@ -385,10 +384,10 @@ func (a *App) showHostTabLocally(tab splittree.Tab) bool {
 // be locked; it is unlocked on return.
 func (a *App) applySessionTabsLocked(wtID, storeKey string, snap *orcarpc.SessionTabsSnapshot, terms []orcarpc.TerminalInfo, hostFocusChanged bool) {
 	localTitles := a.currentLocalHookTitles()
-	a.recordWorktreeSessionTabTitles(wtID, snap, terms, localTitles)
+	converted, titles := convertSessionTabs(wtID, snap, terms, localTitles)
+	a.recordWorktreeSessionTabTitles(wtID, titles)
 	var root *splittree.Node
 	var focusedPaneID string
-	var liveHandles map[string]bool
 	if len(snap.Tabs) == 0 {
 		root = &splittree.Node{
 			ID:        "leaf-pane-main",
@@ -399,30 +398,22 @@ func (a *App) applySessionTabsLocked(wtID, storeKey string, snap *orcarpc.Sessio
 		}
 		focusedPaneID = "pane-main"
 	} else {
-		root, focusedPaneID, liveHandles = buildSplitTreeFromSessionTabsWithLocalTitles(wtID, snap, terms, localTitles)
+		root, focusedPaneID = buildSessionTabTree(snap, converted)
 		if root == nil {
 			a.Layout.Unlock()
 			return
 		}
 	}
 
-	var nextTabs []splittree.Tab
-	collectNodeTabs(root, &nextTabs)
-	// An inactive split tab shows one leaf; its other leaves' terminals stay
-	// attached, so switching back to it neither resubscribes nor replays them.
-	keptHandles := liveHandles
-	if keptHandles == nil {
-		keptHandles = make(map[string]bool, len(nextTabs))
-	}
-	keptBrowsers := make(map[string]bool, len(nextTabs))
-	for _, nt := range nextTabs {
-		if nt.TerminalHandle != "" {
-			keptHandles[nt.TerminalHandle] = true
+	keptBrowsers := make(map[string]bool)
+	next := splittree.Layout{Root: root}
+	next.ForEachPane(func(pane *splittree.Node) {
+		for _, tab := range pane.Tabs {
+			if tab.Kind == splittree.TabBrowser {
+				keptBrowsers[browserStateKey(tab)] = true
+			}
 		}
-		if nt.Kind == splittree.TabBrowser {
-			keptBrowsers[browserStateKey(nt)] = true
-		}
-	}
+	})
 
 	var oldTabs []splittree.Tab
 	active := workspace.WorktreeIDsEqual(a.Layout.ActiveWorkspaceID, wtID)
@@ -440,7 +431,7 @@ func (a *App) applySessionTabsLocked(wtID, storeKey string, snap *orcarpc.Sessio
 	retainLocalOnlyTabs(root, previous.Root, previous.FocusedPaneID)
 	restoreCustomTabTitles(root, oldTabs, localTitles)
 	root = splittree.RestorePaneOrder(root, previous.Root)
-	next := splittree.Layout{Root: root}
+	next.Root = root
 	// A newly added group can take focus; a refresh of existing groups
 	// must not override the desktop's pane selection. An actual host focus
 	// change still wins, including a move to another leaf of the same split.
@@ -501,7 +492,9 @@ func (a *App) applySessionTabsLocked(wtID, storeKey string, snap *orcarpc.Sessio
 	detachedHandles := make(map[string]bool)
 	closedBrowsers := make(map[string]bool)
 	for _, ot := range oldTabs {
-		if ot.Kind == splittree.TabTerminal && ot.TerminalHandle != "" && !keptHandles[ot.TerminalHandle] && !detachedHandles[ot.TerminalHandle] {
+		// Titles cover the whole snapshot, so even hidden split leaves stay attached.
+		_, live := titles[ot.TerminalHandle]
+		if ot.Kind == splittree.TabTerminal && ot.TerminalHandle != "" && !live && !detachedHandles[ot.TerminalHandle] {
 			detachedHandles[ot.TerminalHandle] = true
 			if a.TermManager != nil && a.TermManager.Detach != nil {
 				a.TermManager.Detach(ot.TerminalHandle)
@@ -794,43 +787,14 @@ func (a *App) refreshAgentsFromTabEvents() {
 // buildSplitTreeFromSessionTabs converts Orca's TabGroupLayoutNode + TabGroups + Tabs
 // into Gorca's recursive splittree.Node tree while resolving terminal handles.
 func buildSplitTreeFromSessionTabs(wtID string, snap *orcarpc.SessionTabsSnapshot, terms []orcarpc.TerminalInfo) (*splittree.Node, string) {
-	root, focused, _ := buildSplitTreeFromSessionTabsWithLocalTitles(wtID, snap, terms, nil)
-	return root, focused
+	converted, _ := convertSessionTabs(wtID, snap, terms, nil)
+	return buildSessionTabTree(snap, converted)
 }
 
-// buildSplitTreeFromSessionTabsWithLocalTitles also answers the terminal handle
-// of every host row, including split leaves the tree does not show.
-func buildSplitTreeFromSessionTabsWithLocalTitles(wtID string, snap *orcarpc.SessionTabsSnapshot, terms []orcarpc.TerminalInfo, localTitles map[string]string) (*splittree.Node, string, map[string]bool) {
-	byLeafID := make(map[string]orcarpc.TerminalInfo, len(terms))
-	byPtyID := make(map[string]orcarpc.TerminalInfo, len(terms))
-	byTabID := make(map[string]orcarpc.TerminalInfo, len(terms))
-	for _, t := range terms {
-		if t.LeafID != "" {
-			byLeafID[t.LeafID] = t
-		}
-		if t.PtyID != "" {
-			byPtyID[t.PtyID] = t
-		}
-		if t.Handle != "" {
-			if _, ok := byPtyID[t.Handle]; !ok {
-				byPtyID[t.Handle] = t
-			}
-		}
-		if t.TabID != "" {
-			byTabID[t.TabID] = t
-		}
-	}
-
+func buildSessionTabTree(snap *orcarpc.SessionTabsSnapshot, convertedByID map[string]splittree.Tab) (*splittree.Node, string) {
 	tabByID := make(map[string]orcarpc.SessionTabItem, len(snap.Tabs))
-	convertedByID := make(map[string]splittree.Tab, len(snap.Tabs))
-	handles := make(map[string]bool, len(snap.Tabs))
 	for _, st := range snap.Tabs {
 		tabByID[st.ID] = st
-		ct := convertSessionTab(wtID, st, byLeafID, byPtyID, byTabID, localTitles)
-		convertedByID[st.ID] = ct
-		if ct.TerminalHandle != "" {
-			handles[ct.TerminalHandle] = true
-		}
 	}
 	// Populate parent aliases after the leaf IDs: the first leaf can have
 	// the same ID as its parent, even when another leaf is active.
@@ -842,9 +806,32 @@ func buildSplitTreeFromSessionTabsWithLocalTitles(wtID string, snap *orcarpc.Ses
 		}
 	}
 
-	groupByID := make(map[string]orcarpc.SessionTabGroup, len(snap.TabGroups))
-	for _, g := range snap.TabGroups {
-		groupByID[g.ID] = g
+	orderedItems := func(order []string) []orcarpc.SessionTabItem {
+		var items []orcarpc.SessionTabItem
+		var seen map[string]bool
+		if len(snap.TabGroups) == 1 {
+			if len(order) == 0 {
+				return snap.Tabs
+			}
+			seen = make(map[string]bool, len(order))
+		}
+		for _, tid := range order {
+			if st, ok := tabByID[tid]; ok {
+				items = append(items, st)
+				if seen != nil {
+					seen[st.ID] = true
+				}
+			}
+		}
+		// In a single group, include tabs not listed in the host's order.
+		if seen != nil {
+			for _, st := range snap.Tabs {
+				if !seen[st.ID] {
+					items = append(items, st)
+				}
+			}
+		}
+		return items
 	}
 
 	buildLeaf := func(groupID string, items []orcarpc.SessionTabItem, activeTabID string) *splittree.Node {
@@ -875,6 +862,10 @@ func buildSplitTreeFromSessionTabsWithLocalTitles(wtID string, snap *orcarpc.Ses
 	}
 
 	if snap.TabGroupLayout != nil && len(snap.TabGroups) > 0 {
+		groupByID := make(map[string]orcarpc.SessionTabGroup, len(snap.TabGroups))
+		for _, g := range snap.TabGroups {
+			groupByID[g.ID] = g
+		}
 		var buildNode func(n *orcarpc.TabGroupLayoutNode, idPrefix string) *splittree.Node
 		buildNode = func(n *orcarpc.TabGroupLayoutNode, idPrefix string) *splittree.Node {
 			if n == nil {
@@ -902,65 +893,33 @@ func buildSplitTreeFromSessionTabsWithLocalTitles(wtID string, snap *orcarpc.Ses
 			if !ok {
 				return buildLeaf(n.GroupID, nil, "")
 			}
-			var items []orcarpc.SessionTabItem
-			seen := make(map[string]bool, len(g.TabOrder))
-			for _, tid := range g.TabOrder {
-				if st, exists := tabByID[tid]; exists {
-					items = append(items, st)
-					seen[st.ID] = true
-				}
-			}
-			// If group has only 1 group and some tabs weren't in tabOrder, include them.
-			if len(snap.TabGroups) == 1 {
-				for _, st := range snap.Tabs {
-					if !seen[st.ID] {
-						items = append(items, st)
-					}
-				}
-			}
 			act := g.ActiveTabID
 			if act == "" {
 				act = snap.ActiveTabID
 			}
-			return buildLeaf(g.ID, items, act)
+			return buildLeaf(g.ID, orderedItems(g.TabOrder), act)
 		}
 		root := buildNode(snap.TabGroupLayout, "root")
 		focused := "pane-" + snap.ActiveGroupID
 		if snap.ActiveGroupID == "" {
 			focused = ""
 		}
-		focused = terminalLayoutFocusedPane(root, focused, snap.Tabs)
-		return root, focused, handles
+		return root, terminalLayoutFocusedPane(root, focused, snap.Tabs)
 	}
 
 	// Single group / flat tabs fallback
-	var ordered []orcarpc.SessionTabItem
-	if len(snap.TabGroups) == 1 && len(snap.TabGroups[0].TabOrder) > 0 {
-		seen := make(map[string]bool, len(snap.TabGroups[0].TabOrder))
-		for _, tid := range snap.TabGroups[0].TabOrder {
-			if st, ok := tabByID[tid]; ok {
-				ordered = append(ordered, st)
-				seen[st.ID] = true
-			}
-		}
-		for _, st := range snap.Tabs {
-			if !seen[st.ID] {
-				ordered = append(ordered, st)
-			}
-		}
-	} else {
-		ordered = snap.Tabs
-	}
+	ordered := snap.Tabs
 	groupID := ""
 	if len(snap.TabGroups) == 1 {
 		groupID = snap.TabGroups[0].ID
+		ordered = orderedItems(snap.TabGroups[0].TabOrder)
 	}
 	leaf := buildLeaf(groupID, ordered, snap.ActiveTabID)
 	preferred := "pane-" + groupID
 	if groupID == "" {
 		preferred = "pane-main"
 	}
-	return leaf, terminalLayoutFocusedPane(leaf, preferred, snap.Tabs), handles
+	return leaf, terminalLayoutFocusedPane(leaf, preferred, snap.Tabs)
 }
 
 func convertSessionTab(
@@ -995,8 +954,8 @@ func convertSessionTab(
 		// live title path strips these glyphs too, so the two agree.
 		tab.Title = theme.NormalizeTerminalTitle(title)
 		tab.CustomTitle = theme.CleanDisplayText(st.CustomTitle)
+		tab.Kind = splittree.TabTerminal
 		if st.SavedOnly {
-			tab.Kind = splittree.TabTerminal
 			if tab.CustomTitle == "" && st.AgentStatus != nil {
 				if gen := titleFromAgentPrompt(st.AgentStatus.Prompt); gen != "" {
 					tab.GeneratedTitle, tab.Title = gen, gen
@@ -1006,7 +965,6 @@ func convertSessionTab(
 			tab.RemoteTabID, tab.LeafID = "", ""
 			return tab
 		}
-		tab.Kind = splittree.TabTerminal
 		switch st.Status {
 		case "pending-handle":
 			// A pending tab can carry a historical PTY ID or share a parent with a live split.

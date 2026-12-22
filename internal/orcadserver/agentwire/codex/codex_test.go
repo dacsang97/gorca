@@ -339,11 +339,35 @@ func TestFileChangeDiffs(t *testing.T) {
 	if tool.Name != "apply_patch" || tool.Status != agentwire.ToolCompleted {
 		t.Fatalf("tool = %+v", tool)
 	}
-	wantDiffs := []agentwire.Diff{{Path: "/work/a.txt", Patch: diff}, {Path: "/work/b.txt", Patch: "+hi\n"}}
+	wantDiffs := []agentwire.Diff{
+		{Path: "/work/a.txt", Patch: diff},
+		{Path: "/work/b.txt", Patch: "--- a//work/b.txt\n+++ b//work/b.txt\n@@ -0,0 +1,1 @@\n++hi\n"},
+	}
 	if !reflect.DeepEqual(tool.Diffs, wantDiffs) {
 		t.Fatalf("diffs = %+v", tool.Diffs)
 	}
 	wantJSON(t, decode(t, string(tool.Input)), `{"changes":[{"path":"/work/a.txt","kind":{"type":"update","move_path":null}},{"path":"/work/b.txt","kind":{"type":"add"}}]}`)
+}
+
+func TestSingleFileAddAndDeleteDiffs(t *testing.T) {
+	for _, tc := range []struct {
+		kind, hunk string
+	}{
+		{"add", "@@ -0,0 +1,1 @@\n+content\n"},
+		{"delete", "@@ -1,1 +0,0 @@\n-content\n"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			d := running(t, agentwire.Options{})
+			events, _ := apply(t, d,
+				`{"method":"item/completed","params":{"turnId":"turn-1","item":{"type":"fileChange","id":"one","status":"completed","changes":[{"path":"file.txt","kind":{"type":"`+tc.kind+`"},"diff":"content\n"}]}}}`,
+			)
+			wantKinds(t, events, agentwire.ItemUpsert)
+			got := events[0].Item.Tool.Diffs
+			if len(got) != 1 || got[0].Path != "file.txt" || !strings.HasSuffix(got[0].Patch, tc.hunk) {
+				t.Fatalf("diffs = %+v; want hunk %q", got, tc.hunk)
+			}
+		})
+	}
 }
 
 func TestOtherToolsPlanAndNotices(t *testing.T) {

@@ -292,26 +292,20 @@ func (svc *AutomationService) runPaneHoldsLiveWork(sess ptyhost.Session) bool {
 }
 
 func (svc *AutomationService) closeRunTerminalTab(ctx context.Context, run AutomationRun, handle, paneKey string) bool {
-	tabID := ""
-	leafID := ""
-	if parts := strings.SplitN(paneKey, ":", 2); len(parts) == 2 {
-		tabID, leafID = parts[0], parts[1]
-	}
-	if run.WorkspaceID != nil && *run.WorkspaceID != "" && tabID != "" {
+	tabID, leafID, hasPane := strings.Cut(paneKey, ":")
+	if run.WorkspaceID != nil && *run.WorkspaceID != "" && hasPane && tabID != "" {
 		closeTabRaw, _ := json.Marshal(map[string]any{
 			"worktree": "id:" + *run.WorkspaceID,
 			"tabId":    tabID,
 			"leafId":   leafID,
 			"terminal": handle,
 		})
-		if _, rpcErr := svc.s.catalog.dispatchTabsCtx(ctx, localrpc.Request{
+		_, rpcErr := svc.s.catalog.dispatchTabsCtx(ctx, localrpc.Request{
 			ID:     "auto-retire-tab-" + run.ID,
 			Method: "session.tabs.close",
 			Params: closeTabRaw,
-		}); rpcErr == nil {
-			return true
-		}
-		return false
+		})
+		return rpcErr == nil
 	}
 	closeRaw, _ := json.Marshal(map[string]string{"terminal": handle})
 	_, rpcErr := svc.s.closeOwnedTerminal(ctx, nil, localrpc.Request{

@@ -26,7 +26,7 @@ func localBotTemplates(raw json.RawMessage, list bool) (any, error) {
 	rows := []any{}
 	words := strings.Fields(strings.ToLower(p.Query))
 	for _, t := range bottemplates.Catalog {
-		if !t.Matches(words) {
+		if len(words) > 0 && !t.Matches(words) {
 			continue
 		}
 		skills := []string{}

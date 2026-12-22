@@ -33,11 +33,7 @@ func (svc *AutomationService) executeStructuredChatRun(
 		return run, fmt.Errorf("Agent %q does not support structured chat surface automations.", normAgent)
 	}
 
-	rawArgs := auto.ExtraAgentArgs
-	if auto.AgentArgs != nil && strings.TrimSpace(*auto.AgentArgs) != "" {
-		rawArgs = *auto.AgentArgs
-	}
-	parsedExtras, err := ParseAndValidateExtraAgentArgs(normAgent, rawArgs, wt.Path, svc.s.root)
+	parsedExtras, err := auto.parseLaunchArgs(normAgent, wt.Path, svc.s.root)
 	if err != nil {
 		return run, err
 	}

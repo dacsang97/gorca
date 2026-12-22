@@ -58,24 +58,11 @@ func renderDetailHeaderActions(c *ui.Context, s *State, row HostAutomationRow, p
 		Title:     "More actions",
 		Tooltip:   "More actions",
 	}).PopoverMenuButton(func(m *ui.Menu) {
-		if row.LatestRun != nil && CanOpenRunSession(*row.LatestRun) {
-			menuLbl := "Resume latest run"
-			if IsActiveRunStatus(row.LatestRun.Status) {
-				menuLbl = "Open live session"
-			}
-			if m.Item(menuLbl).Chosen() && cb.OnOpenSession != nil {
-				cb.OnOpenSession(row.MachineID, row.Automation, *row.LatestRun)
-			}
-		}
+		latestRunMenuItem(m, &row, &cb)
 		if m.Item("View all runs").Chosen() {
 			s.ShowRunsList(key)
 		}
-		m.Separator()
-		if m.Item("Delete automation…").Chosen() {
-			cp := row
-			s.ConfirmDeleteTarget = &cp
-			s.ConfirmDeleteOpen = true
-		}
+		deleteAutomationMenuItem(m, s, &row)
 	})
 }
 

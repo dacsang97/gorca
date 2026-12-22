@@ -223,15 +223,15 @@ func hashMachO64Streaming(h hash.Hash, ra io.ReaderAt, baseOff, sliceLen int64) 
 			continue
 		}
 
-		cmdCopy := append([]byte(nil), rawCmd...)
+		// cmdBuf is private to this read, so normalize its commands in place.
 		if cmd == machOCmdSegment64 && cmdsize >= 72 {
-			segName := strings.TrimRight(string(cmdCopy[8:24]), "\x00")
-			fileOff := int64(binary.LittleEndian.Uint64(cmdCopy[40:48]))
-			fileSize := int64(binary.LittleEndian.Uint64(cmdCopy[48:56]))
-			nsects := int(binary.LittleEndian.Uint32(cmdCopy[64:68]))
+			segName := strings.TrimRight(string(rawCmd[8:24]), "\x00")
+			fileOff := int64(binary.LittleEndian.Uint64(rawCmd[40:48]))
+			fileSize := int64(binary.LittleEndian.Uint64(rawCmd[48:56]))
+			nsects := int(binary.LittleEndian.Uint32(rawCmd[64:68]))
 			if segName == "__LINKEDIT" {
-				clear(cmdCopy[32:40])
-				clear(cmdCopy[48:56])
+				clear(rawCmd[32:40])
+				clear(rawCmd[48:56])
 				if fileOff > 0 && fileOff < firstContentOff {
 					firstContentOff = fileOff
 				}
@@ -240,18 +240,18 @@ func hashMachO64Streaming(h hash.Hash, ra io.ReaderAt, baseOff, sliceLen int64) 
 			}
 			for s := 0; s < nsects; s++ {
 				sectPos := 72 + s*80
-				if int64(sectPos+80) > int64(len(cmdCopy)) {
+				if int64(sectPos+80) > cmdsize {
 					break
 				}
-				sectSize := binary.LittleEndian.Uint64(cmdCopy[sectPos+40 : sectPos+48])
-				sectOff := int64(binary.LittleEndian.Uint32(cmdCopy[sectPos+48 : sectPos+52]))
+				sectSize := binary.LittleEndian.Uint64(rawCmd[sectPos+40 : sectPos+48])
+				sectOff := int64(binary.LittleEndian.Uint32(rawCmd[sectPos+48 : sectPos+52]))
 				if sectSize > 0 && sectOff > 0 && sectOff < firstContentOff {
 					firstContentOff = sectOff
 				}
 			}
 		}
-		keptCmds = append(keptCmds, cmdCopy)
-		keptBytes += int64(len(cmdCopy))
+		keptCmds = append(keptCmds, rawCmd)
+		keptBytes += cmdsize
 	}
 
 	if firstContentOff < cmdsEnd {
@@ -266,17 +266,13 @@ func hashMachO64Streaming(h hash.Hash, ra io.ReaderAt, baseOff, sliceLen int64) 
 	}
 
 	alignedEnd := (payloadEnd + 15) & ^int64(15)
-	var normHdr [32]byte
-	copy(normHdr[:], rawHdr[:])
-	binary.LittleEndian.PutUint32(normHdr[16:20], uint32(len(keptCmds)))
-	binary.LittleEndian.PutUint32(normHdr[20:24], uint32(keptBytes))
-	_, _ = h.Write(normHdr[:])
-	written := int64(32)
+	binary.LittleEndian.PutUint32(rawHdr[16:20], uint32(len(keptCmds)))
+	binary.LittleEndian.PutUint32(rawHdr[20:24], uint32(keptBytes))
+	_, _ = h.Write(rawHdr[:])
 	for _, c := range keptCmds {
 		_, _ = h.Write(c)
-		written += int64(len(c))
 	}
-	if pad := firstContentOff - written; pad > 0 {
+	if pad := firstContentOff - (32 + keptBytes); pad > 0 {
 		if err := writeZeroBytes(h, pad); err != nil {
 			return err
 		}
@@ -512,16 +508,16 @@ func normalizeMachO64Slice(slice []byte) ([]byte, error) {
 			continue
 		}
 
-		cmdCopy := append([]byte(nil), rawCmd...)
 		if cmd == machOCmdSegment64 && cmdsize >= 72 {
-			segName := strings.TrimRight(string(cmdCopy[8:24]), "\x00")
-			fileOff := int(binary.LittleEndian.Uint64(cmdCopy[40:48]))
-			fileSize := int(binary.LittleEndian.Uint64(cmdCopy[48:56]))
-			nsects := int(binary.LittleEndian.Uint32(cmdCopy[64:68]))
+			segName := strings.TrimRight(string(rawCmd[8:24]), "\x00")
+			fileOff := int(binary.LittleEndian.Uint64(rawCmd[40:48]))
+			fileSize := int(binary.LittleEndian.Uint64(rawCmd[48:56]))
+			nsects := int(binary.LittleEndian.Uint32(rawCmd[64:68]))
 			if segName == "__LINKEDIT" {
-				// `codesign` mutates __LINKEDIT vmsize & filesize to enclose the signature superblob.
-				clear(cmdCopy[32:40]) // vmsize
-				clear(cmdCopy[48:56]) // filesize
+				// Only __LINKEDIT needs a private copy: codesign mutates its sizes.
+				rawCmd = append([]byte(nil), rawCmd...)
+				clear(rawCmd[32:40]) // vmsize
+				clear(rawCmd[48:56]) // filesize
 				if fileOff > 0 && fileOff < firstContentOff {
 					firstContentOff = fileOff
 				}
@@ -530,18 +526,18 @@ func normalizeMachO64Slice(slice []byte) ([]byte, error) {
 			}
 			for s := 0; s < nsects; s++ {
 				sectPos := 72 + s*80
-				if sectPos+80 > len(cmdCopy) {
+				if sectPos+80 > cmdsize {
 					break
 				}
-				sectSize := binary.LittleEndian.Uint64(cmdCopy[sectPos+40 : sectPos+48])
-				sectOff := int(binary.LittleEndian.Uint32(cmdCopy[sectPos+48 : sectPos+52]))
+				sectSize := binary.LittleEndian.Uint64(rawCmd[sectPos+40 : sectPos+48])
+				sectOff := int(binary.LittleEndian.Uint32(rawCmd[sectPos+48 : sectPos+52]))
 				if sectSize > 0 && sectOff > 0 && sectOff < firstContentOff {
 					firstContentOff = sectOff
 				}
 			}
 		}
-		keptCmds = append(keptCmds, cmdCopy)
-		keptBytes += len(cmdCopy)
+		keptCmds = append(keptCmds, rawCmd)
+		keptBytes += cmdsize
 	}
 
 	if firstContentOff < cmdsEnd {

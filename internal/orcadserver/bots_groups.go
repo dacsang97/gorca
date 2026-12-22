@@ -1171,6 +1171,12 @@ func (s *runtimeServer) editBotGroup(ctx context.Context, id string, revision in
 	return g, err
 }
 
+func (s *runtimeServer) retireGroupChats(members []botGroupMember) {
+	for _, mem := range members {
+		s.retireGroupChat(mem.SessionID)
+	}
+}
+
 func (s *runtimeServer) groupNewThread(ctx context.Context, p botGroupParams) (any, error) {
 	g, err := s.loadBotGroup(ctx, p.GroupID)
 	if err != nil {
@@ -1181,9 +1187,7 @@ func (s *runtimeServer) groupNewThread(ctx context.Context, p botGroupParams) (a
 	for _, mem := range g.Members {
 		sid, err := s.newGroupMemberChat(ctx, mem.BotID, g, th.ID, g.Name)
 		if err != nil {
-			for _, made := range th.Members {
-				s.retireGroupChat(made.SessionID)
-			}
+			s.retireGroupChats(th.Members)
 			return nil, err
 		}
 		th.Members = append(th.Members, botGroupMember{BotID: mem.BotID, SessionID: sid})
@@ -1193,9 +1197,7 @@ func (s *runtimeServer) groupNewThread(ctx context.Context, p botGroupParams) (a
 		return nil
 	})
 	if err != nil {
-		for _, made := range th.Members {
-			s.retireGroupChat(made.SessionID)
-		}
+		s.retireGroupChats(th.Members)
 		return nil, err
 	}
 	return map[string]any{"group": g, "threadId": th.ID}, nil
@@ -1245,6 +1247,11 @@ func (s *runtimeServer) groupUpdate(ctx context.Context, p botGroupParams) (any,
 	}
 	// New members' chats first, outside the record's transaction.
 	added := map[string][]botGroupMember{} // room -> members to add
+	retireAdded := func() {
+		for _, list := range added {
+			s.retireGroupChats(list)
+		}
+	}
 	if ids != nil {
 		rooms := append([]string{""}, threadIDs(cur)...)
 		for _, room := range rooms {
@@ -1259,11 +1266,7 @@ func (s *runtimeServer) groupUpdate(ctx context.Context, p botGroupParams) (any,
 				}
 				sid, err := s.newGroupMemberChat(ctx, id, cur, room, cur.Name)
 				if err != nil {
-					for _, list := range added {
-						for _, made := range list {
-							s.retireGroupChat(made.SessionID)
-						}
-					}
+					retireAdded()
 					return nil, err
 				}
 				added[room] = append(added[room], botGroupMember{BotID: id, SessionID: sid})
@@ -1309,11 +1312,7 @@ func (s *runtimeServer) groupUpdate(ctx context.Context, p botGroupParams) (any,
 		return checkReplyMode(g.ReplyMode, botIDs)
 	})
 	if err != nil {
-		for _, list := range added {
-			for _, made := range list {
-				s.retireGroupChat(made.SessionID)
-			}
-		}
+		retireAdded()
 		return nil, err
 	}
 	for _, sid := range leaving {

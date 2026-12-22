@@ -125,6 +125,17 @@ type Watcher struct {
 	closeErr  error
 }
 
+func validateSubscription(path string, filter Filter) error {
+	if path == "" {
+		return errors.New("watcher path is required")
+	}
+	if filter.MaxEventsPerBatch < 0 {
+		return errors.New("watcher max events per batch cannot be negative")
+	}
+	// Even shallow watches can recurse within their requested includes.
+	return validateWatchRoot(path)
+}
+
 // Open starts binary in watch mode, subscribes path with filter, and waits until
 // the native watcher confirms that the subscription is active.
 func Open(ctx context.Context, binary, path string, filter Filter) (*Watcher, error) {
@@ -134,13 +145,7 @@ func Open(ctx context.Context, binary, path string, filter Filter) (*Watcher, er
 	if binary == "" {
 		return nil, errors.New("watcher binary is required")
 	}
-	if path == "" {
-		return nil, errors.New("watcher path is required")
-	}
-	if filter.MaxEventsPerBatch < 0 {
-		return nil, errors.New("watcher max events per batch cannot be negative")
-	}
-	if err := validateWatchRoot(path); err != nil {
+	if err := validateSubscription(path, filter); err != nil {
 		return nil, err
 	}
 
@@ -168,18 +173,7 @@ func Open(ctx context.Context, binary, path string, filter Filter) (*Watcher, er
 	go w.read(stdout)
 	go w.wait()
 
-	request := hostMessage{
-		Op: "subscribe", ID: subscriptionID, Dir: path,
-		Opts: &subscribeOpts{
-			Ignore: filter.Ignore, IgnorePaths: filter.IgnorePaths, IgnoreGlobs: filter.IgnoreGlobs,
-			Mode: filter.Mode, Include: filter.Include,
-		},
-		Delivery: &deliveryOpts{
-			IncludeDirectoryMetadata: filter.IncludeDirectoryMetadata,
-			MaxEventsPerBatch:        filter.MaxEventsPerBatch,
-		},
-	}
-	if err := w.send(request); err != nil {
+	if err := w.send(buildSubscribeMessage(subscriptionID, path, filter)); err != nil {
 		w.terminate()
 		<-w.procDone
 		return nil, fmt.Errorf("subscribe watcher: %w", err)

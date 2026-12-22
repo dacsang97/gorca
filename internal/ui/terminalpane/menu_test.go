@@ -136,6 +136,38 @@ func TestTerminalHoverAndClickLinks(t *testing.T) {
 	}
 }
 
+func TestTerminalClickGNULocation(t *testing.T) {
+	if testing.Short() && os.Getenv("MYGO_GHOSTTY_VT") == "" {
+		t.Skip("requires libghostty-vt")
+	}
+	conn, peer := net.Pipe()
+	defer peer.Close()
+	var opened string
+	term, err := terminal.New(terminal.Options{Conn: conn, OpenLink: func(link string) bool {
+		return linkguard.Open(link, linkguard.Callbacks{OpenFilePath: func(path string) { opened = path }})
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+
+	sess := &PaneSession{Term: term}
+	tester := ui.NewTester(func(c *ui.Context) { Render(c, sess, theme.Dark) }, 400, 200)
+	tester.Frame()
+	cols, _ := term.Size()
+	cell := float32(400) / float32(cols)
+	term.Feed([]byte("psql:seed.sql:3: ERROR: syntax error"))
+	tester.Frame()
+	tester.ClickAtWith(ui.Cmd, 1.5*cell, 7)
+	if opened != "" {
+		t.Fatalf("the program prefix opened a link: %q", opened)
+	}
+	tester.ClickAtWith(ui.Cmd, 6.5*cell, 7)
+	if opened != "seed.sql:3" {
+		t.Fatalf("file link = %q, want seed.sql:3", opened)
+	}
+}
+
 func TestTerminalCommandBackspaceClearsInputAndReturnsToLivePrompt(t *testing.T) {
 	if runtime.GOOS != "darwin" || testing.Short() && os.Getenv("MYGO_GHOSTTY_VT") == "" {
 		t.Skip("requires macOS and libghostty-vt")

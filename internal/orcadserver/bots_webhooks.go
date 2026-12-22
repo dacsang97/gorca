@@ -102,7 +102,7 @@ func parseWebhookOnSpec(spec string) (webhookTrigger, *orcarpc.RPCError) {
 			key, value = k, v
 		} else {
 			key = spec[loc[2]:loc[3]]
-			value = regexp.MustCompile(`\\(.)`).ReplaceAllString(spec[loc[4]:loc[5]], "$1")
+			value = onQuotedEscape.ReplaceAllString(spec[loc[4]:loc[5]], "$1")
 		}
 		switch key {
 		case "where":
@@ -111,7 +111,8 @@ func parseWebhookOnSpec(spec string) (webhookTrigger, *orcarpc.RPCError) {
 				return t, onInvalid(fmt.Sprintf("--on %q: where= takes \"<path> <op> <value>\", with op one of %s.", spec, strings.Join(webhookWhereOps, ", ")))
 			}
 			w := webhookWhere{Path: fields[0], Op: fields[1]}
-			rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(value), fields[0])), fields[1]))
+			rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(value), w.Path))
+			rest = strings.TrimSpace(strings.TrimPrefix(rest, w.Op))
 			switch w.Op {
 			case "exists", "!exists":
 				if rest != "" {
@@ -266,7 +267,7 @@ func (s *runtimeServer) webhookSecretsPath() string {
 	if s.root == "" || store == nil || store.ActiveProfileID() == "" {
 		return ""
 	}
-	pid := regexp.MustCompile(`[^A-Za-z0-9_-]`).ReplaceAllString(store.ActiveProfileID(), "_")
+	pid := safeFileID(store.ActiveProfileID())
 	return filepath.Join(s.root, "bots-webhook-secrets-"+pid+".json")
 }
 

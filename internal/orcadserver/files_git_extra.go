@@ -301,13 +301,9 @@ func (c catalog) dispatchFilesExtra(ctx context.Context, principal *paired.Princ
 		if maxItems <= 0 || maxItems > 5000 {
 			maxItems = 2000
 		}
-		tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
+		root, _, rpcErr := c.openWorktreeRoot(ctx, p.Worktree)
 		if rpcErr != nil {
 			return nil, rpcErr, true
-		}
-		root, err := os.OpenRoot(tree.Path)
-		if err != nil {
-			return nil, fileFailure(err), true
 		}
 		defer root.Close()
 		onlyMD := req.Method == "files.listMarkdownDocuments"
@@ -357,7 +353,7 @@ func (c catalog) dispatchFilesExtra(ctx context.Context, principal *paired.Princ
 					return fs.SkipAll
 				}
 				documents = append(documents, markdownDocument{
-					FilePath:     filepath.Join(tree.Path, filepath.FromSlash(relPath)),
+					FilePath:     filepath.Join(root.Name(), filepath.FromSlash(relPath)),
 					RelativePath: relPath,
 					Basename:     name,
 					Name:         strings.TrimSuffix(name, ext),
@@ -408,13 +404,9 @@ func (c catalog) dispatchFilesExtra(ctx context.Context, principal *paired.Princ
 		if !ok {
 			return nil, rpcError("invalid_argument", "invalid_relative_path"), true
 		}
-		tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
+		root, _, rpcErr := c.openWorktreeRoot(ctx, p.Worktree)
 		if rpcErr != nil {
 			return nil, rpcErr, true
-		}
-		root, err := os.OpenRoot(tree.Path)
-		if err != nil {
-			return nil, fileFailure(err), true
 		}
 		defer root.Close()
 		nativeRel := filepath.FromSlash(rel)
@@ -455,13 +447,9 @@ func (c catalog) dispatchFilesExtra(ctx context.Context, principal *paired.Princ
 		if len(p.RelativePaths) > maxPathExistenceBatch {
 			return nil, rpcError("invalid_argument", fmt.Sprintf("relativePaths exceeds maximum batch size of %d", maxPathExistenceBatch)), true
 		}
-		tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
+		root, _, rpcErr := c.openWorktreeRoot(ctx, p.Worktree)
 		if rpcErr != nil {
 			return nil, rpcErr, true
-		}
-		root, err := os.OpenRoot(tree.Path)
-		if err != nil {
-			return nil, fileFailure(err), true
 		}
 		defer root.Close()
 		results := make([]map[string]any, len(p.RelativePaths))
@@ -496,13 +484,9 @@ func (c catalog) dispatchFilesExtra(ctx context.Context, principal *paired.Princ
 		if !ok {
 			return nil, rpcError("invalid_argument", "invalid_relative_path"), true
 		}
-		tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
+		root, treeID, rpcErr := c.openWorktreeRoot(ctx, p.Worktree)
 		if rpcErr != nil {
 			return nil, rpcErr, true
-		}
-		root, err := os.OpenRoot(tree.Path)
-		if err != nil {
-			return nil, fileFailure(err), true
 		}
 		defer root.Close()
 		nativeRel := filepath.FromSlash(rel)
@@ -522,7 +506,7 @@ func (c catalog) dispatchFilesExtra(ctx context.Context, principal *paired.Princ
 		if fErr != nil {
 			return nil, fErr, true
 		}
-		out["worktree"] = tree.ID
+		out["worktree"] = treeID
 		out["relativePath"] = rel
 		out["byteLength"] = st.Size()
 		out["size"] = st.Size()
@@ -547,13 +531,9 @@ func (c catalog) dispatchFilesExtra(ctx context.Context, principal *paired.Princ
 		if !ok {
 			return nil, rpcError("invalid_argument", "invalid_relative_path"), true
 		}
-		tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
+		root, _, rpcErr := c.openWorktreeRoot(ctx, p.Worktree)
 		if rpcErr != nil {
 			return nil, rpcErr, true
-		}
-		root, err := os.OpenRoot(tree.Path)
-		if err != nil {
-			return nil, fileFailure(err), true
 		}
 		defer root.Close()
 		f, err := root.Open(filepath.FromSlash(rel))
@@ -725,13 +705,9 @@ func (c catalog) dispatchFilesExtra(ctx context.Context, principal *paired.Princ
 		if err != nil {
 			return nil, rpcError("invalid_argument", "Invalid base64 payload"), true
 		}
-		tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
+		root, _, rpcErr := c.openWorktreeRoot(ctx, p.Worktree)
 		if rpcErr != nil {
 			return nil, rpcErr, true
-		}
-		root, err := os.OpenRoot(tree.Path)
-		if err != nil {
-			return nil, fileFailure(err), true
 		}
 		defer root.Close()
 		if parent := pathParentSlash(rel); parent != "" {
@@ -770,13 +746,9 @@ func (c catalog) dispatchFilesExtra(ctx context.Context, principal *paired.Princ
 		if !ok {
 			return nil, rpcError("invalid_argument", "invalid_relative_path"), true
 		}
-		tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
+		root, _, rpcErr := c.openWorktreeRoot(ctx, p.Worktree)
 		if rpcErr != nil {
 			return nil, rpcErr, true
-		}
-		root, err := os.OpenRoot(tree.Path)
-		if err != nil {
-			return nil, fileFailure(err), true
 		}
 		defer root.Close()
 		if parent := pathParentSlash(rel); parent != "" {
@@ -808,13 +780,9 @@ func (c catalog) dispatchFilesExtra(ctx context.Context, principal *paired.Princ
 		if !ok1 || !ok2 {
 			return nil, rpcError("invalid_argument", "invalid_relative_path"), true
 		}
-		tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
+		root, _, rpcErr := c.openWorktreeRoot(ctx, p.Worktree)
 		if rpcErr != nil {
 			return nil, rpcErr, true
-		}
-		root, err := os.OpenRoot(tree.Path)
-		if err != nil {
-			return nil, fileFailure(err), true
 		}
 		defer root.Close()
 		if parent := pathParentSlash(dstRel); parent != "" {
@@ -851,13 +819,9 @@ func (c catalog) dispatchFilesExtra(ctx context.Context, principal *paired.Princ
 		if !ok1 || !ok2 {
 			return nil, rpcError("invalid_argument", "invalid_relative_path"), true
 		}
-		tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
+		root, _, rpcErr := c.openWorktreeRoot(ctx, p.Worktree)
 		if rpcErr != nil {
 			return nil, rpcErr, true
-		}
-		root, err := os.OpenRoot(tree.Path)
-		if err != nil {
-			return nil, fileFailure(err), true
 		}
 		defer root.Close()
 		if err := copyInRootRecursive(root, srcRel, dstRel); err != nil {
@@ -880,13 +844,9 @@ func (c catalog) dispatchFilesExtra(ctx context.Context, principal *paired.Princ
 		if !ok {
 			return nil, rpcError("invalid_argument", "invalid_relative_path"), true
 		}
-		tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
+		root, _, rpcErr := c.openWorktreeRoot(ctx, p.Worktree)
 		if rpcErr != nil {
 			return nil, rpcErr, true
-		}
-		root, err := os.OpenRoot(tree.Path)
-		if err != nil {
-			return nil, fileFailure(err), true
 		}
 		defer root.Close()
 		rec := p.Recursive == nil || *p.Recursive
@@ -1163,30 +1123,11 @@ func (c catalog) dispatchFileContentSearch(ctx context.Context, req localrpc.Req
 	if maxRes <= 0 || maxRes > 2000 {
 		maxRes = 200
 	}
-	tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
+	root, _, rpcErr := c.openWorktreeRoot(ctx, p.Worktree)
 	if rpcErr != nil {
 		return nil, rpcErr, true
 	}
-	root, err := os.OpenRoot(tree.Path)
-	if err != nil {
-		return nil, fileFailure(err), true
-	}
 	defer root.Close()
-
-	pattern := p.Query
-	if !(p.UseRegex || p.Regex) {
-		pattern = regexp.QuoteMeta(pattern)
-	}
-	if p.WholeWord {
-		pattern = `\b` + pattern + `\b`
-	}
-	if !p.CaseSensitive {
-		pattern = `(?i)` + pattern
-	}
-	re, err := regexp.Compile(pattern)
-	if err != nil {
-		return nil, rpcError("invalid_argument", "Invalid search pattern: "+err.Error()), true
-	}
 
 	type lineMatch struct {
 		Line        int    `json:"line"`
@@ -1209,7 +1150,7 @@ func (c catalog) dispatchFileContentSearch(ctx context.Context, req localrpc.Req
 	total := 0
 	truncated := false
 
-	if rgMatches, rgTrunc, ok := searchWorkspaceContentRG(ctx, tree.Path, root, p.Query, p.UseRegex || p.Regex, p.WholeWord, p.CaseSensitive, maxRes); ok {
+	if rgMatches, rgTrunc, ok := searchWorkspaceContentRG(ctx, root.Name(), root, p.Query, p.UseRegex || p.Regex, p.WholeWord, p.CaseSensitive, maxRes); ok {
 		truncated = rgTrunc
 		groupIdx := make(map[string]int)
 		for _, m := range rgMatches {
@@ -1242,6 +1183,21 @@ func (c catalog) dispatchFileContentSearch(ctx context.Context, req localrpc.Req
 			"totalMatches": total,
 			"truncated":    truncated,
 		}, nil, true
+	}
+
+	pattern := p.Query
+	if !(p.UseRegex || p.Regex) {
+		pattern = regexp.QuoteMeta(pattern)
+	}
+	if p.WholeWord {
+		pattern = `\b` + pattern + `\b`
+	}
+	if !p.CaseSensitive {
+		pattern = `(?i)` + pattern
+	}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return nil, rpcError("invalid_argument", "Invalid search pattern: "+err.Error()), true
 	}
 
 	_ = fs.WalkDir(root.FS(), ".", func(relPath string, d fs.DirEntry, walkErr error) error {
@@ -1456,6 +1412,21 @@ func (c catalog) resolveGitWorktreePath(ctx context.Context, rawSelector string)
 		return orcarpc.WorktreeInfo{}, rpcError("runtime_error", "Workspace is not a Git worktree")
 	}
 	return w, nil
+}
+
+// Normalize the request's own path slice before passing literal pathspecs to Git.
+func normalizeGitPaths(paths []string) *orcarpc.RPCError {
+	if len(paths) == 0 {
+		return rpcError("invalid_argument", "filePath is required")
+	}
+	for i, path := range paths {
+		rel, ok := normalizeSafeRelPath(path, false)
+		if !ok {
+			return rpcError("invalid_argument", "invalid_relative_path")
+		}
+		paths[i] = rel
+	}
+	return nil
 }
 
 func (c catalog) dispatchGitExtra(ctx context.Context, principal *paired.Principal, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
@@ -1815,18 +1786,10 @@ func (c catalog) dispatchGitExtra(ctx context.Context, principal *paired.Princip
 			c.noteWorkspaceMutated()
 			return map[string]any{"ok": true}, nil, true
 		}
-		clean := make([]string, 0, len(paths))
-		for _, fp := range paths {
-			r, ok := normalizeSafeRelPath(fp, false)
-			if !ok {
-				return nil, rpcError("invalid_argument", "invalid_relative_path"), true
-			}
-			clean = append(clean, r)
+		if rpcErr := normalizeGitPaths(paths); rpcErr != nil {
+			return nil, rpcErr, true
 		}
-		if len(clean) == 0 {
-			return nil, rpcError("invalid_argument", "filePath is required"), true
-		}
-		args := append([]string{"--literal-pathspecs", "add", "--"}, clean...)
+		args := append([]string{"--literal-pathspecs", "add", "--"}, paths...)
 		if _, stderr, err := runGitCommand(ctx, w.Path, 10*time.Second, args...); err != nil {
 			return nil, rpcError("runtime_error", firstNonempty(strings.TrimSpace(string(stderr)), err.Error())), true
 		}
@@ -1850,10 +1813,8 @@ func (c catalog) dispatchGitExtra(ctx context.Context, principal *paired.Princip
 		if p.FilePath != "" {
 			paths = []string{p.FilePath}
 		}
-		hasHead := false
-		if _, _, hErr := runGitCommand(ctx, w.Path, 5*time.Second, "rev-parse", "--verify", "HEAD"); hErr == nil {
-			hasHead = true
-		}
+		_, _, headErr := runGitCommand(ctx, w.Path, 5*time.Second, "rev-parse", "--verify", "HEAD")
+		hasHead := headErr == nil
 		if len(paths) == 0 && req.Method == "git.bulkUnstage" {
 			var err error
 			var stderr []byte
@@ -1867,22 +1828,14 @@ func (c catalog) dispatchGitExtra(ctx context.Context, principal *paired.Princip
 			}
 			return map[string]any{"ok": true}, nil, true
 		}
-		clean := make([]string, 0, len(paths))
-		for _, fp := range paths {
-			r, ok := normalizeSafeRelPath(fp, false)
-			if !ok {
-				return nil, rpcError("invalid_argument", "invalid_relative_path"), true
-			}
-			clean = append(clean, r)
-		}
-		if len(clean) == 0 {
-			return nil, rpcError("invalid_argument", "filePath is required"), true
+		if rpcErr := normalizeGitPaths(paths); rpcErr != nil {
+			return nil, rpcErr, true
 		}
 		var args []string
 		if hasHead {
-			args = append([]string{"--literal-pathspecs", "reset", "HEAD", "--"}, clean...)
+			args = append([]string{"--literal-pathspecs", "reset", "HEAD", "--"}, paths...)
 		} else {
-			args = append([]string{"--literal-pathspecs", "rm", "--cached", "--"}, clean...)
+			args = append([]string{"--literal-pathspecs", "rm", "--cached", "--"}, paths...)
 		}
 		if _, stderr, err := runGitCommand(ctx, w.Path, 10*time.Second, args...); err != nil {
 			return nil, rpcError("runtime_error", firstNonempty(strings.TrimSpace(string(stderr)), err.Error())), true

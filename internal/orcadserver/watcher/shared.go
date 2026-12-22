@@ -53,6 +53,30 @@ func (s *Subscription) closeOnContext(ctx context.Context) {
 	}
 }
 
+// Native backends own the batch channel and stop on sub.done. On saturation,
+// replace the oldest batch with an overflow marker so the consumer can rescan.
+func deliverNativeBatch(sub *Subscription, batch []Event) {
+	if sub.closed.Load() {
+		return
+	}
+	select {
+	case sub.batches <- batch:
+		return
+	case <-sub.done:
+		return
+	default:
+	}
+	select {
+	case <-sub.batches:
+	default:
+	}
+	select {
+	case sub.batches <- []Event{{Kind: EventOverflow, Path: sub.path}}:
+	case <-sub.done:
+	default:
+	}
+}
+
 type pendingSub struct {
 	ch       chan error
 	canceled atomic.Bool
@@ -145,46 +169,15 @@ func (s *SharedSidecar) Subscribe(ctx context.Context, path string, filter Filte
 	if s == nil {
 		return nil, errors.New("shared sidecar is nil")
 	}
-	if path == "" {
-		return nil, errors.New("watcher path is required")
-	}
-	if filter.MaxEventsPerBatch < 0 {
-		return nil, errors.New("watcher max events per batch cannot be negative")
-	}
-	// The native backends can recurse even in shallow mode (within the
-	// requested includes), so it is not a safe exemption for volume roots.
-	if err := validateWatchRoot(path); err != nil {
+	if err := validateSubscription(path, filter); err != nil {
 		return nil, err
 	}
 
-	if s.isNative() {
-		id := s.nextID.Add(1)
-		sub := &Subscription{
-			id:      id,
-			sidecar: s,
-			path:    path,
-			filter:  filter,
-			batches: make(chan []Event, 128),
-			done:    make(chan struct{}),
-		}
-		s.mu.Lock()
-		if s.closed {
-			s.mu.Unlock()
-			return nil, errors.New("shared sidecar closed")
-		}
-		s.subs[id] = sub
-		s.mu.Unlock()
-		if err := startNativeSubscription(ctx, sub); err != nil {
-			_ = sub.Close()
-			close(sub.batches)
+	native := s.isNative()
+	if !native {
+		if err := s.ensureStarted(); err != nil {
 			return nil, err
 		}
-		sub.closeOnContext(ctx)
-		return sub, nil
-	}
-
-	if err := s.ensureStarted(); err != nil {
-		return nil, err
 	}
 
 	id := s.nextID.Add(1)
@@ -196,7 +189,10 @@ func (s *SharedSidecar) Subscribe(ctx context.Context, path string, filter Filte
 		batches: make(chan []Event, 128),
 		done:    make(chan struct{}),
 	}
-	pend := &pendingSub{ch: make(chan error, 1)}
+	var pend *pendingSub
+	if !native {
+		pend = &pendingSub{ch: make(chan error, 1)}
+	}
 
 	s.mu.Lock()
 	if s.closed {
@@ -204,8 +200,20 @@ func (s *SharedSidecar) Subscribe(ctx context.Context, path string, filter Filte
 		return nil, errors.New("shared sidecar closed")
 	}
 	s.subs[id] = sub
-	s.pending[id] = pend
+	if !native {
+		s.pending[id] = pend
+	}
 	s.mu.Unlock()
+
+	if native {
+		if err := startNativeSubscription(ctx, sub); err != nil {
+			_ = sub.Close()
+			close(sub.batches)
+			return nil, err
+		}
+		sub.closeOnContext(ctx)
+		return sub, nil
+	}
 
 	req := buildSubscribeMessage(id, path, filter)
 	if err := s.send(req); err != nil {
