@@ -3,13 +3,18 @@ package orcadserver
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
 
 func TestOwnerDialogIconIsTheAppIconOnlyFromAPackagedBundle(t *testing.T) {
 	root, _ := filepath.EvalSymlinks(t.TempDir())
-	res := filepath.Join(root, `GO"rca\x.app`, "Contents", "Resources")
+	name := "GOrca.app"
+	if runtime.GOOS != "windows" {
+		name = `GO"rca\x.app` // a quote and a backslash must come out escaped
+	}
+	res := filepath.Join(root, name, "Contents", "Resources")
 	if err := os.MkdirAll(res, 0o755); err != nil {
 		t.Fatal(err)
 	}
