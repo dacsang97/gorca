@@ -127,6 +127,40 @@ func TestGitSequencerContinueKeepsUnappliedCommit(t *testing.T) {
 	}
 }
 
+func TestGitSwitchRemotePrefersSameNameTracker(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("Git not installed")
+	}
+	dir := t.TempDir()
+	git := func(args ...string) string { return runGitTestCmd(t, dir, args...) }
+	git("init", "-b", "main")
+	git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+		"-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "upstream")
+	git("remote", "add", "origin", ".")
+	git("update-ref", "refs/remotes/origin/main", "HEAD")
+	git("branch", "--set-upstream-to=origin/main", "main")
+	git("branch", "--track", "a-tracker", "origin/main")
+	git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+		"-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "local work")
+	want := git("rev-parse", "HEAD")
+	git("checkout", "a-tracker")
+	s := runtimeServer{catalog: catalog{repos: []orcarpc.RepoInfo{{ID: "fixture", Path: dir}}}}
+	p, _ := json.Marshal(map[string]any{
+		"worktree": "id:fixture::" + filepath.ToSlash(dir),
+		"target":   map[string]string{"kind": "remote", "name": "origin/main"},
+	})
+	result, rpcErr := s.dispatch(t.Context(), nil, localrpc.Request{Method: "git.switchBranch", Params: p})
+	if rpcErr != nil {
+		t.Fatal(rpcErr)
+	}
+	if got := result.(map[string]any)["branch"]; got != "main" {
+		t.Fatalf("branch = %v, want main", got)
+	}
+	if got := git("rev-parse", "HEAD"); got != want {
+		t.Fatalf("HEAD = %s, want local commit %s", got, want)
+	}
+}
+
 func TestGitStatusReportsRenameSeparateStagingAndUntracked(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("Git not installed")
