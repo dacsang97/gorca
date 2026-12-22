@@ -438,6 +438,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		s.startWebhookListenerKeeper(ctx)
 		s.startDiscordKeeper(ctx)
 		go s.reconcileBotGroupTurns(ctx)
+		go s.followBotChats(ctx, "")
 		go s.reconcileLookArounds(ctx)
 		go s.cleanBotToolRuns()
 	}

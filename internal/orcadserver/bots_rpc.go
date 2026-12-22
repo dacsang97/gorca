@@ -1105,8 +1105,11 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 		s.orchestration.kickDelivery() // mail held while the bot was paused goes now
 	}
 	if agent := botString(next, "agent"); agent != botString(cur, "agent") {
-		// The automations that follow the bot run on its new agent.
-		afterUnlock = func() { s.syncBotAutomationsAgent(context.WithoutCancel(ctx), id, agent) }
+		// Its chats and the automations that follow the bot run on its new agent.
+		afterUnlock = func() {
+			s.followBotChats(context.WithoutCancel(ctx), id)
+			s.syncBotAutomationsAgent(context.WithoutCancel(ctx), id, agent)
+		}
 	}
 	return map[string]any{"bot": redactSensitiveRPCValue(next)}, nil
 }

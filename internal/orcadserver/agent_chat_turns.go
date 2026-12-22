@@ -311,6 +311,10 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 		binPath  string
 		switched bool
 	)
+	// A bot chat left on an agent its bot no longer uses moves before anything is built for the turn.
+	if rpcErr := m.followBotAgentHeld(ctx, sessionID); rpcErr != nil {
+		return nil, rpcErr
+	}
 	for {
 		var staged *stagedChatTarget
 		var rpcErr *orcarpc.RPCError
@@ -336,6 +340,9 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 			if staged != nil {
 				m.commitSwitchLocked(rec, staged, spec, now)
 				switched = true
+				if rec.Bot != nil {
+					rec.Bot.AgentFollowed = botPreface.botAgent // the owner's pick stands until the bot's agent changes
+				}
 			}
 			break
 		}

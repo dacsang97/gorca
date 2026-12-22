@@ -29,6 +29,9 @@ type botSessionState struct {
 	BotID string `json:"botId"`
 	// Only explicit picks in the composer seed later interactive chats.
 	ModelPickedAt int64 `json:"modelPickedAt,omitempty"`
+	// AgentFollowed is the bot's agent when this chat last took it, or its owner picked the
+	// chat's own; the chat moves again only once the bot's agent differs from it.
+	AgentFollowed string `json:"agentFollowed,omitempty"`
 	// Home: the bot's ongoing Home Chat. Retired: a Home Chat bot new-chat replaced; history only.
 	Home    bool `json:"home,omitempty"`
 	Retired bool `json:"retired,omitempty"`
@@ -226,6 +229,7 @@ type botTurnPreface struct {
 	botGone        bool
 	unavailable    bool
 	permissionMode string
+	botAgent       string
 	// mailTurn: the turn's text is Orca's mail block, already quoted; it goes as it is.
 	mailTurn bool
 	// automationTurn: an automation's run, Orca's own text with the prompt fenced; it goes as it is.
@@ -340,7 +344,7 @@ func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessio
 		return botTurnPreface{isBot: true, botGone: true}
 	}
 	name := botString(b, "name")
-	p := botTurnPreface{isBot: true, permissionMode: botLaunchPermissionMode(b), mailTurn: len(botTurnMail(ctx)) > 0, automationTurn: botTurnAutomation(ctx), groupTurn: botTurnGroup(ctx), groupHandoff: botTurnGroupHandoff(ctx), lookAroundTurn: botTurnLookAround(ctx), kickoffTurn: botTurnKickoff(ctx)}
+	p := botTurnPreface{isBot: true, botAgent: botString(b, "agent"), permissionMode: botLaunchPermissionMode(b), mailTurn: len(botTurnMail(ctx)) > 0, automationTurn: botTurnAutomation(ctx), groupTurn: botTurnGroup(ctx), groupHandoff: botTurnGroupHandoff(ctx), lookAroundTurn: botTurnLookAround(ctx), kickoffTurn: botTurnKickoff(ctx)}
 	directOnDevice := onDevice && !p.mailTurn && !p.automationTurn && !p.groupTurn && !p.lookAroundTurn && !p.kickoffTurn
 	rules := botRulesBody(name, st.BotID, agent, s.cliCommandName(), directOnDevice)
 	p.rulesHash = botRulesHash(rules)
@@ -755,7 +759,7 @@ func (s *runtimeServer) createBotSessionLocked(ctx context.Context, b botRecord,
 		Items:          []*agentRenderItem{},
 		DetailByItemID: map[string]string{}, PendingPrompts: map[string]*pendingPromptState{},
 		Receipts: map[string]operationReceipt{}, CreatedAt: now, UpdatedAt: now,
-		Bot: &botSessionState{BotID: id, Home: home},
+		Bot: &botSessionState{BotID: id, Home: home, AgentFollowed: botString(b, "agent")},
 	}
 	m.mu.Lock()
 	if interactive && agent == "omp" {

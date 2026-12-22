@@ -274,6 +274,12 @@ func (s *runtimeServer) newGroupMemberChat(ctx context.Context, botID string, g 
 		m.mu.Lock()
 		if rec := m.sessions[sid]; rec != nil && rec.Bot != nil {
 			rec.Bot.GroupID, rec.Bot.GroupThreadID = g.ID, threadID
+			if model, effort := m.botModelLocked(botID, rec.Agent); model != "" {
+				setSessionOption(rec, "model", model)
+				if effort != "" {
+					setSessionOption(rec, "effort", effort)
+				}
+			}
 			m.saveSessionLocked(rec)
 		}
 		m.mu.Unlock()
