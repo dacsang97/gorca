@@ -15,10 +15,10 @@ func TestOwnerDialogIconIsTheAppIconOnlyFromAPackagedBundle(t *testing.T) {
 		name = `GO"rca\x.app` // a quote and a backslash must come out escaped
 	}
 	res := filepath.Join(root, name, "Contents", "Resources")
-	if err := os.MkdirAll(res, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(res, "gorcad"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	orcad := filepath.Join(res, "gorcad")
+	orcad := filepath.Join(res, "gorcad", "gorcad") // the packaged layout
 	if err := os.WriteFile(orcad, nil, 0o755); err != nil {
 		t.Fatal(err)
 	}

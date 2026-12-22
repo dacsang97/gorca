@@ -62,7 +62,7 @@ var ownerDialog = func(ctx context.Context, title, summary, detail string) error
 }
 
 // ownerDialogIcon is the icon clause of the confirmation: GOrca's own app icon when orcad runs
-// from the packaged app bundle (Contents/Resources/AppIcon.icns beside it), the caution icon
+// from the packaged app bundle (Contents/Resources/AppIcon.icns above its gorcad folder), the caution icon
 // everywhere else (a development build, a loose binary, a missing file). The path is derived from
 // orcad's own location, never from a client, and is quoted as an AppleScript string.
 func ownerDialogIcon() string {
@@ -77,11 +77,14 @@ func ownerIconClause(orcadPath string) string {
 	if real, err := filepath.EvalSymlinks(orcadPath); err == nil {
 		orcadPath = real
 	}
-	dir := filepath.Dir(orcadPath)
-	if filepath.Base(dir) != "Resources" || filepath.Base(filepath.Dir(dir)) != "Contents" || !strings.HasSuffix(filepath.Dir(filepath.Dir(dir)), ".app") {
+	// The packaged app keeps orcad in a folder of Resources (Contents/Resources/gorcad/gorcad,
+	// see scripts/stage-native-orcad.go), beside the AppIcon.icns MyGo writes there.
+	res := filepath.Dir(filepath.Dir(orcadPath))
+	contents := filepath.Dir(res)
+	if filepath.Base(res) != "Resources" || filepath.Base(contents) != "Contents" || !strings.HasSuffix(filepath.Dir(contents), ".app") {
 		return "caution"
 	}
-	icon := filepath.Join(dir, "AppIcon.icns")
+	icon := filepath.Join(res, "AppIcon.icns")
 	if fi, err := os.Stat(icon); err != nil || !fi.Mode().IsRegular() {
 		return "caution"
 	}
