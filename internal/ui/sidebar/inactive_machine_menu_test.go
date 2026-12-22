@@ -4,7 +4,9 @@ import (
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -12,7 +14,6 @@ import (
 // machine that holds the row, not on the one whose workspace is open.
 func TestContextMenusActOnTheRowsMachineWhicheverIsActive(t *testing.T) {
 	s := NewState()
-	split := float32(420)
 	snap := state.Snapshot{Runtime: state.RuntimeStatus{Connected: true}}
 	local := MachineCatalog{Name: "This computer", Active: true}
 	studio := MachineCatalog{
@@ -34,14 +35,11 @@ func TestContextMenusActOnTheRowsMachineWhicheverIsActive(t *testing.T) {
 		case removeWorktree, removeWorkspace:
 			cb.OnRemoveWorktree(t.machine, t.id)
 		}
-		s.removeTarget, s.removeOpen = removeTarget{}, false
+		s.removeOpen.Set(false)
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, s, snap, &split, false, cb)
-	}, 320, 900)
 	cb = Callbacks{
 		Palette:  theme.Dark,
-		Machines: []MachineCatalog{local, studio},
+		Machines: rx.Const([]MachineCatalog{local, studio}),
 		OnSetProjectColor: func(machineID, repoID, _ string) {
 			colored = [2]string{machineID, repoID}
 		},
@@ -52,6 +50,9 @@ func TestContextMenusActOnTheRowsMachineWhicheverIsActive(t *testing.T) {
 			removedSpace = [2]string{machineID, wtID}
 		},
 	}
+	tester := newTester(t, func() {
+		Render(s, nil, withSnap(snap, cb))
+	}, 320, 900)
 	tester.Frame()
 
 	if err := tester.RightClick("Studio project"); err != nil {
@@ -114,9 +115,11 @@ func TestSpaceMenuHidesRemoveOnlyForKnownUnreachablePairedMachine(t *testing.T) 
 				OnRemoveWorktree:  func(string, string) {},
 				OnRenameWorkspace: func(string, string, string) {},
 			}
-			tester := ui.NewTester(func(c *ui.Context) {
-				row := ui.ButtonBase(c).Label("Feature").Size(100, 32)
-				spaceContextMenu(c, s, row, "feature", tc.id, tc.status, project, wt, "Feature", cb)
+			tester := newTester(t, func() {
+				row := ui.ButtonBase().Label("Feature").Style(style.Width(100), style.Height(32))
+				newView(s, cb, false).spaceContextMenu(row, func() (menuSpace, bool) {
+					return menuSpace{tc.id, tc.status, project, wt, "Feature"}, true
+				})
 			}, 320, 240)
 			tester.Frame()
 			if err := tester.RightClick("Feature"); err != nil {

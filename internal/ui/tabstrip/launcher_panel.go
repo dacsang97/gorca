@@ -4,8 +4,10 @@ import (
 	"slices"
 
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -14,206 +16,346 @@ const (
 	modelListMaxH float32 = 224
 )
 
-// renderSetupPanel fills the panel beside an agent row: what to launch the
-// agent on, and the two ways to launch it.
-func renderSetupPanel(c *ui.Context, panel ui.Element, s *launcherState, l Launcher, agent LauncherAgent, opened, narrow bool, p theme.Palette) {
-	st := setup{agent: agent, draft: s.draft(agent.ID)}
-	if st.offersModels() && l.Models != nil {
-		st.models = l.Models(agent.ID)
-	}
-	d := st.draft
-	if opened {
-		d.search = ""
-		st.seatCursor()
-	}
-	st.settle()
-	rows := st.rows()
-	d.cursor = max(0, min(d.cursor, len(rows)-1))
+// setupView is one showing of the panel beside an agent row: what to launch
+// the agent on, and the two ways to launch it.
+type setupView struct {
+	*launcherView
+	row    agentRow
+	anchor ui.Element
+	d      *agentDraft
+	agent  *ui.Memo[LauncherAgent]
+	models *ui.Memo[LauncherModels]
+	rows   *ui.Memo[[]modelRow]
+	body   ui.Element
+	// The controls Tab walks, in order; those that do not show are zero.
+	search               *ui.TextInputElement
+	effort, fast, prompt ui.Element
+}
 
-	launch := func(action setupAction) {
-		var start func(LauncherAgent, LaunchPicks, func())
-		var picks LaunchPicks
-		switch action {
-		case setupLaunchTerminal:
-			start, picks = l.LaunchTerminal, st.terminalPicks()
-		case setupLaunchChat:
-			start, picks = l.LaunchChat, st.chatPicks()
+func (v *launcherView) renderSetupPanel(panel, row ui.Element, r agentRow, agent *ui.Memo[LauncherAgent], f *flyout) {
+	c, p := ui.Current(), v.p
+	sv := &setupView{launcherView: v, row: r, anchor: row, d: v.st.draft(r.id), agent: agent}
+	v.st.panel = r.id
+	f.panel, f.focus = panel, sv.focusFirst
+	ui.OnCleanup(func() {
+		if v.st.panel == r.id {
+			v.st.panel = ""
 		}
-		if start == nil {
-			return
+	})
+	sv.models = rx.DeriveDeep(func() LauncherModels {
+		if models := v.offer.Get().Models; models != nil && (setup{agent: agent.Get()}).offersModels() {
+			return models(r.id)
 		}
-		// The prompt goes only once the host started the agent with it; a
-		// refused launch leaves it here for another try. One edited in the
-		// meantime is a new prompt and stays.
-		sent := d.prompt.Version()
-		start(agent, picks, func() {
+		return LauncherModels{}
+	})
+	sv.rows = ui.NewMemoFunc(func() []modelRow { return sv.read().rows() }, slices.Equal)
+
+	sv.d.search = ""
+	ui.Untrack(sv.read).seatCursor()
+	// What the host lists and what the agent takes may drop a pick.
+	ui.WatchFunc(func() setup { return setup{agent: agent.Get(), models: sv.models.Get()} },
+		func(_, _ setup) { sv.edit(func(setup) {}) }, nil)
+
+	width := func() float32 { return setupPanelWidth(row.LayoutBounds(), c.Size().Get().Width) }
+	narrow := ui.NewMemo(func() bool { return width() < setupStackBelow })
+	uikit.StyleMenuPopup(panel, setupWidth, p)
+	panel.Role(ui.RoleMenu).Label(r.name).Style(s.Padding(0), s.Width(width))
+
+	// The keys belong to the whole panel, so they work from the search field,
+	// the list and the controls alike. The prompt keeps plain Enter for itself.
+	sv.body = ui.Column().Style(s.Width(s.Fill)).TabStop(false).FocusRing(false)
+	sv.body.OnKey(func(ev ui.KeyEvent) bool {
+		if ev.Key == ui.KeyLeft && ev.Mods == 0 {
+			f.open.Set(false)
+			return true
+		}
+		return sv.key(ev)
+	}).Children(func() { sv.content(narrow) })
+
+	// A click on the panel's bare parts gives the focus to the body, which
+	// passes it on to the search field. The pointer brings it over when it
+	// comes in.
+	ui.Watch(sv.body.Focused, func(on, _ bool) {
+		if on {
+			sv.focusFirst()
+		}
+	})
+	keep := func() {
+		if !ui.Untrack(panel.FocusWithin) {
+			sv.focusFirst()
+		}
+	}
+	panel.OnHover(func(in bool) {
+		if in {
+			v.flyouts.stopAim()
+			keep()
+		}
+	})
+	// A press on a disabled button takes the focus away.
+	panel.OnPressInside(keep)
+	if f.keys {
+		f.keys = false
+		sv.focusFirst()
+	}
+}
+
+// read is the agent's draft against what its host lists, followed.
+func (sv *setupView) read() setup {
+	sv.d.rev.Track()
+	return setup{agent: sv.agent.Get(), models: sv.models.Get(), draft: sv.d}
+}
+
+// edit changes the draft, and keeps it to what the host takes.
+func (sv *setupView) edit(change func(st setup)) {
+	st := ui.Untrack(sv.read)
+	change(st)
+	st.settle()
+	sv.d.cursor = max(0, min(sv.d.cursor, len(st.rows())-1))
+	sv.d.rev.Touch()
+}
+
+func (sv *setupView) launch(action setupAction) {
+	var start func(LauncherAgent, LaunchPicks, func())
+	var picks LaunchPicks
+	st, l := ui.Untrack(sv.read), sv.last
+	switch action {
+	case setupLaunchTerminal:
+		start, picks = l.LaunchTerminal, st.terminalPicks()
+	case setupLaunchChat:
+		start, picks = l.LaunchChat, st.chatPicks()
+	}
+	if start == nil {
+		return
+	}
+	// The prompt goes only once the host started the agent with it; a
+	// refused launch leaves it here for another try. One edited in the
+	// meantime is a new prompt and stays.
+	c, d := ui.Current(), sv.d
+	sent := d.prompt.Version()
+	start(st.agent, picks, func() {
+		c.Post(func() {
 			if d.prompt.Version() == sent {
 				d.prompt.Set("")
 			}
 		})
-		s.open = false
-	}
-
-	// The keys belong to the whole panel, so they work from the search field,
-	// the list and the controls alike. The prompt keeps plain Enter for itself.
-	// Keyed by the agent, so one agent's caret and scroll are not another's.
-	body := ui.Column(c.Key("setup:" + agent.ID)).FillWidth().TabStop(false).FocusRing(false)
-	enter := body.Shortcut(0, ui.KeyEnter)
-	modEnter := body.Shortcut(ui.Cmd, ui.KeyEnter)
-	// The popover closes on Tab; in the panel Tab walks its controls instead,
-	// which is the keyboard's way to the prompt.
-	tab, backTab := body.Shortcut(0, ui.KeyTab), body.Shortcut(ui.Shift, ui.KeyTab)
-	stops := []ui.Element{body}
-	body.Children(func() {
-		showsList := len(st.models.Models) > 0 && st.offersModels()
-		if showsList {
-			search := setupSearch(c, st, p)
-			stops[0] = search
-			if search.Changed() {
-				st.seatCursor()
-			}
-			enter = enter || search.Submitted()
-			if body.Shortcut(0, ui.KeyDown) {
-				st.moveCursor(1)
-			}
-			if body.Shortcut(0, ui.KeyUp) {
-				st.moveCursor(-1)
-			}
-			theme.HDivider(c, p.BorderSubtle)
-			if setupModelList(c, st, rows, p) {
-				search.Focus()
-			}
-		}
-		if note := setupModelsNote(st); note != "" {
-			setupStatus(c, note, st.models.Status == uikit.ModelsLoading, p)
-		}
-		efforts, fast := st.efforts(), st.offersFast()
-		if len(efforts) > 0 || fast {
-			theme.HDivider(c, p.BorderSubtle)
-			ui.Column(c).FillWidth().Padding(6, setupPadX-4).Gap(2).Children(func() {
-				if len(efforts) > 0 {
-					stops = append(stops, setupEffort(c, d, efforts, p))
-				}
-				if fast {
-					stops = append(stops, setupFast(c, d, p))
-				}
-			})
-		}
-		theme.HDivider(c, p.BorderSubtle)
-		ui.Column(c).FillWidth().Padding(setupPadX).Gap(8).Children(func() {
-			if st.offersPrompt() {
-				stops = append(stops, uikit.TextAreaBuffer(c, &d.prompt, p, uikit.TextAreaProps{
-					Placeholder: "Add a prompt (optional)",
-					Label:       "Prompt",
-					Height:      64,
-				}))
-			}
-			blocked, chatBlocked := st.terminalBlocked(), st.launchBlocked() != ""
-			if blocked != "" {
-				setupNote(c, blocked, p.Warning, p)
-			} else if note := st.terminalSkips(); note != "" {
-				setupNote(c, note, p.TextMuted, p)
-			}
-			var buttons ui.Element
-			if narrow {
-				buttons = ui.Column(c)
-			} else {
-				buttons = ui.Row(c)
-			}
-			buttons.FillWidth().Gap(8).Children(func() {
-				// The stock keycap is drawn for the popover's surface; on the
-				// solid button it takes the button's ink to stay readable.
-				solid := p
-				solid.FillTertiary, solid.BorderSubtle, solid.TextSecondary = p.SolidText.Alpha(0.12), p.SolidText.Alpha(0.22), p.SolidText
-				// The default surface is the solid button and takes plain Enter.
-				surface := func(label string, isDefault, disabled bool, action setupAction) {
-					pal, props := p, uikit.ButtonProps{Hotkey: "mod+enter", AlignStart: true, Disabled: disabled, Block: narrow}
-					if isDefault {
-						pal, props.Variant, props.Hotkey = solid, uikit.BtnPrimary, "enter"
-					}
-					button := uikit.Button(c, label, pal, props)
-					if !narrow {
-						button.Grow(1).Basis(0).MinWidth(0)
-					}
-					if button.Clicked() {
-						launch(action)
-					}
-				}
-				// The other surface comes first, the default last, as in Orca.
-				if agent.DefaultChat {
-					surface("Launch terminal", false, blocked != "", setupLaunchTerminal)
-					surface("Launch chat", true, chatBlocked, setupLaunchChat)
-					return
-				}
-				if agent.Chat {
-					surface("Launch chat", false, chatBlocked, setupLaunchChat)
-				}
-				surface("Launch terminal", true, blocked != "", setupLaunchTerminal)
-			})
-		})
 	})
+	// From the popover, the focus goes back to where it was before.
+	sv.anchor.Focus()
+	sv.st.open.Set(false)
+}
 
-	// The panel takes the focus when the keys open it, and a click on its
-	// bare parts gives it to the body: both pass it on to the search field.
-	// The pointer brings the focus over when it comes in. A panel reopened
-	// while its last showing still fades out starts on the search field too.
-	within := panel.FocusWithin()
-	if panel.Focused() || body.Focused() || (opened && within) || (panel.Hovered() && !within) {
-		stops[0].Focus()
-	}
-	if tab || backTab {
-		at := slices.IndexFunc(stops, func(stop ui.Element) bool { return stop.Focused() })
-		step := 1
-		if backTab {
-			step = len(stops) - 1
-		}
-		stops[(max(at, 0)+step)%len(stops)].Focus()
-	}
+// key runs the panel's keys.
+func (sv *setupView) key(ev ui.KeyEvent) bool {
 	switch {
-	case modEnter:
-		launch(st.onEnter(true))
-	case enter:
-		launch(st.onEnter(false))
-	}
-}
-
-func setupSearch(c *ui.Context, st setup, p theme.Palette) ui.Element {
-	var input ui.Element
-	ui.Row(c).FillWidth().Padding(4, 2).Children(func() {
-		input = uikit.Input(c, &st.draft.search, p, uikit.InputProps{
-			Variant:     uikit.FieldBorderless,
-			Prefix:      icons.Search,
-			Placeholder: "Search " + st.agent.Name + " models…",
-		})
-	})
-	return input
-}
-
-// setupModelList draws the model rows and reports whether one was picked.
-func setupModelList(c *ui.Context, st setup, rows []modelRow, p theme.Palette) (picked bool) {
-	if len(rows) == 0 {
-		setupStatus(c, "No models match.", false, p)
+	case ev.Key == ui.KeyEnter && (ev.Mods == 0 || ev.Mods == ui.Cmd):
+		action := setupNone
+		sv.edit(func(st setup) { action = st.onEnter(ev.Mods != 0) })
+		sv.launch(action)
+	case ev.Key == ui.KeyTab && (ev.Mods == 0 || ev.Mods == ui.Shift):
+		sv.walk(ev.Mods != 0)
+	case ev.Key == ui.KeyDown && ev.Mods == 0 && sv.search != nil:
+		sv.edit(func(st setup) { st.moveCursor(1) })
+	case ev.Key == ui.KeyUp && ev.Mods == 0 && sv.search != nil:
+		sv.edit(func(st setup) { st.moveCursor(-1) })
+	default:
 		return false
 	}
-	d := st.draft
-	ui.Scroll(c).FillWidth().MaxHeight(modelListMaxH).Padding(4).Children(func() {
+	return true
+}
+
+func (sv *setupView) first() ui.Element {
+	if sv.search != nil {
+		return sv.search.Element
+	}
+	return sv.body
+}
+
+func (sv *setupView) focusFirst() { sv.first().Focus() }
+
+// walk moves the focus to the next control, round the panel.
+func (sv *setupView) walk(back bool) {
+	stops := []ui.Element{sv.first()}
+	for _, el := range []ui.Element{sv.effort, sv.fast, sv.prompt} {
+		if el != (ui.Element{}) {
+			stops = append(stops, el)
+		}
+	}
+	at := slices.IndexFunc(stops, func(el ui.Element) bool { return ui.Untrack(el.Focused) })
+	step := 1
+	if back {
+		step = len(stops) - 1
+	}
+	stops[(max(at, 0)+step)%len(stops)].Focus()
+}
+
+// stop keeps el in *at while it shows.
+func stop(at *ui.Element, el ui.Element) {
+	*at = el
+	ui.OnCleanup(func() { *at = ui.Element{} })
+}
+
+func (sv *setupView) content(narrow *ui.Memo[bool]) {
+	p := sv.p
+	ui.Show(func() bool { return len(sv.models.Get().Models) > 0 }, func() {
+		sv.searchField()
+		theme.HDivider(p.BorderSubtle)
+		sv.modelList()
+	})
+	note := func() string { return setupModelsNote(sv.read()) }
+	ui.Show(func() bool { return note() != "" }, func() {
+		setupStatus(note, func() bool { return sv.models.Get().Status == uikit.ModelsLoading }, p)
+	})
+
+	efforts := ui.NewMemoFunc(func() []LauncherEffort { return sv.read().efforts() }, slices.Equal)
+	hasEfforts := func() bool { return len(efforts.Get()) > 0 }
+	fast := ui.NewMemo(func() bool { return sv.read().offersFast() })
+	ui.Show(func() bool { return hasEfforts() || fast.Get() }, func() {
+		theme.HDivider(p.BorderSubtle)
+		ui.Column().Style(s.Width(s.Fill), s.Padding(6, setupPadX-4), s.Gap(2)).Children(func() {
+			ui.Show(hasEfforts, func() { sv.effortRow(efforts) })
+			ui.Show(fast, sv.fastRow)
+		})
+	})
+
+	theme.HDivider(p.BorderSubtle)
+	ui.Column().Style(s.Width(s.Fill), s.Padding(setupPadX), s.Gap(8)).Children(func() {
+		ui.Show(func() bool { return sv.read().offersPrompt() }, func() {
+			stop(&sv.prompt, uikit.TextAreaBuffer(&sv.d.prompt, p, uikit.TextAreaProps{
+				Placeholder: "Add a prompt (optional)",
+				Label:       "Prompt",
+				Height:      64,
+			}).OnKey(func(ev ui.KeyEvent) bool {
+				return (ev.Key == ui.KeyTab || ev.Key == ui.KeyEnter && ev.Mods == ui.Cmd) && sv.key(ev)
+			}))
+		})
+		blocked := ui.NewMemo(func() string {
+			sv.d.prompt.Edits()
+			return sv.read().terminalBlocked()
+		})
+		note := ui.NewMemo(func() string {
+			if reason := blocked.Get(); reason != "" {
+				return reason
+			}
+			return sv.read().terminalSkips()
+		})
+		ui.Show(func() bool { return note.Get() != "" }, func() {
+			ui.Text(note).Style(s.FontSize(theme.FontXS+0.5), s.Width(s.Fill), s.TextColor(p.TextMuted),
+				s.When(func() bool { return blocked.Get() != "" }, s.TextColor(p.Warning)))
+		})
+		sv.launchButtons(blocked, narrow)
+	})
+}
+
+func (sv *setupView) launchButtons(blocked *ui.Memo[string], narrow *ui.Memo[bool]) {
+	p := sv.p
+	terminalBlocked := func() bool { return blocked.Get() != "" }
+	chatBlocked := func() bool { return sv.read().launchBlocked() != "" }
+	type surfaces struct{ chat, chatFirst bool }
+	ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.When(narrow, s.Direction(s.Vertical))).Children(func() {
+		ui.DynamicOn(func() surfaces {
+			a := sv.agent.Get()
+			return surfaces{chat: a.Chat, chatFirst: a.DefaultChat}
+		}, func(on surfaces) {
+			// The default surface is the solid button and takes plain Enter.
+			surface := func(label string, isDefault bool, disabled func() bool, action setupAction) {
+				props := uikit.ButtonProps{Hotkey: "mod+enter", AlignStart: true, Disabled: disabled}
+				if isDefault {
+					props.Variant, props.Hotkey = uikit.BtnPrimary, "enter"
+				}
+				uikit.Button(label, p, props).
+					Style(s.When(narrow, s.Width(s.Fill)), s.When(rx.Not(narrow.Get), s.Grow(1), s.Basis(0), s.MinWidth(0))).
+					OnClick(func() { sv.launch(action) })
+			}
+			// The other surface comes first, the default last, as in Orca.
+			if on.chatFirst {
+				surface("Launch terminal", false, terminalBlocked, setupLaunchTerminal)
+				surface("Launch chat", true, chatBlocked, setupLaunchChat)
+				return
+			}
+			if on.chat {
+				surface("Launch chat", false, chatBlocked, setupLaunchChat)
+			}
+			surface("Launch terminal", true, terminalBlocked, setupLaunchTerminal)
+		})
+	})
+}
+
+func (sv *setupView) searchField() {
+	query := rx.Mirror(func() string { sv.d.rev.Track(); return sv.d.search })
+	ui.Row().Style(s.Width(s.Fill), s.Padding(4, 2)).Children(func() {
+		sv.search = uikit.Input(query, sv.p, uikit.InputProps{
+			Variant:     uikit.FieldBorderless,
+			Prefix:      icons.Search,
+			Placeholder: "Search " + sv.row.name + " models…",
+		})
+	})
+	search := sv.search
+	ui.OnCleanup(func() { sv.search = nil })
+	search.OnChange(func() {
+		sv.edit(func(st setup) {
+			st.draft.search = query.Peek()
+			st.seatCursor()
+		})
+	})
+	search.OnKey(func(ev ui.KeyEvent) bool { return !search.Composing() && sv.key(ev) })
+	// The models came while the panel had the focus.
+	if ui.Untrack(sv.body.Focused) {
+		search.AutoFocus()
+	}
+}
+
+// listEntry is a model's row, or the heading of a provider's models.
+type listEntry struct {
+	key, heading string
+	row          modelRow
+}
+
+func (sv *setupView) modelList() {
+	p, d := sv.p, sv.d
+	entries := ui.NewMemoFunc(func() []listEntry {
+		rows := sv.rows.Get()
+		entries := make([]listEntry, 0, len(rows))
 		for i, row := range rows {
 			if row.group != "" && (i == 0 || rows[i-1].group != row.group) {
-				uikit.ProviderHeading(c.Key("provider:"+row.group), row.group, p)
+				entries = append(entries, listEntry{key: "provider:" + row.group, heading: row.group})
 			}
-			item := uikit.ModelRow(c.Key("model:"+row.id), p, uikit.ModelRowProps{
-				Label: row.label, Detail: row.detail,
-				Checked: row.id == d.model, Highlighted: i == d.cursor, Reveal: d.reveal,
-			})
-			if item.Clicked() {
-				d.cursor = i
-				st.pickModel(row.id)
-				picked = true
-			}
+			entries = append(entries, listEntry{key: "model:" + row.id, row: row})
 		}
-	})
-	d.reveal = false
-	return picked
+		return entries
+	}, slices.Equal)
+	picked := ui.NewSelector(rx.Derive(func() string { return d.model }, &d.rev))
+	cursor := ui.NewSelector(rx.Derive(func() string {
+		rows := sv.rows.Get()
+		if len(rows) == 0 {
+			return ""
+		}
+		return "model:" + rows[max(0, min(d.cursor, len(rows)-1))].id
+	}, &d.rev))
+	reveal := rx.Derive(func() bool { return d.reveal }, &d.rev)
+
+	ui.Show(func() bool { return len(entries.Get()) > 0 }, func() {
+		ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(modelListMaxH), s.Padding(4)).Children(func() {
+			ui.For(entries, func(e listEntry) string { return e.key }, func(e listEntry) {
+				if e.heading != "" {
+					uikit.ProviderHeading(e.heading, p)
+					return
+				}
+				uikit.ModelRow(p, uikit.ModelRowProps{
+					Label: e.row.label, Detail: rx.Const(e.row.detail),
+					Checked:     func() bool { return picked.Is(e.row.id) },
+					Highlighted: func() bool { return cursor.Is(e.key) },
+					Reveal:      reveal.Get,
+				}).OnClick(func() {
+					sv.edit(func(st setup) {
+						at := slices.IndexFunc(st.rows(), func(r modelRow) bool { return r.id == e.row.id })
+						d.cursor, d.reveal = max(0, at), false
+						st.pickModel(e.row.id)
+					})
+					sv.focusFirst()
+				})
+			})
+		})
+	}, func() { setupStatus(rx.Const("No models match."), nil, p) })
 }
 
 // setupModelsNote says why the model list is missing or may be incomplete.
@@ -224,54 +366,51 @@ func setupModelsNote(st setup) string {
 	return uikit.ModelsNote(st.models.Status, st.agent.Name, len(st.models.Models) > 0)
 }
 
-func setupStatus(c *ui.Context, text string, busy bool, p theme.Palette) {
-	ui.Row(c).FillWidth().Padding(10, setupPadX+2).Gap(8).AlignItems(ui.Center).Children(func() {
-		if busy {
-			uikit.Spinner(c, 12, p.TextMuted)
+func setupStatus(text func() string, busy func() bool, p theme.Palette) {
+	ui.Row().Style(s.Width(s.Fill), s.Padding(10, setupPadX+2), s.Gap(8), s.Align(s.Center)).Children(func() {
+		if busy != nil {
+			ui.Show(busy, func() { uikit.Spinner(12, p.TextMuted) })
 		}
-		ui.Text(c, text).FontSize(theme.FontSM).TextColor(p.TextMuted).Grow(1).MinWidth(0).Wrap()
+		ui.Text(text).Style(s.FontSize(theme.FontSM), s.TextColor(p.TextMuted), s.Grow(1), s.MinWidth(0))
 	})
 }
 
-func setupNote(c *ui.Context, text string, ink ui.Color, p theme.Palette) {
-	ui.Text(c, text).FontSize(theme.FontXS + 0.5).TextColor(ink).FillWidth().Wrap()
-}
-
-// setupEffort draws the effort slider: one stop per level, Default first.
-func setupEffort(c *ui.Context, d *agentDraft, stops []LauncherEffort, p theme.Palette) (slider ui.Element) {
-	at := max(0, effortIndex(stops, d.effort))
-	ui.Row(c).FillWidth().Height(theme.ControlSM).PaddingX(4).Gap(10).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, "Effort").FontSize(theme.FontSM).TextColor(p.TextSecondary).SingleLine().Width(40).Shrink(0)
-		var moved int
-		slider, moved = uikit.StopSlider(c, &d.effortPos, p, uikit.StopSliderProps{
-			Label: "Effort", Stops: len(stops), At: at,
-			Name: func(stop int) string { return stops[stop].Label },
-		})
-		if moved >= 0 {
-			at = moved
-			d.effort = stops[at].Value
+// effortRow draws the effort slider: one stop per level, Default first.
+func (sv *setupView) effortRow(stops *ui.Memo[[]LauncherEffort]) {
+	p, d := sv.p, sv.d
+	at := rx.Derive(func() int { return max(0, effortIndex(stops.Get(), d.effort)) }, &d.rev)
+	name := func(stop int) string {
+		if stops := stops.Get(); stop < len(stops) {
+			return stops[stop].Label
 		}
-		ui.Text(c, stops[at].Label).FontSize(theme.FontSM).FontWeight(theme.WeightMedium).
-			TextColor(p.TextPrimary).SingleLine().Width(52).Shrink(0).TextAlign(ui.End)
+		return ""
+	}
+	ui.Row().Style(s.Width(s.Fill), s.Height(theme.ControlSM), s.Padding(0, 4, 0, 4), s.Gap(10), s.Align(s.Center)).Children(func() {
+		ui.Text("Effort").Style(s.FontSize(theme.FontSM), s.TextColor(p.TextSecondary), s.SingleLine(true), s.Width(40), s.NoShrink(true))
+		stop(&sv.effort, uikit.StopSlider(p, uikit.StopSliderProps{
+			Label: "Effort", Stops: func() int { return len(stops.Get()) }, At: at.Get, Name: name,
+			OnMove: func(to int) {
+				if stops := stops.Peek(); to >= 0 && to < len(stops) {
+					sv.edit(func(setup) { d.effort = stops[to].Value })
+				}
+			},
+		}))
+		ui.Text(func() string { return name(at.Get()) }).Style(s.FontSize(theme.FontSM), s.FontWeight(s.Weight(theme.WeightMedium)), s.TextColor(p.TextPrimary), s.SingleLine(true), s.Width(52), s.NoShrink(true), s.TextAlign(s.End))
 	})
-	return slider
 }
 
-// setupFast draws the Fast toggle. The whole row toggles, by a click or by
+// fastRow draws the Fast toggle. The whole row toggles, by a click or by
 // Space while it has the focus, not only the small switch.
-func setupFast(c *ui.Context, d *agentDraft, p theme.Palette) ui.Element {
-	row := ui.Row(c).FillWidth().Height(theme.ControlSM).PaddingX(4).Radius(theme.RadiusXS).Gap(8).
-		AlignItems(ui.Center).Cursor(ui.CursorPointer).Focusable().FocusRing(false)
-	if row.Focused() {
-		row.Background(p.FillTertiary)
-	}
-	row.Children(func() {
-		ui.Icon(c, icons.Zap).Size(13, 13).TextColor(p.TextSecondary).Shrink(0)
-		ui.Text(c, "Fast").FontSize(theme.FontSM).TextColor(p.TextSecondary).SingleLine().Grow(1)
-		uikit.Switch(c, &d.fast, p, uikit.SwitchProps{Size: theme.SizeSM, Label: "Fast mode"})
-	})
-	if row.Clicked() || row.Shortcut(0, ui.KeySpace) {
-		d.fast = !d.fast
-	}
-	return row
+func (sv *setupView) fastRow() {
+	p, d := sv.p, sv.d
+	on := rx.Mirror(func() bool { d.rev.Track(); return d.fast })
+	set := func(fast bool) { sv.edit(func(setup) { d.fast = fast }) }
+	stop(&sv.fast, ui.Row().Style(s.Width(s.Fill), s.Height(theme.ControlSM), s.Padding(0, 4, 0, 4), s.Radius(theme.RadiusXS), s.Gap(8), s.Align(s.Center),
+		s.Cursor(s.CursorPointer), s.Focused(s.Background(p.FillTertiary))).
+		Focusable().FocusRing(false).OnClick(func() { set(!d.fast) }).
+		Children(func() {
+			ui.Icon(icons.Zap).Style(s.Width(13), s.Height(13), s.TextColor(p.TextSecondary), s.NoShrink(true))
+			ui.Text("Fast").Style(s.FontSize(theme.FontSM), s.TextColor(p.TextSecondary), s.SingleLine(true), s.Grow(1))
+			uikit.Switch(on, p, uikit.SwitchProps{Size: theme.SizeSM, Label: "Fast mode", OnChange: set})
+		}))
 }

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
 )
@@ -30,7 +31,6 @@ func TestRenameCommitFollowsOrcaInlineRename(t *testing.T) {
 // the rename goes to the machine that holds it.
 func TestSpaceMenuRenamesWorktreesAndWorkspaces(t *testing.T) {
 	s := NewState()
-	split := float32(420)
 	snap := state.Snapshot{Runtime: state.RuntimeStatus{Connected: true}}
 	local := MachineCatalog{Name: "This computer", Active: true}
 	studio := MachineCatalog{
@@ -45,14 +45,14 @@ func TestSpaceMenuRenamesWorktreesAndWorkspaces(t *testing.T) {
 	var renamed [][3]string
 	cb := Callbacks{
 		Palette:          theme.Dark,
-		Machines:         []MachineCatalog{local, studio},
+		Machines:         rx.Const([]MachineCatalog{local, studio}),
 		OnRemoveWorktree: func(string, string) {},
 		OnRenameWorkspace: func(machineID, wtID, name string) {
 			renamed = append(renamed, [3]string{machineID, wtID, name})
 		},
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, s, snap, &split, false, cb)
+	tester := newTester(t, func() {
+		Render(s, nil, withSnap(snap, cb))
 	}, 320, 900)
 	tester.Frame()
 
@@ -66,10 +66,10 @@ func TestSpaceMenuRenamesWorktreesAndWorkspaces(t *testing.T) {
 			t.Fatalf("%s has no %q: %v (%v)", row, item, err, tester.Texts())
 		}
 		tester.Frame()
-		if !s.renameOpen || s.renameName != row {
-			t.Fatalf("rename dialog for %s: open %v, name %q", row, s.renameOpen, s.renameName)
+		if !s.renameOpen.Peek() || s.renameName.Peek() != row {
+			t.Fatalf("rename dialog for %s: open %v, name %q", row, s.renameOpen.Peek(), s.renameName.Peek())
 		}
-		s.renameName = typed
+		s.renameName.Set(typed)
 		tester.Frame()
 		if err := tester.Click("Rename"); err != nil {
 			t.Fatalf("rename dialog has no Rename button: %v", err)
@@ -113,19 +113,18 @@ func TestSpaceMenuRenamesWorktreesAndWorkspaces(t *testing.T) {
 // A saved machine's header can be renamed from its menu; this computer cannot.
 func TestMachineMenuRenamesSavedMachine(t *testing.T) {
 	s := NewState()
-	split := float32(420)
 	snap := state.Snapshot{Runtime: state.RuntimeStatus{Connected: true}}
 	var gotID, gotLabel string
 	cb := Callbacks{
 		Palette: theme.Dark,
-		Machines: []MachineCatalog{
+		Machines: rx.Const([]MachineCatalog{
 			{Name: "This computer", SavedName: "This computer", Active: true},
 			{ID: "studio", Name: "Build box", SavedName: "Studio", Host: "studio.ts.net:6768"},
-		},
+		}),
 		OnRenameMachine: func(id, label string) { gotID, gotLabel = id, label },
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, s, snap, &split, false, cb)
+	tester := newTester(t, func() {
+		Render(s, nil, withSnap(snap, cb))
 	}, 320, 900)
 	tester.Frame()
 	if err := tester.RightClick("This computer"); err != nil {
@@ -146,7 +145,7 @@ func TestMachineMenuRenamesSavedMachine(t *testing.T) {
 	}
 	tester.Frame()
 	r := s.machineRename
-	if !r.Open || r.ID != "studio" || r.Original != "Studio" || r.Custom != "Build box" || r.Detail != "studio.ts.net:6768 · Orca link" {
+	if !r.Open.Peek() || r.ID != "studio" || r.Original != "Studio" || r.Custom != "Build box" || r.Detail != "studio.ts.net:6768 · Orca link" {
 		t.Fatalf("dialog seeded with %+v", r)
 	}
 	if err := tester.Click("Use saved name"); err != nil {

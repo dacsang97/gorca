@@ -4,8 +4,10 @@ import (
 	"slices"
 
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -98,63 +100,64 @@ func permissionIcon(mode string) *ui.SVG {
 	return icons.Shield
 }
 
+// modeOf is the bot's permission mode, which PermissionChoices offers too.
+func modeOf(b Bot) string { return choose(b.PermissionMode == "", "default", b.PermissionMode) }
+
 // RenderPermissionPicker is the composer's permission control of a bot chat: a shield icon whose
-// tooltip and accessible name say the mode in force, opening a menu of the modes. pending is a mode
-// asked for and not yet saved (shown apart from the mode in force); onPick gets the chosen mode.
-func RenderPermissionPicker(c *ui.Context, s *State, b Bot, pending string, enabled bool, p theme.Palette, onPick func(mode string)) {
-	if s.PermMenus == nil {
-		s.PermMenus = map[string]*bool{}
+// tooltip and accessible name say the mode in force, opening a menu of the modes. A mode asked for
+// and not yet saved (State.PermPending) shows apart from the mode in force; onPick gets the chosen
+// mode. enabled may be nil, for never.
+func RenderPermissionPicker(s *State, b Bot, enabled func() bool, p theme.Palette, onPick func(mode string)) {
+	v := newView(s, Callbacks{Palette: p}).about(func() Bot {
+		if now := s.byID(b.ID); now != nil {
+			return *now
+		}
+		return b
+	})
+	pending := v.read(func() string { return s.PermPending[b.ID] })
+	label := func() string {
+		text := "Permissions: " + PermissionName(v.bot().PermissionMode)
+		if mode := pending(); mode != "" {
+			text += " (asking for " + PermissionName(mode) + ")"
+		}
+		return text
 	}
-	open := s.PermMenus[b.ID]
-	if open == nil {
-		open = new(bool)
-		s.PermMenus[b.ID] = open
-	}
-	name := PermissionName(b.PermissionMode)
-	label := "Permissions: " + name
-	if pending != "" {
-		label += " (asking for " + PermissionName(pending) + ")"
-	}
-	m := ui.MenuBase(c.Key("bot-perm-"+b.ID), open)
-	uikit.StyleButton(c, m.Trigger, "", p, uikit.ButtonProps{
-		Variant:  uikit.BtnGhost,
-		Size:     theme.SizeSM,
-		Icon:     permissionIcon(b.PermissionMode),
-		Label:    label,
-		Tooltip:  label,
-		Active:   *open || pending != "",
-		Disabled: !enabled || pending != "",
-	}).Shrink(0)
+	open := ui.NewSignal(false)
+	m := ui.MenuBase(open)
+	v.styleGhost(m.Trigger, ghost{
+		icon:     func() *ui.SVG { return permissionIcon(v.bot().PermissionMode) },
+		active:   func() bool { return open.Get() || pending() != "" },
+		disabled: func() bool { return !rx.On(enabled) || pending() != "" },
+	}).Label(label).Tooltip(label).Key("bot-perm-" + b.ID).Style(style.NoShrink(true))
 	m.Popup(func(panel ui.Element) {
 		uikit.StyleMenuPopup(panel, 280, p)
-		ui.Text(c, "Permissions for "+b.Name).FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).
-			TextColor(p.TextMuted).SingleLine().Padding(4, 9)
-		for _, ch := range PermissionChoices(b.Agent, b.PermissionMode) {
-			if permissionMenuRow(c.Key("perm-"+ch.ID), m, ch, ch.ID == b.PermissionMode, p).Clicked() && ch.ID != b.PermissionMode {
-				onPick(ch.ID)
-			}
-		}
+		ui.Text(func() string { return "Permissions for " + v.bot().Name }).
+			Style(style.FontSize(theme.FontXS), semibold, style.TextColor(p.TextMuted), style.SingleLine(true), style.Padding(4, 9))
+		chosen := rx.Mirror(func() string { return modeOf(v.bot()) })
+		choices := rx.DeriveDeep(func() []PermissionChoice { return PermissionChoices(v.bot().Agent, v.bot().PermissionMode) })
+		ui.For(choices, func(ch PermissionChoice) string { return ch.ID }, func(ch PermissionChoice) {
+			permissionMenuRow(m, ch, chosen, p).OnClick(func() {
+				if ch.ID != modeOf(v.bot()) {
+					v.change(func() { onPick(ch.ID) })
+				}
+			})
+		})
 	})
 }
 
-func permissionMenuRow(c *ui.Context, m ui.MenuParts, ch PermissionChoice, selected bool, p theme.Palette) ui.Element {
-	item := m.RadioItem(selected).Label(ch.Name).
-		MinHeight(30).PaddingX(9).PaddingY(5).Radius(theme.RadiusXS).Gap(8).
-		AlignItems(ui.Center).AlignSelf(ui.Stretch).Transition(theme.MenuItemTransition)
-	if item.Pressed() {
-		item.Background(p.FillSecondary)
-	} else if item.Hovered() || item.Focused() || item.Highlighted() {
-		item.Background(p.FillTertiary)
-	}
-	item.Children(func() {
-		ui.Icon(c, permissionIcon(ch.ID)).Size(14, 14).TextColor(p.TextSecondary).Shrink(0)
-		ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
-			ui.Text(c, ch.Name).FontSize(theme.FontSM + 0.5).TextColor(p.TextPrimary).SingleLine()
-			ui.Text(c, ch.Detail).FontSize(theme.FontXS).TextColor(p.TextMuted)
+func permissionMenuRow(m *ui.MenuParts, ch PermissionChoice, chosen *ui.Signal[string], p theme.Palette) ui.Element {
+	lit := style.Background(p.FillTertiary)
+	return m.RadioItem(chosen, ch.ID).Label(ch.Name).
+		Style(style.MinHeight(30), style.Padding(5, 9), style.Radius(theme.RadiusXS), style.Gap(8), style.Align(style.Center), style.AlignSelf(style.Stretch),
+			theme.MenuItemTransition, style.Hover(lit), style.Focused(lit), style.Pressed(style.Background(p.FillSecondary))).
+		Children(func() {
+			ui.Icon(permissionIcon(ch.ID)).Style(square(14), style.TextColor(p.TextSecondary))
+			ui.Column().Style(style.Gap(2), grow).Children(func() {
+				ui.Text(ch.Name).Style(style.FontSize(theme.FontSM+0.5), style.TextColor(p.TextPrimary), style.SingleLine(true))
+				ui.Text(ch.Detail).Style(style.FontSize(theme.FontXS), style.TextColor(p.TextMuted))
+			})
+			ui.Show(func() bool { return chosen.Get() == ch.ID }, func() {
+				ui.Icon(icons.Check).Style(square(12), style.TextColor(p.TextSecondary))
+			})
 		})
-		if selected {
-			ui.Icon(c, icons.Check).Size(12, 12).TextColor(p.TextSecondary).Shrink(0)
-		}
-	})
-	return item
 }

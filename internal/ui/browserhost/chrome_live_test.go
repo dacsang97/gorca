@@ -18,8 +18,10 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/ui/browserpane"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/shell"
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -75,22 +77,19 @@ func runBrowserChromeOnMainThread() error {
 	var (
 		winMu   sync.Mutex
 		win     *mygo.Window
-		urlMu   sync.Mutex
-		paneURL = srv.URL + "/a"
+		rev     rx.Rev
+		paneURL = ui.NewSignal(srv.URL + "/a")
 		popups  []string
 		testErr error
 		mgr     *Manager
 		pageKey = "chrome-page"
 	)
 	setURL := func(u string) {
-		urlMu.Lock()
-		paneURL = u
-		urlMu.Unlock()
 		winMu.Lock()
 		w := win
 		winMu.Unlock()
 		if w != nil {
-			w.Invalidate()
+			w.Update(func() { paneURL.Set(u) })
 		}
 	}
 	mgr = NewManager(func() *mygo.Window {
@@ -102,7 +101,7 @@ func runBrowserChromeOnMainThread() error {
 		w := win
 		winMu.Unlock()
 		if w != nil {
-			w.Invalidate()
+			w.Update(rev.Touch)
 		}
 	})
 	adapter := mgr.Adapter()
@@ -141,11 +140,10 @@ func runBrowserChromeOnMainThread() error {
 	mygo.App.WhenReady(func() {
 		w := mygo.NewWindow(mygo.WindowOptions{
 			Title: "GOrca Browser Chrome Live", Width: 900, Height: 640, UseContentSize: true, Panel: true,
-			Content: ui.View(func(c *ui.Context) {
-				urlMu.Lock()
-				u := paneURL
-				urlMu.Unlock()
-				ui.Column(c).Fill().Children(func() { adapter.Render(c, pageKey, u) })
+			Content: ui.View(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+					adapter.Render(pageKey, func() string { rev.Track(); return paneURL.Get() })
+				})
 			}),
 		})
 		winMu.Lock()

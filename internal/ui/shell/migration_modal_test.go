@@ -52,13 +52,13 @@ func TestStartupCanRestartAnOlderRuntime(t *testing.T) {
 	app.settings.CanRestartHelpers = true
 	var helperAction string
 	app.settings.RunHelperAction = func(action string) { helperAction = action }
-	tester := ui.NewTester(app.View, 820, 480)
+	tester := newAppTester(app, app.View, 820, 480)
 	if err := tester.Click("Start fresh"); err != nil {
 		t.Fatal(err)
 	}
 	waitMigration(t, func() bool {
 		tester.Frame()
-		btn, ok := tester.Access("Restart Orcad")
+		btn, ok := tester.AccessNamed("Restart Orcad")
 		return ok && !btn.Disabled
 	})
 	if err := tester.Click("Restart Orcad"); err != nil || helperAction != "restart" || !app.migrationRequired() {
@@ -90,7 +90,7 @@ func TestStartupTakesOverOrcaWithoutAsking(t *testing.T) {
 	if repeated != 1 {
 		t.Fatalf("the import notice repeated on refresh: %d toasts", repeated)
 	}
-	tester := ui.NewTester(app.View, 820, 480)
+	tester := newAppTester(app, app.View, 820, 480)
 	tester.Frame()
 	if tester.HasText("Set up GOrca") || tester.HasText("Quit Orca to finish switching") {
 		t.Fatalf("GOrca asked before taking over a closed Orca: %v", tester.Texts())
@@ -103,12 +103,12 @@ func TestStartupTakesOverOrcaWithoutAsking(t *testing.T) {
 
 func TestStartupWaitsForOrcaToQuitThenTakesOver(t *testing.T) {
 	app, _, root, lease := newMigrationFixture(t, "", migrationSeed, true)
-	tester := ui.NewTester(app.View, 820, 480)
+	tester := newAppTester(app, app.View, 820, 480)
 	if !tester.HasText("Quit Orca to finish switching") {
 		t.Fatalf("a running Orca should only ask the user to quit it: %v", tester.Texts())
 	}
 	for _, choice := range []string{"Start fresh", "Import profile", "Check & import"} {
-		if _, ok := tester.Access(choice); ok {
+		if _, ok := tester.AccessNamed(choice); ok {
 			t.Fatalf("waiting for Orca must not ask about importing, found %q", choice)
 		}
 	}
@@ -152,7 +152,7 @@ func TestReimportAsksToQuitOrcaOnlyToMovePairings(t *testing.T) {
 		defer app.mu.RUnlock()
 		return !app.Migration.Loading && app.Migration.Preview != nil && len(app.Migration.Preview.LiveBlockers) == 1
 	})
-	tester := ui.NewTester(app.View, 820, 600)
+	tester := newAppTester(app, app.View, 820, 600)
 	if tester.HasText("Quit Orca to move pairings") {
 		t.Fatal("copying the workspace again must not require quitting Orca")
 	}
@@ -168,7 +168,7 @@ func TestReimportAsksToQuitOrcaOnlyToMovePairings(t *testing.T) {
 	if !tester.HasText("Quit Orca to move pairings") {
 		t.Fatalf("moving pairings while Orca runs must explain why Orca has to quit: %v", tester.Texts())
 	}
-	if _, ok := tester.Access("Check & import"); !ok {
+	if _, ok := tester.AccessNamed("Check & import"); !ok {
 		t.Fatal("moving pairings while Orca runs should offer Check & import")
 	}
 	if err := tester.Click(handoff); err != nil {
@@ -198,7 +198,7 @@ func TestStartupFreshProfileAllowsProjectsAndLocalTerminal(t *testing.T) {
 	ptyBinary := os.Getenv("GORCA_TEST_RUST_PTY_BIN")
 	// Orca data GOrca cannot read stops automatic import and leaves the setup choice to the user.
 	app, client, _, _ := newMigrationFixture(t, ptyBinary, unreadableSeed, false)
-	tester := ui.NewTester(app.View, 820, 480)
+	tester := newAppTester(app, app.View, 820, 480)
 	if !tester.HasText("Set up GOrca") || !tester.HasText("Could not complete setup") {
 		t.Fatalf("an unreadable Orca profile should show setup with the reason: %v", tester.Texts())
 	}
@@ -626,7 +626,7 @@ func TestQuitOrcaButtonTerminatesBackgroundProcessAndCompletesTakeover(t *testin
 		return app.Migration.Required && !app.Migration.Loading && app.Migration.Preview != nil
 	})
 
-	tester := ui.NewTester(app.View, 820, 480)
+	tester := newAppTester(app, app.View, 820, 480)
 	if !tester.HasText("Quit Orca to finish switching") {
 		t.Fatalf("expected Quit Orca handoff screen, got %v", tester.Texts())
 	}

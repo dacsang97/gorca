@@ -6,10 +6,12 @@ import (
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/tabstrip"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -19,14 +21,18 @@ type DetailPanel struct {
 	history                *historySearch
 	prefs                  botPreferences
 	Hidden                 bool
-	split                  float32
+	split                  *ui.Signal[float32] // percent of the room the panel takes
 	owner, search          string
 	tab, item              int
 	settings, needsOnly    bool
 	folded                 map[string]bool
-	strip                  tabstrip.State
+	strip                  *tabstrip.State
 	open, files            []string
 	automation, suggestion string
+}
+
+func newDetailPanel() DetailPanel {
+	return DetailPanel{split: ui.NewSignal[float32](32), strip: tabstrip.NewState()}
 }
 
 func (s *State) HasDetail() bool {
@@ -34,68 +40,150 @@ func (s *State) HasDetail() bool {
 	return b != nil && s.GroupID == "" && s.Page == "" && s.Unavailable == "" && b.Status != "imported" && b.Status != "home_missing"
 }
 
-func renderDetail(c *ui.Context, s *State, b Bot, cb Callbacks) {
-	d := &s.Panel
-	if d.owner != b.ID {
+// page is one bot's page: its tabs, what the open one shows, and the bot's panel.
+func (v *view) page() {
+	s, d, p := v.s, &v.s.Panel, v.p
+	if d.owner != v.botID {
 		d.prefs.generator.stop()
-		*d = DetailPanel{owner: b.ID, Hidden: d.Hidden, split: d.split}
+		*d = DetailPanel{owner: v.botID, Hidden: d.Hidden, split: d.split, strip: tabstrip.NewState()}
 	}
-	p := cb.Palette
-	if d.split == 0 {
-		d.split = 68
-	}
-	center := func() {
-		ui.Column(c).Fill().MinWidth(0).Background(p.BgBase).Children(func() {
-			renderDetailTabs(c, s, b, cb)
-			ui.Column(c).Fill().MinHeight(0).MinWidth(0).Background(p.BgPanel).Radius(theme.RadiusSheet, 0, 0, 0).Clip().Children(func() {
-				if err := strings.TrimSpace(s.ActionError + " " + s.Err); err != "" {
-					uikit.Alert(c, err, p, uikit.AlertProps{Tone: uikit.ToneDanger})
-				}
-				renderBotPage(c, s, b, p, cb)
+	hidden := v.read(func() bool { return d.Hidden })
+	problem := v.read(func() string { return strings.TrimSpace(s.ActionError + " " + s.Err) })
+	p.PaneSplit(ui.SplitPercent, d.split, func() {
+		ui.Column().Style(fill, style.Height(style.Fill), style.MinWidth(0), style.Background(p.BgBase)).Children(func() {
+			v.tabs()
+			ui.Column().Style(fill, style.Height(style.Fill), style.MinHeight(0), style.MinWidth(0), style.Background(p.BgPanel), style.Overflow(style.Clip), style.Radius(theme.RadiusSheet, 0, 0, 0)).Children(func() {
+				ui.Show(func() bool { return problem() != "" }, func() { uikit.Alert(problem, p, uikit.AlertProps{Tone: uikit.ToneDanger}) })
+				v.tabBody()
 			})
 		})
-	}
-	if d.Hidden {
-		center()
-		return
-	}
-	c.Key("bot-right-split")
-	p.PaneSplit(c, ui.SplitPercent, &d.split, center, func() { renderRightPanel(c, s, b, cb) }).SplitLimits(ui.SplitLimits{FirstMin: 280, SecondMin: 280, SecondMax: 520}).Fill().MinWidth(0)
+	}, func() {
+		// A hidden panel follows nothing and takes no keys.
+		ui.Show(rx.Not(hidden), v.rightPanel)
+	}).Second().Collapsed(hidden).Limits(ui.SplitLimits{FirstMin: 280, SecondMin: 280, SecondMax: 520}).Style(style.MinWidth(0))
 }
 
-func renderDetailTabs(c *ui.Context, s *State, b Bot, cb Callbacks) {
-	d := &s.Panel
-	p := cb.Palette
-	if s.ChatID != "" && !slices.Contains(d.open, s.ChatID) {
-		d.open = append(d.open, s.ChatID)
+// chatTarget is the chat a page shows: another one mounts another chat.
+type chatTarget struct{ session, agent, workspace string }
+
+// tabTarget is what the open tab shows.
+type tabTarget struct {
+	tab  int
+	file string
+	chat chatTarget
+}
+
+func (v *view) tabTarget() tabTarget {
+	s, b := v.s, v.bot()
+	s.Rev.Track()
+	switch {
+	case s.Tab != TabChat:
+		return tabTarget{tab: s.Tab}
+	case s.Editing != "" && v.cb.RenderEditor != nil:
+		return tabTarget{file: s.Editing}
 	}
-	leaf := splittree.Node{PaneID: "bot-" + b.ID, Tabs: []splittree.Tab{{ID: "home-" + b.ID, Kind: splittree.TabChat, Title: "Home", SessionID: b.ChatSessionID, Agent: b.Agent}}}
+	chat := chatTarget{b.ChatSessionID, b.Agent, b.WorkspaceID}
+	if s.ChatID != "" {
+		chat.session = s.ChatID
+		for _, ch := range s.Detail(b.ID).Chats {
+			if ch.ID == s.ChatID && ch.Agent != "" {
+				chat.agent = ch.Agent
+			}
+		}
+	}
+	return tabTarget{chat: chat}
+}
+
+func (v *view) tabBody() {
+	ui.Column().Style(fill, style.Grow(1), style.MinHeight(0)).Children(func() {
+		ui.DynamicOn(ui.NewMemo(v.tabTarget).Get, func(at tabTarget) {
+			b := ui.Untrack(v.bot)
+			switch {
+			case at.tab == TabItems:
+				v.items()
+			case at.tab == TabSchedules:
+				v.schedules()
+			case at.file != "":
+				v.editorBar(at.file)
+				v.cb.RenderEditor(b, at.file)
+			case at.tab == TabChat && v.cb.RenderChat != nil:
+				b.ChatSessionID, b.Agent = at.chat.session, at.chat.agent
+				v.cb.RenderChat(b)
+			}
+		})
+	})
+}
+
+func (v *view) editorBar(file string) {
+	p := v.p
+	ui.Row().Style(fill, style.Padding(6, 12), style.Gap(8), style.Align(style.Center), style.NoShrink(true), style.Background(p.BgChrome)).Children(func() {
+		ui.Text(func() string { return v.bot().Name + " · " + file }).Style(v.small(p.TextSecondary))
+		if file == "MEMORY.md" {
+			ui.Text("Saving records each change in the bot's memory history (you can undo it).").Style(style.FontSize(theme.FontXS), style.TextColor(p.TextMuted), oneLine, style.Shrink(1), style.MinWidth(0))
+		}
+		ui.Box().Style(style.Grow(1))
+		uikit.Button("Back to chat", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, Icon: icons.ChevronLeft}).
+			Key("close-editor").OnClick(func() {
+			if v.cb.OnCloseFile != nil {
+				v.change(v.cb.OnCloseFile)
+			}
+		})
+	})
+	theme.HDivider(p.BorderSubtle)
+}
+
+const pageTab = "bot-page" // the tab of Items or Automations
+
+func (v *view) homeTab() string { return "home-" + v.botID }
+
+// leaf is the page's tabs: the Home Chat, the open chats and files, then the page shown.
+func (v *view) leaf() splittree.Node {
+	s, d, b := v.s, &v.s.Panel, v.bot()
+	s.Rev.Track()
+	leaf := splittree.Node{PaneID: "bot-" + b.ID, Tabs: []splittree.Tab{{ID: v.homeTab(), Kind: splittree.TabChat, Title: "Home", SessionID: b.ChatSessionID, Agent: b.Agent}}}
+	chats := s.Detail(b.ID).Chats
 	for _, id := range d.open {
 		ch := Chat{ID: id, Agent: b.Agent}
-		for _, row := range s.Detail(b.ID).Chats {
-			if row.ID == id {
-				ch = row
-				break
-			}
+		if i := slices.IndexFunc(chats, func(row Chat) bool { return row.ID == id }); i >= 0 {
+			ch = chats[i]
 		}
 		if id == s.ChatID {
 			leaf.ActiveTab = len(leaf.Tabs)
 		}
 		leaf.Tabs = append(leaf.Tabs, splittree.Tab{ID: id, Kind: splittree.TabChat, SessionID: id, Title: chatLabel(b, ch), Agent: ch.Agent})
 	}
-	if s.Editing != "" && !slices.Contains(d.files, s.Editing) {
-		d.files = append(d.files, s.Editing)
-	}
 	for _, file := range d.files {
 		if file == s.Editing {
 			leaf.ActiveTab = len(leaf.Tabs)
 		}
-		dirty := cb.FileDirty != nil && cb.FileDirty(b, file)
+		dirty := v.cb.FileDirty != nil && v.cb.FileDirty(b, file)
 		leaf.Tabs = append(leaf.Tabs, splittree.Tab{ID: "file-" + file, Kind: splittree.TabEditor, Title: path.Base(file), FilePath: file, Dirty: dirty})
 	}
 	if s.Tab != TabChat {
 		leaf.ActiveTab = len(leaf.Tabs)
-		leaf.Tabs = append(leaf.Tabs, splittree.Tab{ID: "bot-page", Kind: splittree.TabEditor, Title: TabNames[s.Tab]})
+		leaf.Tabs = append(leaf.Tabs, splittree.Tab{ID: pageTab, Kind: splittree.TabEditor, Title: TabNames[s.Tab]})
+	}
+	return leaf
+}
+
+// keepOpen gives what shows a tab, which stays after another one shows.
+func (v *view) keepOpen(tabs *[]string, shown func() string) {
+	ui.Watch(v.read(shown), func(id, _ string) {
+		if id != "" && !slices.Contains(*tabs, id) {
+			v.change(func() { *tabs = append(*tabs, id) })
+		}
+	})
+}
+
+func (v *view) tabs() {
+	s, d, cb := v.s, &v.s.Panel, v.cb
+	v.keepOpen(&d.open, func() string { return s.ChatID })
+	v.keepOpen(&d.files, func() string { return s.Editing })
+	at := func(i int) splittree.Tab {
+		if tabs := ui.Untrack(v.leaf).Tabs; i >= 0 && i < len(tabs) {
+			return tabs[i]
+		}
+		return splittree.Tab{}
 	}
 	selectChat := func(id string) {
 		if cb.OnCloseFile != nil {
@@ -104,68 +192,62 @@ func renderDetailTabs(c *ui.Context, s *State, b Bot, cb Callbacks) {
 		s.Tab, s.ChatID, s.Editing = TabChat, id, ""
 		s.ClearKeys()
 	}
-	tabstrip.Render(c, &leaf, &d.strip, tabstrip.Callbacks{
-		Palette:  p,
-		CanClose: func(t splittree.Tab) bool { return t.ID != leaf.Tabs[0].ID },
+	tabstrip.Render(v.leaf, d.strip, tabstrip.Callbacks{
+		Palette:  v.p,
+		CanClose: func(t splittree.Tab) bool { return t.ID != v.homeTab() },
 		OnSelect: func(_ string, i int) {
-			if i == 0 {
-				selectChat("")
-			} else if i <= len(d.open) {
-				selectChat(d.open[i-1])
-			} else if file := leaf.Tabs[i].FilePath; file != "" && cb.OnOpenFile != nil {
-				cb.OnOpenFile(b, file)
-			}
+			v.change(func() {
+				switch tab := at(i); {
+				case tab.ID == v.homeTab():
+					selectChat("")
+				case tab.FilePath != "":
+					if cb.OnOpenFile != nil {
+						cb.OnOpenFile(v.bot(), tab.FilePath)
+					}
+				case tab.Kind == splittree.TabChat:
+					selectChat(tab.ID)
+				}
+			})
 		},
 		OnClose: func(_ string, i int) {
-			if file := leaf.Tabs[i].FilePath; file != "" {
-				d.files = slices.Delete(d.files, i-len(d.open)-1, i-len(d.open))
-				if s.Editing == file && cb.OnCloseFile != nil {
-					cb.OnCloseFile()
+			v.change(func() {
+				switch tab := at(i); {
+				case tab.ID == pageTab:
+					s.Tab = TabChat
+				case tab.FilePath != "":
+					d.files = slices.DeleteFunc(d.files, func(file string) bool { return file == tab.FilePath })
+					if s.Editing == tab.FilePath && cb.OnCloseFile != nil {
+						cb.OnCloseFile()
+					}
+				case tab.Kind == splittree.TabChat && tab.ID != v.homeTab():
+					d.open = slices.DeleteFunc(d.open, func(id string) bool { return id == tab.ID })
+					if s.ChatID == tab.ID {
+						s.ChatID = ""
+					}
 				}
-				return
-			}
-			if i > len(d.open) {
-				s.Tab = TabChat
-				return
-			}
-			if i > 0 {
-				id := d.open[i-1]
-				d.open = slices.Delete(d.open, i-1, i)
-				if s.ChatID == id {
-					s.ChatID = ""
-				}
-			}
+			})
 		},
 		NewTab: func() tabstrip.Launcher {
+			show := func(tab int) func() { return func() { v.change(func() { cb.OnTab(tab) }) } }
 			return tabstrip.Launcher{Create: []tabstrip.LauncherAction{
 				{ID: "chat", Label: "New chat", Icon: icons.MessageSquare, Run: func() {
 					if !s.Busy["new-chat"] && cb.OnNewChat != nil {
-						cb.OnNewChat(b)
+						v.change(func() { cb.OnNewChat(v.bot()) })
 					}
 				}},
-				{ID: "items", Label: "All items", Icon: icons.CircleCheck, Run: func() { cb.OnTab(TabItems) }},
-				{ID: "automations", Label: "Automations", Icon: icons.CalendarClock, Run: func() { cb.OnTab(TabSchedules) }},
+				{ID: "items", Label: "All items", Icon: icons.CircleCheck, Run: show(TabItems)},
+				{ID: "automations", Label: "Automations", Icon: icons.CalendarClock, Run: show(TabSchedules)},
 				{ID: "back", Label: "Back to workspace", Icon: icons.ArrowLeft, Run: cb.OnBack},
 				{ID: "refresh", Label: "Refresh", Icon: icons.Refresh, Run: cb.OnRefresh},
 			}}
 		},
 		Trailing: func() {
-			if !cb.Embedded && panelIcon(c, "New bot", icons.Bot, p) {
-				s.StartNewBot()
-			}
-			if d.Hidden {
-				panelToggle(c, d, p)
-			}
+			ui.Show(rx.Not(cb.Embedded), func() { v.panelIcon("New bot", icons.Bot, s.StartNewBot) })
+			ui.Show(v.read(func() bool { return d.Hidden }), v.panelToggle)
 		},
 	})
 }
 
-func panelIcon(c *ui.Context, label string, icon *ui.SVG, p theme.Palette) bool {
-	return uikit.ActionIcon(c.Key(label), icon, p, uikit.ActionIconProps{Title: label, Tooltip: label, BoxSize: theme.ControlSM, GlyphSize: 15}).Clicked()
-}
-
-func panelToggle(c *ui.Context, d *DetailPanel, p theme.Palette) {
-	if panelIcon(c, "Toggle right sidebar", icons.SidebarRight, p) {
-		d.Hidden = !d.Hidden
-	}
+func (v *view) panelToggle() {
+	v.panelIcon("Toggle right sidebar", icons.SidebarRight, func() { v.s.Panel.Hidden = !v.s.Panel.Hidden })
 }

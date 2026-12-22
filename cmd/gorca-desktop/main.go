@@ -31,7 +31,6 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/updater"
-	updaternative "github.com/egoist/mygo/plugins/updater/native"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -68,7 +67,7 @@ func main() {
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
 	}
-	mygo.Use(updaternative.New(updater.Options{Interval: desktopUpdateCheckInterval}))
+	mygo.Use(updater.New(updater.Options{Interval: desktopUpdateCheckInterval}))
 
 	var (
 		winMu sync.Mutex
@@ -166,16 +165,7 @@ func main() {
 		resDirs = append(resDirs, rdir)
 	}
 
-	invalidate := func() {
-		winMu.Lock()
-		w := win
-		winMu.Unlock()
-		if w != nil {
-			w.Invalidate()
-		}
-	}
-
-	store := state.NewStore(invalidate)
+	store := state.NewStore(nil)
 	sup := orcad.NewSupervisor(orcad.SupervisorOptions{
 		UserDataDir:           goProfile,
 		AttachOnly:            nsDev || (explicitDevProfile && !isPackaged && goCompanion == "" && orcad.DaemonBinaryOverride() == ""),
@@ -205,7 +195,17 @@ func main() {
 	layoutPath := filepath.Join(gorcaDataDir, "gorca-layout.json")
 	app := shell.NewApp(store, sup, layoutPath)
 	var cache runtimeCache
-	app.Invalidate = invalidate
+	// onUI runs fn on the UI thread without waiting for it.
+	onUI := func(fn func()) {
+		winMu.Lock()
+		w := win
+		winMu.Unlock()
+		if w != nil {
+			w.Update(fn)
+		}
+	}
+	app.RefreshVia(onUI)
+	invalidate := app.InvalidateViews
 	app.ListRemoteServers = func(ctx context.Context) ([]orcarpc.SavedRemoteSummary, error) {
 		root, err := resolveRemoteCatalogRoot(goProfile)
 		if err != nil {
@@ -387,13 +387,22 @@ func main() {
 		OnOpenFilePath: app.OpenTerminalFileLink,
 		OnTitleChanged: app.UpdateTerminalTitle,
 		OnToast:        app.PostToast,
-		OnInvalidate:   invalidate,
 	})
 	cache.forget = termMgr.ForgetClient
 	app.SetTerminalAdapter(shell.TerminalAdapter{
-		Render: func(c *ui.Context, handle string, pal theme.Palette, onRetry, onNewTerm func(), onAction func(string), continueInChat bool, takeFocus func() bool) {
-			sess, _, errMsg := termMgr.Status(handle)
-			terminalpane.RenderWithStatus(c, sess, errMsg, pal, onRetry, onNewTerm, onAction, continueInChat, takeFocus)
+		Render: func(handle string, props shell.TerminalViewProps) {
+			// The app refreshes when an attach ends, so its views read the session again.
+			terminalpane.Render(terminalpane.ViewProps{
+				Palette:        props.Palette,
+				Session:        func() *terminalpane.PaneSession { app.Track(); return termMgr.Get(handle) },
+				Error:          func() string { app.Track(); _, _, msg := termMgr.Status(handle); return msg },
+				ContinueInChat: props.ContinueInChat,
+				WantsFocus:     props.WantsFocus,
+				OnFocusTaken:   props.OnFocusTaken,
+				OnRetry:        props.OnRetry,
+				OnNewTerm:      props.OnNewTerm,
+				OnAction:       props.OnAction,
+			})
 		},
 		Status: func(handle string) (bool, bool, string) {
 			sess, attaching, errMsg := termMgr.Status(handle)
@@ -488,7 +497,9 @@ func main() {
 			if cl == nil {
 				return
 			}
-			mygo.RunOnMain(func() {
+			// Closing a client on the UI thread waits for the goroutine this
+			// runs on, which must not wait for the UI thread in turn.
+			onUI(func() {
 				if app.Client() != cl {
 					return
 				}

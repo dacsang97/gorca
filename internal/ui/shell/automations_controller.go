@@ -73,7 +73,7 @@ func (a *App) SetActiveSection(section string) {
 			a.StopSettingsWatch()
 			a.settings.ResetNavigation()
 			if section == apprail.SectionWorkspaces {
-				a.workbenchFocusPending = true
+				a.workbenchFocus.Set(true)
 			}
 		}
 		if section == apprail.SectionSettings {
@@ -310,12 +310,11 @@ func (a *App) fetchFullAutomationRunAsync(machineID, automationID, runID string)
 	}()
 }
 
-func (a *App) automationsCallbacks(snap state.Snapshot, pal theme.Palette, railVisible bool) automations.Callbacks {
-	machines := a.automationMachineList(snap)
+func (a *App) automationsCallbacks(pal theme.Palette) automations.Callbacks {
 	return automations.Callbacks{
 		Palette:     pal,
-		RailVisible: railVisible,
-		Machines:    machines,
+		RailVisible: a.railVisible,
+		Machines:    func() []automations.MachineInfo { return a.automationMachineList(a.snapshot()) },
 		OnRefresh: func() {
 			go a.RefreshAllAutomations(context.Background())
 		},
@@ -408,7 +407,7 @@ func (a *App) automationsCallbacks(snap state.Snapshot, pal theme.Palette, railV
 			}()
 		},
 		OnLoadRepoHooks: func(machineID, repoID, baseBranch string) {
-			draft := a.Automations.Editor.PromptBuf
+			draft := a.Automations.Editor.PromptBuf.Peek()
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
@@ -428,16 +427,16 @@ func (a *App) automationsCallbacks(snap state.Snapshot, pal theme.Palette, railV
 						return
 					}
 					d := &a.Automations.Editor
-					if d.PromptBuf != draft || d.HooksLoadedFor != wantKey {
+					if d.PromptBuf.Peek() != draft || d.HooksLoadedFor.Peek() != wantKey {
 						return
 					}
-					d.HooksLoading = false
+					d.HooksLoading.Set(false)
 					if err != nil {
-						d.HooksErr = "Could not inspect orca.yaml hooks: " + err.Error()
+						d.HooksErr.Set("Could not inspect orca.yaml hooks: " + err.Error())
 					} else {
 						cp := info
-						d.HooksInfo = &cp
-						d.HooksErr = info.ParseError
+						d.HooksInfo.Set(&cp)
+						d.HooksErr.Set(info.ParseError)
 					}
 					a.InvalidateViews()
 				})
@@ -458,8 +457,8 @@ func (a *App) automationsCallbacks(snap state.Snapshot, pal theme.Palette, railV
 				if err != nil {
 					a.postUI(func() {
 						if a.Automations != nil {
-							a.Automations.Editor.Open = true
-							a.Automations.Editor.ValidationErr = err.Error()
+							a.Automations.Editor.Open.Set(true)
+							a.Automations.Editor.ValidationErr.Set(err.Error())
 							a.InvalidateViews()
 						}
 					})

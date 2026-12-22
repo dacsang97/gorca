@@ -1,124 +1,136 @@
 package bots
 
 import (
-	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // RenderSidebar shares the workspace column with Projects. Long bot lists scroll independently.
-func RenderSidebar(c *ui.Context, s *State, cb Callbacks, active bool) {
-	p := cb.Palette
-	cb.Embedded = true
-	create := func() {
-		s.Folded = false
-		s.StartNewBot()
-	}
-	count := len(s.Bots) + len(s.Groups)
-	countText := ""
-	if count > 0 {
-		countText = fmt.Sprint(count)
-	}
-	fold := uikit.SectionFold{Collapsed: s.Folded, Label: "Collapse Bots"}
-	if s.Folded {
-		fold.Label = "Expand Bots"
-	}
-	// A folded header keeps only its title, as the list's controls have nothing to act on.
-	accessory := func() { s.renderFoldedPreview(c, cb, active) }
-	var actions func()
-	if !s.Folded {
-		accessory = func() { s.renderCollapseAll(c, p) }
-		actions = func() { s.renderHeaderActions(c, p, cb, count, create) }
-	}
-	if uikit.SectionHeaderFold(c, "Bots", countText, p, fold, accessory, actions) {
-		s.Folded = !s.Folded
-		if s.Folded {
-			s.SearchOpen, s.Search, s.NewMenu = false, "", false
-		}
-	}
-	if !s.Folded {
-		switch {
-		case s.Unavailable != "":
-			if action(c, "enable-bots", "Enable Bots", p, s.Busy["enable"]) {
-				cb.OnEnable()
-			}
-		case count == 0:
-			ui.Column(c).FillWidth().Padding(4, 8, 8, 8).Children(func() {
-				ui.Column(c).FillWidth().Radius(theme.RadiusMD).Padding(10).Gap(6).Background(p.BgSurface).Border(1, p.BorderSubtle).Children(func() {
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-						ui.Text(c, "Your AI teammate").FontSize(theme.FontBase).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
-						for _, id := range []string{"A1", "E1", "M1"} {
-							if pic := Picture("mascot:" + id); pic != nil {
-								ui.Image(c, pic).Size(19, 19)
-							}
-						}
-					})
-					ui.Text(c, "Assign tasks or schedule work.").FontSize(theme.FontSM).TextColor(p.TextMuted).Wrap()
-					if uikit.Button(c.Key("sidebar-new-bot"), "New bot", p, uikit.ButtonProps{Icon: icons.Plus, Variant: uikit.BtnPrimary, Size: theme.SizeSM, Block: true}).Clicked() {
-						create()
-					}
-				})
+// active tells whether the Bots area shows.
+func RenderSidebar(s *State, cb Callbacks, active func() bool) {
+	cb.Embedded = uikit.Yes
+	v := newView(s, cb)
+	p := v.p
+	count := v.read(func() int { return len(s.Bots) + len(s.Groups) })
+	folded := v.read(func() bool { return s.Folded })
+	// A folded header keeps only its title and faces, as the list's controls have nothing to act on.
+	uikit.SectionHeaderFold("Bots", countText(count), p, uikit.SectionFold{
+		Collapsed: folded,
+		Label:     func() string { return choose(folded(), "Expand Bots", "Collapse Bots") },
+		OnToggle: func() {
+			v.change(func() {
+				s.Folded = !s.Folded
+				if s.Folded {
+					s.SearchOpen, s.Search = false, ""
+				}
 			})
-		default:
+		},
+	}, func() { ui.Show(folded, func() { v.foldedPreview(active) }, v.collapseAll) },
+		func() { ui.Show(rx.Not(folded), func() { v.headerActions(count) }) })
+
+	const (
+		nothing = iota
+		unavailable
+		empty
+		list
+	)
+	ui.DynamicOn(v.read(func() int {
+		switch {
+		case s.Folded:
+			return nothing
+		case s.Unavailable != "":
+			return unavailable
+		case len(s.Bots)+len(s.Groups) == 0:
+			return empty
+		}
+		return list
+	}), func(body int) {
+		switch body {
+		case unavailable:
+			v.action("enable-bots", "Enable Bots", v.busy("enable"), func() { cb.OnEnable() })
+		case empty:
+			v.firstBot()
+		case list:
 			// The sidebar's split owns this section's height; the list scrolls inside it.
-			ui.Scroll(c.Key("sidebar-bots")).FillWidth().Grow(1).MinHeight(0).Children(func() { renderList(c, s, p, cb, active) })
+			ui.ScrollView().Key("sidebar-bots").Style(fill, style.Grow(1), style.MinHeight(0)).Children(func() { v.list(active) })
+		}
+	})
+}
+
+// startBot opens the new bot's dialog, on its templates if asked.
+func (v *view) startBot(panel string) func() {
+	return func() {
+		v.s.Folded = false
+		v.s.StartNewBot()
+		if panel != "" && v.s.NewBot != nil {
+			v.s.NewBot.Panel = panel
 		}
 	}
 }
 
-// renderHeaderActions draws the Bots header's controls: options, search, templates and New.
-func (s *State) renderHeaderActions(c *ui.Context, p theme.Palette, cb Callbacks, count int, create func()) {
-	if len(s.Bots) > 0 {
-		s.renderOptions(c, p)
-	}
-	if count > 0 && uikit.ActionIcon(c.Key("bots-search"), icons.Search, p, uikit.ActionIconProps{Title: "Search bots", BoxSize: theme.ControlSM, GlyphSize: 14, Active: s.SearchOpen}).Clicked() {
-		s.SearchOpen = !s.SearchOpen
-		s.Search = ""
-	}
-	if s.Unavailable != "" {
-		return
-	}
-	if uikit.ActionIcon(c.Key("browse-bot-templates"), icons.Layers, p, uikit.ActionIconProps{Title: "Bot templates", BoxSize: theme.ControlSM, GlyphSize: 14}).Clicked() {
-		create()
-		if s.NewBot != nil {
-			s.NewBot.Panel = "template"
-		}
-	}
-	if count == 0 {
-		if panelIcon(c, "Create a bot", icons.Plus, p) {
-			create()
-		}
-		return
-	}
-	menu := ui.MenuBase(c.Key("bots-add"), &s.NewMenu)
-	uikit.StyleActionIcon(c, menu.Trigger, icons.Plus, p, uikit.ActionIconProps{Title: "New bot or group", BoxSize: theme.ControlSM, GlyphSize: 16, Active: s.NewMenu})
+// firstBot invites the owner to make a bot.
+func (v *view) firstBot() {
+	p := v.p
+	ui.Column().Style(fill, style.Padding(4, 8, 8, 8)).Children(func() {
+		ui.Column().Style(fill, style.Radius(theme.RadiusMD), style.Padding(10), style.Gap(6), style.Background(p.BgSurface), style.BorderWidth(1), style.BorderColor(p.BorderSubtle)).Children(func() {
+			ui.Row().Style(fill, style.Align(style.Center)).Children(func() {
+				ui.Text("Your AI teammate").Style(style.FontSize(theme.FontBase), semibold, style.TextColor(p.TextPrimary), grow, oneLine)
+				for _, id := range []string{"A1", "E1", "M1"} {
+					if pic := Picture("mascot:" + id); pic != nil {
+						ui.Image(pic).Style(style.Width(19), style.Height(19))
+					}
+				}
+			})
+			ui.Text("Assign tasks or schedule work.").Style(v.small(p.TextMuted))
+			uikit.Button("New bot", p, uikit.ButtonProps{Icon: icons.Plus, Variant: uikit.BtnPrimary, Size: theme.SizeSM, Block: true}).
+				Key("sidebar-new-bot").OnClick(func() { v.change(v.startBot("")) })
+		})
+	})
+}
+
+// headerActions draws the Bots header's controls: options, search, templates and New.
+func (v *view) headerActions(count func() int) {
+	s, p := v.s, v.p
+	some := func() bool { return count() > 0 }
+	ui.Show(v.read(func() bool { return len(s.Bots) > 0 }), v.options)
+	ui.Show(some, func() {
+		uikit.ActionIcon(icons.Search, p, uikit.ActionIconProps{Title: "Search bots", BoxSize: theme.ControlSM, GlyphSize: 14, Active: v.read(func() bool { return s.SearchOpen })}).
+			Key("bots-search").OnClick(func() { v.change(func() { s.SearchOpen, s.Search = !s.SearchOpen, "" }) })
+	})
+	ui.Show(v.read(func() bool { return s.Unavailable == "" }), func() {
+		uikit.ActionIcon(icons.Layers, p, uikit.ActionIconProps{Title: "Bot templates", BoxSize: theme.ControlSM, GlyphSize: 14}).
+			Key("browse-bot-templates").OnClick(func() { v.change(v.startBot("template")) })
+		ui.Show(some, v.newMenu, func() { v.panelIcon("Create a bot", icons.Plus, v.startBot("")) })
+	})
+}
+
+func (v *view) newMenu() {
+	s, p, cb := v.s, v.p, v.cb
+	open := ui.NewSignal(false)
+	menu := ui.MenuBase(open)
+	uikit.StyleActionIcon(menu.Trigger.Key("bots-add"), icons.Plus, p, uikit.ActionIconProps{Title: "New bot or group", BoxSize: theme.ControlSM, GlyphSize: 16, Active: open.Get})
 	menu.Popup(func(panel ui.Element) {
 		uikit.StyleMenuPopup(panel, 222, p)
-		if uikit.MenuRow(c, menu, icons.Bot, "New bot", "", false, false, p).Clicked() {
-			create()
+		row := func(icon *ui.SVG, label string, disabled func() bool, run func()) {
+			uikit.MenuRow(menu, icon, label, "", false, disabled, p).OnClick(func() { v.change(run) })
 		}
-		if uikit.MenuRow(c, menu, icons.Layers, "New group", "", false, len(s.Bots) < 2, p).Clicked() && len(s.Bots) >= 2 {
+		row(icons.Bot, "New bot", nil, v.startBot(""))
+		row(icons.Layers, "New group", v.read(func() bool { return len(s.Bots) < 2 }), func() {
 			s.openPage("group")
 			if cb.OnOpen != nil {
 				cb.OnOpen()
 			}
-		}
-		theme.HDivider(c, p.BorderSubtle)
-		if uikit.MenuRow(c, menu, icons.Sparkles, "Browse templates", "", false, false, p).Clicked() {
-			create()
-			if s.NewBot != nil {
-				s.NewBot.Panel = "template"
-			}
-		}
-		if uikit.MenuRow(c, menu, icons.Download, "Import from another app…", "", false, false, p).Clicked() {
-			startImport(s, cb)
-		}
+		})
+		theme.HDivider(p.BorderSubtle)
+		row(icons.Sparkles, "Browse templates", nil, v.startBot("template"))
+		row(icons.Download, "Import from another app…", nil, v.startImport)
 	})
 }
 
@@ -127,185 +139,110 @@ func (s *State) renderHeaderActions(c *ui.Context, p theme.Palette, cb Callbacks
 func (s *State) foldableBots() []string {
 	var ids []string
 	for _, b := range s.Bots {
-		if b.Status != "imported" && b.Status != "home_missing" {
+		if b.foldable() {
 			ids = append(ids, b.ID)
 		}
 	}
 	return ids
 }
 
-// renderCollapseAll folds every bot's chats, as each bot's own arrow does, or unfolds them all once
+func (b Bot) foldable() bool { return b.Status != "imported" && b.Status != "home_missing" }
+
+// collapseAll folds every bot's chats, as each bot's own arrow does, or unfolds them all once
 // every one is folded. It hides during a search, which shows matches unfolded.
-func (s *State) renderCollapseAll(c *ui.Context, p theme.Palette) {
-	ids := s.foldableBots()
-	if len(ids) == 0 || s.SearchOpen {
-		return
-	}
-	all := !slices.ContainsFunc(ids, func(id string) bool { return !s.Collapsed[id] })
-	icon, title := icons.ChevronsDownUp, "Collapse all bots"
-	if all {
-		icon, title = icons.ChevronsUpDown, "Expand all bots"
-	}
-	if uikit.ActionIcon(c.Key("bots-collapse-all"), icon, p, uikit.ActionIconProps{Title: title, Tooltip: title, BoxSize: 20, GlyphSize: 13}).Clicked() {
-		if s.Collapsed == nil {
-			s.Collapsed = map[string]bool{}
-		}
-		for _, id := range ids {
-			s.Collapsed[id] = !all
-		}
-	}
+func (v *view) collapseAll() {
+	s := v.s
+	all := v.read(func() bool {
+		return !slices.ContainsFunc(s.foldableBots(), func(id string) bool { return !s.Collapsed[id] })
+	})
+	ui.Show(v.read(func() bool { return !s.SearchOpen && len(s.foldableBots()) > 0 }), func() {
+		uikit.ActionIcon(icons.ChevronsDownUp, v.p, uikit.ActionIconProps{
+			Glyph:     func() *ui.SVG { return choose(all(), icons.ChevronsUpDown, icons.ChevronsDownUp) },
+			TitleFunc: func() string { return choose(all(), "Expand all bots", "Collapse all bots") },
+			BoxSize:   20, GlyphSize: 13,
+		}).Key("bots-collapse-all").OnClick(func() {
+			v.change(func() {
+				fold := !ui.Untrack(all)
+				for _, id := range s.foldableBots() {
+					setFlag(&s.Collapsed, id, fold)
+				}
+			})
+		})
+	})
 }
 
-func renderList(c *ui.Context, s *State, p theme.Palette, cb Callbacks, active bool) {
-	ui.Column(c).FillWidth().Padding(4, 8, 8, 8).Gap(4).Children(func() {
-		if !cb.Embedded || s.SearchOpen {
-			uikit.Input(c.Key("bot-search"), &s.Search, p, uikit.InputProps{Label: "Search bots and chats", Placeholder: "Search bots and chats", Clearable: true, Variant: uikit.FieldSidebarSearch})
-		}
-		query := strings.ToLower(strings.TrimSpace(s.Search))
-		matches := 0
+// list is the groups and bots that match the search, each bot with its chats.
+func (v *view) list(active func() bool) {
+	s, cb := v.s, v.cb
+	ago := newClock()
+	type group struct{ id, name string }
+	groups := rx.DeriveDeep(func() []group {
+		var shown []group
 		for _, g := range s.Groups {
-			if !strings.Contains(strings.ToLower(g.Name), query) {
-				continue
+			if strings.Contains(strings.ToLower(g.Name), s.query()) {
+				shown = append(shown, group{g.ID, g.Name})
 			}
-			matches++
-			if action(c, "room-"+g.ID, g.Name+" · Group", p, false) && cb.OnRoom != nil {
+		}
+		return shown
+	}, &s.Rev)
+	bots := rx.DeriveDeep(func() []botRow { ago.track(); return v.botRows(active()) }, &s.Rev)
+	ui.Column().Style(fill, style.Padding(4, 8, 8, 8), style.Gap(4)).Children(func() {
+		ui.Show(func() bool { s.Rev.Track(); return s.SearchOpen || !rx.On(cb.Embedded) }, func() {
+			v.input(func() string { return s.Search }, func(q string) { s.Search = q }, uikit.InputProps{Label: "Search bots and chats", Placeholder: "Search bots and chats", Clearable: true, Variant: uikit.FieldSidebarSearch}).Key("bot-search")
+		})
+		ui.For(groups, func(g group) string { return g.id }, func(g group) {
+			v.action("room-"+g.id, g.name+" · Group", nil, func() {
+				if cb.OnRoom == nil {
+					return
+				}
 				s.Page = ""
-				cb.OnRoom(g.ID, "", 0)
+				cb.OnRoom(g.id, "", 0)
 				if cb.OnOpen != nil {
 					cb.OnOpen()
 				}
-			}
-		}
-		for _, entry := range s.sidebarEntries(cb, active) {
-			b, chats := entry.bot, entry.chats
-			match := strings.Contains(strings.ToLower(b.Name+" "+b.Agent+" "+b.Specialty), query)
-			if !match && !slices.ContainsFunc(chats, func(ch Chat) bool { return !ch.Closed && chatMatches(b, ch, query) }) {
-				continue
-			}
-			matches++
-			current := active && s.Page == "" && s.GroupID == "" && b.ID == s.SelectedID
-			expanded := query != "" || !s.Collapsed[b.ID]
-			if b.Status == "imported" || b.Status == "home_missing" {
-				expanded = false
-			}
-			renderBotRow(c, s, b, chats, cb, current, expanded, query)
-			if expanded {
-				renderChats(c, s, b, chats, cb, current, query, match)
-			}
-		}
-		if matches == 0 {
-			if s.view.hidePaused || s.view.hideSleeping {
-				if uikit.Button(c, "Clear bot filters", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM}).Clicked() {
-					s.view.hidePaused, s.view.hideSleeping = false, false
-				}
-			}
-			ui.Text(c, "No matches").FontSize(theme.FontSM).TextColor(p.TextMuted)
-		}
+			})
+		})
+		ui.ForStore(bots, func(b botRow) string { return b.id }, func(row *ui.Store[botRow]) {
+			v.botRow(row.Get, ago)
+			ui.Show(func() bool { return row.Get().expanded }, func() { v.botChats(row.Get, ago) })
+		})
+		ui.Show(func() bool { return len(groups.Get())+len(bots.Get()) == 0 }, func() {
+			ui.Show(v.read(func() bool { return s.view.hidePaused || s.view.hideSleeping }), func() {
+				v.action("clear-bot-filters", "Clear bot filters", nil, func() { s.view.hidePaused, s.view.hideSleeping = false, false })
+			})
+			ui.Text("No matches").Style(v.small(v.p.TextMuted))
+		})
 	})
 }
 
-func chatLabel(b Bot, ch Chat) string {
-	if ch.Home {
-		return "Home chat"
-	}
-	if ch.Title != "" && ch.Title != b.Name && ch.Title != "New chat" {
-		return ch.Title
-	}
-	if ask := strings.Join(strings.Fields(ch.LastAsk), " "); ask != "" {
-		return ask
-	}
-	return "New chat"
-}
+func (s *State) query() string { return strings.ToLower(strings.TrimSpace(s.Search)) }
 
-func chatMatches(b Bot, ch Chat, q string) bool {
-	return strings.Contains(strings.ToLower(chatLabel(b, ch)+" "+ch.LastAsk), q)
-}
-
-func openBot(s *State, cb Callbacks, id string) {
-	s.Page = ""
-	if cb.OnSelect != nil {
-		cb.OnSelect(id)
+// openBot selects a bot and has its page show.
+func (v *view) openBot(id string) {
+	v.s.Page = ""
+	if v.cb.OnSelect != nil {
+		v.cb.OnSelect(id)
 	}
-	if cb.OnOpen != nil {
-		cb.OnOpen()
+	if v.cb.OnOpen != nil {
+		v.cb.OnOpen()
 	}
 }
 
-func botActivity(b Bot, chats []Chat) (string, int64, bool) {
-	agent := b.Agent
-	if i := slices.Index(agents, b.Agent); i >= 0 {
-		agent = agentNames[i]
-	}
-	switch {
-	case b.Status == "home_missing":
-		return "Home folder missing", 0, false
-	case b.Status == "imported":
-		return "Ready to import", 0, false
-	case b.Paused:
-		return agent + " · Paused", 0, false
-	}
-	var last Chat
-	var working bool
-	var runningAt int64
-	for _, ch := range chats {
-		if ch.Closed {
-			continue
-		}
-		if ch.NeedsReply {
-			return "Needs you", ch.UpdatedAt, false
-		}
-		if ch.Status == "running" {
-			working = true
-			runningAt = max(runningAt, ch.UpdatedAt)
-		}
-		if ch.UpdatedAt > last.UpdatedAt && ch.LastAsk != "" {
-			last = ch
-		}
-	}
-	if working {
-		return "Working…", runningAt, true
-	}
-	if ask := strings.Join(strings.Fields(last.LastAsk), " "); ask != "" && (last.Home || chatLabel(b, last) != ask) {
-		return ask, last.UpdatedAt, false
-	}
-	if b.Specialty != "" {
-		return b.Specialty, last.UpdatedAt, false
-	}
-	return agent, last.UpdatedAt, false
+// openChat shows one of a bot's chats; the Home Chat is the bot's own page.
+func (v *view) openChat(botID, id string, home bool) {
+	v.openBot(botID)
+	v.s.Tab, v.s.ChatID = TabChat, choose(home, "", id)
 }
 
-func renderAge(c *ui.Context, at int64, p theme.Palette) {
-	if at <= 0 {
-		return
-	}
-	if age := uikit.FormatElapsed(time.UnixMilli(at)); age != "" {
-		ui.Text(c, age).FontSize(10).FontFeatures("tnum").TextColor(p.TextMuted).Shrink(0)
-	}
-}
-
-// botFace is a bot's avatar on its tint, or its agent's mark without one.
-func botFace(c *ui.Context, b Bot, p theme.Palette, size float32) ui.Element {
-	bg := p.FillTertiary
-	if slices.Contains(botTints, b.AvatarColor) {
-		bg = theme.Mix(p.BgSidebar, ui.Hex(b.AvatarColor), .28)
-	}
-	face := ui.Row(c).Size(size, size).Shrink(0).Background(bg).AlignItems(ui.Center).Justify(ui.Center)
-	face.Children(func() {
-		if pic := Picture(b.Avatar); pic != nil {
-			ui.Image(c, pic).Size(size, size)
-		} else {
-			icons.RenderAgent(c, b.Agent, size*0.53, p.TextSecondary)
-		}
-	})
-	return face
-}
-
-// renderFoldedPreview keeps every bot in reach while Bots is folded: one face per bot, bots that
+// foldedPreview keeps every bot in reach while Bots is folded: one face per bot, bots that
 // need you first, then working ones, ties in the list's order. Each face opens its bot; one that
 // needs you wears a warning ring.
-func (s *State) renderFoldedPreview(c *ui.Context, cb Callbacks, active bool) {
-	p := cb.Palette
-	entries := s.sidebarEntries(cb, active)
+func (v *view) foldedPreview(active func() bool) {
+	type preview struct {
+		id, label string
+		face      face
+		attention bool
+	}
 	rank := func(e sidebarEntry) int {
 		switch {
 		case e.attention:
@@ -315,9 +252,11 @@ func (s *State) renderFoldedPreview(c *ui.Context, cb Callbacks, active bool) {
 		}
 		return 2
 	}
-	slices.SortStableFunc(entries, func(a, b sidebarEntry) int { return rank(a) - rank(b) })
-	ui.Row(c.Key("bots-folded-preview")).Gap(3).AlignItems(ui.Center).Grow(1).MinWidth(0).Clip().PaddingLeft(2).Children(func() {
-		for _, e := range entries {
+	faces := rx.DeriveDeep(func() []preview {
+		entries := v.s.sidebarEntries(v.cb, active())
+		slices.SortStableFunc(entries, func(a, b sidebarEntry) int { return rank(a) - rank(b) })
+		faces := make([]preview, len(entries))
+		for i, e := range entries {
 			status := "Idle"
 			switch {
 			case e.attention:
@@ -327,187 +266,34 @@ func (s *State) renderFoldedPreview(c *ui.Context, cb Callbacks, active bool) {
 			case e.bot.Paused:
 				status = "Paused"
 			}
-			label := e.bot.Name + " · " + status
-			btn := ui.ButtonBase(c.Key("bot-face-"+e.bot.ID)).Size(20, 20).Shrink(0).Radius(10).
-				Cursor(ui.CursorPointer).Label(label).Tooltip(label)
-			if e.attention {
-				btn.Border(1.5, p.Warning)
-			} else if btn.Hovered() {
-				btn.Border(1.5, p.BorderStrong)
-			}
-			btn.Children(func() { botFace(c, e.bot, p, 16).Radius(8) })
-			if btn.Clicked() {
-				openBot(s, cb, e.bot.ID)
-			}
+			faces[i] = preview{e.bot.ID, e.bot.Name + " · " + status, faceOf(e.bot), e.attention}
 		}
-	})
-}
-
-func renderBotRow(c *ui.Context, s *State, b Bot, chats []Chat, cb Callbacks, current, expanded bool, query string) {
-	p := cb.Palette
-	line, at, running := botActivity(b, chats)
-	card := ui.Row(c.Key("bot-card-" + b.ID)).FillWidth().AlignItems(ui.Center).Radius(theme.RadiusMD).PaddingRight(4)
-	if current {
-		card.Background(p.BgActive)
-	} else if card.Hovered() {
-		card.Background(p.FillTertiary)
-	}
-	card.Children(func() {
-		row := ui.ButtonBase(c.Key("bot-row-"+b.ID)).Grow(1).MinWidth(0).Padding(6, 4, 6, 8).Cursor(ui.CursorPointer).Label(b.Name)
-		row.Children(func() {
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				botFace(c, b, p, 32).Radius(theme.RadiusSM)
-				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(4).Children(func() {
-						ui.Text(c, b.Name).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary)
-						renderAge(c, at, p)
-					})
-					ui.Text(c, line).FontSize(theme.FontSM).TextColor(p.TextMuted).SingleLine().MinWidth(0).Ellipsis("…")
-				})
-			})
+		return faces
+	}, &v.s.Rev)
+	ring := func(col style.Color) style.Attr { return style.Of(style.BorderWidth(1.5), style.BorderColor(col)) }
+	ui.Row().Key("bots-folded-preview").Style(style.Gap(3), style.Align(style.Center), grow, style.Overflow(style.Clip), style.Padding(0, 0, 0, 2)).Children(func() {
+		ui.ForStore(faces, func(f preview) string { return f.id }, func(row *ui.Store[preview]) {
+			label := func() string { return row.Get().label }
+			id := row.Peek().id
+			ui.ButtonBase().Key("bot-face-"+id).Label(label).Tooltip(label).
+				Style(square(20), style.Radius(10), style.Cursor(style.CursorPointer), style.Hover(ring(v.p.BorderStrong)),
+					style.When(func() bool { return row.Get().attention }, ring(v.p.Warning), style.Hover(ring(v.p.Warning)))).
+				OnClick(func() { v.change(func() { v.openBot(id) }) }).
+				Children(func() { v.botFace(func() face { return row.Get().face }, 16).Style(style.Radius(8)) })
 		})
-		if row.Clicked() {
-			openBot(s, cb, b.ID)
-		}
-		if n := s.NeedsYou(b.ID) + s.PendingTools(b.ID); n > 0 {
-			uikit.Tag(c, fmt.Sprint(n), p, uikit.TagProps{Tone: uikit.ToneWarning, Round: true, Tabular: true})
-		} else if running {
-			uikit.Spinner(c, 12, p.TextSecondary)
-		}
-		if b.Status == "imported" || b.Status == "home_missing" || query != "" {
-			return
-		}
-		icon, title := icons.ChevronRight, "Expand "+b.Name
-		if expanded {
-			icon, title = icons.ChevronDown, "Collapse "+b.Name
-		}
-		if uikit.ActionIcon(c.Key("fold-"+b.ID), icon, p, uikit.ActionIconProps{Title: title, BoxSize: 22, GlyphSize: 14}).Clicked() {
-			if s.Collapsed == nil {
-				s.Collapsed = map[string]bool{}
-			}
-			s.Collapsed[b.ID] = expanded
-		}
 	})
 }
 
-func renderChats(c *ui.Context, s *State, b Bot, chats []Chat, cb Callbacks, current bool, query string, match bool) {
-	p := cb.Palette
-	ui.Column(c).FillWidth().PaddingLeft(12).Gap(4).Children(func() {
-		if query == "" && uikit.Button(c.Key("new-chat-"+b.ID), "New chat", p, uikit.ButtonProps{Icon: icons.Plus, Variant: uikit.BtnGhost, Block: true, AlignStart: true, Size: theme.SizeSM, Disabled: s.Busy["new-chat"], Label: "New chat with " + b.Name}).Clicked() && cb.OnNewChat != nil {
-			if !current {
-				openBot(s, cb, b.ID)
-			}
-			cb.OnNewChat(b)
-		}
-		cutoff := time.Now().Add(-24 * time.Hour).UnixMilli()
-		var older []Chat
-		for _, ch := range homeFirst(chats) {
-			if ch.Closed || !match && !chatMatches(b, ch, query) {
-				continue
-			}
-			selected := current && s.Editing == "" && s.Tab == TabChat && (s.ChatID == ch.ID || s.ChatID == "" && ch.Home)
-			if query == "" && !ch.Home && !ch.Unseen && !ch.NeedsReply && !selected && ch.Status == "idle" && ch.UpdatedAt > 0 && ch.UpdatedAt < cutoff {
-				older = append(older, ch)
-				continue
-			}
-			renderChatRow(c, s, b, ch, cb, false, selected)
-		}
-		if len(older) == 0 {
-			return
-		}
-		show := s.ShowOlder[b.ID]
-		label, icon := fmt.Sprintf("Show %d older", len(older)), icons.ChevronRight
-		if show {
-			label, icon = "Hide older", icons.ChevronDown
-		}
-		if uikit.Button(c.Key("older-"+b.ID), label, p, uikit.ButtonProps{Icon: icon, Variant: uikit.BtnGhost, Size: theme.SizeSM, AlignStart: true, Block: true}).Clicked() {
-			if s.ShowOlder == nil {
-				s.ShowOlder = map[string]bool{}
-			}
-			s.ShowOlder[b.ID] = !show
-		}
-		if show {
-			for _, ch := range older {
-				renderChatRow(c, s, b, ch, cb, false, false)
-			}
-		}
-	})
-}
-
-func renderChatRow(c *ui.Context, s *State, b Bot, ch Chat, cb Callbacks, preview, selected bool) {
-	p := cb.Palette
-	label := chatLabel(b, ch)
-	row := ui.ButtonBase(c.Key("chat-"+ch.ID)).FillWidth().Height(24).Padding(0, 6).Radius(theme.RadiusSM).Label(label).Cursor(ui.CursorPointer)
-	if selected {
-		row.Background(p.BgActive)
-	} else if row.Hovered() {
-		row.Background(p.FillTertiary)
+// newChat starts a chat with a bot of the list.
+func (v *view) newChat(row func() botRow) {
+	at := row()
+	b := v.s.byID(at.id)
+	if b == nil || v.cb.OnNewChat == nil {
+		return
 	}
-	answer := strings.TrimSpace(ch.LastAnswer)
-	if preview && answer != "" {
-		row.Height(46).Column().AlignItems(ui.Start).Gap(theme.Space1)
+	bot := *b
+	if !at.current {
+		v.openBot(bot.ID)
 	}
-	row.Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-			if ch.NeedsReply {
-				ui.Icon(c, icons.ChatQuestion).Size(13, 13).TextColor(p.Warning).Tooltip("Needs you")
-			} else if ch.Status == "running" {
-				uikit.Spinner(c, 13, p.TextSecondary)
-			} else if ch.Home {
-				ui.Icon(c, icons.House).Size(13, 13).Shrink(0).TextColor(p.TextMuted)
-			} else {
-				ui.Icon(c, icons.MessageSquare).Size(13, 13).Shrink(0).TextColor(p.TextMuted)
-			}
-			title := ui.Text(c, label).Grow(1).MinWidth(0).FontSize(theme.FontSM).TextColor(p.TextPrimary).SingleLine().Ellipsis("…")
-			if ch.Unseen {
-				ui.Box(c).Size(6, 6).Radius(3).Background(p.TextPrimary).Tooltip("Unread")
-			}
-			if selected || ch.Unseen {
-				title.FontWeight(theme.WeightSemibold)
-			}
-			renderAge(c, ch.UpdatedAt, p)
-		})
-		if preview && answer != "" {
-			ui.Text(c, firstAnswerLine(answer)).PaddingLeft(19).FillWidth().SingleLine().Ellipsis("…").FontSize(theme.FontSM).TextColor(p.TextMuted)
-		}
-	})
-	if row.Clicked() {
-		openBot(s, cb, b.ID)
-		s.Tab = TabChat
-		s.ChatID = ch.ID
-		if ch.Home {
-			s.ChatID = ""
-		}
-	}
-}
-
-// homeFirst puts the bot's open Home Chat at the head of its chats and keeps the others' order: it
-// is the one chat that always shows, never folded under "Show older".
-func homeFirst(chats []Chat) []Chat {
-	i := slices.IndexFunc(chats, func(ch Chat) bool { return ch.Home && !ch.Closed })
-	if i <= 0 {
-		return chats
-	}
-	return slices.Concat([]Chat{chats[i]}, chats[:i], chats[i+1:])
-}
-
-func liveChats(chats []Chat, cb Callbacks) []Chat {
-	if cb.LiveChat != nil && len(chats) > 0 {
-		cloned := false
-		for i, ch := range chats {
-			if live := cb.LiveChat(ch); live != ch {
-				if !cloned {
-					chats = slices.Clone(chats)
-					cloned = true
-				}
-				chats[i] = live
-			}
-		}
-	}
-	return chats
-}
-
-func firstAnswerLine(text string) string {
-	line, _, _ := strings.Cut(text, "\n")
-	return strings.TrimSpace(line)
+	v.cb.OnNewChat(bot)
 }

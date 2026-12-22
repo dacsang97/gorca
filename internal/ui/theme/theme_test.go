@@ -5,22 +5,24 @@ import (
 	"math"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 func renderSplitPair(pal Palette, accent bool) (idle, hover *image.RGBA) {
-	percent := float32(50)
-	tt := ui.NewTester(func(c *ui.Context) {
+	percent := ui.NewSignal[float32](50)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(pal.UITheme())
-		pane := func() { ui.Box(c).Fill() }
+		pane := func() { ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)) }
 		build := pal.PaneSplit
 		if accent {
 			build = pal.PaneSplitAccent
 		}
-		build(c, ui.SplitPercent, &percent, pane, pane).Fill()
+		build(ui.SplitPercent, percent, pane, pane)
 	}, 600, 400)
 	idle = tt.Image()
-	tt.Move(300, 200)
+	tt.MoveTo(ui.Point{X: 300, Y: 200})
 	hover = tt.Image()
 	return idle, hover
 }
@@ -30,7 +32,7 @@ func TestPaneSplitDividerHoverKeepsBorderColor(t *testing.T) {
 		idle, hover := renderSplitPair(pal, false)
 		for x := 298; x <= 302; x++ {
 			if got, want := hover.RGBAAt(x, 200), idle.RGBAAt(x, 200); got != want {
-				t.Errorf("dark=%v: chrome divider changed on hover at x=%d: got %v, want %v", pal.IsDark, x, got, want)
+				t.Errorf("dark=%v: chrome divider changed on hover at x=%d: got %v, want %v", pal.dark, x, got, want)
 			}
 		}
 	}
@@ -45,31 +47,32 @@ func TestPaneSplitAccentDividerHoverShowsMutedAccent(t *testing.T) {
 			if pixel != idle.RGBAAt(x, 200) {
 				changed++
 				if int(pixel.B)-int(pixel.R) < 8 {
-					t.Errorf("dark=%v: hovered accent divider has no visible blue tint: %v", pal.IsDark, pixel)
+					t.Errorf("dark=%v: hovered accent divider has no visible blue tint: %v", pal.dark, pixel)
 				}
 			}
 		}
 		if changed != 1 {
-			t.Errorf("dark=%v: hover changed %d pixels across the accent divider, want 1", pal.IsDark, changed)
+			t.Errorf("dark=%v: hover changed %d pixels across the accent divider, want 1", pal.dark, changed)
 		}
 	}
 }
 
 func TestPaneSplitFlushPaintsNothingOnHover(t *testing.T) {
 	for _, pal := range []Palette{Light, Dark} {
-		width := float32(300)
-		tt := ui.NewTester(func(c *ui.Context) {
+		width := ui.NewSignal[float32](300)
+		tt := ui.NewTester(func() {
+			c := ui.Current()
 			c.SetTheme(pal.UITheme())
-			pane := func() { ui.Box(c).Fill() }
-			pal.PaneSplitFlush(c, ui.Split, &width, pane, pane).SplitGap(0).Fill()
+			pane := func() { ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)) }
+			pal.PaneSplitFlush(ui.Split, width, pane, pane).Gap(0)
 		}, 600, 400)
 		idle := tt.Image()
-		tt.Move(300, 200)
+		tt.MoveTo(ui.Point{X: 300, Y: 200})
 		hover := tt.Image()
 		for x := 295; x <= 305; x++ {
 			for y := 0; y < 400; y += 40 {
 				if got, want := hover.RGBAAt(x, y), idle.RGBAAt(x, y); got != want {
-					t.Errorf("dark=%v: flush divider painted on hover at (%d,%d): got %v, want %v", pal.IsDark, x, y, got, want)
+					t.Errorf("dark=%v: flush divider painted on hover at (%d,%d): got %v, want %v", pal.dark, x, y, got, want)
 				}
 			}
 		}
@@ -97,7 +100,7 @@ func TestProjectBadgeColorTreatsOrcaDefaultAsAuto(t *testing.T) {
 }
 
 func TestSmallChromeTextContrast(t *testing.T) {
-	luminance := func(c ui.Color) float64 {
+	luminance := func(c s.Color) float64 {
 		channel := func(b uint8) float64 {
 			v := float64(b) / 255
 			if v <= 0.04045 {
@@ -107,15 +110,15 @@ func TestSmallChromeTextContrast(t *testing.T) {
 		}
 		return 0.2126*channel(c.R) + 0.7152*channel(c.G) + 0.0722*channel(c.B)
 	}
-	contrastRatio := func(fg, bg ui.Color) float64 {
+	contrastRatio := func(fg, bg s.Color) float64 {
 		a, b := luminance(fg), luminance(bg)
 		return (max(a, b) + 0.05) / (min(a, b) + 0.05)
 	}
 	for _, pal := range []Palette{Light, Dark} {
 		for _, pair := range []struct {
 			name string
-			fg   ui.Color
-			bg   ui.Color
+			fg   s.Color
+			bg   s.Color
 			min  float64
 		}{
 			{"primary on panel", pal.TextPrimary, pal.BgPanel, 12.0},
@@ -126,7 +129,7 @@ func TestSmallChromeTextContrast(t *testing.T) {
 			{"hovered search placeholder", pal.TextPlaceholder, LayerAlpha(pal.BgSidebar, pal.FillSecondary), 2.9},
 		} {
 			if contrast := contrastRatio(pair.fg, pair.bg); contrast < pair.min {
-				t.Errorf("dark=%v: %s contrast %.2f:1, want at least %.1f:1", pal.IsDark, pair.name, contrast, pair.min)
+				t.Errorf("dark=%v: %s contrast %.2f:1, want at least %.1f:1", pal.dark, pair.name, contrast, pair.min)
 			}
 		}
 
@@ -138,14 +141,14 @@ func TestSmallChromeTextContrast(t *testing.T) {
 		cDisabled := contrastRatio(pal.TextDisabled, pal.BgSidebar)
 		if !(cPrimary > cSecondary+3.0 && cSecondary > cMuted+1.8 && cMuted > cPlaceholder+0.7 && cPlaceholder > cDisabled+0.5) {
 			t.Errorf("dark=%v: collapsed ink hierarchy (%.2f > %.2f > %.2f > %.2f > %.2f)",
-				pal.IsDark, cPrimary, cSecondary, cMuted, cPlaceholder, cDisabled)
+				pal.dark, cPrimary, cSecondary, cMuted, cPlaceholder, cDisabled)
 		}
 	}
 }
 
 func TestOrcaInverseTooltipsAndDarkMenuHovers(t *testing.T) {
 	dt := Dark.UITheme()
-	for name, col := range map[string]ui.Color{
+	for name, col := range map[string]s.Color{
 		"Menu/Command Accent": dt.Accent,
 		"Menu AccentHover":    dt.AccentHover,
 		"List SurfaceHover":   dt.SurfaceHover,
@@ -171,7 +174,7 @@ func TestOrcaSurfaceRolesFollowSystemAppearance(t *testing.T) {
 		native := p.UITheme()
 		for _, row := range []struct {
 			name string
-			got  ui.Color
+			got  s.Color
 			want string
 		}{
 			{"background", native.Background, tc.panel},
@@ -187,7 +190,7 @@ func TestOrcaSurfaceRolesFollowSystemAppearance(t *testing.T) {
 			{"tooltip", native.Inverse, tc.ink},
 			{"tooltip text", native.InverseText, tc.panel},
 		} {
-			if row.got != ui.Hex(row.want) {
+			if row.got != s.Hex(row.want) {
 				t.Errorf("dark=%v %s = %v, want %s", tc.dark, row.name, row.got, row.want)
 			}
 		}
@@ -196,10 +199,10 @@ func TestOrcaSurfaceRolesFollowSystemAppearance(t *testing.T) {
 
 func TestOrcaTerminalDefaults(t *testing.T) {
 	light, dark := TerminalThemes()
-	if dark.Background != ui.Hex("#282c34") || dark.Selection != ui.Hex("#5a7898") || dark.Palette[4] != ui.Hex("#81a2be") || dark.CursorText != dark.Background {
+	if dark.Background != s.Hex("#282c34") || dark.Selection != s.Hex("#5a7898") || dark.Palette[4] != s.Hex("#81a2be") || dark.CursorText != dark.Background {
 		t.Error("dark terminal should use Ghostty Default Style Dark")
 	}
-	if light.Background != ui.Hex("#ffffff") || light.Selection != ui.Hex("#accef7") || light.Palette[3] != ui.Hex("#8e7700") || light.CursorText != light.Background {
+	if light.Background != s.Hex("#ffffff") || light.Selection != s.Hex("#accef7") || light.Palette[3] != s.Hex("#8e7700") || light.CursorText != light.Background {
 		t.Error("light terminal should use Orca's contrast-adjusted Tango Light")
 	}
 }

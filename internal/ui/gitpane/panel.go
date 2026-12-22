@@ -2,26 +2,30 @@ package gitpane
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // PanelState holds Source Control right-panel state for the active worktree.
 type PanelState struct {
 	CommitMsg  *ui.TextBuffer
-	ListState  ui.ListState
-	NewBranch  string
-	BranchOpen bool
+	NewBranch  *ui.Signal[string]
+	BranchOpen *ui.Signal[bool]
 }
 
 func NewPanelState() *PanelState {
 	return &PanelState{
-		CommitMsg: ui.NewTextBuffer(""),
+		CommitMsg:  ui.NewTextBuffer(""),
+		NewBranch:  ui.NewSignal(""),
+		BranchOpen: ui.NewSignal(false),
 	}
 }
 
@@ -48,203 +52,237 @@ type PanelCallbacks struct {
 	OnCreateBranch   func(worktreeID, branch string)
 }
 
-func RenderPanel(c *ui.Context, s *PanelState, data PanelData, cb PanelCallbacks) {
-	p := cb.Palette
-	wtID, status := data.WorktreeID, data.Status
-	if wtID == "" {
-		uikit.EmptyState(c, icons.Diff, "No worktree selected", "Select a worktree to see its Git changes.", "", p, nil)
-		return
-	}
-	if s.CommitMsg == nil {
-		s.CommitMsg = ui.NewTextBuffer("")
-	}
-
-	ui.Column(c).Fill().Background(p.BgPanel).Children(func() {
-		branch := "Branch"
-		ahead, behind := 0, 0
-		if status != nil {
-			branch = "HEAD"
-			if status.Branch != "" {
-				branch = status.Branch
-			}
-			ahead = status.AheadCount()
-			behind = status.BehindCount()
-		}
-
-		uikit.Toolbar(c, p, func() {
-			brBtn := ui.ButtonBase(c).Height(24).PaddingX(8).Radius(theme.RadiusSM).
-				Background(p.FillTertiary).Border(1, p.BorderSubtle).
-				Label("Switch branch " + branch).Disabled(status == nil).Cursor(ui.CursorPointer).
-				Transition(theme.ButtonTransition)
-			if brBtn.Hovered() || brBtn.Focused() {
-				brBtn.Background(p.FillSecondary).Border(1, p.Border)
-			}
-			brBtn.Children(func() {
-				ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, icons.Branch).Size(12, 12).TextColor(p.TextSecondary).Shrink(0)
-					ui.Text(c, branch).FontSize(theme.FontXS + 0.5).FontWeight(theme.WeightSemibold).
-						TextColor(p.TextPrimary).SingleLine().MaxWidth(112).Ellipsis("…")
-					ui.Icon(c, icons.ChevronDown).Size(10, 10).TextColor(p.TextMuted).Shrink(0)
-				})
-			})
-			if brBtn.Clicked() {
-				s.BranchOpen = true
-			}
-			if ahead > 0 {
-				uikit.Tag(c, fmt.Sprintf("+%d", ahead), p, uikit.TagProps{Tone: uikit.ToneSuccess, Tabular: true})
-			}
-			if behind > 0 {
-				uikit.Tag(c, fmt.Sprintf("-%d", behind), p, uikit.TagProps{Tone: uikit.ToneWarning, Tabular: true})
-			}
-			ui.Box(c).FillWidth()
-			if uikit.Button(c, "Pull", p, uikit.ButtonProps{
-				Variant:  uikit.BtnGhost,
-				Size:     theme.SizeSM,
-				Icon:     icons.Download,
-				Disabled: status == nil,
-			}).Clicked() && cb.OnPull != nil {
-				cb.OnPull(wtID)
-			}
-			if uikit.Button(c, "Push", p, uikit.ButtonProps{
-				Variant:  uikit.BtnGhost,
-				Size:     theme.SizeSM,
-				Icon:     icons.Upload,
-				Disabled: status == nil,
-			}).Clicked() && cb.OnPush != nil {
-				cb.OnPush(wtID)
-			}
-		})
-
-		switch {
-		case data.StatusError != "":
-			var retry func()
-			if cb.OnRefresh != nil {
-				retry = func() { cb.OnRefresh(wtID) }
-			}
-			uikit.EmptyState(c, icons.CircleX, "Could not load Git status", data.StatusError, "Retry", p, retry)
-		case status == nil:
-			uikit.EmptyState(c, icons.LoaderCircle, "Loading Git status…", "", "", p, nil)
-		case len(status.Entries) == 0:
-			uikit.EmptyState(c, icons.Check, "Working tree clean", "Modified and untracked files will appear here.", "", p, nil)
-		default:
-			s.ListState.Key = func(i int) any {
-				e := status.Entries[i]
-				return [3]string{wtID, e.Area, e.Path}
-			}
-			ui.List(c, &s.ListState, len(status.Entries), func(i int) {
-				renderFileRow(c, wtID, status.Entries[i], cb)
-			}).Fill()
-		}
-
-		theme.HDivider(c, p.BorderSubtle)
-		ui.Column(c).FillWidth().Padding(8, 10, 10, 10).Shrink(0).Background(p.BgPanel).Children(func() {
-			// Outer card RadiusLG (12) − inner Padding (6..8) = inner button RadiusSM (6).
-			card := ui.Column(c).FillWidth().Padding(8, 8, 6, 8).Gap(6).Radius(theme.RadiusLG).
-				Background(p.BgSurface).Border(1, p.Border).Transition(theme.FieldTransition)
-			var msgFocused bool
-			card.Children(func() {
-				ta := uikit.TextAreaBuffer(c, s.CommitMsg, p, uikit.TextAreaProps{
-					Variant:     uikit.FieldBorderless,
-					Placeholder: "Commit message…",
-					Label:       "Commit message",
-					Height:      52,
-				})
-				msgFocused = ta.Focused()
-				hasMsg := strings.TrimSpace(s.CommitMsg.String()) != ""
-				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-					if uikit.Button(c, "AI Msg", p, uikit.ButtonProps{
-						Variant:  uikit.BtnGhost,
-						Size:     theme.SizeSM,
-						Icon:     icons.Sparkles,
-						Disabled: status == nil,
-					}).Clicked() && cb.OnGenerateCommit != nil {
-						cb.OnGenerateCommit(wtID)
-					}
-					ui.Box(c).FillWidth()
-					if uikit.Button(c, "Commit", p, uikit.ButtonProps{
-						Variant:  uikit.BtnPrimary,
-						Size:     theme.SizeSM,
-						Icon:     icons.GitCommit,
-						Disabled: !hasMsg || status == nil,
-					}).Clicked() && hasMsg && cb.OnCommit != nil {
-						msg := strings.TrimSpace(s.CommitMsg.String())
-						cb.OnCommit(wtID, msg)
-						s.CommitMsg.Set("")
-					}
-				})
-			})
-			if msgFocused {
-				card.Border(1, p.BorderFocus).Shadow(0, 0, 0, 2, p.AccentSoft)
-			}
-		})
-	})
-
-	if s.BranchOpen && status != nil {
-		uikit.Modal(c, &s.BranchOpen, p, uikit.ModalProps{
-			Title:    fmt.Sprintf("Branches (%d)", len(data.Branches)),
-			Width:    400,
-			NoFooter: true,
-		}, func() {
-			if len(data.Branches) == 0 {
-				ui.Text(c, "No local branches found.").FontSize(theme.FontSM).TextColor(p.TextMuted)
-			} else {
-				ui.Column(c).FillWidth().Gap(2).Children(func() {
-					for _, b := range data.Branches {
-						br := b
-						active := br == status.Branch
-						bRow := ui.ButtonBase(c.Key("branch-" + br)).FillWidth().Height(30).PaddingX(10).Radius(theme.RadiusSM).
-							Label(br).Selected(active).Cursor(ui.CursorPointer).Transition(theme.MenuItemTransition)
-						if active {
-							bRow.Background(p.FillSecondary)
-						} else if bRow.Hovered() || bRow.Focused() {
-							bRow.Background(p.FillTertiary)
-						}
-						bRow.Children(func() {
-							ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-								ui.Icon(c, icons.Branch).Size(13, 13).TextColor(p.TextSecondary).Shrink(0)
-								ui.Text(c, br).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).
-									TextColor(p.TextPrimary).SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
-								if active {
-									ui.Icon(c, icons.Check).Size(13, 13).TextColor(p.Accent).Shrink(0)
-								}
-							})
-						})
-						if bRow.Clicked() {
-							if cb.OnSwitchBranch != nil {
-								cb.OnSwitchBranch(wtID, br)
-							}
-							s.BranchOpen = false
-						}
-					}
-				})
-			}
-			theme.HDivider(c, p.BorderSubtle)
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				inp := uikit.Input(c, &s.NewBranch, p, uikit.InputProps{
-					Size:        theme.SizeSM,
-					Prefix:      icons.Branch,
-					Placeholder: "new-branch-name",
-					Label:       "New branch name",
-					Grow:        true,
-				})
-				nb := strings.TrimSpace(s.NewBranch)
-				if (uikit.Button(c, "Create", p, uikit.ButtonProps{
-					Variant:  uikit.BtnPrimary,
-					Size:     theme.SizeSM,
-					Disabled: nb == "",
-				}).Clicked() || inp.Submitted()) && nb != "" {
-					if cb.OnCreateBranch != nil {
-						cb.OnCreateBranch(wtID, nb)
-					}
-					s.NewBranch = ""
-					s.BranchOpen = false
-				}
-			})
-		})
-	}
+// panelHead is what the panel shows around the list of files.
+type panelHead struct {
+	worktreeID, err, branch string
+	loaded, clean           bool
+	ahead, behind           int
 }
 
-func renderFileRow(c *ui.Context, wtID string, e orcarpc.GitStatusEntry, cb PanelCallbacks) {
+func headOf(d PanelData) panelHead {
+	h := panelHead{worktreeID: d.WorktreeID, err: d.StatusError, branch: "Branch"}
+	if st := d.Status; st != nil {
+		h.loaded, h.clean = true, len(st.Entries) == 0
+		h.branch = "HEAD"
+		if st.Branch != "" {
+			h.branch = st.Branch
+		}
+		h.ahead, h.behind = st.AheadCount(), st.BehindCount()
+	}
+	return h
+}
+
+// RenderPanel follows data, which tracks the model it reads.
+func RenderPanel(st *PanelState, data func() PanelData, cb PanelCallbacks) {
+	p := cb.Palette
+	head := rx.Derive(func() panelHead { return headOf(data()) })
+	// The actions are for the worktree on screen as they are clicked.
+	wtID := func() string { return head.Peek().worktreeID }
+	run := func(fn func(string)) func() {
+		return func() {
+			if fn != nil {
+				fn(wtID())
+			}
+		}
+	}
+	unloaded := func() bool { return !head.Get().loaded }
+
+	ui.Show(func() bool { return head.Get().worktreeID == "" }, func() {
+		uikit.EmptyState(icons.Diff, "No worktree selected", "Select a worktree to see its Git changes.", "", p, nil)
+	}, func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.BgPanel)).Children(func() {
+			uikit.Toolbar(p, func() {
+				branch := func() string { return head.Get().branch }
+				active := style.Of(style.Background(p.FillSecondary), style.BorderColor(p.Border))
+				ui.ButtonBase().Style(style.Height(24), style.Padding(0, 8, 0, 8), style.Radius(theme.RadiusSM), style.Background(p.FillTertiary), style.BorderWidth(1), style.BorderColor(p.BorderSubtle), style.Cursor(style.CursorPointer),
+					theme.ButtonTransition, style.Hover(active), style.Focused(active)).
+					Label(func() string { return "Switch branch " + branch() }).Disabled(unloaded).
+					OnClick(func() { st.BranchOpen.Set(true) }).
+					Children(func() {
+						ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
+							ui.Icon(icons.Branch).Style(style.Width(12), style.Height(12), style.TextColor(p.TextSecondary), style.NoShrink(true))
+							ui.Text(branch).Style(style.FontSize(theme.FontXS+0.5), style.FontWeight(style.Weight(theme.WeightSemibold)), style.TextColor(p.TextPrimary), style.SingleLine(true), style.MaxWidth(112), style.Ellipsis("…"))
+							ui.Icon(icons.ChevronDown).Style(style.Width(10), style.Height(10), style.TextColor(p.TextMuted), style.NoShrink(true))
+						})
+					})
+				count := func(format string, tone uikit.Tone, n func() int) {
+					ui.Show(func() bool { return n() > 0 }, func() {
+						uikit.Tag(func() string { return fmt.Sprintf(format, n()) }, p, uikit.TagProps{Tone: tone, Tabular: true})
+					})
+				}
+				count("+%d", uikit.ToneSuccess, func() int { return head.Get().ahead })
+				count("-%d", uikit.ToneWarning, func() int { return head.Get().behind })
+				ui.Box().Style(style.Width(style.Fill))
+				uikit.Button("Pull", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, Icon: icons.Download, Disabled: unloaded}).OnClick(run(cb.OnPull))
+				uikit.Button("Push", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, Icon: icons.Upload, Disabled: unloaded}).OnClick(run(cb.OnPush))
+			})
+
+			type body struct {
+				err           string
+				loaded, clean bool
+			}
+			ui.DynamicOn(func() body { h := head.Get(); return body{h.err, h.loaded, h.clean} }, func(b body) {
+				switch {
+				case b.err != "":
+					var retry func()
+					if cb.OnRefresh != nil {
+						retry = run(cb.OnRefresh)
+					}
+					uikit.EmptyState(icons.CircleX, "Could not load Git status", b.err, "Retry", p, retry)
+				case !b.loaded:
+					uikit.EmptyState(icons.LoaderCircle, "Loading Git status…", "", "", p, nil)
+				case b.clean:
+					uikit.EmptyState(icons.Check, "Working tree clean", "Modified and untracked files will appear here.", "", p, nil)
+				default:
+					renderFiles(data, cb)
+				}
+			})
+
+			theme.HDivider(p.BorderSubtle)
+			renderCommit(st, cb, unloaded, wtID)
+		})
+		renderBranches(st, data, cb, wtID)
+	})
+}
+
+type fileRow struct {
+	worktreeID string
+	entry      orcarpc.GitStatusEntry
+}
+
+func renderFiles(data func() PanelData, cb PanelCallbacks) {
+	rows := rx.DeriveDeep(func() []fileRow {
+		d := data()
+		if d.Status == nil {
+			return nil
+		}
+		out := make([]fileRow, len(d.Status.Entries))
+		for i, e := range d.Status.Entries {
+			out[i] = fileRow{d.WorktreeID, e}
+		}
+		return out
+	})
+	ui.List(rows, func(r fileRow) [3]string { return [3]string{r.worktreeID, r.entry.Area, r.entry.Path} }, func(r fileRow, _ ui.ListRow) {
+		renderFileRow(r.worktreeID, r.entry, cb)
+	}).Style(style.Width(style.Fill), style.Height(style.Fill))
+}
+
+func renderCommit(st *PanelState, cb PanelCallbacks, unloaded func() bool, wtID func() string) {
+	p := cb.Palette
+	message := func() string { return strings.TrimSpace(st.CommitMsg.String()) }
+	noMessage := rx.Derive(func() bool { return message() == "" })
+	ui.Column().Style(style.Width(style.Fill), style.Padding(8, 10, 10, 10), style.NoShrink(true), style.Background(p.BgPanel)).Children(func() {
+		// Outer card RadiusLG (12) − inner Padding (6..8) = inner button RadiusSM (6).
+		card := ui.Column().Style(style.Width(style.Fill), style.Padding(8, 8, 6, 8), style.Gap(6), style.Radius(theme.RadiusLG), style.Background(p.BgSurface), style.BorderWidth(1), style.BorderColor(p.Border), theme.FieldTransition)
+		card.Children(func() {
+			text := uikit.TextAreaBuffer(st.CommitMsg, p, uikit.TextAreaProps{
+				Variant:     uikit.FieldBorderless,
+				Placeholder: "Commit message…",
+				Label:       "Commit message",
+				Height:      52,
+			})
+			card.Style(style.When(text.Focused, style.BorderColor(p.BorderFocus), style.Shadow(style.BoxShadow{Spread: 2, Color: p.AccentSoft})))
+			ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+				uikit.Button("AI Msg", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, Icon: icons.Sparkles, Disabled: unloaded}).OnClick(func() {
+					if cb.OnGenerateCommit != nil {
+						cb.OnGenerateCommit(wtID())
+					}
+				})
+				ui.Box().Style(style.Width(style.Fill))
+				uikit.Button("Commit", p, uikit.ButtonProps{
+					Variant:  uikit.BtnPrimary,
+					Size:     theme.SizeSM,
+					Icon:     icons.GitCommit,
+					Disabled: func() bool { return noMessage.Get() || unloaded() },
+				}).OnClick(func() {
+					if msg := message(); msg != "" && cb.OnCommit != nil {
+						cb.OnCommit(wtID(), msg)
+						st.CommitMsg.Set("")
+					}
+				})
+			})
+		})
+	})
+}
+
+func renderBranches(st *PanelState, data func() PanelData, cb PanelCallbacks, wtID func() string) {
+	p := cb.Palette
+	branches := rx.DeriveDeep(func() []string { return slices.Clone(data().Branches) })
+	current := rx.Derive(func() string {
+		if status := data().Status; status != nil {
+			return status.Branch
+		}
+		return ""
+	})
+	create := func() {
+		name := strings.TrimSpace(st.NewBranch.Peek())
+		if name == "" {
+			return
+		}
+		if cb.OnCreateBranch != nil {
+			cb.OnCreateBranch(wtID(), name)
+		}
+		st.NewBranch.Set("")
+		st.BranchOpen.Set(false)
+	}
+	uikit.Modal(st.BranchOpen, p, uikit.ModalProps{
+		TitleFunc: func() string { return fmt.Sprintf("Branches (%d)", len(branches.Get())) },
+		Width:     400,
+		NoFooter:  true,
+	}, func() {
+		ui.Show(func() bool { return len(branches.Get()) == 0 }, func() {
+			ui.Text("No local branches found.").Style(style.FontSize(theme.FontSM), style.TextColor(p.TextMuted))
+		}, func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+				ui.For(branches, func(name string) string { return name }, func(name string) {
+					active := func() bool { return current.Get() == name }
+					hint := style.Background(p.FillTertiary)
+					ui.ButtonBase().Style(style.Width(style.Fill), style.Height(30), style.Padding(0, 10, 0, 10), style.Radius(theme.RadiusSM), style.Cursor(style.CursorPointer), theme.MenuItemTransition,
+						style.Hover(hint), style.Focused(hint), style.When(active, chosenBranch(p))).
+						Label(name).Selected(active).
+						OnClick(func() {
+							if cb.OnSwitchBranch != nil {
+								cb.OnSwitchBranch(wtID(), name)
+							}
+							st.BranchOpen.Set(false)
+						}).
+						Children(func() {
+							ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+								ui.Icon(icons.Branch).Style(style.Width(13), style.Height(13), style.TextColor(p.TextSecondary), style.NoShrink(true))
+								ui.Text(name).Style(style.FontSize(theme.FontBase), style.FontWeight(style.Weight(theme.WeightMedium)), style.TextColor(p.TextPrimary), style.SingleLine(true), style.Grow(1), style.MinWidth(0), style.Ellipsis("…"))
+								ui.Show(active, func() {
+									ui.Icon(icons.Check).Style(style.Width(13), style.Height(13), style.TextColor(p.Accent), style.NoShrink(true))
+								})
+							})
+						})
+				})
+			})
+		})
+		theme.HDivider(p.BorderSubtle)
+		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+			uikit.Input(st.NewBranch, p, uikit.InputProps{
+				Size:        theme.SizeSM,
+				Prefix:      icons.Branch,
+				Placeholder: "new-branch-name",
+				Label:       "New branch name",
+				Grow:        true,
+			}).OnSubmit(create)
+			uikit.Button("Create", p, uikit.ButtonProps{
+				Variant:  uikit.BtnPrimary,
+				Size:     theme.SizeSM,
+				Disabled: func() bool { return strings.TrimSpace(st.NewBranch.Get()) == "" },
+			}).OnClick(create)
+		})
+	})
+}
+
+// chosenBranch keeps the branch checked out tinted alike under the pointer.
+func chosenBranch(p theme.Palette) style.Attr {
+	tint := style.Background(p.FillSecondary)
+	return style.Of(tint, style.Hover(tint), style.Focused(tint))
+}
+
+func renderFileRow(wtID string, e orcarpc.GitStatusEntry, cb PanelCallbacks) {
 	p := cb.Palette
 	staged := e.Area == "staged"
 	mark := e.ShortMark()
@@ -252,75 +290,59 @@ func renderFileRow(c *ui.Context, wtID string, e orcarpc.GitStatusEntry, cb Pane
 	if staged {
 		badge, label = "S·"+mark, "Open staged diff for "+e.Path
 	}
-	ui.Row(c).FillWidth().PaddingX(5).PaddingY(1).Children(func() {
-		row := ui.Row(c).FillWidth().Height(theme.ControlMD).PaddingRight(5).Radius(theme.RadiusSM).
-			AlignItems(ui.Center).Transition(theme.MenuItemTransition)
-		revealed := row.Hovered() || row.FocusWithin()
-		if revealed {
-			row.Background(p.FillTertiary)
-		}
-		row.Children(func() {
-			open := ui.ButtonBase(c.Key("open")).Grow(1).MinWidth(0).Height(theme.ControlMD).
-				PaddingLeft(7).PaddingRight(3).Radius(theme.RadiusSM).FocusRing(true).FocusRingOffset(-2).
-				Label(label).Tooltip(e.Path).Cursor(ui.CursorPointer)
-			open.Children(func() {
-				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, icons.FileSVG(e.Path, p.IsDark)).TextColor(p.TextMuted).Size(14, 14).Shrink(0)
-					ui.Text(c, e.Path).FontSize(theme.FontSM + 0.5).TextColor(p.TextPrimary).
-						SingleLine().Grow(1).MinWidth(0).TruncateMiddle()
+	tint := style.Background(p.FillTertiary)
+	ui.Row().Style(style.Width(style.Fill), style.Padding(1, 5, 1, 5)).Children(func() {
+		// The row's actions show while it is hovered or holds the focus.
+		ui.Row().Group().Style(style.Width(style.Fill), style.Height(theme.ControlMD), style.Padding(0, 5, 0, 0), style.Radius(theme.RadiusSM), style.Align(style.Center), theme.MenuItemTransition,
+			style.Hover(tint), style.FocusWithin(tint)).Children(func() {
+			ui.ButtonBase().Style(style.Grow(1), style.MinWidth(0), style.Height(theme.ControlMD), style.Padding(0, 3, 0, 7), style.Radius(theme.RadiusSM), style.Cursor(style.CursorPointer)).FocusRing(true).FocusRingOffset(-2).
+				Label(label).Tooltip(e.Path).
+				OnClick(func() {
+					if cb.OnOpenDiff != nil {
+						cb.OnOpenDiff(wtID, e.Path, staged)
+					}
+				}).
+				Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+						ui.Icon(icons.FileSVG(e.Path, false)).Style(style.TextColor(p.TextMuted), style.Width(14), style.Height(14), style.NoShrink(true))
+						ui.Text(e.Path).Style(style.FontSize(theme.FontSM+0.5), style.TextColor(p.TextPrimary), style.SingleLine(true), style.Grow(1), style.MinWidth(0)).TruncateMiddle()
+					})
 				})
-			})
-			if open.Clicked() && cb.OnOpenDiff != nil {
-				cb.OnOpenDiff(wtID, e.Path, staged)
-			}
 			if staged {
-				gitFileAction(c, wtID, e.Path, "Unstage", icons.Minus, false, revealed, p, cb.OnUnstage)
-				ui.Box(c).Size(theme.ControlXS, theme.ControlMD).Shrink(0)
+				gitFileAction(wtID, e.Path, "Unstage", icons.Minus, false, p, cb.OnUnstage)
+				ui.Box().Style(style.Width(theme.ControlXS), style.Height(theme.ControlMD), style.NoShrink(true))
 			} else {
-				gitFileAction(c, wtID, e.Path, "Stage", icons.Plus, false, revealed, p, cb.OnStage)
-				gitFileAction(c, wtID, e.Path, "Discard", icons.RotateCcw, true, revealed, p, cb.OnDiscard)
+				gitFileAction(wtID, e.Path, "Stage", icons.Plus, false, p, cb.OnStage)
+				gitFileAction(wtID, e.Path, "Discard", icons.RotateCcw, true, p, cb.OnDiscard)
 			}
-			ui.Row(c).Width(38).PaddingLeft(2).Justify(ui.End).AlignItems(ui.Center).Shrink(0).Children(func() {
-				ui.Text(c, badge).FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).FontFeatures("tnum").TextColor(p.GitDecoration(mark)).SingleLine()
+			ui.Row().Style(style.Width(38), style.Padding(0, 0, 0, 2), style.Justify(style.End), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				ui.Text(badge).Style(style.FontSize(theme.FontXS), style.FontWeight(style.Weight(theme.WeightSemibold)), style.FontFeatures("tnum"), style.TextColor(p.GitDecoration(mark)), style.SingleLine(true))
 			})
 		})
 	})
 }
 
-func gitFileAction(c *ui.Context, wtID, path, action string, icon *ui.SVG, danger, revealed bool, p theme.Palette, onClick func(string, string)) {
-	button := ui.ButtonBase(c.Key(action)).Size(theme.ControlXS, theme.ControlMD).
-		AlignItems(ui.Center).Justify(ui.Center).
+func gitFileAction(wtID, path, action string, icon *ui.SVG, danger bool, p theme.Palette, onClick func(string, string)) {
+	hover, press, ink := p.FillSecondary, p.Fill, p.TextPrimary
+	if danger {
+		hover, press, ink = p.DangerSoft, p.DangerSoft, p.Danger
+	}
+	shown := style.Opacity(1)
+	// The button is the group of its pill and glyph, which follow it.
+	ui.ButtonBase().Group().Style(style.Width(theme.ControlXS), style.Height(theme.ControlMD), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer),
+		style.Opacity(0), style.GroupHover(shown), style.GroupFocusWithin(shown)).
 		Label(action + " " + path).Tooltip(action + " " + path).
-		FocusRing(true).FocusRingOffset(-2).Cursor(ui.CursorPointer)
-	if !revealed {
-		button.Opacity(0)
-	}
-	active := button.Hovered() || button.Focused()
-	pressed := button.Pressed()
-	var pillBg ui.Color
-	ink := p.TextMuted
-	switch {
-	case danger && (active || pressed):
-		pillBg = p.DangerSoft
-		ink = p.Danger
-	case pressed:
-		pillBg = p.Fill
-		ink = p.TextPrimary
-	case active:
-		pillBg = p.FillSecondary
-		ink = p.TextPrimary
-	}
-	button.Children(func() {
-		pill := ui.Row(c).Size(22, 22).Radius(theme.RadiusXS).
-			AlignItems(ui.Center).Justify(ui.Center).Transition(theme.ButtonTransition)
-		if pillBg.A > 0 {
-			pill.Background(pillBg)
-		}
-		pill.Children(func() {
-			ui.Icon(c, icon).Size(12.5, 12.5).TextColor(ink)
+		FocusRing(true).FocusRingOffset(-2).
+		OnClick(func() {
+			if onClick != nil {
+				onClick(wtID, path)
+			}
+		}).
+		Children(func() {
+			ui.Row().Style(style.Width(22), style.Height(22), style.Radius(theme.RadiusXS), style.Align(style.Center), style.Justify(style.Center), theme.ButtonTransition,
+				style.GroupHover(style.Background(hover)), style.GroupFocusWithin(style.Background(hover)), style.GroupPressed(style.Background(press))).Children(func() {
+				inked := style.TextColor(ink)
+				ui.Icon(icon).Style(style.Width(12.5), style.Height(12.5), style.TextColor(p.TextMuted), style.GroupHover(inked), style.GroupFocusWithin(inked), style.GroupPressed(inked))
+			})
 		})
-	})
-	if button.Clicked() && onClick != nil {
-		onClick(wtID, path)
-	}
 }

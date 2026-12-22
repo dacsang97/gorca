@@ -16,7 +16,6 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/chatpane"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/theme"
-	"github.com/egoist/mygo/ui"
 )
 
 func TestRapidTabSelectionKeepsLatestThroughHostEcho(t *testing.T) {
@@ -55,7 +54,7 @@ func TestRapidTabSelectionKeepsLatestThroughHostEcho(t *testing.T) {
 		}, nil)
 	}
 	snapshot(1, "one")
-	tester := ui.NewTester(func(c *ui.Context) { app.renderWorkspaceTabs(c, state.Snapshot{}, theme.Dark) }, 800, 50)
+	tester := newAppTester(app, func() { app.renderWorkspaceTabs(theme.Dark) }, 800, 50)
 	type call struct {
 		req orcarpc.Request
 		ack chan struct{}
@@ -329,7 +328,7 @@ func TestSidebarAgentSwitchSelectsOnlyDestinationAcrossZoomAndSpaces(t *testing.
 	app.Chats["session"] = sess
 	var posted []func()
 	app.PostUI = func(fn func()) { posted = append(posted, fn) }
-	tester := ui.NewTester(app.View, 1200, 840)
+	tester := newAppTester(app, app.View, 1200, 840)
 	click := func(label string) {
 		t.Helper()
 		if err := tester.Click(label); err != nil {
@@ -385,14 +384,15 @@ func TestHostChatHydrationDoesNotStealPaneFocus(t *testing.T) {
 			Second: &orcarpc.TabGroupLayoutNode{Type: "leaf", GroupID: "right"},
 		},
 	}, nil)
-	tester := ui.NewTester(app.View, 1200, 720)
+	tester := newAppTester(app, app.View, 1200, 720)
 	if app.Layout.FocusedPaneID != "pane-left" || !tester.HasText("Shell") || tester.HasText("No chat session open") {
 		t.Fatalf("hydrating the adjacent chat must keep the terminal selected: %v", tester.Texts())
 	}
 	if err := tester.Click("Switch pane"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tester.ChooseMenuItem("Pane 2"); err != nil {
+	tester.Advance(time.Second)
+	if err := tester.Click("Pane 2"); err != nil {
 		t.Fatal(err)
 	}
 	tester.Frame()

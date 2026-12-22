@@ -2,11 +2,14 @@ package bots
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -27,62 +30,104 @@ func (s Schedule) rule() string {
 	return fmt.Sprintf("FREQ=%s;BYHOUR=%d;BYMINUTE=%d", frequency, t.Hour(), t.Minute())
 }
 
-func renderSchedules(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
-	page(c, func() {
-		uikit.SectionGroup(c, "Automations", "Tasks that run for "+b.Name+" on this computer.", p, func() {
-			for _, a := range s.Detail(b.ID).Automations {
-				uikit.SettingRow(c, a.Name, automationDetail(a), nil, p, func() {
-					automationActions(c, s, b, a, p, cb)
+func (s Schedule) ready() bool {
+	return strings.TrimSpace(s.Name) != "" && strings.TrimSpace(s.Prompt) != "" && s.rule() != ""
+}
+
+// draftSchedule starts a task for the bot, unless one is being written.
+func (v *view) draftSchedule() {
+	if v.s.Schedule.BotID != v.botID {
+		v.s.Schedule = Schedule{BotID: v.botID, At: "09:00"}
+	}
+}
+
+// schedules is the page of the bot's automations and their prechecks.
+func (v *view) schedules() {
+	s := v.s
+	name := rx.Derive(func() string { return v.bot().Name })
+	automations := rx.DeriveDeep(func() []Automation { return slices.Clone(v.detail().Automations) })
+	scrollPage(func() {
+		ui.DynamicOn(name.Get, func(name string) {
+			uikit.SectionGroup("Automations", "Tasks that run for "+name+" on this computer.", v.p, func() {
+				ui.For(automations, func(a Automation) string { return a.ID }, func(a Automation) {
+					uikit.SettingRow(a.Name, automationDetail(a), nil, v.p, func() { v.automationActions(rx.Const(a)) })
 				})
-			}
-			if s.Schedule.BotID != b.ID {
-				if action(c, "add-task", "+ Schedule a task", p, false) {
-					s.Schedule = Schedule{BotID: b.ID, At: "09:00"}
-				}
-				return
-			}
-			draft := &s.Schedule
-			uikit.Input(c.Key("schedule-name"), &draft.Name, p, uikit.InputProps{Label: "Task name", Placeholder: "Task name", AutoFocus: true})
-			uikit.Input(c.Key("schedule-prompt"), &draft.Prompt, p, uikit.InputProps{Label: "Instructions", Placeholder: "What should " + b.Name + " do in its home chat?"})
-			uikit.SettingRow(c, "Local time", "Use 24-hour time, for example 09:00.", nil, p, func() {
-				uikit.Segmented(c.Key("repeat"), &draft.Repeat, []string{"Daily", "Weekdays"}, p, uikit.SegmentedProps{Size: theme.SizeSM})
-				uikit.Input(c.Key("at"), &draft.At, p, uikit.InputProps{Label: "Local time", Width: 88, Invalid: draft.rule() == ""})
-			})
-			ui.Row(c).Gap(8).Children(func() {
-				disabled := s.Busy["schedule"] || strings.TrimSpace(draft.Name) == "" || strings.TrimSpace(draft.Prompt) == "" || draft.rule() == ""
-				if uikit.Button(c.Key("schedule"), "Schedule", p, uikit.ButtonProps{Variant: uikit.BtnPrimary, Disabled: disabled}).Clicked() && !disabled {
-					cb.OnSchedule(b, draft.Name, draft.Prompt, draft.rule())
-				}
-				if action(c, "cancel-task", "Cancel", p, s.Busy["schedule"]) {
-					s.Schedule = Schedule{}
-				}
+				ui.Show(v.read(func() bool { return s.Schedule.BotID == v.botID }), func() { v.scheduleForm(name) }, func() {
+					v.action("add-task", "+ Schedule a task", nil, v.draftSchedule)
+				})
 			})
 		})
-		d := s.Detail(b.ID)
-		if len(d.Automations) == 0 {
-			return
-		}
-		noDesktop := !s.IsDesktop
-		if noDesktop {
-			panelNote(c, NoDesktopNote, p)
-		}
-		uikit.SectionGroup(c, "Prechecks", "A precheck is a shell command that runs as you before an automation starts, outside any agent's permission mode. Orca asks you to confirm it.", p, func() {
-			for _, a := range d.Automations {
-				a := a
-				draft, ok := s.PrecheckDrafts[a.ID]
-				if !ok {
-					draft = a.Precheck
-				}
-				uikit.SettingRow(c, a.Name, "", nil, p, func() {
-					ui.Box(c).Width(280).Children(func() {
-						uikit.Input(c.Key("precheck-"+a.ID), &draft, p, uikit.InputProps{Placeholder: "No precheck", Label: "Precheck for " + a.Name})
-					})
-					s.PrecheckDrafts[a.ID] = draft
-					key := "precheck-set-" + a.ID
-					if uikit.Button(c.Key(key), "Set", p, uikit.ButtonProps{Size: theme.SizeSM, Loading: s.Busy[key], Disabled: draft == a.Precheck || noDesktop}).Clicked() && !noDesktop && cb.OnSetPrecheck != nil {
-						s.Busy[key] = true
-						cb.OnSetPrecheck(b, a, draft)
+		ui.Show(func() bool { return len(automations.Get()) > 0 }, func() {
+			ui.Show(v.read(func() bool { return !s.IsDesktop }), func() { v.panelNote(NoDesktopNote) })
+			uikit.SectionGroup("Prechecks", "A precheck is a shell command that runs as you before an automation starts, outside any agent's permission mode. Orca asks you to confirm it.", v.p, func() {
+				type row struct{ id, name string }
+				rows := rx.DeriveDeep(func() []row {
+					var rows []row
+					for _, a := range automations.Get() {
+						rows = append(rows, row{a.ID, a.Name})
 					}
+					return rows
+				})
+				ui.For(rows, func(r row) string { return r.id }, func(r row) { v.precheckRow(r.id, r.name) })
+			})
+		})
+	})
+}
+
+func (v *view) scheduleForm(bot string) {
+	draft := &v.s.Schedule
+	busy := v.busy("schedule")
+	text := func(label, hint string, value *string, focus bool) {
+		v.input(func() string { return *value }, func(x string) { *value = x }, uikit.InputProps{Label: label, Placeholder: hint, AutoFocus: focus})
+	}
+	text("Task name", "Task name", &draft.Name, true)
+	text("Instructions", "What should "+bot+" do in its home chat?", &draft.Prompt, false)
+	uikit.SettingRow("Local time", "Use 24-hour time, for example 09:00.", nil, v.p, func() {
+		repeat, changed := control(v, func() int { return draft.Repeat }, func(i int) { draft.Repeat = i })
+		uikit.Segmented(repeat, []string{"Daily", "Weekdays"}, v.p, uikit.SegmentedProps{Size: theme.SizeSM, OnChange: changed}).Key("repeat")
+		v.input(func() string { return draft.At }, func(at string) { draft.At = at }, uikit.InputProps{
+			Label: "Local time", Width: 88, Invalid: v.read(func() bool { return draft.rule() == "" }),
+		}).Key("at")
+	})
+	ui.Row().Style(style.Gap(8)).Children(func() {
+		uikit.Button("Schedule", v.p, uikit.ButtonProps{Variant: uikit.BtnPrimary, Disabled: func() bool { return busy() || !draft.ready() }}).
+			Key("schedule").OnClick(func() {
+			v.change(func() { v.cb.OnSchedule(v.bot(), draft.Name, draft.Prompt, draft.rule()) })
+		})
+		v.action("cancel-task", "Cancel", busy, func() { *draft = Schedule{} })
+	})
+}
+
+// automation follows one of the bot's automations. One that is gone keeps its last look.
+func (v *view) automation(id string) func() Automation {
+	last := Automation{ID: id}
+	return rx.Derive(func() Automation {
+		if a := findAutomation(v.detail(), id); a != nil {
+			last = *a
+		}
+		return last
+	}).Get
+}
+
+func (v *view) precheckRow(id, name string) {
+	s, automation := v.s, v.automation(id)
+	draft := v.read(func() string {
+		if draft, ok := s.PrecheckDrafts[id]; ok {
+			return draft
+		}
+		return automation().Precheck
+	})
+	uikit.SettingRow(name, "", nil, v.p, func() {
+		ui.Box().Style(style.Width(280)).Children(func() {
+			v.input(draft, func(text string) { s.PrecheckDrafts[id] = text }, uikit.InputProps{Placeholder: "No precheck", Label: "Precheck for " + name}).Key("precheck-" + id)
+		})
+		key := "precheck-set-" + id
+		uikit.Button("Set", v.p, uikit.ButtonProps{Size: theme.SizeSM, Loading: v.busy(key), Disabled: v.read(func() bool { return !s.IsDesktop || draft() == automation().Precheck })}).
+			Key(key).OnClick(func() {
+			if v.cb.OnSetPrecheck != nil {
+				v.change(func() {
+					s.Busy[key] = true
+					v.cb.OnSetPrecheck(v.bot(), automation(), draft())
 				})
 			}
 		})
@@ -100,29 +145,20 @@ func automationDetail(a Automation) string {
 	return detail
 }
 
-func automationActions(c *ui.Context, s *State, b Bot, a Automation, p theme.Palette, cb Callbacks) {
-	busy := s.Busy[a.ID]
-	if s.Confirm == a.ID {
-		if action(c, "keep-"+a.ID, "Cancel", p, busy) {
+// automationActions runs, pauses or deletes an automation, which deleting asks about first.
+func (v *view) automationActions(a func() Automation) {
+	s, cb := v.s, v.cb
+	id := ui.Untrack(a).ID
+	busy := v.busy(id)
+	ui.Show(v.read(func() bool { return s.Confirm == id }), func() {
+		v.action("keep-"+id, "Cancel", busy, func() { s.Confirm = "" })
+		v.action("delete-"+id, "Confirm delete", busy, func() {
+			cb.OnAutomation(a(), "delete")
 			s.Confirm = ""
-		}
-		if action(c, "delete-"+a.ID, "Confirm delete", p, busy) {
-			cb.OnAutomation(a, "delete")
-			s.Confirm = ""
-		}
-		return
-	}
-	if action(c, "run-"+a.ID, "Run now", p, busy || b.Paused) {
-		cb.OnAutomation(a, "runNow")
-	}
-	toggle := "Resume"
-	if a.Enabled {
-		toggle = "Pause"
-	}
-	if action(c, "toggle-"+a.ID, toggle, p, busy) {
-		cb.OnAutomation(a, "update")
-	}
-	if action(c, "remove-"+a.ID, "Delete…", p, busy) {
-		s.Confirm = a.ID
-	}
+		})
+	}, func() {
+		v.action("run-"+id, "Run now", func() bool { return busy() || v.bot().Paused }, func() { cb.OnAutomation(a(), "runNow") })
+		v.action("toggle-"+id, func() string { return choose(a().Enabled, "Pause", "Resume") }, busy, func() { cb.OnAutomation(a(), "update") })
+		v.action("remove-"+id, "Delete…", busy, func() { s.Confirm = id })
+	})
 }

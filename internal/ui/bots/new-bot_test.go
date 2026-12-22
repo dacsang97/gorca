@@ -16,15 +16,9 @@ func TestNewBotKeyboardAndPicture(t *testing.T) {
 	s.StartNewBot()
 	var requests []NewBotRequest
 	cb := Callbacks{Palette: theme.Dark, LocalActions: LocalActions{OnCreate: func(r NewBotRequest) { requests = append(requests, r) }}}
-	tt := ui.NewTester(func(c *ui.Context) { RenderNewBot(c, s, cb, map[string]bool{"codex": true}) }, 780, 620)
+	tt := ui.NewTester(func() { RenderNewBot(s, cb, func() map[string]bool { return map[string]bool{"codex": true} }) }, 780, 620)
 	tt.Frame()
-	click := func(label string) {
-		t.Helper()
-		if err := tt.Click(label); err != nil {
-			t.Fatal(err)
-		}
-		tt.Frame()
-	}
+	click := clicker(t, tt)
 	tt.Type("scout")
 	tt.Frame()
 	click("Create")
@@ -32,6 +26,8 @@ func TestNewBotKeyboardAndPicture(t *testing.T) {
 		t.Fatal(tt.Texts(), s.NewBot.Name)
 	}
 	s.NewBot.Name = "Tess"
+	s.Rev.Touch()
+	tt.Frame()
 	click("Identity")
 	tt.Type("Check diffs")
 	tt.Key(0, ui.KeyEnter)
@@ -51,24 +47,26 @@ func TestNewBotKeyboardAndPicture(t *testing.T) {
 	if r.Agent != "codex" || r.Avatar != "mascot:K2" || r.Mode != "plan" || r.Purpose != "Check diffs\nAsk first" || r.Name != "Tess" || r.Color != "#45B7A5" {
 		t.Fatalf("%+v", r)
 	}
+	checkReactive(t, tt)
 }
 
 func TestNewBotTemplateAndCancel(t *testing.T) {
 	s := NewState()
 	s.StartNewBot()
-	tt := ui.NewTester(func(c *ui.Context) { RenderNewBot(c, s, Callbacks{Palette: theme.Light}, nil) }, 720, 580)
+	tt := ui.NewTester(func() { RenderNewBot(s, Callbacks{Palette: theme.Light}, nil) }, 720, 580)
 	tt.Frame()
 	for _, label := range []string{"Template", "Pull request review", "Use template"} {
 		if err := tt.Click(label); err != nil {
 			t.Fatal(err)
 		}
-		tt.Frame()
+		settle(tt)
 	}
+	checkReactive(t, tt)
 	if s.NewBot.Template == nil || s.NewBot.Purpose.String() == "" {
 		t.Fatal(tt.Texts())
 	}
 	tt.Key(0, ui.KeyEscape)
-	tt.Frame()
+	settle(tt)
 	if s.NewBot != nil {
 		t.Fatal("escape kept draft open")
 	}
@@ -136,8 +134,8 @@ func TestNewBotInventoryAndRescan(t *testing.T) {
 	s := NewState()
 	s.StartNewBot()
 	scans := 0
-	cb := Callbacks{Palette: theme.Dark, OtherAgents: others, OnRescan: func() { scans++ }}
-	tt := ui.NewTester(func(c *ui.Context) { RenderNewBot(c, s, cb, map[string]bool{"omp": true}) }, 780, 650)
+	cb := Callbacks{Palette: theme.Dark, OtherAgents: func() []string { return others }, OnRescan: func() { scans++ }}
+	tt := ui.NewTester(func() { RenderNewBot(s, cb, func() map[string]bool { return map[string]bool{"omp": true} }) }, 780, 650)
 	tt.Frame()
 	if agents[s.NewBot.Agent] != "omp" {
 		t.Fatal(s.NewBot.Agent)
@@ -149,6 +147,7 @@ func TestNewBotInventoryAndRescan(t *testing.T) {
 	if scans != 1 {
 		t.Fatal(scans)
 	}
+	checkReactive(t, tt)
 }
 
 func TestChatAgentsKeepsHostOrderAndAvailability(t *testing.T) {

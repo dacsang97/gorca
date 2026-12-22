@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
-	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/plugins/terminal"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -103,8 +103,8 @@ func TestPairedTerminalFocusResizeAndTakeover(t *testing.T) {
 	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotStart, Payload: []byte(`{"cols":30,"rows":10}`)})
 	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotEnd})
 	waitViewportResize(t, applied)
-	tt := ui.NewTester(func(c *ui.Context) {
-		Render(c, sess, theme.Dark)
+	tt := ui.NewTester(func() {
+		showSession(sess)
 	}, 400, 260)
 	waitFrame := func(prefix string) string {
 		t.Helper()
@@ -123,8 +123,10 @@ func TestPairedTerminalFocusResizeAndTakeover(t *testing.T) {
 		conn.HandleMultiplexEvent(orcarpc.MultiplexStreamEvent{Type: "fit-override-changed", Mode: mode})
 	}
 	tt.SetWindowActive(false)
+	settle(tt)
 	waitFrame("passive ")
-	tt.SetSize(440, 300)
+	tt.Resize(440, 300)
+	settle(tt)
 	initial := waitFrame("passive ")
 	if c, r := term.Size(); c != 30 || r != 10 {
 		t.Fatalf("background resize changed the shared grid to %dx%d", c, r)
@@ -147,7 +149,8 @@ func TestPairedTerminalFocusResizeAndTakeover(t *testing.T) {
 		}
 	}
 	fitMode("desktop-fit")
-	tt.SetSize(620, 400)
+	tt.Resize(620, 400)
+	settle(tt)
 	resized := waitFrame("claim ")
 	var cols, rows int
 	if _, err := fmt.Sscanf(resized, "claim %dx%d", &cols, &rows); err != nil || cols <= 30 || rows <= 10 {
@@ -188,13 +191,13 @@ func TestPairedTerminalRefitsUnfocusedSplitDown(t *testing.T) {
 	conn.HandleMultiplexEvent(orcarpc.MultiplexStreamEvent{Type: "driver-changed", Driver: &orcarpc.MultiplexDriverInfo{Kind: "idle"}})
 
 	sess := &PaneSession{Conn: conn, Term: term}
-	split := false
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			ui.Box(c.Key("existing")).Fill().Children(func() { Render(c, sess, theme.Dark) })
-			if split {
-				ui.Box(c.Key("new-sibling")).Fill()
-			}
+	split := ui.NewSignal(false)
+	tt := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ui.Box().Key("existing").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { showSession(sess) })
+			ui.Show(split, func() {
+				ui.Box().Key("new-sibling").Style(s.Width(s.Fill), s.Height(s.Fill))
+			})
 		})
 	}, 640, 480)
 	tt.SetWindowActive(true)
@@ -216,10 +219,11 @@ func TestPairedTerminalRefitsUnfocusedSplitDown(t *testing.T) {
 			return 0, 0
 		}
 	}
+	settle(tt)
 	fullCols, fullRows := applyHostResize()
 
-	split = true
-	tt.Frame()
+	split.Set(true)
+	settle(tt)
 	splitCols, splitRows := applyHostResize()
 	if splitCols != fullCols || splitRows < fullRows/2-1 || splitRows > fullRows/2+1 {
 		t.Fatalf("split-down grid = %dx%d, want full width and half height of %dx%d", splitCols, splitRows, fullCols, fullRows)
@@ -228,7 +232,7 @@ func TestPairedTerminalRefitsUnfocusedSplitDown(t *testing.T) {
 	// A background window measures the new layout without resizing the
 	// shared PTY. Bringing it back must apply that measurement immediately.
 	tt.SetWindowActive(false)
-	split = false
+	split.Set(false)
 	tt.Frame()
 	select {
 	case frame := <-peer.frames:
@@ -272,8 +276,8 @@ func TestPairedTerminalShowsFitChipAndClaimsOnTypingWhenGridSmallerEvenUnderDesk
 	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotEnd})
 	waitViewportResize(t, applied)
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		Render(c, sess, theme.Dark)
+	tt := ui.NewTester(func() {
+		showSession(sess)
 	}, 640, 420)
 	tt.SetWindowActive(false)
 	// The frame measures desktopCols/desktopRows (>40x12); whether that

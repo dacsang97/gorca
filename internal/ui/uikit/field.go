@@ -2,7 +2,9 @@ package uikit
 
 import (
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -16,7 +18,7 @@ const (
 	FieldSidebarSearch                     // Settings navigation search
 )
 
-// InputProps configures a single-line text input.
+// InputProps configures a single-line text input. Function fields are followed; nil is false.
 type InputProps struct {
 	Variant     FieldVariant
 	Size        theme.Size
@@ -28,94 +30,103 @@ type InputProps struct {
 	Hotkey      string
 	Clearable   bool
 	AutoFocus   bool
-	Invalid     bool
-	Disabled    bool
+	Invalid     func() bool
+	Disabled    func() bool
 	Width       float32
 	Grow        bool
 }
 
-// Input renders a styled text input and returns the inner TextInputBase element
-// so callers can check .Changed(), .Submitted(), .Focused(), or call .Focus().
-func Input(c *ui.Context, value *string, p theme.Palette, props InputProps) ui.Element {
+// Input renders a styled text input and returns its field, for OnSubmit, OnChange (the user's edits,
+// clearing included), OnTextKey, Focused and Focus. Call the field's own methods before Element's.
+func Input(value *ui.Signal[string], p theme.Palette, props InputProps) *ui.TextInputElement {
 	h, fontSz, padX, rad := inputMetrics(props.Size)
 	gap := theme.Space2
 	if props.Variant == FieldSidebarSearch {
 		h, fontSz, gap = theme.ControlForm, theme.FontBase, 7
 	}
-	root := ui.Row(c).Height(h).PaddingX(padX).Gap(gap).Radius(rad).
-		AlignItems(ui.Center).Cursor(ui.CursorText).Transition(theme.FieldTransition)
-	if props.Width > 0 {
-		root.Width(props.Width)
+	disabled := func() bool { return rx.On(props.Disabled) }
+	clearing := func() bool { return props.Clearable && value.Get() != "" && !disabled() }
+	root := ui.Row().Style(style.Height(h), style.Padding(0, padX, 0, padX), style.Gap(gap), style.Radius(rad), style.Align(style.Center),
+		style.Cursor(style.CursorText), theme.FieldTransition)
+	if props.Disabled != nil {
+		root.Style(style.When(disabled, style.Opacity(.5), style.Cursor(style.CursorNotAllowed)))
+	}
+	switch {
+	case props.Width > 0:
+		root.Style(style.Width(props.Width))
+	case !props.Grow:
+		root.Style(style.Width(style.Fill))
 	}
 	if props.Grow {
-		root.Grow(1).MinWidth(0)
-	} else if props.Width == 0 {
-		root.FillWidth()
+		root.Style(style.Grow(1), style.MinWidth(0))
 	}
-	if props.Disabled {
-		root.Opacity(.5).Cursor(ui.CursorNotAllowed)
+	if props.Clearable {
+		root.Style(style.When(clearing, style.PaddingRight(6)))
 	}
 
-	var input ui.Element
-	var cleared bool
+	adornment := style.Of(style.Width(16), style.Height(16), style.TextColor(p.TextMuted), style.NoShrink(true))
+	var input *ui.TextInputElement
 	root.Children(func() {
 		if props.Prefix != nil {
-			ui.Icon(c, props.Prefix).Size(16, 16).TextColor(p.TextMuted).Shrink(0)
+			ui.Icon(props.Prefix).Style(adornment)
 		}
-		input = ui.TextInputBase(c, value).
-			Grow(1).MinWidth(0).FillHeight().FocusRing(false).
-			FontSize(fontSz).TextColor(p.TextPrimary).
-			Placeholder(props.Placeholder).PlaceholderColor(p.TextMuted).
-			Disabled(props.Disabled).DimDisabled(false)
+		input = ui.TextInputBase(value).Placeholder(props.Placeholder)
+		input.Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.FontSize(fontSz), style.TextColor(p.TextPrimary), style.PlaceholderColor(p.TextMuted)).
+			FocusRing(false).Disabled(disabled).DimDisabled(false)
 		if props.Label != "" {
 			input.Label(props.Label)
 		} else if props.Placeholder != "" {
 			input.Label(props.Placeholder)
 		}
-		if props.Clearable && value != nil && *value != "" && !props.Disabled {
+		if props.Clearable {
 			title := props.ClearLabel
 			if title == "" {
 				title = "Clear"
 			}
-			root.PaddingRight(6)
-			clr := ActionIcon(c, icons.Close, p, ActionIconProps{Size: theme.SizeSM, Title: title})
-			if clr.Clicked() {
-				*value = ""
-				cleared = true
-			}
-		} else if props.Hotkey != "" && !input.Focused() && (value == nil || *value == "") {
-			Hotkey(c, props.Hotkey, true, p)
+			ui.Show(clearing, func() {
+				ActionIcon(icons.Close, p, ActionIconProps{Size: theme.SizeSM, Title: title}).OnClick(func() {
+					value.Set("")
+					input.SetChanged()
+					input.Focus()
+				})
+			})
+		}
+		if props.Hotkey != "" {
+			ui.Show(func() bool { return !clearing() && !input.Focused() && value.Get() == "" }, func() { Hotkey(props.Hotkey, true, p) })
 		}
 		if props.Suffix != nil {
-			ui.Icon(c, props.Suffix).Size(16, 16).TextColor(p.TextMuted).Shrink(0)
+			ui.Icon(props.Suffix).Style(adornment)
 		}
 	})
-	if props.AutoFocus && !props.Disabled {
+	if props.AutoFocus && !ui.Untrack(disabled) {
 		input.AutoFocus()
 	}
-	if cleared {
-		input.SetChanged()
-	}
-	if !props.Disabled && (cleared || (root.PressedInside() && !input.PressedInside())) {
-		input.Focus()
-	}
-	styleFieldContainer(root, p, props.Variant, props.Size, props.Invalid, props.Disabled, input.Focused(), inputRing(root, input, props))
+	// A press beside the field, on its icon or padding, edits it too.
+	root.OnPressInside(func() {
+		if !ui.Untrack(disabled) && !ui.Untrack(input.Focused) {
+			input.Focus()
+		}
+	})
+	fieldContainer(root, p, props.Variant, props.Size, props.Invalid, input.Focused, inputRing(root, input.Element, props))
 	return input
 }
 
 // Settings initially takes focus for typing. Only subsequent keyboard
 // navigation should draw the full ring around the sidebar search field.
-func inputRing(root, input ui.Element, props InputProps) bool {
+func inputRing(root, input ui.Element, props InputProps) func() bool {
 	if props.Variant != FieldSidebarSearch {
-		return input.Focused()
+		return input.Focused
 	}
-	quiet := ui.Local(input, "quiet-focus", func() bool { return props.AutoFocus })
-	if !input.Focused() {
-		*quiet = false
-	} else if root.PressedInside() {
-		*quiet = true
-	}
-	return input.FocusVisible() && !*quiet
+	quiet := ui.NewSignal(props.AutoFocus)
+	focused := false
+	input.OnFocus(func(on bool) {
+		if focused && !on {
+			quiet.Set(false)
+		}
+		focused = on
+	})
+	root.OnPressInside(func() { quiet.Set(true) })
+	return func() bool { return input.FocusVisible() && !quiet.Get() }
 }
 
 // TextAreaProps configures a multi-line rope-backed text area.
@@ -124,26 +135,30 @@ type TextAreaProps struct {
 	Placeholder string
 	Label       string
 	Height      float32
-	Invalid     bool
-	Disabled    bool
+	Invalid     func() bool
+	Disabled    func() bool
 }
 
 // TextAreaBuffer renders a styled multi-line editor backed by a *ui.TextBuffer.
-func TextAreaBuffer(c *ui.Context, buf *ui.TextBuffer, p theme.Palette, props TextAreaProps) ui.Element {
+func TextAreaBuffer(buf *ui.TextBuffer, p theme.Palette, props TextAreaProps) *ui.TextAreaElement {
 	h := props.Height
 	if h <= 0 {
 		h = 64
 	}
-	ta := ui.TextAreaBufferBase(c, buf).Placeholder(props.Placeholder).PlaceholderColor(p.TextMuted).
-		FillWidth().Height(h).FocusRing(false).TextColor(p.TextPrimary).Disabled(props.Disabled)
+	ta := ui.TextAreaBufferBase(buf).Placeholder(props.Placeholder)
+	ta.Style(style.PlaceholderColor(p.TextMuted), style.Width(style.Fill), style.Height(h), style.TextColor(p.TextPrimary)).FocusRing(false)
+	if props.Disabled != nil {
+		ta.Disabled(props.Disabled)
+	}
 	if props.Label != "" {
 		ta.Label(props.Label)
 	}
 	if props.Variant == FieldBorderless {
-		return ta.FontSize(theme.FontBase)
+		ta.Style(style.FontSize(theme.FontBase))
+		return ta
 	}
-	ta.Padding(8, 12).Radius(theme.RadiusMD).FontSize(theme.FontMD).Transition(theme.FieldTransition)
-	styleFieldContainer(ta, p, props.Variant, theme.SizeMD, props.Invalid, props.Disabled, ta.Focused(), ta.Focused())
+	ta.Style(style.Padding(8, 12), style.Radius(theme.RadiusMD), style.FontSize(theme.FontMD), theme.FieldTransition)
+	fieldContainer(ta.Element, p, props.Variant, theme.SizeMD, props.Invalid, ta.Focused, ta.Focused)
 	return ta
 }
 
@@ -154,97 +169,92 @@ func inputMetrics(s theme.Size) (height, fontSize, padX, radius float32) {
 	return theme.ControlLG, theme.FontMD, theme.Space3, theme.RadiusMD
 }
 
-func styleFieldContainer(root ui.Element, p theme.Palette, v FieldVariant, size theme.Size, invalid, disabled, focused, ring bool) {
-	bg, border := p.BgInput, p.InputBorder
+var invalidRing = style.LightDark(theme.Light.Danger.Alpha(.2), theme.Dark.Danger.Alpha(.4))
+
+// fieldContainer draws a field's surface, border and focus ring.
+func fieldContainer(root ui.Element, p theme.Palette, v FieldVariant, size theme.Size, invalid, focused, ring func() bool) {
+	border := p.InputBorder
 	switch v {
 	case FieldBorderless:
 		return
 	case FieldFilled:
-		bg, border = p.FillTertiary, ui.Transparent
-		if focused {
-			bg = p.BgSurface
-		} else if root.Hovered() && !disabled {
-			bg = p.FillSecondary
-		}
+		border = style.Transparent
+		root.Style(style.Background(p.FillTertiary), style.Hover(style.Background(p.FillSecondary)), style.When(focused, style.Background(p.BgSurface)))
 	case FieldSidebarSearch:
-		bg = p.BgPanel.Alpha(.6)
-		controlShadow(root)
+		root.Style(style.Background(p.BgPanel.Alpha(.6)), controlShadow)
 	default:
 		if size == theme.SizeSM {
 			border = p.Border
-			bg = p.InputBorder.Alpha(.5)
+			root.Style(style.Background(p.InputBorder.Alpha(.5)))
 		} else {
-			controlShadow(root)
+			root.Style(style.Background(p.BgInput), controlShadow)
 		}
 	}
-	if focused {
-		border = p.BorderFocus
-		if !ring {
-			border = border.Alpha(.7)
+	root.Style(style.BorderWidth(1), style.BorderColor(func() style.Color {
+		switch {
+		case rx.On(invalid):
+			return p.Danger
+		case focused() && ring():
+			return p.BorderFocus
+		case focused():
+			return p.BorderFocus.Alpha(.7)
+		default:
+			return border
 		}
-	}
-	if invalid {
-		border = p.Danger
-	}
-	root.Background(bg).Border(1, border)
-	if ring {
+	}), style.Dynamic(func() style.Attr {
+		if !ring() {
+			return style.Attr{}
+		}
 		col := p.BorderFocus.Alpha(.5)
-		if invalid {
-			col = p.Danger.Alpha(.2)
-			if p.IsDark {
-				col = p.Danger.Alpha(.4)
-			}
+		if rx.On(invalid) {
+			col = invalidRing
 		}
-		root.Shadow(0, 0, 0, 3, col)
-	}
+		return style.Shadow(style.BoxShadow{Spread: 3, Color: col})
+	}))
 }
 
 // Field wraps a form control with a visible top label and optional helper or error caption.
-func Field(c *ui.Context, label, hint, errText string, p theme.Palette, control func()) {
-	ui.Column(c).FillWidth().Gap(theme.Space2).Children(func() {
+// hint is fixed; errText, which may be nil, takes its place while it is not "".
+func Field(label, hint string, errText func() string, p theme.Palette, control func()) {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(theme.Space2)).Children(func() {
 		if label != "" {
-			ui.Text(c, label).FontSize(theme.FontMD).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary)
+			ui.Text(label).Style(style.FontSize(theme.FontMD), style.FontWeight(style.Weight(theme.WeightMedium)), style.TextColor(p.TextPrimary))
 		}
 		control()
-		if errText != "" {
-			ui.Text(c, errText).FontSize(theme.FontSM).TextColor(p.Danger).Wrap().Pretty()
-		} else if hint != "" {
-			ui.Text(c, hint).FontSize(theme.FontSM).TextColor(p.TextMuted).Wrap().Pretty()
+		showHint := func() {
+			if hint != "" {
+				ui.Text(hint).Style(style.FontSize(theme.FontSM), style.TextColor(p.TextMuted), style.Pretty(true))
+			}
 		}
+		if errText == nil {
+			showHint()
+			return
+		}
+		ui.Show(func() bool { return errText() != "" }, func() {
+			ui.Text(errText).Style(style.FontSize(theme.FontSM), style.TextColor(p.Danger), style.Pretty(true))
+		}, showHint)
 	})
 }
 
-// SearchTrigger renders the "Search or run…  ⌘K" command palette trigger pill.
-func SearchTrigger(c *ui.Context, placeholder, hotkey string, leading ui.ImageSource, p theme.Palette) ui.Element {
-	b := ui.ButtonBase(c).
-		FillWidth().Height(30).PaddingX(9).Radius(theme.RadiusMD).
-		Label(placeholder).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
-
-	bg := p.FillTertiary
-	bdr := p.BorderSubtle
-	txtCol := p.TextMuted
-	if b.Pressed() {
-		bg = p.Fill
-		txtCol = p.TextPrimary
-	} else if b.Hovered() || b.Focused() {
-		bg = p.FillSecondary
-		bdr = p.Border
-		txtCol = p.TextSecondary
-	}
-	b.Background(bg).Border(1, bdr)
-
-	b.Children(func() {
-		ui.Row(c).Fill().Gap(7).AlignItems(ui.Center).Children(func() {
+// SearchTrigger renders the "Search or run…  ⌘K" command palette trigger pill. leading, which may be
+// nil, draws a 16 DIP mark in place of the search glyph.
+func SearchTrigger(placeholder, hotkey string, leading func(), p theme.Palette) ui.Element {
+	hover := style.Of(style.Background(p.FillSecondary), style.BorderColor(p.Border), style.TextColor(p.TextSecondary))
+	b := ui.ButtonBase().Label(placeholder).
+		Style(style.Width(style.Fill), style.Height(30), style.Padding(0, 9, 0, 9), style.Radius(theme.RadiusMD), style.Cursor(style.CursorPointer),
+			style.Background(p.FillTertiary), style.BorderWidth(1), style.BorderColor(p.BorderSubtle), style.TextColor(p.TextMuted), theme.ButtonTransition,
+			style.Hover(hover), style.Focused(hover), style.Pressed(style.Background(p.Fill), style.BorderColor(p.BorderSubtle), style.TextColor(p.TextPrimary)))
+	return b.Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Gap(7), style.Align(style.Center)).Children(func() {
 			if leading != nil {
-				ui.Image(c, leading).Size(16, 16).Shrink(0)
+				leading()
 			} else {
-				ui.Icon(c, icons.Search).Size(13, 13).TextColor(txtCol).Shrink(0)
+				ui.Icon(icons.Search).Style(style.Width(13), style.Height(13), style.NoShrink(true))
 			}
-			ui.Text(c, placeholder).FontSize(theme.FontSM).TextColor(txtCol).SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
+			ui.Text(placeholder).Style(style.FontSize(theme.FontSM), style.SingleLine(true), style.Grow(1), style.MinWidth(0), style.Ellipsis("…"))
 			if hotkey != "" {
-				Hotkey(c, hotkey, true, p)
+				Hotkey(hotkey, true, p)
 			}
 		})
 	})
-	return b
 }

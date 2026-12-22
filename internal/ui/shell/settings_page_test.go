@@ -19,7 +19,7 @@ func TestSettingsNavigationPreservesWorkspace(t *testing.T) {
 	pane.ActiveTab = 0
 	var visible map[string]bool
 	app.SetTerminalAdapter(TerminalAdapter{SetVisibleHandles: func(handles map[string]bool) { visible = handles }})
-	tt := ui.NewTester(app.View, MinWorkspaceWidth, 620)
+	tt := newAppTester(app, app.View, MinWorkspaceWidth, 620)
 	tt.Frame()
 	tt.Key(ui.Cmd, ui.KeyComma)
 	tt.Frame()
@@ -56,7 +56,7 @@ func TestSettingsReturnAndDeepLinks(t *testing.T) {
 	app := NewApp(state.NewStore(nil), nil, "")
 	defer app.stopRemoteAutomationsPoller()
 	defer app.StopSettingsWatch()
-	tt := ui.NewTester(app.View, 1000, 720)
+	tt := newAppTester(app, app.View, 1000, 720)
 	for _, label := range []string{"Automations", "Open Settings", "Back to app"} {
 		if err := tt.Click(label); err != nil {
 			t.Fatal(err)

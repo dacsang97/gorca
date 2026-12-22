@@ -63,14 +63,14 @@ func TestQREncodingQuietZoneAndModalClear(t *testing.T) {
 		t.Fatalf("expected pixelated QRBitmap")
 	}
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		RenderModal(c, st, Callbacks{Palette: theme.Dark})
+	tester := newTester(t, func() {
+		RenderModal(st, Callbacks{Palette: theme.Colors})
 	}, 720, 640)
-	tester.Frame()
+	refresh(st, tester)
 
 	// Closing modal must clear PairingURL & QRBitmap from memory
 	st.Open = false
-	tester.Frame()
+	refresh(st, tester)
 	if st.PairingURL != "" || st.QRBitmap != nil {
 		t.Fatalf("expected sensitive PairingURL and QRBitmap cleared on modal close")
 	}
@@ -83,10 +83,10 @@ func TestUnavailableOfferClearsPreviouslyDisplayedQR(t *testing.T) {
 	if err := st.SetOffer(&orcarpc.CreatePairingOfferResult{Available: true, PairingURL: "orca://pair?code=example", Endpoint: &ep}); err != nil {
 		t.Fatal(err)
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		RenderModal(c, st, Callbacks{Palette: theme.Dark})
+	tester := newTester(t, func() {
+		RenderModal(st, Callbacks{Palette: theme.Colors})
 	}, 720, 640)
-	tester.Frame()
+	refresh(st, tester)
 	if !tester.HasText("Tailscale Direct · Connect your phone to the same tailnet.") {
 		t.Fatal("missing tailnet guidance for the advertised endpoint")
 	}
@@ -94,7 +94,7 @@ func TestUnavailableOfferClearsPreviouslyDisplayedQR(t *testing.T) {
 	if err := st.SetOffer(&orcarpc.CreatePairingOfferResult{Reason: "loopback_only", Guidance: guidance}); err != nil {
 		t.Fatal(err)
 	}
-	tester.Frame()
+	refresh(st, tester)
 	if tester.HasText("Scan with Orca Mobile") || tester.HasText("Tailscale Direct · Connect your phone to the same tailnet.") ||
 		!tester.HasText(guidance) || st.PairingURL != "" || st.QRBitmap != nil {
 		t.Fatal("unavailable pairing should show guidance instead of the old QR")
@@ -106,28 +106,28 @@ func TestUnpairRequiresConfirmation(t *testing.T) {
 	st.Open = true
 	st.Devices = []orcarpc.SanitizedPairedDevice{{DeviceID: "phone-1", Name: "Phone", Scope: "mobile"}}
 	var removed string
-	tester := ui.NewTester(func(c *ui.Context) {
-		RenderModal(c, st, Callbacks{Palette: theme.Dark, OnRemoveDevice: func(id string) { removed = id }})
+	tester := newTester(t, func() {
+		RenderModal(st, Callbacks{Palette: theme.Colors, OnRemoveDevice: func(id string) { removed = id }})
 	}, 720, 640)
-	tester.Frame()
+	refresh(st, tester)
 	if err := tester.Click("Unpair"); err != nil {
 		t.Fatal(err)
 	}
-	tester.Frame()
+	refresh(st, tester)
 	if removed != "" || !tester.HasText("Confirm unpair") {
 		t.Fatal("unpair must require confirmation")
 	}
 	if err := tester.Click("Cancel"); err != nil {
 		t.Fatal(err)
 	}
-	tester.Frame()
+	refresh(st, tester)
 	if removed != "" || tester.HasText("Confirm unpair") {
 		t.Fatal("cancel must leave the device paired")
 	}
 	if err := tester.Click("Unpair"); err != nil {
 		t.Fatal(err)
 	}
-	tester.Frame()
+	refresh(st, tester)
 	if err := tester.Click("Confirm unpair"); err != nil {
 		t.Fatal(err)
 	}
@@ -151,9 +151,9 @@ func TestMobileQRRouteSwitcherZeroLayoutShiftAndCopyFeedback(t *testing.T) {
 	var chosenReach string
 	var copiedURL string
 	var lanEnabled bool
-	tester := ui.NewTester(func(c *ui.Context) {
-		RenderModal(c, st, Callbacks{
-			Palette:        theme.Dark,
+	tester := newTester(t, func() {
+		RenderModal(st, Callbacks{
+			Palette:        theme.Colors,
 			OnRequestOffer: func(bool, bool) {},
 			OnChangeReach:  func(r string) { chosenReach = r },
 			OnCopyURL:      func(u string) { copiedURL = u },
@@ -161,7 +161,7 @@ func TestMobileQRRouteSwitcherZeroLayoutShiftAndCopyFeedback(t *testing.T) {
 			OnRemoveDevice: func(string) {},
 		})
 	}, 960, 760)
-	tester.Frame()
+	refresh(st, tester)
 	savePairingSnapshot(t, "qr-modal-loading-dark", tester)
 
 	// Desktop/local-loopback entries must not pollute the mobile phones roster.
@@ -186,7 +186,7 @@ func TestMobileQRRouteSwitcherZeroLayoutShiftAndCopyFeedback(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	tester.Frame()
+	refresh(st, tester)
 	savePairingSnapshot(t, "qr-modal-tailscale-dark", tester)
 
 	// Verify Copy Pairing URL and Rotate QR sit side-by-side on one aligned horizontal baseline!
@@ -210,7 +210,7 @@ func TestMobileQRRouteSwitcherZeroLayoutShiftAndCopyFeedback(t *testing.T) {
 	if err := tester.Click("Copy Pairing URL"); err != nil {
 		t.Fatal(err)
 	}
-	tester.Frame()
+	refresh(st, tester)
 	if copiedURL != pairURL || !st.Copied || !tester.HasText("Copied URL") {
 		t.Fatalf("expected inline Copied URL confirmation, copied=%q st.Copied=%v", copiedURL, st.Copied)
 	}
@@ -220,7 +220,7 @@ func TestMobileQRRouteSwitcherZeroLayoutShiftAndCopyFeedback(t *testing.T) {
 	if err := tester.Click("LAN"); err != nil {
 		t.Fatal(err)
 	}
-	tester.Frame()
+	refresh(st, tester)
 	if chosenReach != "lan" || st.Reach != "lan" || !st.Loading || st.Copied {
 		t.Fatalf("unexpected route switch state: chosen=%q reach=%q loading=%v copied=%v", chosenReach, st.Reach, st.Loading, st.Copied)
 	}
@@ -231,7 +231,7 @@ func TestMobileQRRouteSwitcherZeroLayoutShiftAndCopyFeedback(t *testing.T) {
 		Reason:    "loopback_only",
 		Guidance:  "Your phone cannot reach a loopback address. Connect both devices to Tailscale and restart orcad.",
 	})
-	tester.Frame()
+	refresh(st, tester)
 	savePairingSnapshot(t, "qr-modal-error-dark", tester)
 	if !tester.HasText("Pairing unavailable · Loopback listener only") {
 		t.Fatalf("expected human loopback title, got %v", tester.Texts())
@@ -239,7 +239,7 @@ func TestMobileQRRouteSwitcherZeroLayoutShiftAndCopyFeedback(t *testing.T) {
 	if err := tester.Click("Listen on network…"); err != nil {
 		t.Fatal(err)
 	}
-	tester.Frame()
+	refresh(st, tester)
 	if err := tester.Click("Confirm LAN Restart"); err != nil || !lanEnabled {
 		t.Fatalf("expected Confirm LAN Restart to invoke OnEnableLAN: err=%v lanEnabled=%v", err, lanEnabled)
 	}
@@ -249,36 +249,36 @@ func TestMobileRelayAccountAndQR(t *testing.T) {
 	st := NewState()
 	st.Open = true
 	opened := false
-	tt := ui.NewTester(func(c *ui.Context) {
-		RenderModal(c, st, Callbacks{Palette: theme.Dark, OnChangeReach: func(reach string) {
+	tt := newTester(t, func() {
+		RenderModal(st, Callbacks{Palette: theme.Colors, OnChangeReach: func(reach string) {
 			if reach != "relay" {
 				t.Fatal(reach)
 			}
 		}, OnCloudSettings: func() { opened = true }})
 	}, 760, 700)
-	tt.Frame()
+	refresh(st, tt)
 	if err := tt.Click("Orca Relay"); err != nil {
 		t.Fatal(err, tt.Texts())
 	}
-	tt.Frame()
+	refresh(st, tt)
 	if st.Reach != "relay" {
 		t.Fatal(st.Reach)
 	}
 	if err := st.SetOffer(&orcarpc.CreatePairingOfferResult{Reason: "relay_offline"}); err != nil {
 		t.Fatal(err)
 	}
-	tt.Frame()
+	refresh(st, tt)
 	if err := tt.Click("Sign in to Orca Cloud"); err != nil {
 		t.Fatal(err, tt.Texts())
 	}
-	tt.Frame()
+	refresh(st, tt)
 	if !opened {
 		t.Fatal("account settings not opened")
 	}
 	if err := st.SetOffer(&orcarpc.CreatePairingOfferResult{Available: true, PairingURL: "orca://pair?code=example"}); err != nil {
 		t.Fatal(err)
 	}
-	tt.Frame()
+	refresh(st, tt)
 	if st.QRBitmap == nil || tt.HasText("Resolving address…") || tt.HasText("Listen on network…") {
 		t.Fatal(tt.Texts())
 	}

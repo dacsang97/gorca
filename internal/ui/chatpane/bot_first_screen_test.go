@@ -3,6 +3,7 @@ package chatpane
 import (
 	"testing"
 
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 )
 
@@ -15,8 +16,8 @@ func kickoffMsg() obj {
 func TestBotFirstScreenFollowsTheKickoffTurn(t *testing.T) {
 	s := newChat(t, snapshot(t, true, nil, row("k", 1, kickoffMsg())))
 	retried := ""
-	cb := Callbacks{Palette: theme.Light, BotName: "Scout", OnRetryKickoff: func(sid string) { retried = sid }}
-	tt := pane(s, &cb, 420, 620)
+	cb := Callbacks{Palette: theme.Light, BotName: rx.Const("Scout"), OnRetryKickoff: func(sid string) { retried = sid }}
+	tt := pane(t, s, &cb, 420, 620)
 	tt.Frame()
 	if !tt.HasText("Scout") || !tt.HasText("Create bot") || !tt.HasText("First message") || tt.HasText("Try again") {
 		t.Fatal(tt.Texts())

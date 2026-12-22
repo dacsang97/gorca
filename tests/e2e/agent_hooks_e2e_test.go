@@ -392,13 +392,13 @@ func TestLiveCleanProfileManagedAgentHooksEndToEnd(t *testing.T) {
 	}
 
 	app.Layout.FocusedPaneID = leftPaneID
-	leftFocusView := ui.NewTester(func(c *ui.Context) { app.View(c) }, 1200, 720)
+	leftFocusView := ui.NewTester(func() { app.View() }, 1200, 720)
 	if !leftFocusView.HasText("LEFT_CONVERSATION_E2E_ALPHA_701") || leftFocusView.HasText("RIGHT_CONVERSATION_E2E_BETA_702") {
 		t.Fatalf("focusing left split did not display only left conversation title: %v", leftFocusView.Texts())
 	}
 
 	app.Layout.FocusedPaneID = rightPaneID
-	rightFocusView := ui.NewTester(func(c *ui.Context) { app.View(c) }, 1200, 720)
+	rightFocusView := ui.NewTester(func() { app.View() }, 1200, 720)
 	if !rightFocusView.HasText("RIGHT_CONVERSATION_E2E_BETA_702") || rightFocusView.HasText("LEFT_CONVERSATION_E2E_ALPHA_701") {
 		t.Fatalf("focusing right split did not display only right conversation title: %v", rightFocusView.Texts())
 	}
@@ -414,7 +414,7 @@ func TestLiveCleanProfileManagedAgentHooksEndToEnd(t *testing.T) {
 	}
 	app.SyncWorktreeSessionTabs(ctx, ownerClient, wtID)
 	app.Layout.FocusedPaneID = leftPaneID
-	renamedView := ui.NewTester(func(c *ui.Context) { app.View(c) }, 1200, 720)
+	renamedView := ui.NewTester(func() { app.View() }, 1200, 720)
 	if !renamedView.HasText("Manual Left Pin") || renamedView.HasText("LEFT_CONVERSATION_E2E_ALPHA_701") {
 		t.Fatalf("manual Rename did not override hook-derived title on focused left split: %v", renamedView.Texts())
 	}

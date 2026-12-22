@@ -17,14 +17,14 @@ func TestExplorerPathContextMenu(t *testing.T) {
 				return []orcarpc.DirEntry{{Name: "src", IsDir: true}}, nil
 			}
 			return []orcarpc.DirEntry{{Name: "main.go"}}, nil
-		}, nil)
+		}, ts.Rev.Touch)
 	}
 	load("wt", "", false)
 	var createdFile, createdDir, deleted, renamed, revealed string
 	local := true
-	tt := ui.NewTester(func(c *ui.Context) {
-		RenderTree(c, ts, TreeCallbacks{
-			Palette: theme.Dark, OnLoadDir: load, CanReveal: local,
+	tt := ui.NewTester(func() {
+		RenderTree(ts, TreeCallbacks{
+			Palette: theme.Colors, OnLoadDir: load, CanReveal: func() bool { return local },
 			OnCreateFile: func(wt, rel string) { createdFile = wt + ":" + rel },
 			OnCreateDir:  func(wt, rel string) { createdDir = wt + ":" + rel },
 			OnDeletePath: func(wt, rel string) { deleted = wt + ":" + rel },
@@ -120,9 +120,9 @@ func TestExplorerCanAddFolderAsWorkspace(t *testing.T) {
 		return []orcarpc.DirEntry{{Name: "standalone", IsDir: true}}, nil
 	}, nil)
 	added := ""
-	tester := ui.NewTester(func(c *ui.Context) {
-		RenderTree(c, ts, TreeCallbacks{
-			Palette:           theme.Dark,
+	tester := ui.NewTester(func() {
+		RenderTree(ts, TreeCallbacks{
+			Palette:           theme.Colors,
 			CanAddAsWorkspace: func(wt, rel string) bool { return wt == "wt" && rel == "standalone" },
 			OnAddAsWorkspace:  func(wt, rel string) { added = wt + ":" + rel },
 		})

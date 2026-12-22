@@ -21,7 +21,7 @@ func TestPromptRail(t *testing.T) {
 		rows = append(rows, row(fmt.Sprint(i), i, userMsg(fmt.Sprintf("Message %d", i))))
 	}
 	s := newChat(t, snapshot(t, false, nil, rows...))
-	tt := pane(s, &Callbacks{Palette: theme.Light}, 375, 550)
+	tt := pane(t, s, &Callbacks{Palette: theme.Light}, 375, 550)
 	tt.Frame()
 	tt.Frame()
 	if err := tt.Click("Go to prompt 1"); err != nil {

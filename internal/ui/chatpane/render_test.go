@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/dacsang97/gorca/internal/ui/rx"
 )
 
 const replyWithCode = "The reader now subscribes again after a dropped frame, waiting **300ms** first and doubling up to a cap.\n\n" +
@@ -58,38 +60,36 @@ func conversation(t *testing.T, startedAt int64) *SessionState {
 		row("a3", 23, assistantMsg("The cap lives in `model.go`. I'm setting it to **five seconds**:\n\n```go\nconst retryCap = 5 * time.Second\n```\n", true), inTurn(t2)),
 	))
 	s.SetOptions(chatOptions())
+	s.Rev.Touch()
 	return s
 }
 
 func TestRenderScenes(t *testing.T) {
 	for _, pal := range palettes {
 		t.Run(pal.name, func(t *testing.T) {
-			cb := &Callbacks{Palette: pal.p, Context: Context{
+			cb := &Callbacks{Palette: pal.p, Context: rx.Const(Context{
 				Machine: "Evan's MacBook Pro", Folder: "gorca / stream-retry", FolderPath: "/Users/dev/gorca-worktrees/stream-retry", Branch: "feat/stream-retry-backoff",
-			}}
+			})}
 
 			empty := newChat(t, snapshot(t, false, nil))
 			empty.SetOptions(chatOptions())
-			tester := pane(empty, cb, 900, 640)
+			empty.Rev.Touch()
+			tester := pane(t, empty, cb, 900, 640)
 			tester.Frame()
 			if !tester.HasText("Start a chat with Claude") {
 				t.Fatalf("empty chat does not name its agent: %v", tester.Texts())
 			}
 			savePNG(t, "chat-empty-"+pal.name, tester)
 
-			var long *SessionState
-			tester = ui.NewTester(func(c *ui.Context) {
-				c.SetTheme(pal.p.UITheme())
-				Render(c, long, *cb)
-			}, 900, 1900)
-			long = conversation(t, tester.Now().Add(-12*time.Second).UnixMilli())
+			long := conversation(t, clock().Add(-12*time.Second).UnixMilli())
 			long.expanded["t4"] = true
 			long.expanded["t5"] = true
 			long.expanded["r1"] = true
+			tester = pane(t, long, cb, 900, 1900)
 			tester.Frame()
 			// A reply being written comes in over a moment.
 			tester.Advance(3 * time.Second)
-			long.feed(batch(t, testEpoch, true, row("turn-2", 16, obj{"kind": "turn", "turnId": "turn-2", "state": "running", "startedAt": tester.Now().Add(-12 * time.Second).UnixMilli()}, revision(2))))
+			long.feed(batch(t, testEpoch, true, row("turn-2", 16, obj{"kind": "turn", "turnId": "turn-2", "state": "running", "startedAt": clock().Add(-12 * time.Second).UnixMilli()}, revision(2))))
 			tester.Frame()
 			for _, want := range []string{"Working…", "12s", "Worked for 1m 05s", "Thinking…", "Thought for 1s", "exit 1", "Tasks", "1/3"} {
 				if !tester.HasText(want) {
@@ -98,19 +98,19 @@ func TestRenderScenes(t *testing.T) {
 			}
 			savePNG(t, "chat-conversation-"+pal.name, tester)
 
-			tester.SetSize(900, 720)
+			tester.Resize(900, 720)
 			tester.Frame()
 			savePNG(t, "chat-conversation-window-"+pal.name, tester)
 
 			// A narrow split still shows every row whole.
-			tester.SetSize(380, 1900)
+			tester.Resize(380, 1900)
 			tester.Frame()
 			tester.Frame()
 			savePNG(t, "chat-conversation-narrow-"+pal.name, tester)
 
 			approval := newChat(t, snapshot(t, true, nil,
 				row("u1", 1, userMsg("Clean the build cache."), inTurn("turn-1")),
-				row("turn-1", 2, obj{"kind": "turn", "turnId": "turn-1", "state": "running", "startedAt": tester.Now().Add(-4 * time.Second).UnixMilli()}),
+				row("turn-1", 2, obj{"kind": "turn", "turnId": "turn-1", "state": "running", "startedAt": clock().Add(-4 * time.Second).UnixMilli()}),
 				row("old", 3, obj{"kind": "approval", "title": "Read files outside the workspace?", "toolName": "Read", "options": []obj{
 					{"id": "yes", "label": "Allow once", "intent": "allow_once"}, {"id": "no", "label": "Deny", "intent": "reject_once"},
 				}, "resolution": obj{"state": "resolved", "selectedOptionId": "yes"}}, inTurn("turn-1")),
@@ -125,13 +125,14 @@ func TestRenderScenes(t *testing.T) {
 				}, inTurn("turn-1")),
 			))
 			approval.SetOptions(chatOptions())
-			tester = pane(approval, cb, 900, 640)
+			approval.Rev.Touch()
+			tester = pane(t, approval, cb, 900, 640)
 			tester.Frame()
 			savePNG(t, "chat-approval-"+pal.name, tester)
 
 			question := newChat(t, snapshot(t, true, nil,
 				row("u1", 1, userMsg("Set up persistence."), inTurn("turn-1")),
-				row("turn-1", 2, obj{"kind": "turn", "turnId": "turn-1", "state": "running", "startedAt": tester.Now().Add(-9 * time.Second).UnixMilli()}),
+				row("turn-1", 2, obj{"kind": "turn", "turnId": "turn-1", "state": "running", "startedAt": clock().Add(-9 * time.Second).UnixMilli()}),
 				row("q0", 3, obj{"kind": "question", "question": "Which language?", "questions": []obj{
 					{"id": "lang", "question": "Which language?", "multiSelect": false, "options": []obj{{"id": "go", "label": "Go"}, {"id": "rust", "label": "Rust"}}},
 				}, "resolution": obj{"state": "resolved", "selectedOptionId": nil, "answers": []obj{{"questionId": "lang", "optionIds": []string{"go"}}}}}, inTurn("turn-1")),
@@ -150,7 +151,8 @@ func TestRenderScenes(t *testing.T) {
 				}, "resolution": obj{"state": "pending", "selectedOptionId": nil}}, inTurn("turn-1")),
 			))
 			question.SetOptions(chatOptions())
-			tester = pane(question, cb, 900, 900)
+			question.Rev.Touch()
+			tester = pane(t, question, cb, 900, 900)
 			tester.Frame()
 			if err := tester.Click("PostgreSQL"); err != nil {
 				t.Fatal(err)
@@ -165,13 +167,15 @@ func TestRenderScenes(t *testing.T) {
 			queued := newChat(t, snapshot(t, true,
 				[]obj{queuedMsg("q-1", 0, "Also update the changelog"), queuedMsg("q-2", 1, "Then run the linter over the whole module and fix what it reports")},
 				row("u1", 1, userMsg("Refactor the stream reader."), inTurn("turn-1")),
-				row("turn-1", 2, obj{"kind": "turn", "turnId": "turn-1", "state": "running", "startedAt": tester.Now().Add(-75 * time.Second).UnixMilli()}),
+				row("turn-1", 2, obj{"kind": "turn", "turnId": "turn-1", "state": "running", "startedAt": clock().Add(-75 * time.Second).UnixMilli()}),
 				row("a1", 3, assistantMsg("Working through the reader now.", true), inTurn("turn-1")),
 			))
 			queued.SetOptions(chatOptions())
+			queued.Rev.Touch()
 			queued.composer.Set("Ship it once the tests pass")
 			queued.Fail("The host refused the message: the chat is restarting. Try again in a moment.")
-			tester = pane(queued, cb, 900, 640)
+			queued.Rev.Touch()
+			tester = pane(t, queued, cb, 900, 640)
 			tester.Frame()
 			tester.Advance(3 * time.Second)
 			tester.Frame()
@@ -180,7 +184,7 @@ func TestRenderScenes(t *testing.T) {
 			// A chat that came over from Codex, with the picker over it.
 			var picking *SessionState
 			host := onHost(&Callbacks{Palette: pal.p, Context: cb.Context}, &picking, nil)
-			came := tester.Now().Add(-3 * time.Minute)
+			came := clock().Add(-3 * time.Minute)
 			picking = newChat(t, snapshot(t, false, nil,
 				row("u1", 1, userMsg("Hello"), inTurn("turn-1"), observedAt(came.Add(-time.Minute))),
 				row("turn-1", 2, obj{"kind": "turn", "turnId": "turn-1", "state": "completed", "outcome": "cancellation", "startedAt": 1000, "completedAt": 8000}),
@@ -191,8 +195,10 @@ func TestRenderScenes(t *testing.T) {
 				row("a2", 7, assistantMsg("Reading the stream loop it was changing.", false), inTurn("turn-2"), observedAt(came)),
 			))
 			picking.SetAgents(hostAgents())
+			picking.Rev.Touch()
 			picking.SetOptions(chatOptions())
-			tester = pane(picking, host, 900, 640)
+			picking.Rev.Touch()
+			tester = pane(t, picking, host, 900, 640)
 			tester.Frame()
 			savePNG(t, "chat-switch-divider-"+pal.name, tester)
 			openPicker(t, tester, "Model: Sonnet 4.5")
@@ -215,22 +221,24 @@ func TestRenderScenes(t *testing.T) {
 			clickModel(t, tester, "GPT-5.2")
 			savePNG(t, "chat-picker-staged-"+pal.name, tester)
 			picking.TargetPicked(nil, "Codex can't ask before it acts, so this chat stays on Claude while it asks for approval.")
+			picking.Rev.Touch()
 			settle(tester)
 			savePNG(t, "chat-picker-refused-"+pal.name, tester)
 			tester.Key(0, ui.KeyEscape)
 			settle(tester)
 			savePNG(t, "chat-picker-refused-closed-"+pal.name, tester)
 			if at, ok := tester.Find("Model: GPT-5.2"); ok {
-				tester.Move(at.X+at.W/2, at.Y+at.H/2)
+				tester.MoveTo(ui.Point{X: at.X + at.W/2, Y: at.Y + at.H/2})
 				tester.Advance(2 * time.Second)
 				tester.Frame()
 				savePNG(t, "chat-picker-trigger-tooltip-"+pal.name, tester)
-				tester.Move(0, 0)
+				tester.MoveTo(ui.Point{X: 0, Y: 0})
 			}
 
 			// A narrow split keeps the picker inside the pane.
 			picking.TargetPicked(nil, "")
-			tester.SetSize(380, 640)
+			picking.Rev.Touch()
+			tester.Resize(380, 640)
 			settle(tester)
 			openPicker(t, tester, "Model: Sonnet 4.5")
 			clickAgentTile(t, tester, "OpenCode")
@@ -240,7 +248,7 @@ func TestRenderScenes(t *testing.T) {
 
 			const gone = `{"type":"end","error":{"code":"not_found","message":"Agent session not found"}}`
 			missing := newChat(t, []byte(gone))
-			tester = pane(missing, cb, 900, 640)
+			tester = pane(t, missing, cb, 900, 640)
 			tester.Frame()
 			savePNG(t, "chat-missing-"+pal.name, tester)
 
@@ -250,9 +258,11 @@ func TestRenderScenes(t *testing.T) {
 				row("a1", 3, assistantMsg("Hi! What should we build?", false), inTurn("turn-1")),
 			))
 			unsure.SetOptions(chatOptions())
+			unsure.Rev.Touch()
 			unsure.sending = &draft{id: "msg_1", text: "Ship it once the tests pass"}
 			unsure.SendReplied(context.DeadlineExceeded)
-			tester = pane(unsure, cb, 900, 640)
+			unsure.Rev.Touch()
+			tester = pane(t, unsure, cb, 900, 640)
 			tester.Frame()
 			savePNG(t, "chat-unconfirmed-"+pal.name, tester)
 			unsure.feed([]byte(gone))

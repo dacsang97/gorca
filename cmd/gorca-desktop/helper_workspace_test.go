@@ -30,6 +30,9 @@ func TestHelperRestartRecoversWorkspaceAfterFailedStartup(t *testing.T) {
 	}
 
 	restart := captureHelperWorkspaceRestart(app, "")
+	refreshes := make(chan func(), 1)
+	app.RefreshVia(func(fn func()) { refreshes <- fn })
+	store.SetInvalidate(app.InvalidateViews)
 	tester := ui.NewTester(app.View, 1280, 720)
 	tester.Frame()
 	const startupError = "orcad exited with configuration error (code 78)"
@@ -51,6 +54,12 @@ func TestHelperRestartRecoversWorkspaceAfterFailedStartup(t *testing.T) {
 	var status orcarpc.StatusResult
 	if err := app.Client().Call(t.Context(), "status.get", nil, &status); err != nil || status.RuntimeID != recovered.RuntimeID {
 		t.Fatalf("recovered workspace cannot reach the runtime: status=%+v err=%v", status, err)
+	}
+	select {
+	case refresh := <-refreshes:
+		refresh()
+	default:
+		t.Fatal("the restart did not ask for a refresh of the window")
 	}
 	tester.Frame()
 	if slices.Contains(tester.Texts(), startupError) {

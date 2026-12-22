@@ -6,8 +6,8 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
-	"github.com/egoist/mygo/ui"
 )
 
 func TestThreadsSidebarOpensClosesAndSearchesAcrossWorkspaces(t *testing.T) {
@@ -27,13 +27,13 @@ func TestThreadsSidebarOpensClosesAndSearchesAcrossWorkspaces(t *testing.T) {
 	}
 	rows := []Thread{tied, live, saved}
 	var opened, closed ThreadKey
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, s, state.Snapshot{}, nil, false, Callbacks{
-			Palette: theme.Dark, ThreadsEnabled: true,
+	tester := newTester(t, func() {
+		Render(s, nil, withSnap(state.Snapshot{}, Callbacks{
+			Palette: theme.Dark, ThreadsEnabled: rx.Const(true),
 			LoadThreads:   func([]MachineCatalog) ([]Thread, bool) { return slices.Clone(rows), false },
 			OnOpenThread:  func(row Thread) { opened = row.Key() },
 			OnCloseThread: func(row Thread) { closed = row.Key() },
-		})
+		}))
 	}, 300, 500)
 	if err := tester.Click("Threads"); err != nil {
 		t.Fatal(err)
@@ -63,6 +63,7 @@ func TestThreadsSidebarOpensClosesAndSearchesAcrossWorkspaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows = nil
+	s.Rev.Touch()
 	tester.Frame()
 	if !tester.HasText("No threads yet") {
 		t.Fatal("no conversations should show an actionable empty state")

@@ -1,12 +1,14 @@
 package theme
 
 import (
+	"reflect"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -22,173 +24,177 @@ const (
 const DefaultCodeFontSize = 14
 
 // Palette maps Orca main.css roles to native workbench surfaces and controls.
+//
+// Dark and Light hold concrete colors. Colors, which views use, holds each
+// pair as one color that follows the window's theme as it paints, so a style
+// made once needs no binding to change with the theme.
 type Palette struct {
-	IsDark                                                      bool
-	GitAdded, GitModified, GitDeleted, GitRenamed, GitUntracked ui.Color
+	dark                                                        bool
+	GitAdded, GitModified, GitDeleted, GitRenamed, GitUntracked style.Color
 
 	// Orca uses separate app canvas, shell frame and pane backgrounds.
-	BgBase          ui.Color
-	BgChrome        ui.Color
-	BgSidebar       ui.Color
-	BgPanel         ui.Color
-	BgSurface       ui.Color
-	BgSurfaceAlt    ui.Color
-	BgElevated      ui.Color
-	BgMask          ui.Color
-	BgEditor        ui.Color
-	BgTabActive     ui.Color
-	BgSidebarActive ui.Color
-	BgInput         ui.Color
-	BgAccent        ui.Color
-	BgMenuHover     ui.Color
-	InputBorder     ui.Color
-	FloatingBorder  ui.Color
-	SecondaryText   ui.Color
-	DangerText      ui.Color
+	BgBase          style.Color
+	BgChrome        style.Color
+	BgSidebar       style.Color
+	BgPanel         style.Color
+	BgSurface       style.Color
+	BgSurfaceAlt    style.Color
+	BgElevated      style.Color
+	BgMask          style.Color
+	BgEditor        style.Color
+	BgTabActive     style.Color
+	BgSidebarActive style.Color
+	BgInput         style.Color
+	BgAccent        style.Color
+	BgMenuHover     style.Color
+	InputBorder     style.Color
+	FloatingBorder  style.Color
+	SecondaryText   style.Color
+	DangerText      style.Color
 
-	ChatCanvas         ui.Color
-	ChatUser           ui.Color
-	ChatUserBorder     ui.Color
-	ChatText           ui.Color
-	ChatComposer       ui.Color
-	ChatComposerBorder ui.Color
+	ChatCanvas         style.Color
+	ChatUser           style.Color
+	ChatUserBorder     style.Color
+	ChatText           style.Color
+	ChatComposer       style.Color
+	ChatComposerBorder style.Color
 
-	FillQuaternary ui.Color
-	FillTertiary   ui.Color
-	FillSecondary  ui.Color
-	Fill           ui.Color
-	BgHover        ui.Color
-	BgActive       ui.Color
-	BgBadge        ui.Color
+	FillQuaternary style.Color
+	FillTertiary   style.Color
+	FillSecondary  style.Color
+	Fill           style.Color
+	BgHover        style.Color
+	BgActive       style.Color
+	BgBadge        style.Color
 
 	// Hairline borders & dividers
-	Split        ui.Color // ultra-subtle internal row separator
-	BorderSubtle ui.Color // hairline card/panel divider
-	Border       ui.Color // default control outline
-	BorderStrong ui.Color // emphasized control outline
-	BorderFocus  ui.Color // keyboard focus border & ring
+	Split        style.Color // ultra-subtle internal row separator
+	BorderSubtle style.Color // hairline card/panel divider
+	Border       style.Color // default control outline
+	BorderStrong style.Color // emphasized control outline
+	BorderFocus  style.Color // keyboard focus border & ring
 
 	// Typography & icon ink hierarchy
-	TextPrimary     ui.Color // headings, primary body, active tab/nav ink
-	TextSecondary   ui.Color // labels, inactive nav/tabs, hovered action icons
-	TextMuted       ui.Color // descriptions, rest action icons, timestamps, breadcrumbs
-	TextPlaceholder ui.Color // input placeholders
-	TextDisabled    ui.Color // disabled text & icons
+	TextPrimary     style.Color // headings, primary body, active tab/nav ink
+	TextSecondary   style.Color // labels, inactive nav/tabs, hovered action icons
+	TextMuted       style.Color // descriptions, rest action icons, timestamps, breadcrumbs
+	TextPlaceholder style.Color // input placeholders
+	TextDisabled    style.Color // disabled text & icons
 
 	// Primary actions
-	Solid       ui.Color // primary CTA rest fill
-	SolidHover  ui.Color // primary CTA hover fill
-	SolidActive ui.Color // primary CTA pressed fill
-	SolidText   ui.Color // primary CTA foreground
+	Solid       style.Color // primary CTA rest fill
+	SolidHover  style.Color // primary CTA hover fill
+	SolidActive style.Color // primary CTA pressed fill
+	SolidText   style.Color // primary CTA foreground
 
 	// Restrained brand accent (focus rings, active indicators, selection, links)
-	Accent      ui.Color
-	AccentHover ui.Color
-	AccentMuted ui.Color
-	AccentSoft  ui.Color
+	Accent      style.Color
+	AccentHover style.Color
+	AccentMuted style.Color
+	AccentSoft  style.Color
 
 	// Semantic status tokens (each with soft surface tint + subtle border)
-	Info          ui.Color
-	InfoSoft      ui.Color
-	InfoBorder    ui.Color
-	Success       ui.Color
-	SuccessSoft   ui.Color
-	SuccessBorder ui.Color
-	Warning       ui.Color
-	WarningSoft   ui.Color
-	WarningBorder ui.Color
-	Danger        ui.Color
-	DangerSoft    ui.Color
-	DangerBorder  ui.Color
+	Info          style.Color
+	InfoSoft      style.Color
+	InfoBorder    style.Color
+	Success       style.Color
+	SuccessSoft   style.Color
+	SuccessBorder style.Color
+	Warning       style.Color
+	WarningSoft   style.Color
+	WarningBorder style.Color
+	Danger        style.Color
+	DangerSoft    style.Color
+	DangerBorder  style.Color
 
 	// Agent urgency tokens
-	UrgencyBlocked ui.Color
-	UrgencyDone    ui.Color
-	UrgencyWorking ui.Color
-	UrgencyIdle    ui.Color
+	UrgencyBlocked style.Color
+	UrgencyDone    style.Color
+	UrgencyWorking style.Color
+	UrgencyIdle    style.Color
 }
 
 var Dark = orcaPalette(Palette{
-	IsDark:          true,
-	BgBase:          ui.Hex("#171717"),
-	BgChrome:        ui.Hex("#2a2a2a"),
-	BgPanel:         ui.Hex("#0a0a0a"),
-	BgSurface:       ui.Hex("#171717"),
-	BgSurfaceAlt:    ui.Hex("#262626"),
-	BgEditor:        ui.Hex("#1e1e1e"),
-	BgSidebarActive: ui.Hex("#353535"),
-	BgAccent:        ui.Hex("#404040"),
-	BgMenuHover:     ui.RGBA(255, 255, 255, .14),
-	Border:          ui.RGBA(255, 255, 255, .07),
-	InputBorder:     ui.RGBA(255, 255, 255, .15),
-	BorderFocus:     ui.Hex("#737373"),
-	TextPrimary:     ui.Hex("#f0f0f0"),
-	TextSecondary:   ui.Hex("#cecece"),
-	TextMuted:       ui.Hex("#acacac"),
-	TextPlaceholder: ui.Hex("#929292"),
-	TextDisabled:    ui.Hex("#696969"),
-	Solid:           ui.Hex("#e5e5e5"),
-	SolidText:       ui.Hex("#171717"),
-	SecondaryText:   ui.Hex("#f0f0f0"),
-	Accent:          ui.Hex("#4493f8"),
-	Success:         ui.Hex("#86efac"),
-	Warning:         ui.Hex("#eab308"),
-	Danger:          ui.Hex("#ff6568"),
-	DangerText:      ui.Hex("#450a0a"),
-	UrgencyBlocked:  ui.Hex("#ffb86a"),
-	UrgencyDone:     ui.Hex("#51a2ff"),
-	UrgencyWorking:  ui.Hex("#fdc700"),
+	dark:            true,
+	BgBase:          style.Hex("#171717"),
+	BgChrome:        style.Hex("#2a2a2a"),
+	BgPanel:         style.Hex("#0a0a0a"),
+	BgSurface:       style.Hex("#171717"),
+	BgSurfaceAlt:    style.Hex("#262626"),
+	BgEditor:        style.Hex("#1e1e1e"),
+	BgSidebarActive: style.Hex("#353535"),
+	BgAccent:        style.Hex("#404040"),
+	BgMenuHover:     style.RGBA(255, 255, 255, .14),
+	Border:          style.RGBA(255, 255, 255, .07),
+	InputBorder:     style.RGBA(255, 255, 255, .15),
+	BorderFocus:     style.Hex("#737373"),
+	TextPrimary:     style.Hex("#f0f0f0"),
+	TextSecondary:   style.Hex("#cecece"),
+	TextMuted:       style.Hex("#acacac"),
+	TextPlaceholder: style.Hex("#929292"),
+	TextDisabled:    style.Hex("#696969"),
+	Solid:           style.Hex("#e5e5e5"),
+	SolidText:       style.Hex("#171717"),
+	SecondaryText:   style.Hex("#f0f0f0"),
+	Accent:          style.Hex("#4493f8"),
+	Success:         style.Hex("#86efac"),
+	Warning:         style.Hex("#eab308"),
+	Danger:          style.Hex("#ff6568"),
+	DangerText:      style.Hex("#450a0a"),
+	UrgencyBlocked:  style.Hex("#ffb86a"),
+	UrgencyDone:     style.Hex("#51a2ff"),
+	UrgencyWorking:  style.Hex("#fdc700"),
 })
 
 var Light = orcaPalette(Palette{
-	BgBase:          ui.Hex("#fafafa"),
-	BgChrome:        ui.Hex("#f5f5f5"),
-	BgPanel:         ui.Hex("#ffffff"),
-	BgSurface:       ui.Hex("#ffffff"),
-	BgSurfaceAlt:    ui.Hex("#f5f5f5"),
-	BgEditor:        ui.Hex("#ffffff"),
-	BgSidebarActive: ui.Hex("#eaeaea"),
-	BgAccent:        ui.Hex("#f5f5f5"),
-	BgMenuHover:     ui.RGBA(0, 0, 0, .08),
-	Border:          ui.Hex("#e5e5e5"),
-	InputBorder:     ui.Hex("#e5e5e5"),
-	BorderFocus:     ui.Hex("#a1a1a1"),
-	TextPrimary:     ui.Hex("#0a0a0a"),
-	TextSecondary:   ui.Hex("#414141"),
-	TextMuted:       ui.Hex("#696969"),
-	TextPlaceholder: ui.Hex("#7c7c7c"),
-	TextDisabled:    ui.Hex("#ababab"),
-	Solid:           ui.Hex("#171717"),
-	SolidText:       ui.Hex("#fafafa"),
-	SecondaryText:   ui.Hex("#171717"),
-	Accent:          ui.Hex("#0969da"),
-	Success:         ui.Hex("#147638"),
-	Warning:         ui.Hex("#ca8a04"),
-	Danger:          ui.Hex("#e40014"),
-	DangerText:      ui.Hex("#ffffff"),
-	UrgencyBlocked:  ui.Hex("#ca3500"),
-	UrgencyDone:     ui.Hex("#2b7fff"),
-	UrgencyWorking:  ui.Hex("#a65f00"),
+	BgBase:          style.Hex("#fafafa"),
+	BgChrome:        style.Hex("#f5f5f5"),
+	BgPanel:         style.Hex("#ffffff"),
+	BgSurface:       style.Hex("#ffffff"),
+	BgSurfaceAlt:    style.Hex("#f5f5f5"),
+	BgEditor:        style.Hex("#ffffff"),
+	BgSidebarActive: style.Hex("#eaeaea"),
+	BgAccent:        style.Hex("#f5f5f5"),
+	BgMenuHover:     style.RGBA(0, 0, 0, .08),
+	Border:          style.Hex("#e5e5e5"),
+	InputBorder:     style.Hex("#e5e5e5"),
+	BorderFocus:     style.Hex("#a1a1a1"),
+	TextPrimary:     style.Hex("#0a0a0a"),
+	TextSecondary:   style.Hex("#414141"),
+	TextMuted:       style.Hex("#696969"),
+	TextPlaceholder: style.Hex("#7c7c7c"),
+	TextDisabled:    style.Hex("#ababab"),
+	Solid:           style.Hex("#171717"),
+	SolidText:       style.Hex("#fafafa"),
+	SecondaryText:   style.Hex("#171717"),
+	Accent:          style.Hex("#0969da"),
+	Success:         style.Hex("#147638"),
+	Warning:         style.Hex("#ca8a04"),
+	Danger:          style.Hex("#e40014"),
+	DangerText:      style.Hex("#ffffff"),
+	UrgencyBlocked:  style.Hex("#ca3500"),
+	UrgencyDone:     style.Hex("#2b7fff"),
+	UrgencyWorking:  style.Hex("#a65f00"),
 })
 
 // Keep translucent CSS mixes relative to their actual parent surface.
 func orcaPalette(p Palette) Palette {
-	ink := ui.Hex("#000000")
-	p.GitAdded, p.GitModified, p.GitDeleted = ui.Hex("#587c0c"), ui.Hex("#895503"), ui.Hex("#ad0707")
-	p.GitRenamed, p.GitUntracked = ui.Hex("#007acc"), ui.Hex("#007100")
+	ink := style.Hex("#000000")
+	p.GitAdded, p.GitModified, p.GitDeleted = style.Hex("#587c0c"), style.Hex("#895503"), style.Hex("#ad0707")
+	p.GitRenamed, p.GitUntracked = style.Hex("#007acc"), style.Hex("#007100")
 	p.BgTabActive = p.BgPanel.Mix(p.TextPrimary, .14)
 	p.ChatCanvas = p.BgPanel
 	p.ChatUser = p.ChatCanvas.Mix(p.TextPrimary, .04)
 	p.ChatUserBorder = p.TextPrimary.Alpha(.07)
 	p.ChatComposer = p.ChatCanvas
 	p.ChatComposerBorder = p.TextPrimary.Alpha(.11)
-	if p.IsDark {
-		ink = ui.Hex("#ffffff")
-		p.GitAdded, p.GitModified, p.GitDeleted = ui.Hex("#81b88b"), ui.Hex("#e2c08d"), ui.Hex("#c74e39")
-		p.GitRenamed, p.GitUntracked = ui.Hex("#73c991"), ui.Hex("#73c991")
+	if p.dark {
+		ink = style.Hex("#ffffff")
+		p.GitAdded, p.GitModified, p.GitDeleted = style.Hex("#81b88b"), style.Hex("#e2c08d"), style.Hex("#c74e39")
+		p.GitRenamed, p.GitUntracked = style.Hex("#73c991"), style.Hex("#73c991")
 		p.BgInput = p.InputBorder.Alpha(.30)
 		p.BgTabActive = p.BgPanel.Mix(p.TextPrimary, .20)
-		p.ChatCanvas = ui.Hex("#151515") // 5% foreground, CSS rounds half channels down.
+		p.ChatCanvas = style.Hex("#151515") // 5% foreground, CSS rounds half channels down.
 		p.ChatUser = p.ChatCanvas.Mix(p.TextPrimary, .07)
 		p.ChatUserBorder = p.TextPrimary.Alpha(.06)
 		p.ChatComposer = p.TextPrimary.Alpha(.04)
@@ -196,7 +202,7 @@ func orcaPalette(p Palette) Palette {
 	}
 	p.ChatText = p.ChatCanvas.Mix(p.TextPrimary, .88)
 	p.BgSidebar, p.BgElevated = p.BgChrome, p.BgSurface
-	p.BgMask = ui.RGBA(0, 0, 0, .55)
+	p.BgMask = style.RGBA(0, 0, 0, .55)
 	p.FillQuaternary, p.FillTertiary = ink.Alpha(.025), ink.Alpha(.05)
 	p.FillSecondary, p.Fill = ink.Alpha(.10), ink.Alpha(.15)
 	p.BgHover, p.BgActive, p.BgBadge = p.FillTertiary, p.FillSecondary, p.BgSurfaceAlt
@@ -209,13 +215,32 @@ func orcaPalette(p Palette) Palette {
 	p.InfoSoft, p.InfoBorder = p.Info.Alpha(.10), p.Info.Alpha(.25)
 	p.SuccessSoft, p.SuccessBorder = p.Success.Alpha(.10), p.Success.Alpha(.25)
 	p.WarningSoft, p.WarningBorder = p.Warning.Alpha(.10), p.Warning.Alpha(.25)
-	if !p.IsDark {
+	if !p.dark {
 		p.Warning = p.Warning.Mix(p.TextPrimary, .30) // --status-warning-text
 	}
 	p.DangerSoft, p.DangerBorder = p.Danger.Alpha(.10), p.Danger.Alpha(.25)
 	p.UrgencyIdle = p.TextMuted
 	return p
 }
+
+// Colors is the palette of views: it shows Light or Dark, whichever theme
+// the window has.
+var Colors = adaptivePalette(Light, Dark)
+
+func adaptivePalette(light, dark Palette) Palette {
+	var out Palette
+	l, d, o := reflect.ValueOf(light), reflect.ValueOf(dark), reflect.ValueOf(&out).Elem()
+	for i := range o.NumField() {
+		if o.Field(i).Type() == reflect.TypeFor[style.Color]() {
+			o.Field(i).Set(reflect.ValueOf(style.LightDark(l.Field(i).Interface().(style.Color), d.Field(i).Interface().(style.Color))))
+		}
+	}
+	return out
+}
+
+// IsDark reports whether the window shows the dark theme. Call it in a
+// binding, which then follows the theme; colors follow it by themselves.
+func IsDark() bool { return ui.Current().Theme().Dark }
 
 // SpaceColorChoice is one named project color offered in the sidebar menu.
 type SpaceColorChoice struct {
@@ -238,11 +263,11 @@ var SpaceColorChoices = []SpaceColorChoice{
 const DefaultBadgeColor = "#737373"
 
 // SpaceColor returns a deterministic project badge color for index i.
-func SpaceColor(i int) ui.Color {
+func SpaceColor(i int) style.Color {
 	if i < 0 {
 		i = -i
 	}
-	return ui.Hex(SpaceColorChoices[i%len(SpaceColorChoices)].Hex)
+	return style.Hex(SpaceColorChoices[i%len(SpaceColorChoices)].Hex)
 }
 
 // NormalizeBadgeColor mirrors Orca's normalizeRepoBadgeColor: "#rgb" or
@@ -275,9 +300,9 @@ func ProjectBadgeColor(badge string) string {
 
 // ProjectColor resolves a project's avatar color: its picked badge color, or
 // the automatic color for its sidebar position.
-func ProjectColor(badge string, autoIdx int) ui.Color {
+func ProjectColor(badge string, autoIdx int) style.Color {
 	if hex := ProjectBadgeColor(badge); hex != "" {
-		return ui.Hex(hex)
+		return style.Hex(hex)
 	}
 	return SpaceColor(autoIdx)
 }
@@ -297,7 +322,7 @@ func ForMode(mode Mode, systemDark bool) Palette {
 }
 
 // GitDecoration resolves Orca's file decoration colors for Git short marks.
-func (p Palette) GitDecoration(mark string) ui.Color {
+func (p Palette) GitDecoration(mark string) style.Color {
 	switch mark {
 	case "A":
 		return p.GitAdded
@@ -316,7 +341,7 @@ func (p Palette) GitDecoration(mark string) ui.Color {
 	}
 }
 
-func (p Palette) UrgencyColor(u state.Urgency) ui.Color {
+func (p Palette) UrgencyColor(u state.Urgency) style.Color {
 	switch u {
 	case state.UrgencyBlocked:
 		return p.UrgencyBlocked
@@ -337,8 +362,8 @@ var (
 
 	darkSplitBorderTheme  = cloneThemeWithAccent(darkUITheme, darkUITheme.Border)
 	lightSplitBorderTheme = cloneThemeWithAccent(lightUITheme, lightUITheme.Border)
-	darkSplitFlushTheme   = cloneThemeWithAccent(darkUITheme, ui.Transparent)
-	lightSplitFlushTheme  = cloneThemeWithAccent(lightUITheme, ui.Transparent)
+	darkSplitFlushTheme   = cloneThemeWithAccent(darkUITheme, style.Transparent)
+	lightSplitFlushTheme  = cloneThemeWithAccent(lightUITheme, style.Transparent)
 	darkSplitAccentTheme  = cloneThemeWithAccent(darkUITheme, Dark.Accent.Alpha(0.45))
 	lightSplitAccentTheme = cloneThemeWithAccent(lightUITheme, Light.Accent.Alpha(0.45))
 
@@ -346,7 +371,7 @@ var (
 	termDarkTheme  = buildTerminalDarkTheme()
 )
 
-func cloneThemeWithAccent(base *ui.Theme, accent ui.Color) *ui.Theme {
+func cloneThemeWithAccent(base *ui.Theme, accent style.Color) *ui.Theme {
 	cp := *base
 	cp.Accent = accent
 	return &cp
@@ -354,14 +379,14 @@ func cloneThemeWithAccent(base *ui.Theme, accent ui.Color) *ui.Theme {
 
 func buildUITheme(p Palette, fontSize float32) *ui.Theme {
 	var t *ui.Theme
-	if p.IsDark {
+	if p.dark {
 		t = ui.DarkTheme()
 	} else {
 		t = ui.LightTheme()
 	}
 	t.InactiveAccent = p.BgSurfaceAlt
 	t.Inverse, t.InverseText = p.TextPrimary, p.BgPanel
-	t.Dark = p.IsDark
+	t.Dark = p.dark
 	t.Background = p.BgPanel
 	t.Surface = p.BgSurface
 	t.SurfacePressed = p.BgActive
@@ -393,72 +418,55 @@ func buildUITheme(p Palette, fontSize float32) *ui.Theme {
 	return t
 }
 
-// PaneSplit renders a MyGo split whose divider keeps its border color on hover
-// and drag. MyGo paints both states with the theme accent, so the divider uses
-// a theme copy with its accent pinned to the border; each pane keeps the real
-// theme.
-func (p Palette) PaneSplit(c *ui.Context, build func(*ui.Context, *float32, func(), func()) ui.Element, size *float32, first, second func()) ui.Element {
-	var preset *ui.Theme
-	if p.IsDark {
-		preset = darkSplitBorderTheme
-	} else {
-		preset = lightSplitBorderTheme
-	}
-	return p.themedSplit(c, build, size, first, second, c.Theme().Border, preset)
+// SplitBuilder is one of MyGo's splits: ui.Split, ui.SplitVertical and their
+// percent forms.
+type SplitBuilder func(size *ui.Signal[float32], first, second func()) *ui.SplitElement
+
+// PaneSplit makes a split whose divider keeps its border color on hover and
+// drag. MyGo paints both states with the theme's accent, so the split shows in
+// a copy of the theme with that accent, and its panes in the window's theme.
+func (p Palette) PaneSplit(build SplitBuilder, size *ui.Signal[float32], first, second func()) *ui.SplitElement {
+	return themedSplit(build, size, first, second, darkSplitBorderTheme, lightSplitBorderTheme)
 }
 
-// PaneSplitFlush is PaneSplit for flush splits (SplitGap(0)) that paint no
-// divider line at all: the accent is transparent, so neither hover nor drag
-// draws the streak MyGo would otherwise paint inside the grip.
-func (p Palette) PaneSplitFlush(c *ui.Context, build func(*ui.Context, *float32, func(), func()) ui.Element, size *float32, first, second func()) ui.Element {
-	var preset *ui.Theme
-	if p.IsDark {
-		preset = darkSplitFlushTheme
-	} else {
-		preset = lightSplitFlushTheme
-	}
-	return p.themedSplit(c, build, size, first, second, ui.Transparent, preset)
+// PaneSplitFlush is PaneSplit for flush splits (Gap(0)) that paint no divider
+// line at all, not even while hovered or dragged.
+func (p Palette) PaneSplitFlush(build SplitBuilder, size *ui.Signal[float32], first, second func()) *ui.SplitElement {
+	return themedSplit(build, size, first, second, darkSplitFlushTheme, lightSplitFlushTheme)
 }
 
 // PaneSplitAccent is PaneSplit with a muted accent on the hovered or dragged
 // divider.
-func (p Palette) PaneSplitAccent(c *ui.Context, build func(*ui.Context, *float32, func(), func()) ui.Element, size *float32, first, second func()) ui.Element {
-	var preset *ui.Theme
-	if p.IsDark {
-		preset = darkSplitAccentTheme
-	} else {
-		preset = lightSplitAccentTheme
-	}
-	return p.themedSplit(c, build, size, first, second, p.Accent.Alpha(0.45), preset)
+func (p Palette) PaneSplitAccent(build SplitBuilder, size *ui.Signal[float32], first, second func()) *ui.SplitElement {
+	return themedSplit(build, size, first, second, darkSplitAccentTheme, lightSplitAccentTheme)
 }
 
-func (p Palette) themedSplit(c *ui.Context, build func(*ui.Context, *float32, func(), func()) ui.Element, size *float32, first, second func(), dividerAccent ui.Color, preset *ui.Theme) ui.Element {
-	base := c.Theme()
-	var divider *ui.Theme
-	if preset != nil && (base == darkUITheme || base == lightUITheme) {
-		divider = preset
-	} else {
-		cp := *base
-		cp.Accent = dividerAccent
-		divider = &cp
-	}
-	c.SetTheme(divider)
-	defer c.SetTheme(base)
-
-	pane := func(render func()) func() {
-		return func() {
-			c.SetTheme(base)
-			defer c.SetTheme(divider)
-			render()
+func themedSplit(build SplitBuilder, size *ui.Signal[float32], first, second func(), dark, light *ui.Theme) *ui.SplitElement {
+	c := ui.Current()
+	pick := func(dark, light *ui.Theme) func() *ui.Theme {
+		return func() *ui.Theme {
+			if c.Theme().Dark {
+				return dark
+			}
+			return light
 		}
 	}
-	return build(c, size, pane(first), pane(second))
+	fill := style.Of(style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0), style.MinHeight(0), style.Background(style.Transparent))
+	pane := func(render func()) func() {
+		return func() { ui.Themed(pick(darkUITheme, lightUITheme)).Style(fill).Children(render) }
+	}
+	var split *ui.SplitElement
+	ui.Themed(pick(dark, light)).Style(fill, style.Grow(1)).Children(func() {
+		split = build(size, pane(first), pane(second))
+		split.Style(style.Width(style.Fill), style.Height(style.Fill))
+	})
+	return split
 }
 
 // UITheme returns the matching MyGo *ui.Theme so built-in widgets
 // (Command Palette, Editor, DiffView, Toast, Menus, Scrollbars) strictly follow GOrca's tokens.
 func (p Palette) UITheme() *ui.Theme {
-	if p.IsDark {
+	if p.dark {
 		return darkUITheme
 	}
 	return lightUITheme
@@ -467,7 +475,7 @@ func (p Palette) UITheme() *ui.Theme {
 // UIThemeForCode returns a *ui.Theme with the user's configured Editor/Diff font size applied.
 func (p Palette) UIThemeForCode(fontSize int) *ui.Theme {
 	if fontSize <= 0 || fontSize == DefaultCodeFontSize {
-		if p.IsDark {
+		if p.dark {
 			return darkCodeTheme
 		}
 		return lightCodeTheme
@@ -482,38 +490,38 @@ func TerminalThemes() (light, dark *terminal.Theme) {
 
 func buildTerminalDarkTheme() *terminal.Theme {
 	return &terminal.Theme{
-		Background: ui.Hex("#282c34"), Foreground: ui.Hex("#ffffff"),
-		Cursor: ui.Hex("#ffffff"), CursorText: ui.Hex("#282c34"), Selection: ui.Hex("#5a7898"),
-		Palette: [16]ui.Color{
-			ui.Hex("#1d1f21"), ui.Hex("#cc6666"), ui.Hex("#b5bd68"), ui.Hex("#f0c674"),
-			ui.Hex("#81a2be"), ui.Hex("#b294bb"), ui.Hex("#8abeb7"), ui.Hex("#c5c8c6"),
-			ui.Hex("#666666"), ui.Hex("#d54e53"), ui.Hex("#b9ca4a"), ui.Hex("#e7c547"),
-			ui.Hex("#7aa6da"), ui.Hex("#c397d8"), ui.Hex("#70c0b1"), ui.Hex("#eaeaea"),
+		Background: style.Hex("#282c34"), Foreground: style.Hex("#ffffff"),
+		Cursor: style.Hex("#ffffff"), CursorText: style.Hex("#282c34"), Selection: style.Hex("#5a7898"),
+		Palette: [16]style.Color{
+			style.Hex("#1d1f21"), style.Hex("#cc6666"), style.Hex("#b5bd68"), style.Hex("#f0c674"),
+			style.Hex("#81a2be"), style.Hex("#b294bb"), style.Hex("#8abeb7"), style.Hex("#c5c8c6"),
+			style.Hex("#666666"), style.Hex("#d54e53"), style.Hex("#b9ca4a"), style.Hex("#e7c547"),
+			style.Hex("#7aa6da"), style.Hex("#c397d8"), style.Hex("#70c0b1"), style.Hex("#eaeaea"),
 		},
 	}
 }
 
 func buildTerminalLightTheme() *terminal.Theme {
 	return &terminal.Theme{
-		Background: ui.Hex("#ffffff"), Foreground: ui.Hex("#2e3434"),
-		Cursor: ui.Hex("#2e3434"), CursorText: ui.Hex("#ffffff"), Selection: ui.Hex("#accef7"),
-		Palette: [16]ui.Color{
-			ui.Hex("#2e3436"), ui.Hex("#cc0000"), ui.Hex("#4e9a06"), ui.Hex("#8e7700"),
-			ui.Hex("#3465a4"), ui.Hex("#75507b"), ui.Hex("#05727e"), ui.Hex("#6a6a6a"),
-			ui.Hex("#555753"), ui.Hex("#ef2929"), ui.Hex("#1b7a1b"), ui.Hex("#6d5a00"),
-			ui.Hex("#204a87"), ui.Hex("#ad7fa8"), ui.Hex("#034b50"), ui.Hex("#3d3d3d"),
+		Background: style.Hex("#ffffff"), Foreground: style.Hex("#2e3434"),
+		Cursor: style.Hex("#2e3434"), CursorText: style.Hex("#ffffff"), Selection: style.Hex("#accef7"),
+		Palette: [16]style.Color{
+			style.Hex("#2e3436"), style.Hex("#cc0000"), style.Hex("#4e9a06"), style.Hex("#8e7700"),
+			style.Hex("#3465a4"), style.Hex("#75507b"), style.Hex("#05727e"), style.Hex("#6a6a6a"),
+			style.Hex("#555753"), style.Hex("#ef2929"), style.Hex("#1b7a1b"), style.Hex("#6d5a00"),
+			style.Hex("#204a87"), style.Hex("#ad7fa8"), style.Hex("#034b50"), style.Hex("#3d3d3d"),
 		},
 	}
 }
 
 // HDivider draws a crisp 1px horizontal hairline divider.
-func HDivider(c *ui.Context, col ui.Color) {
-	ui.Box(c).FillWidth().Height(1).Shrink(0).Background(col)
+func HDivider(col style.Color) {
+	ui.Box().Style(style.Width(style.Fill), style.Height(1), style.NoShrink(true), style.Background(col))
 }
 
 // VDivider draws a crisp 1px vertical hairline divider.
-func VDivider(c *ui.Context, col ui.Color) {
-	ui.Box(c).Width(1).FillHeight().Shrink(0).Background(col)
+func VDivider(col style.Color) {
+	ui.Box().Style(style.Width(1), style.Height(style.Fill), style.NoShrink(true), style.Background(col))
 }
 
 // CleanDisplayText strips Nerd Font Private Use Area glyphs, pictographs, variation selectors,

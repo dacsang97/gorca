@@ -1,18 +1,22 @@
 package editorpane
 
 import (
+	"bytes"
 	"fmt"
+	"image"
 	"path"
 	"strings"
 
-	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"golang.org/x/image/bmp"
+	"golang.org/x/image/webp"
 )
 
-// IsImagePath reports whether a file is an image the viewer decodes: the
-// formats ui.DecodeBitmap reads (PNG, JPEG, GIF's first frame, WebP, BMP) and SVG.
+// IsImagePath reports whether a file is an image the viewer decodes: PNG,
+// JPEG, GIF's first frame, WebP, BMP and SVG.
 func IsImagePath(filePath string) bool {
 	switch strings.ToLower(path.Ext(filePath)) {
 	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg":
@@ -33,7 +37,7 @@ func IsMarkdownPath(filePath string) bool {
 // NewImageDocState decodes image bytes once for the viewer. A file that does
 // not decode becomes a load error, not a text buffer of its bytes.
 func NewImageDocState(worktreeID, filePath string, data []byte) *DocState {
-	doc := &DocState{WorktreeID: worktreeID, FilePath: filePath, SizeBytes: int64(len(data))}
+	doc := &DocState{WorktreeID: worktreeID, FilePath: filePath, SizeBytes: int64(len(data)), ImageActualSize: ui.NewSignal(false)}
 	if strings.EqualFold(path.Ext(filePath), ".svg") {
 		svg, err := ui.ParseSVG(data)
 		if err != nil {
@@ -44,7 +48,7 @@ func NewImageDocState(worktreeID, filePath string, data []byte) *DocState {
 		doc.ImageW, doc.ImageH = svg.Size()
 		return doc
 	}
-	bm, err := ui.DecodeBitmap(data)
+	bm, err := decodeBitmap(data)
 	if err != nil {
 		doc.LoadError = "Could not decode image: " + err.Error()
 		return doc
@@ -55,47 +59,48 @@ func NewImageDocState(worktreeID, filePath string, data []byte) *DocState {
 	return doc
 }
 
-func renderImage(c *ui.Context, doc *DocState, p theme.Palette) {
-	ui.Column(c).Fill().Background(p.BgPanel).Children(func() {
-		uikit.Toolbar(c, p, func() {
-			ui.Icon(c, icons.FileSVG(doc.FilePath, p.IsDark)).TextColor(p.TextMuted).Size(15, 15).Shrink(0)
-			ui.Text(c, doc.FilePath).FontSize(theme.FontSM).TextColor(p.TextSecondary).
-				SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
-			if doc.ImageW > 0 && doc.ImageH > 0 {
-				uikit.Tag(c, fmt.Sprintf("%.0f × %.0f", doc.ImageW, doc.ImageH), p, uikit.TagProps{Tabular: true})
-			}
-			if doc.ReadOnly {
-				uikit.Tag(c, "Read-only", p, uikit.TagProps{})
-			}
-			label := "Actual Size"
-			if doc.ImageActualSize {
-				label = "Fit"
-			}
-			if uikit.Button(c, label, p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM}).Clicked() {
-				doc.ImageActualSize = !doc.ImageActualSize
-			}
-		})
-		if doc.ImageActualSize {
-			ui.ScrollBoth(c).Fill().Children(func() {
-				ui.Column(c).Padding(16).Children(func() {
-					ui.Image(c, doc.Image).Size(doc.ImageW, doc.ImageH).Shrink(0)
-				})
-			})
-			return
-		}
-		// ScaleDown keeps small screenshots at their own size and fits large ones.
-		ui.Column(c).Fill().Padding(16).Center().Children(func() {
-			ui.Image(c, doc.Image).Fill().Fit(ui.ScaleDown)
-		})
-	})
+// decodeBitmap adds the formats ui.DecodeBitmap does not read, WebP and BMP.
+func decodeBitmap(data []byte) (*ui.Bitmap, error) {
+	var img image.Image
+	var err error
+	switch {
+	case len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP":
+		img, err = webp.Decode(bytes.NewReader(data))
+	case bytes.HasPrefix(data, []byte("BM")):
+		img, err = bmp.Decode(bytes.NewReader(data))
+	default:
+		return ui.DecodeBitmap(data)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return ui.NewBitmap(img), nil
 }
 
-func markdownModeToggle(c *ui.Context, doc *DocState, p theme.Palette) {
-	label := "Preview"
-	if doc.MarkdownPreview {
-		label = "Source"
-	}
-	if uikit.Button(c, label, p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM}).Clicked() {
-		doc.MarkdownPreview = !doc.MarkdownPreview
-	}
+func renderImage(doc *DocState, p theme.Palette) {
+	source := func() ui.ImageSource { return doc.Image }
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.BgPanel)).Children(func() {
+		uikit.Toolbar(p, func() {
+			fileTitle(doc.FilePath, p)
+			if doc.ImageW > 0 && doc.ImageH > 0 {
+				uikit.Tag(fmt.Sprintf("%.0f × %.0f", doc.ImageW, doc.ImageH), p, uikit.TagProps{Tabular: true})
+			}
+			if doc.ReadOnly {
+				uikit.Tag("Read-only", p, uikit.TagProps{})
+			}
+			toggle(doc.ImageActualSize, "Fit", "Actual Size", p)
+		})
+		ui.Show(doc.ImageActualSize, func() {
+			ui.ScrollView().Style(s.Overflow(s.ScrollBoth), s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				ui.Column().Style(s.Padding(16)).Children(func() {
+					ui.Image(source).Style(s.Width(doc.ImageW), s.Height(doc.ImageH), s.NoShrink(true))
+				})
+			})
+		}, func() {
+			// ScaleDown keeps small screenshots at their own size and fits large ones.
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				ui.Image(source).Fit(ui.ScaleDown).Style(s.Width(s.Fill), s.Height(s.Fill))
+			})
+		})
+	})
 }

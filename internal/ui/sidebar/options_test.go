@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
 )
@@ -12,7 +13,7 @@ func TestSidebarOptionsNavigation(t *testing.T) {
 	s := NewState()
 	snap := filterFixture()
 	snap.Agents = []*state.AgentItem{{ID: "a", Name: "Review", WorktreeID: "api-main", RolledUrgency: state.UrgencyDone, Unread: true}, {ID: "b", Name: "Build", WorktreeID: "bill-main", RolledUrgency: state.UrgencyWorking}}
-	tester := ui.NewTester(func(c *ui.Context) { Render(c, s, snap, nil, false, Callbacks{Palette: theme.Dark}) }, 330, 700)
+	tester := newTester(t, func() { Render(s, nil, withSnap(snap, Callbacks{Palette: theme.Dark})) }, 330, 700)
 	click := func(label string) {
 		t.Helper()
 		if err := tester.Click(label); err != nil {
@@ -66,16 +67,17 @@ func TestWorkspaceVisibilityFacts(t *testing.T) {
 func TestActivityFiltersAcrossMachines(t *testing.T) {
 	s := NewState()
 	s.SetActivity(true)
-	cb := Callbacks{}
+	var machines []MachineCatalog
 	for _, id := range []string{"", "remote"} {
-		cb.Machines = append(cb.Machines, MachineCatalog{ID: id, Spaces: []state.Worktree{{ID: "w", RepoID: "p", Branch: "fix", CreatedByCLI: true}}, Agents: []*state.AgentItem{{ID: "a", MachineID: id, WorktreeID: "w", Status: "failed", Children: []*state.AgentItem{{ID: "child"}}}}})
+		machines = append(machines, MachineCatalog{ID: id, Spaces: []state.Worktree{{ID: "w", RepoID: "p", Branch: "fix", CreatedByCLI: true}}, Agents: []*state.AgentItem{{ID: "a", MachineID: id, WorktreeID: "w", Status: "failed", Children: []*state.AgentItem{{ID: "child"}}}}})
 	}
+	cb := Callbacks{Machines: rx.Const(machines)}
 	s.ActivityScope.Projects = []string{"machine:paired:remote/project:p"}
 	s.Status = "Failed"
 	s.activityQuery = "fix"
 	s.HideChildren = true
 	got := s.activitySnapshot(state.Snapshot{}, cb).Agents
-	if len(got) != 1 || got[0].MachineID != "remote" || len(got[0].Children) != 0 || len(cb.Machines[1].Agents[0].Children) != 1 {
+	if len(got) != 1 || got[0].MachineID != "remote" || len(got[0].Children) != 0 || len(machines[1].Agents[0].Children) != 1 {
 		t.Fatalf("wrong machine or mutated tree %v", got)
 	}
 	s.ActivityScope.HideCLI = true
@@ -92,8 +94,8 @@ func TestRailActivityFiltersAndReset(t *testing.T) {
 		{ID: "failed", Name: "Broken build", Status: "failed", RolledUrgency: state.UrgencyBlocked},
 		{ID: "done", Name: "Finished", Status: "done", RolledUrgency: state.UrgencyDone, Unread: true},
 	}}
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, s, snap, nil, false, Callbacks{Palette: theme.Light, RailVisible: true})
+	tester := newTester(t, func() {
+		Render(s, nil, withSnap(snap, Callbacks{Palette: theme.Light, RailVisible: rx.Const(true)}))
 	}, 240, 600)
 	click := func(label string) {
 		t.Helper()

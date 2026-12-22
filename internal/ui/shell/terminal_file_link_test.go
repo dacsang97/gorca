@@ -13,7 +13,6 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/theme"
-	"github.com/egoist/mygo/ui"
 )
 
 func TestTerminalFolderLinkRevealsNestedDirectory(t *testing.T) {
@@ -71,7 +70,7 @@ func TestTerminalFolderLinkRevealsNestedDirectory(t *testing.T) {
 	if !app.Layout.RightPanelVisible || app.RightTab != RightTabFiles {
 		t.Fatal("directory link did not open Files")
 	}
-	tt := ui.NewTester(func(c *ui.Context) { app.renderRightPanel(c, app.Store.Snapshot(), theme.Dark) }, 400, 300)
+	tt := newAppTester(app, func() { app.renderRightPanel(theme.Dark) }, 400, 300)
 	tt.Frame()
 	if !tt.HasText("README.md") {
 		t.Fatalf("directory was not expanded in Files: %v", tt.Texts())

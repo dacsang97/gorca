@@ -83,13 +83,14 @@ func TestChatPickTargetStagesTheSwitchAndReadsTheOptionsAgain(t *testing.T) {
 	}
 	sess := chatpane.NewSessionState("sess-1", "wt-1", "claude")
 	app.Chats["sess-1"] = sess
-	tester := ui.NewTester(func(c *ui.Context) {
+	tester := newAppTester(app, func() {
+		c := ui.Current()
 		c.SetTheme(theme.Dark.UITheme())
-		chatpane.Render(c, sess, app.chatCallbacks(state.Snapshot{}, "wt-1", theme.Dark))
+		chatpane.Render(sess, app.chatCallbacks("wt-1", theme.Dark))
 	}, 900, 600)
 	pick := func(target *orcarpc.ChatTarget) {
 		t.Helper()
-		app.chatCallbacks(state.Snapshot{}, "wt-1", theme.Dark).OnPickTarget("sess-1", target)
+		app.chatCallbacks("wt-1", theme.Dark).OnPickTarget("sess-1", target)
 		select {
 		case <-redraw:
 		case <-time.After(10 * time.Second):
@@ -136,8 +137,7 @@ func TestChatTabIconFollowsASwitchOfAgents(t *testing.T) {
 	sess := chatpane.NewSessionState("sess-1", "wt-1", "claude")
 	app.Chats["sess-1"] = sess
 	tab := splittree.Tab{Kind: splittree.TabChat, SessionID: "sess-1", Agent: "claude"}
-	icon, _ := app.tabIconResolvers(state.Snapshot{})
-	if got := icon(tab); got != "claude" {
+	if got := app.agentOfTab(tab); got != "claude" {
 		t.Fatalf("the tab of a chat with Claude shows %q", got)
 	}
 
@@ -156,7 +156,7 @@ func TestChatTabIconFollowsASwitchOfAgents(t *testing.T) {
 		t.Fatal("the chat never read its stream")
 	}
 	cancel()
-	if got := icon(tab); got != "codex" {
+	if got := app.agentOfTab(tab); got != "codex" {
 		t.Fatalf("after the switch the tab shows %q, want codex", got)
 	}
 }

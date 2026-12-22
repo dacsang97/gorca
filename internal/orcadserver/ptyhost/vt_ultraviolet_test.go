@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -64,7 +65,7 @@ func TestVTSnapshotPreservesBracketedPaste(t *testing.T) {
 			defer term.Close()
 			term.Resize(snap.Cols, snap.Rows)
 			term.Feed([]byte(snap.ScrollbackANSI + snap.SnapshotANSI + snap.RehydrateSequences + snap.FrameRestoreANSI + snap.PendingEscapeTailANSI))
-			tt := ui.NewTester(func(c *ui.Context) { terminal.View(c, term).Fill().AutoFocus() }, 400, 200)
+			tt := ui.NewTester(func() { terminal.View(term).Style(style.Width(style.Fill), style.Height(style.Fill)).AutoFocus() }, 400, 200)
 			tt.SetClipboard(text)
 			tt.Frame()
 
@@ -124,7 +125,7 @@ func TestVTSnapshotPreservesTUITabMouseInput(t *testing.T) {
 			term.Resize(snap.Cols, snap.Rows)
 			term.Feed([]byte(snap.ScrollbackANSI + snap.SnapshotANSI + snap.RehydrateSequences))
 			const width, height = 640, 240
-			tt := ui.NewTester(func(c *ui.Context) { terminal.View(c, term).Fill().AutoFocus() }, width, height)
+			tt := ui.NewTester(func() { terminal.View(term).Style(style.Width(style.Fill), style.Height(style.Fill)).AutoFocus() }, width, height)
 			tt.Frame()
 			cols, rows := term.Size()
 			input := bufio.NewReader(peer)
@@ -132,7 +133,7 @@ func TestVTSnapshotPreservesTUITabMouseInput(t *testing.T) {
 			// Click the center of each label on the first row. Enter fences
 			// the input queue even when a click performs local selection only.
 			for _, col := range []int{3, 11, 19} {
-				tt.ClickAt((float32(col)-0.5)*width/float32(cols), 0.5*height/float32(rows))
+				tt.ClickAt(ui.Point{X: (float32(col) - 0.5) * width / float32(cols), Y: 0.5 * height / float32(rows)})
 				tt.Key(0, ui.KeyEnter)
 				if err := peer.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 					t.Fatal(err)
@@ -178,7 +179,7 @@ func replayGhosttySnapshot(t *testing.T, output string) (*ui.Tester, *bufio.Read
 	t.Cleanup(func() { _ = term.Close() })
 	term.Resize(snap.Cols, snap.Rows)
 	term.Feed([]byte(snap.ScrollbackANSI + snap.SnapshotANSI + snap.RehydrateSequences))
-	tt := ui.NewTester(func(c *ui.Context) { terminal.View(c, term).Fill().AutoFocus() }, 640, 240)
+	tt := ui.NewTester(func() { terminal.View(term).Style(style.Width(style.Fill), style.Height(style.Fill)).AutoFocus() }, 640, 240)
 	tt.Frame()
 	return tt, bufio.NewReader(peer)
 }
@@ -222,7 +223,7 @@ func TestVTSnapshotPreservesAlternateScrollReset(t *testing.T) {
 	// alternate scroll off: the wheel must not turn into arrow keys, which
 	// Codex reads as prompt history.
 	tt, input := replayGhosttySnapshot(t, codexStartup+"\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l")
-	tt.Wheel(320, 120, 0, -120)
+	tt.Wheel(ui.Point{X: 320, Y: 120}, 0, -120, false, 0)
 	// Focus reports are Codex's own; only the wheel must send nothing.
 	got := readPTYInput(t, tt, input)
 	if rest := strings.NewReplacer("\x1b[I", "", "\x1b[O", "").Replace(got); rest != "\r" {
@@ -234,7 +235,7 @@ func TestVTSnapshotKeepsAlternateScrollDefault(t *testing.T) {
 	// A full-screen program that never touched mode 1007 keeps the
 	// terminal's default, which scrolls it with the arrows.
 	tt, input := replayGhosttySnapshot(t, "\x1b[?1049h")
-	tt.Wheel(320, 120, 0, -120)
+	tt.Wheel(ui.Point{X: 320, Y: 120}, 0, -120, false, 0)
 	if got := readPTYInput(t, tt, input); !strings.HasPrefix(got, "\x1b[A") {
 		t.Fatalf("wheel after reattach sent %q, want arrow keys", got)
 	}

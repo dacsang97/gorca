@@ -17,7 +17,9 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -88,6 +90,7 @@ func runEmbeddedWebViewSpikeOnMainThread() error {
 	var (
 		winMu   sync.Mutex
 		win     *mygo.Window
+		rev     rx.Rev
 		mgr     *Manager
 		testErr error
 	)
@@ -97,7 +100,7 @@ func runEmbeddedWebViewSpikeOnMainThread() error {
 		w := win
 		winMu.Unlock()
 		if w != nil {
-			w.Invalidate()
+			w.Update(rev.Touch)
 		}
 	}
 	mgr = NewManager(func() *mygo.Window {
@@ -113,10 +116,10 @@ func runEmbeddedWebViewSpikeOnMainThread() error {
 			Height:         600,
 			UseContentSize: true,
 			Panel:          true,
-			Content: ui.View(func(c *ui.Context) {
-				mgr.RenderBackground(c, nil)
-				ui.Column(c).Fill().Background(ui.RGB(15, 23, 42)).Children(func() {
-					ui.Text(c, "Active Desktop Terminal Tab Covering Background WebView")
+			Content: ui.View(func() {
+				mgr.RenderBackground(func() map[string]bool { rev.Track(); return nil })
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.RGB(15, 23, 42))).Children(func() {
+					ui.Text("Active Desktop Terminal Tab Covering Background WebView")
 				})
 			}),
 		})

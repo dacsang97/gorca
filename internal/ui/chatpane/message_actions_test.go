@@ -4,7 +4,9 @@ import (
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -18,12 +20,13 @@ func TestMessageActionsOrderForBotReplies(t *testing.T) {
 	}
 	s := newChat(t, snapshot(t, false, nil, rows...))
 	s.SetOptions(chatOptions())
+	s.Rev.Touch()
 	forked := ""
-	cb := &Callbacks{Palette: theme.Dark, BotName: "Ana", RenderFork: func(c *ui.Context, sid string, it *orcarpc.ChatItem, p theme.Palette) {
-		ui.ButtonBase(c.Key("fork")).Label("Fork from here").Size(20, 20)
-		forked = it.ItemID
+	cb := &Callbacks{Palette: theme.Dark, BotName: rx.Const("Ana"), RenderFork: func(sid string, it func() *orcarpc.ChatItem, p theme.Palette) {
+		ui.ButtonBase().Label("Fork from here").Style(style.Width(20), style.Height(20))
+		forked = ui.Untrack(it).ItemID
 	}}
-	tester := pane(s, cb, 900, 640)
+	tester := pane(t, s, cb, 900, 640)
 	tester.Frame()
 	tester.Frame()
 	xOf := func(label string) float32 {
@@ -43,7 +46,7 @@ func TestMessageActionsOrderForBotReplies(t *testing.T) {
 	}
 
 	// Without Fork the row has no stand-in for it.
-	plain := pane(s, &Callbacks{Palette: theme.Dark, BotName: "Ana"}, 900, 640)
+	plain := pane(t, s, &Callbacks{Palette: theme.Dark, BotName: rx.Const("Ana")}, 900, 640)
 	plain.Frame()
 	plain.Frame()
 	if _, ok := plain.Find("Fork from here"); ok {
@@ -58,7 +61,8 @@ func TestBotReplyCopyAndQuoteLeaveOutVisualLines(t *testing.T) {
 		row("a1", 1, assistantMsg(reply, false), inTurn("turn-1")),
 		turnDone("turn-1", 2)))
 	s.SetOptions(chatOptions())
-	tester := pane(s, &Callbacks{Palette: theme.Dark, BotName: "Ana"}, 900, 640)
+	s.Rev.Touch()
+	tester := pane(t, s, &Callbacks{Palette: theme.Dark, BotName: rx.Const("Ana")}, 900, 640)
 	tester.Frame()
 	tester.Frame()
 	if err := tester.Click("Copy message"); err != nil {

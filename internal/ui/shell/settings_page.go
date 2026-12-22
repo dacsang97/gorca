@@ -95,17 +95,25 @@ func (a *App) StopSettingsWatch() {
 	}
 }
 
-func (a *App) renderSettings(c *ui.Context, snap state.Snapshot, p theme.Palette) {
-	c.OnWindowShortcut(ui.Cmd, ui.KeyW, a.backFromSettings)
-	a.mu.RLock()
-	profiles, activeProfileID := a.Migration.Profiles, a.Migration.ActiveProfileID
-	a.mu.RUnlock()
+func (a *App) renderSettings(p theme.Palette) {
+	ui.Shortcut(ui.Cmd, ui.KeyW, a.backFromSettings)
+	migration := func() MigrationModalState {
+		a.rev.Track()
+		a.mu.RLock()
+		defer a.mu.RUnlock()
+		return *a.Migration
+	}
 	// Settings manages this computer: it is given this computer's runtime
 	// whichever machine's workspace is open.
-	a.settings.ActiveConnected = snap.Runtime.Connected
-	a.settings.DesktopRelease = a.updates.appVersion
-	a.settings.DesktopReady = a.updates.appVersion != "" && a.updates.appVersion == a.updates.appInstalled
-	settings.Render(c, a.settings, a.localRuntimeStatus(snap), p, settings.Callbacks{
+	a.follow(func() {
+		connected, release := a.Store.Snapshot().Runtime.Connected, a.updates.appVersion
+		ready := release != "" && release == a.updates.appInstalled
+		if st := a.settings; st.ActiveConnected != connected || st.DesktopRelease != release || st.DesktopReady != ready {
+			st.ActiveConnected, st.DesktopRelease, st.DesktopReady = connected, release, ready
+			st.Rev.Touch()
+		}
+	})
+	settings.Render(a.settings, func() state.RuntimeStatus { return a.localRuntimeStatus(a.snapshot()) }, p, settings.Callbacks{
 		RenderCloudAccount: a.renderCloudAccount,
 		OnBack:             a.backFromSettings,
 		OnChangeTheme: func(mode theme.Mode) {
@@ -136,7 +144,7 @@ func (a *App) renderSettings(c *ui.Context, snap state.Snapshot, p theme.Palette
 		OnAddRemoteLink:           a.addRemoteServer,
 		OnRemoveRemote:            a.removeSavedMachine,
 		OnRenameMachine:           a.renameMachine,
-		SharedRemoteCatalog:       a.SharedRemoteCatalog,
+		SharedRemoteCatalog:       func() bool { a.rev.Track(); return a.SharedRemoteCatalog },
 		OnCopyRemoteLink:          a.copyRemoteServerLink,
 		OnOpenMobilePairing:       a.openPairing,
 		OnChangeBindMode:          func(mode orcad.BindMode) { go a.restartOrcadBindMode(mode) },
@@ -144,7 +152,6 @@ func (a *App) renderSettings(c *ui.Context, snap state.Snapshot, p theme.Palette
 		OnTailnetLogin:            a.OpenSafeURL,
 		OnTailnetSignOut:          a.signOutTailnet,
 		OnConfigureTailnet:        a.configureTailnet,
-		OnHelperAction:            a.settings.RunHelperAction,
 		OnCheckAppUpdates:         updater.CheckForUpdates,
 		OnRestartApp:              a.relaunchApp,
 		OnOpenMacPermissionsGuide: a.openMacPermissionsGuide,
@@ -165,8 +172,8 @@ func (a *App) renderSettings(c *ui.Context, snap state.Snapshot, p theme.Palette
 		OnDismissSafeStg: func() {
 			a.Store.Enqueue(state.Event{Kind: state.EventSafeStorageWarning, Warn: false})
 		},
-		Profiles:           profiles,
-		ActiveProfileID:    activeProfileID,
+		Profiles:           func() []orcarpc.ProfileSummaryItem { return migration().Profiles },
+		ActiveProfileID:    func() string { return migration().ActiveProfileID },
 		OnSwitchProfile:    a.switchActiveProfileAsync,
 		OnToggleHooks:      func(enabled bool) { go a.toggleAgentHooksAsync(enabled) },
 		OnRefreshHooks:     func() { go a.refreshAgentHooksStatus() },
@@ -229,15 +236,6 @@ func (a *App) openMacPermissionsGuide() {
 	if err := macosperm.LaunchGuide(target); err != nil {
 		a.PostToast("Could not open Permission Guide: " + err.Error())
 	}
-}
-
-func (a *App) palette() theme.Palette {
-	mode := a.settings.ThemeMode
-	systemDark := true
-	if mode == theme.ModeSystem && mygo.App.IsReady() {
-		systemDark = mygo.Theme.IsDark()
-	}
-	return theme.ForMode(mode, systemDark)
 }
 
 func (a *App) setThemeMode(mode theme.Mode) {
@@ -508,23 +506,6 @@ func (a *App) copyRemoteServerLink(address, reach string, rotate bool) {
 func (a *App) invalidateSettings() {
 	if a.currentSection() == apprail.SectionSettings {
 		a.InvalidateViews()
-	}
-}
-
-// InvalidateViews requests a redraw of the active page.
-func (a *App) InvalidateViews() {
-	if a.Invalidate != nil {
-		a.Invalidate()
-	}
-}
-
-func (a *App) renderToasts(c *ui.Context) {
-	a.mu.Lock()
-	toasts := a.pendingToasts
-	a.pendingToasts = nil
-	a.mu.Unlock()
-	for _, msg := range toasts {
-		c.Toast(msg)
 	}
 }
 

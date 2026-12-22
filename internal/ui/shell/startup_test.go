@@ -15,7 +15,6 @@ import (
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/sidebar"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
-	"github.com/egoist/mygo/ui"
 )
 
 func TestStartupShowsLocalAndFastPeerBeforeSlowInventories(t *testing.T) {
@@ -102,7 +101,7 @@ func TestStartupShowsLocalAndFastPeerBeforeSlowInventories(t *testing.T) {
 	default:
 		t.Fatal("visible terminal waited for all workspaces")
 	}
-	tester := ui.NewTester(app.View, 1160, 780)
+	tester := newAppTester(app, app.View, 1160, 780)
 	tester.Frame()
 	for _, label := range []string{"Local project", "Fast project", "Slow peer"} {
 		if !tester.HasText(label) {

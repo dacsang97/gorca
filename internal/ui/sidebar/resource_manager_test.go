@@ -6,17 +6,18 @@ import (
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 func TestSidebarResourceManager(t *testing.T) {
 	s := NewState()
-	split := float32(55)
 	var action string
 	var scope orcarpc.EndResourcePTYs
 	cb := Callbacks{
-		Palette: theme.Dark, RailVisible: true, CanRestartDaemon: true,
+		Palette: theme.Dark, RailVisible: rx.Const(true), CanRestartDaemon: rx.Const(true),
 		LoadResources: func(_ bool, done func(ResourceSnapshot, error)) {
 			done(ResourceSnapshot{ResourceUsage: orcarpc.ResourceUsage{DaemonRSSKiB: 10240, PTYs: []orcarpc.ResourcePTY{
 				{ID: "term_1", Incarnation: "first", Title: "Build terminal", Orphan: true},
@@ -28,9 +29,9 @@ func TestSidebarResourceManager(t *testing.T) {
 			done(nil)
 		},
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Row(c).Fill().Children(func() {
-			ui.Column(c).Width(240).FillHeight().Children(func() { Render(c, s, state.Snapshot{}, &split, false, cb) })
+	tester := newTester(t, func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.Column().Style(style.Width(240), style.Height(style.Fill)).Children(func() { Render(s, nil, withSnap(state.Snapshot{}, cb)) })
 		})
 	}, 870, 620)
 	click := func(name string) {
@@ -57,7 +58,7 @@ func TestSidebarResourceManager(t *testing.T) {
 	if action != "orphans" || !scope.OrphansOnly || len(scope.PTYs) != 1 || scope.PTYs[0].ID != "term_1" || scope.PTYs[0].Incarnation != "first" {
 		t.Fatalf("orphan cleanup selected the wrong terminals: %q %+v", action, scope)
 	}
-	if !s.resources.open {
+	if !s.resources.open.Peek() {
 		click("Resource Manager")
 	}
 	click("More actions")
@@ -66,7 +67,7 @@ func TestSidebarResourceManager(t *testing.T) {
 	if action != "orphans" {
 		t.Fatal("cancel restarted the daemon")
 	}
-	if !s.resources.open {
+	if !s.resources.open.Peek() {
 		click("Resource Manager")
 	}
 	click("More actions")
@@ -75,7 +76,7 @@ func TestSidebarResourceManager(t *testing.T) {
 	if action != "all" || !scope.All {
 		t.Fatalf("confirmed kill all did not target all local sessions: %q %+v", action, scope)
 	}
-	if !s.resources.open {
+	if !s.resources.open.Peek() {
 		click("Resource Manager")
 	}
 	click("More actions")
@@ -91,15 +92,15 @@ func TestSidebarResourceMachinePickerFollowsAndPins(t *testing.T) {
 	var loaded string
 	var pending func(ResourceSnapshot, error)
 	cb := Callbacks{
-		Palette: theme.Dark, RailVisible: true,
-		Machines:            []MachineCatalog{{Name: "Local"}, {ID: "studio", Name: "Studio", Active: true, Status: "Connected"}, {ID: "offline", Name: "Offline Host", Status: "Offline"}},
+		Palette: theme.Dark, RailVisible: rx.Const(true),
+		Machines:            rx.Const([]MachineCatalog{{Name: "Local"}, {ID: "studio", Name: "Studio", Active: true, Status: "Connected"}, {ID: "offline", Name: "Offline Host", Status: "Offline"}}),
 		LoadResources:       func(_ bool, done func(ResourceSnapshot, error)) { loaded = "local"; done(ResourceSnapshot{}, nil) },
 		LoadRemoteResources: func(id string, done func(ResourceSnapshot, error)) { loaded, pending = id, done },
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Justify(ui.End).Children(func() {
-			renderSidebarFooter(c, s, state.Snapshot{}, theme.Dark, cb)
-			renderResourceConfirmation(c, &s.resources, theme.Dark, cb)
+	tester := newTester(t, func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Justify(style.End)).Children(func() {
+			renderSidebarFooter(s, state.Snapshot{}, cb)
+			renderResourceConfirmation(&s.resources, theme.Dark, cb)
 		})
 	}, 820, 700)
 	click := func(label string) {
@@ -139,7 +140,6 @@ func TestSidebarResourceMachinePickerFollowsAndPins(t *testing.T) {
 
 func TestSidebarResourceTreeGroupsAndRevealsExactTargets(t *testing.T) {
 	s := NewState()
-	split := float32(55)
 	cpu := 3.0
 	report := ResourceSnapshot{
 		ResourceUsage: orcarpc.ResourceUsage{
@@ -158,14 +158,14 @@ func TestSidebarResourceTreeGroupsAndRevealsExactTargets(t *testing.T) {
 	}
 	var term, pane, tab string
 	cb := Callbacks{
-		Palette: theme.Dark, RailVisible: true,
+		Palette: theme.Dark, RailVisible: rx.Const(true),
 		LoadResources:         func(_ bool, done func(ResourceSnapshot, error)) { done(report, nil) },
 		OnOpenResourcePTY:     func(row orcarpc.ResourcePTY) { term = row.ID },
 		OnOpenResourceSurface: func(row ResourceSurface) { pane, tab = row.PaneID, row.TabID },
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Row(c).Fill().Children(func() {
-			ui.Column(c).Width(226).FillHeight().Children(func() { Render(c, s, state.Snapshot{}, &split, false, cb) })
+	tester := newTester(t, func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.Column().Style(style.Width(226), style.Height(style.Fill)).Children(func() { Render(s, nil, withSnap(state.Snapshot{}, cb)) })
 		})
 	}, 520, 680)
 	click := func(name string) {

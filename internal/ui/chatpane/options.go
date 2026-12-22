@@ -1,12 +1,15 @@
 package chatpane
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -112,78 +115,130 @@ func permissionLabel(mode string) string {
 	return mode
 }
 
-// optionBar is how the composer's bar of choices shows them.
-type optionBar struct {
-	p       theme.Palette
-	enabled bool
-	// compact shows each choice as its glyph alone, where the pane is too
-	// narrow for their words beside Send.
-	compact bool
-}
-
 // compactBarWidth is the bar's width under which its choices lose their words.
 const compactBarWidth = 440
 
+// choiceGlyph is the mark that leads a choice of the composer's bar.
+// colored draws it with its own colors, as a brand mark needs.
+type choiceGlyph struct {
+	svg     *ui.SVG
+	colored bool
+}
+
+// choice is a button of the composer's bar of choices. Its functions are
+// followed.
+type choice struct {
+	glyph func() choiceGlyph
+	// text and detail are the words beside the glyph, which a compact bar
+	// leaves out.
+	text, detail   func() string
+	label, tooltip func() string
+	// opens marks a choice that opens a popup with a chevron.
+	opens            bool
+	active, disabled func() bool
+}
+
+// barChoice gives b the look of a choice of the composer's bar. Where the
+// pane is too narrow for the words beside Send, the glyph shows alone. b
+// stays the same element, for a popup to stay anchored to it.
+func (v *view) barChoice(b ui.Element, props choice) ui.Element {
+	mark := style.Of(style.Width(12), style.Height(12), style.NoShrink(true))
+	words := func(of func() string) func() string {
+		return func() string {
+			if of == nil || v.compactBar.Get() {
+				return ""
+			}
+			return of()
+		}
+	}
+	b.Children(func() {
+		ui.DynamicOn(props.glyph, func(g choiceGlyph) {
+			if g.colored {
+				ui.Image(g.svg).Style(mark)
+			} else {
+				ui.Icon(g.svg).Style(mark)
+			}
+		})
+	})
+	uikit.StyleButton(b, words(props.text), v.p, uikit.ButtonProps{
+		Variant: uikit.BtnGhost, Size: theme.SizeSM, Detail: words(props.detail), Active: props.active, Disabled: props.disabled,
+	})
+	if props.opens {
+		b.Children(func() {
+			ui.Show(rx.Not(v.compactBar.Get), func() { ui.Icon(icons.ChevronDown).Style(mark) })
+		})
+	}
+	return b.Style(style.PaddingX(6), style.Gap(theme.Space1), style.When(v.compactBar, style.Gap(0))).
+		Label(props.label).Tooltip(props.tooltip)
+}
+
+// noMode is a permission mode no host has: none is in force.
+const noMode = "\x00"
+
 // renderModeOptions is the start of the composer's bar of choices for the
 // next turn: how freely it runs, where the chat has permission modes.
-func renderModeOptions(c *ui.Context, s *SessionState, bar optionBar, cb Callbacks) {
-	o := s.f.options
-	if o == nil || len(o.PermissionModes) == 0 {
-		return
-	}
-	p := bar.p
-	label := "Permissions"
-	if o.Current.PermissionMode != "" {
-		label = permissionLabel(o.Current.PermissionMode)
-	}
-	const title = "Permissions"
-	m := ui.MenuBase(c.Key("mode"), &s.modeMenu)
-	props := uikit.ButtonProps{
-		Variant:      uikit.BtnGhost,
-		Size:         theme.SizeSM,
-		Icon:         icons.Shield,
-		TrailingIcon: icons.ChevronDown,
-		Label:        title + ": " + label,
-		Tooltip:      title,
-		Active:       s.modeMenu,
-		Disabled:     !bar.enabled,
-	}
-	text := label
-	if bar.compact {
-		// The glyph alone: the tooltip says what the words did.
-		text, props.TrailingIcon, props.Tooltip = "", nil, props.Label
-	}
-	// A long name gives way before Send leaves the bar.
-	uikit.StyleButton(c, m.Trigger, text, p, props).MaxWidth(220).Shrink(1).MinWidth(0)
-	m.Popup(func(panel ui.Element) {
-		uikit.StyleMenuPopup(panel, 200, p)
-		ui.Text(c, title).FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).
-			TextColor(p.TextMuted).SingleLine().Padding(4, 9)
-		for _, mode := range o.PermissionModes {
-			name := permissionLabel(mode)
-			selected := mode != "" && o.Current.PermissionMode != "" && name == label
-			if permissionRow(c.Key(mode), m, name, selected, p).Clicked() {
-				s.pick("permissionMode", mode, cb)
-			}
+func (v *view) renderModeOptions() {
+	s, p := v.s, v.p
+	modes := ui.NewMemoFunc(func() []string {
+		s.shown.Track()
+		if s.f.options == nil {
+			return nil
 		}
+		return s.f.options.PermissionModes
+	}, slices.Equal)
+	// inForce is the name of the mode the next turn runs in.
+	inForce := follow(s, func() string {
+		if o := s.f.options; o != nil && o.Current.PermissionMode != "" {
+			return permissionLabel(o.Current.PermissionMode)
+		}
+		return noMode
+	})
+	const title = "Permissions"
+	name := func() string {
+		if at := inForce.Get(); at != noMode {
+			return at
+		}
+		return title
+	}
+	ui.Show(func() bool { return len(modes.Get()) > 0 }, func() {
+		m := ui.MenuBase(s.modeMenu)
+		// A long name gives way before Send leaves the bar.
+		v.barChoice(m.Trigger, choice{
+			glyph: func() choiceGlyph { return choiceGlyph{svg: icons.Shield} },
+			text:  name,
+			label: func() string { return title + ": " + name() },
+			tooltip: func() string {
+				if v.compactBar.Get() {
+					// The glyph alone: the tooltip says what the words did.
+					return title + ": " + name()
+				}
+				return title
+			},
+			opens:    true,
+			active:   s.modeMenu.Get,
+			disabled: rx.Not(v.canSend.Get),
+		}).Style(style.MaxWidth(220), style.Shrink(1), style.MinWidth(0))
+		m.Popup(func(panel ui.Element) {
+			uikit.StyleMenuPopup(panel, 200, p)
+			ui.Text(title).Style(style.FontSize(theme.FontXS), style.FontWeight(style.Weight(theme.WeightSemibold)), style.TextColor(p.TextMuted), style.SingleLine(true), style.Padding(4, 9))
+			chosen := rx.Mirror(inForce.Get)
+			ui.For(modes, func(mode string) string { return mode }, func(mode string) {
+				permissionRow(m, chosen, permissionLabel(mode), p).OnClick(func() { s.pick("permissionMode", mode, v.cb) })
+			})
+		})
 	})
 }
 
 // permissionRow is one mode of the permissions menu, checked when it is in force.
-func permissionRow(c *ui.Context, m ui.MenuParts, label string, selected bool, p theme.Palette) ui.Element {
-	item := m.RadioItem(selected).Label(label).
-		MinHeight(30).PaddingX(9).Radius(theme.RadiusXS).Gap(8).
-		AlignItems(ui.Center).AlignSelf(ui.Stretch).Transition(theme.MenuItemTransition)
-	if item.Pressed() {
-		item.Background(p.FillSecondary)
-	} else if item.Hovered() || item.Focused() || item.Highlighted() {
-		item.Background(p.FillTertiary)
-	}
-	item.Children(func() {
-		ui.Text(c, label).FontSize(theme.FontSM + 0.5).TextColor(p.TextPrimary).SingleLine().Grow(1).MinWidth(0)
-		if selected {
-			ui.Icon(c, icons.Check).Size(12, 12).TextColor(p.TextSecondary).Shrink(0)
-		}
-	})
-	return item
+func permissionRow(m *ui.MenuParts, chosen *ui.Signal[string], label string, p theme.Palette) ui.Element {
+	lit := style.Background(p.FillTertiary)
+	return m.RadioItem(chosen, label).Label(label).
+		Style(style.MinHeight(30), style.PaddingX(9), style.Radius(theme.RadiusXS), style.Gap(8), style.Align(style.Center), style.AlignSelf(style.Stretch),
+			style.Hover(lit), style.Focused(lit), style.Pressed(style.Background(p.FillSecondary)), theme.MenuItemTransition).
+		Children(func() {
+			ui.Text(label).Style(style.FontSize(theme.FontSM+0.5), style.TextColor(p.TextPrimary), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+			ui.Show(func() bool { return chosen.Get() == label }, func() {
+				ui.Icon(icons.Check).Style(style.Width(12), style.Height(12), style.TextColor(p.TextSecondary), style.NoShrink(true))
+			})
+		})
 }

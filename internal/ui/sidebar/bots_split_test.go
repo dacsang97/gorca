@@ -4,7 +4,9 @@ import (
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -29,11 +31,12 @@ func TestProjectsFoldsOnlyWhileBotsShow(t *testing.T) {
 		Worktrees: []state.Worktree{{ID: "root", RepoID: "repo", IsMain: true, Branch: "main"}},
 	}
 	saved := 0
+	bots := ui.NewSignal(true)
 	cb := Callbacks{
 		Palette: theme.Dark, OnPreferencesChanged: func() { saved++ },
-		RenderBots: func(c *ui.Context) { ui.Text(c, "Bots here") },
+		RenderBots: func() { ui.Text("Bots here") }, ShowBots: bots.Get,
 	}
-	tester := ui.NewTester(func(c *ui.Context) { Render(c, s, snap, nil, false, cb) }, 300, 600)
+	tester := newTester(t, func() { Render(s, nil, withSnap(snap, cb)) }, 300, 600)
 	tester.Frame()
 	if !tester.HasText("Bots here") || !tester.HasText("Example Project") {
 		t.Fatal(tester.Texts())
@@ -46,12 +49,12 @@ func TestProjectsFoldsOnlyWhileBotsShow(t *testing.T) {
 		t.Fatalf("folded=%v saved=%d %v", s.ProjectsFolded, saved, tester.Texts())
 	}
 	// With no Bots section the saved fold does not apply, so the list always comes back.
-	cb.RenderBots = nil
+	bots.Set(false)
 	tester.Frame()
 	if !tester.HasText("Example Project") {
 		t.Fatal(tester.Texts())
 	}
-	cb.RenderBots = func(c *ui.Context) { ui.Text(c, "Bots here") }
+	bots.Set(true)
 	tester.Frame()
 	if err := tester.Click("Expand Projects"); err != nil {
 		t.Fatal(err, tester.Texts())
@@ -70,11 +73,11 @@ func TestActivityLeavesBotChatsToBots(t *testing.T) {
 		{SessionID: "work", WorktreeID: "root", Name: "Project agent"},
 	}
 	cb := Callbacks{
-		Palette: theme.Dark, BotHomes: map[string]bool{"folder:bot": true},
-		Machines: []MachineCatalog{{
+		Palette: theme.Dark, BotHomes: rx.Const(map[string]bool{"folder:bot": true}),
+		Machines: rx.Const([]MachineCatalog{{
 			Name: "This computer", Active: true, Agents: agents,
 			Spaces: []state.Worktree{{ID: "root"}, {ID: "folder:bot"}},
-		}},
+		}}),
 	}
 	got := s.activitySnapshot(state.Snapshot{}, cb).Agents
 	if len(got) != 1 || got[0].SessionID != "work" {
@@ -93,15 +96,15 @@ func TestBotsSeamMovesWithArrowKeys(t *testing.T) {
 	cb := Callbacks{
 		Palette: theme.Dark, OnPreferencesChanged: func() { saved++ },
 		// Like the Bots section: a list that scrolls in whatever height the split gives it.
-		RenderBots: func(c *ui.Context) {
-			ui.Scroll(c.Key("bots")).FillWidth().Grow(1).MinHeight(0).Children(func() {
+		RenderBots: func() {
+			ui.ScrollView().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).Children(func() {
 				for range 30 {
-					ui.Text(c, "Bot row").Height(28)
+					ui.Text("Bot row").Style(style.Height(28))
 				}
 			})
 		},
 	}
-	tester := ui.NewTester(func(c *ui.Context) { Render(c, s, snap, nil, false, cb) }, 300, 700)
+	tester := newTester(t, func() { Render(s, nil, withSnap(snap, cb)) }, 300, 700)
 	tester.Frame()
 	if err := tester.Click("Resize bots and projects"); err != nil {
 		t.Fatal(err, tester.Texts())
@@ -132,22 +135,69 @@ func TestBotsSectionReachesItsDraggedHeight(t *testing.T) {
 	}
 	cb := Callbacks{
 		Palette: theme.Dark,
-		RenderBots: func(c *ui.Context) {
-			ui.Scroll(c.Key("bots")).FillWidth().Grow(1).MinHeight(0).Children(func() {
+		RenderBots: func() {
+			ui.ScrollView().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).Children(func() {
 				for range 30 {
-					ui.Text(c, "Bot row").Height(28)
+					ui.Text("Bot row").Style(style.Height(28))
 				}
 			})
 		},
 	}
-	tester := ui.NewTester(func(c *ui.Context) { Render(c, s, snap, nil, false, cb) }, 300, 900)
+	tester := newTester(t, func() { Render(s, nil, withSnap(snap, cb)) }, 300, 900)
 	tester.Frame()
 	tester.Frame()
-	seam, ok := tester.Access("Resize bots and projects")
+	seam, ok := tester.AccessNamed("Resize bots and projects")
 	if !ok {
 		t.Fatal(tester.Texts())
 	}
 	if seam.Value != "400" {
 		t.Fatalf("Bots section is %spx tall, want the dragged 400px", seam.Value)
+	}
+}
+
+// The seam follows the pointer, waits for it past a limit, saves when it lets
+// go, and a double click returns to the default share.
+func TestBotsSeamDragsAndResets(t *testing.T) {
+	s := NewState()
+	s.BotsHeight = 200
+	saved := 0
+	cb := Callbacks{
+		Palette: theme.Dark, OnPreferencesChanged: func() { saved++ },
+		RenderBots: func() {
+			ui.ScrollView().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).Children(func() {
+				for range 30 {
+					ui.Text("Bot row").Style(style.Height(28))
+				}
+			})
+		},
+	}
+	tester := newTester(t, func() { Render(s, nil, withSnap(state.Snapshot{}, cb)) }, 300, 900)
+	tester.Frame()
+	seam, ok := tester.Find("Resize bots and projects")
+	if !ok {
+		t.Fatal(tester.Texts())
+	}
+	at := center(seam)
+	to := func(dy float32) ui.Point { return ui.Point{X: at.X, Y: at.Y + dy} }
+	tester.Press(at, 0)
+	tester.MoveTo(to(60))
+	if s.BotsHeight != 260 || saved != 0 {
+		t.Fatalf("dragged 60 down: height=%v saved=%d", s.BotsHeight, saved)
+	}
+	tester.MoveTo(to(-400))
+	tester.MoveTo(to(-390))
+	if s.BotsHeight != botsMinHeight {
+		t.Fatalf("dragged above the minimum: %v", s.BotsHeight)
+	}
+	tester.MoveTo(to(20))
+	tester.Release(to(20))
+	if s.BotsHeight != 220 || saved != 1 {
+		t.Fatalf("released 20 down: height=%v saved=%d", s.BotsHeight, saved)
+	}
+	seam, _ = tester.Find("Resize bots and projects")
+	tester.ClickCount(center(seam), 2)
+	tester.Frame()
+	if s.BotsHeight != 0 {
+		t.Fatalf("a double click left the height at %v", s.BotsHeight)
 	}
 }

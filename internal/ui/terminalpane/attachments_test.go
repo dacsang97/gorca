@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
@@ -42,8 +41,8 @@ func TestTerminalPastesClipboardImagesAndPreservesText(t *testing.T) {
 	}
 	defer term.Close()
 	sess.Term = term
-	tt := ui.NewTester(func(c *ui.Context) { Render(c, &sess, theme.Dark) }, 400, 260)
-	tt.ClickAt(25, 25)
+	tt := ui.NewTester(func() { showSession(&sess) }, 400, 260)
+	tt.ClickAt(ui.Point{X: 25, Y: 25})
 	pasteKey := ui.Cmd
 	if runtime.GOOS == "linux" {
 		pasteKey = ui.Ctrl | ui.Shift
@@ -200,8 +199,8 @@ func TestTerminalNativeDropPastesHostPaths(t *testing.T) {
 	}
 	defer term.Close()
 	sess.Term = term
-	tt := ui.NewTester(func(c *ui.Context) { Render(c, sess, theme.Dark) }, 540, 320)
-	if !tt.DropFiles(50, 70, paths...) {
+	tt := ui.NewTester(func() { showSession(sess) }, 540, 320)
+	if !tt.DropFiles(ui.Point{X: 50, Y: 70}, paths...) {
 		t.Fatal("terminal did not accept native file drop")
 	}
 	if err := peer.SetReadDeadline(time.Now().Add(time.Second)); err != nil {

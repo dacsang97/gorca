@@ -5,19 +5,20 @@ import (
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
 )
 
 func TestQuickOpenEnterUsesOnlyCurrentResults(t *testing.T) {
-	var s SearchState
+	s := NewSearchState()
 	var requests []SearchRequest
 	var opened string
 	s.OpenQuickOpen()
-	tester := ui.NewTester(func(c *ui.Context) {
-		RenderQuickOpenModal(c, &s, SearchCallbacks{
-			Palette:          theme.Dark,
-			WorktreeID:       "workspace",
+	tester := ui.NewTester(func() {
+		RenderQuickOpenModal(s, SearchCallbacks{
+			Palette:          theme.Colors,
+			WorktreeID:       rx.Const("workspace"),
 			OnSearchPaths:    func(request SearchRequest) { requests = append(requests, request) },
 			OnOpenFileAtLine: func(file string, _, _ int) { opened = file },
 		})
@@ -37,7 +38,7 @@ func TestQuickOpenEnterUsesOnlyCurrentResults(t *testing.T) {
 	tester.Type("new")
 	tester.Key(0, ui.KeyEnter)
 	tester.Frame()
-	if opened != "" || !s.QuickOpenVisible || !tester.HasText("Searching…") || tester.HasText("old.go") {
+	if opened != "" || !s.QuickOpenVisible.Peek() || !tester.HasText("Searching…") || tester.HasText("old.go") {
 		t.Fatalf("pending search allowed a stale result: opened=%q, text=%v", opened, tester.Texts())
 	}
 	if len(requests) != 2 || requests[1].Query != "new" {
@@ -46,18 +47,19 @@ func TestQuickOpenEnterUsesOnlyCurrentResults(t *testing.T) {
 	s.CompletePaths(requests[1], []string{"new.go"}, nil)
 	tester.Frame()
 	tester.Key(0, ui.KeyEnter)
-	if opened != "new.go" || s.QuickOpenVisible {
-		t.Fatalf("Enter did not open the current result: opened=%q, visible=%v", opened, s.QuickOpenVisible)
+	if opened != "new.go" || s.QuickOpenVisible.Peek() {
+		t.Fatalf("Enter did not open the current result: opened=%q, visible=%v", opened, s.QuickOpenVisible.Peek())
 	}
 }
 
 func TestRefreshContentSearchReplacesRenamedResults(t *testing.T) {
-	s := SearchState{ContentQuery: "needle"}
+	s := NewSearchState()
+	s.ContentQuery.Set("needle")
 	var requests []SearchRequest
-	tester := ui.NewTester(func(c *ui.Context) {
-		RenderContentSearchPanel(c, &s, SearchCallbacks{
-			Palette:         theme.Dark,
-			WorktreeID:      "workspace-a",
+	tester := ui.NewTester(func() {
+		RenderContentSearchPanel(s, SearchCallbacks{
+			Palette:         theme.Colors,
+			WorktreeID:      rx.Const("workspace-a"),
 			OnSearchContent: func(request SearchRequest) { requests = append(requests, request) },
 		})
 	}, 400, 500)
@@ -88,20 +90,21 @@ func TestRefreshContentSearchReplacesRenamedResults(t *testing.T) {
 }
 
 func TestContentSearchRejectsLateRepliesAndDistinguishesStates(t *testing.T) {
-	s := SearchState{ContentQuery: "needle"}
-	worktreeID := "workspace-a"
+	s := NewSearchState()
+	s.ContentQuery.Set("needle")
+	worktreeID := ui.NewSignal("workspace-a")
 	var requests []SearchRequest
-	tester := ui.NewTester(func(c *ui.Context) {
-		RenderContentSearchPanel(c, &s, SearchCallbacks{
-			Palette:         theme.Dark,
-			WorktreeID:      worktreeID,
+	tester := ui.NewTester(func() {
+		RenderContentSearchPanel(s, SearchCallbacks{
+			Palette:         theme.Colors,
+			WorktreeID:      worktreeID.Get,
 			OnSearchContent: func(request SearchRequest) { requests = append(requests, request) },
 		})
 	}, 400, 500)
 	tester.Frame()
-	s.ContentQuery = "different"
+	s.ContentQuery.Set("different")
 	tester.Frame()
-	s.ContentQuery = " needle "
+	s.ContentQuery.Set(" needle ")
 	tester.Frame()
 	if len(requests) != 3 || requests[2].Query != "needle" {
 		t.Fatalf("repeat query did not start a fresh search: %v", requests)
@@ -110,9 +113,9 @@ func TestContentSearchRejectsLateRepliesAndDistinguishesStates(t *testing.T) {
 	if s.CompleteContent(requests[0], stale, nil) {
 		t.Fatal("accepted an older generation of the same workspace and query")
 	}
-	worktreeID = "workspace-b"
+	worktreeID.Set("workspace-b")
 	tester.Frame()
-	if len(requests) != 4 || requests[3].WorktreeID != worktreeID {
+	if len(requests) != 4 || requests[3].WorktreeID != worktreeID.Peek() {
 		t.Fatalf("query did not rerun for the new workspace: %v", requests)
 	}
 	if s.CompleteContent(requests[2], stale, nil) || !tester.HasText("Searching…") {
@@ -130,12 +133,12 @@ func TestContentSearchRejectsLateRepliesAndDistinguishesStates(t *testing.T) {
 	if len(requests) != 5 || !tester.HasText("Searching…") {
 		t.Fatalf("retry did not return to pending: requests=%v, text=%v", requests, tester.Texts())
 	}
-	s.ContentQuery = " "
+	s.ContentQuery.Set(" ")
 	tester.Frame()
 	if s.CompleteContent(requests[4], stale, nil) || len(requests) != 5 || !tester.HasText("Search across files") {
 		t.Fatalf("cleared query did not return to idle: requests=%v, text=%v", requests, tester.Texts())
 	}
-	s.ContentQuery = "missing"
+	s.ContentQuery.Set("missing")
 	tester.Frame()
 	if len(requests) != 6 {
 		t.Fatalf("missing query did not search: %v", requests)

@@ -13,6 +13,7 @@ import (
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/linkguard"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/transfer"
@@ -36,8 +37,6 @@ type PaneSession struct {
 	SearchInfo                terminal.SearchStatus
 	OverlayCollapsedForDriver string
 	restorePending            atomic.Bool
-	menuOpen                  bool
-	menuX, menuY              float32
 	linkPreview               terminalLinkPreview
 	openLink                  func(string) bool
 
@@ -47,8 +46,56 @@ type PaneSession struct {
 	onRestoreAll    func()
 	mobileHoldCount func() int
 	attachments     terminalAttachments
-	dropFocus       bool
-	clipboard       ui.Services
+
+	// rev tells the view that the session's state changed: the find bar,
+	// the link preview and the viewport overlay follow it, never output.
+	rev rx.Rev
+	// context is the window showing the session, nil while none does.
+	context atomic.Pointer[ui.Context]
+	mounted ui.Element // the terminal's element there; UI thread
+}
+
+// mount connects the session to the view showing it, and returns what disconnects it.
+func (s *PaneSession) mount(c *ui.Context, term ui.Element) (unmount func()) {
+	s.context.Store(c)
+	s.mounted = term
+	s.linkPreview.since = c.Now()
+	if s.Conn != nil {
+		s.Conn.setViewChanged(s.changed)
+	}
+	return func() {
+		// A view made anew in another place takes the session before the old one goes.
+		if s.mounted != term {
+			return
+		}
+		s.clearLinkPreview()
+		s.linkPreview.hover = linkHover{}
+		s.context.Store(nil)
+		s.mounted = ui.Element{}
+		if s.Conn != nil {
+			s.Conn.setViewChanged(nil)
+			s.Conn.setDesktopActive(false, false)
+		}
+	}
+}
+
+// gridChanged clears a link preview laid over the old grid, from any goroutine.
+func (s *PaneSession) gridChanged() {
+	if c := s.context.Load(); c != nil {
+		grid := s.linkPreviewGrid()
+		c.Post(func() {
+			if s.linkPreview.card.raw != "" && s.linkPreview.grid != grid {
+				s.dismissLinkPreview()
+			}
+		})
+	}
+}
+
+// changed has the view read the session's state again, from any goroutine.
+func (s *PaneSession) changed() {
+	if c := s.context.Load(); c != nil {
+		c.Post(s.rev.Touch)
+	}
 }
 
 func (s *PaneSession) MobileState() MobileOverlayState {
@@ -92,7 +139,6 @@ type ManagerCallbacks struct {
 	OnOpenFilePath func(worktreeID, terminalHandle, rawLink string)
 	OnToast        func(msg string)
 	OnTitleChanged func(handle, title string)
-	OnInvalidate   func()
 }
 
 // Manager owns the pool of active *terminal.Terminal panes backed by orcad's terminal.multiplex.
@@ -244,9 +290,6 @@ func (m *Manager) SetFontSize(size int) {
 		m.mu.Unlock()
 		for _, t := range live {
 			t.SetFont(terminalFont(curSize))
-		}
-		if m.cb.OnInvalidate != nil {
-			m.cb.OnInvalidate()
 		}
 	})
 	m.mu.Unlock()
@@ -454,7 +497,8 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 			t := termRef
 			termMu.Unlock()
 			if t != nil {
-				m.applyTerminalSize(t, cols, rows)
+				applyTerminalSize(t, cols, rows)
+				sess.gridChanged()
 			}
 		},
 		func(title string) {
@@ -482,8 +526,8 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 		m.restoreAllFitsAsync(context.Background())
 	}
 	conn.SetOnMobileStateChanged(func() {
-		if m.cb.OnInvalidate != nil && active() {
-			m.cb.OnInvalidate()
+		if active() {
+			m.sessionsChanged()
 		}
 	})
 
@@ -507,7 +551,9 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 		Keybinds:         terminalKeybinds(),
 		OnSearch: func(s terminal.SearchStatus) {
 			sess.SearchInfo = s
+			sess.rev.Touch()
 		},
+		OnHoverLink: sess.hoverLink,
 		OpenLink: func(link string) bool {
 			return linkguard.Open(link, linkguard.Callbacks{
 				OpenSafeURL: func(safeURL string) {
@@ -532,11 +578,11 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 		},
 		OnDrop: sess.dropAttachmentPaths,
 		OnScroll: func(int) bool {
-			sess.linkPreview.invalidate()
+			sess.dismissLinkPreview()
 			return false
 		},
 		OnZoom: func(terminal.Zoom) bool {
-			sess.linkPreview.invalidate()
+			sess.dismissLinkPreview()
 			return false
 		},
 		OnKey: func(mods ui.Modifiers, key ui.Key) bool {
@@ -778,10 +824,22 @@ func (m *Manager) restoreAllFitsAsync(ctx context.Context) {
 	}
 }
 
-func (m *Manager) restoreViewportsAsync(ctx context.Context, client *orcarpc.Client, targets []*PaneSession) {
-	if m.cb.OnInvalidate != nil {
-		m.cb.OnInvalidate()
+// sessionsChanged has every pane on screen read its overlay again: each
+// offers to restore all while others are held too.
+func (m *Manager) sessionsChanged() {
+	m.mu.Lock()
+	shown := make([]*PaneSession, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		shown = append(shown, s)
 	}
+	m.mu.Unlock()
+	for _, s := range shown {
+		s.changed()
+	}
+}
+
+func (m *Manager) restoreViewportsAsync(ctx context.Context, client *orcarpc.Client, targets []*PaneSession) {
+	m.sessionsChanged()
 	go func() {
 		for _, sess := range targets {
 			err := restoreViewport(ctx, client, sess)
@@ -789,9 +847,7 @@ func (m *Manager) restoreViewportsAsync(ctx context.Context, client *orcarpc.Cli
 			if err != nil && m.cb.OnToast != nil {
 				m.cb.OnToast("Could not take back terminal: " + err.Error())
 			}
-			if m.cb.OnInvalidate != nil {
-				m.cb.OnInvalidate()
-			}
+			m.sessionsChanged()
 		}
 	}()
 }
@@ -809,13 +865,12 @@ func restoreViewport(ctx context.Context, client *orcarpc.Client, sess *PaneSess
 	return sess.Conn.claimDesktopViewport(false)
 }
 
-func (m *Manager) applyTerminalSize(t *terminal.Terminal, cols, rows int) {
+// applyTerminalSize applies the grid the host confirmed, after the frame that
+// measured it. An idle PTY may write nothing after SIGWINCH, so an empty write
+// has the terminal draw the new grid.
+func applyTerminalSize(t *terminal.Terminal, cols, rows int) {
 	t.Resize(cols, rows)
-	// ResizeByConn applies the grid after the frame that measured it. An idle
-	// PTY may emit no output after SIGWINCH, so explicitly request the next frame.
-	if m.cb.OnInvalidate != nil {
-		m.cb.OnInvalidate()
-	}
+	t.Feed(nil)
 }
 
 func terminalKeybinds() []terminal.Keybind {

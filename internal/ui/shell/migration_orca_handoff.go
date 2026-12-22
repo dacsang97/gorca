@@ -9,8 +9,10 @@ import (
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -217,12 +219,9 @@ func (a *App) quitOrcaAndImport(closeTerminals bool) {
 	}()
 }
 
-// renderOrcaHandoffWait is the only setup screen while Orca blocks the default profile handoff.
-func (a *App) renderOrcaHandoffWait(c *ui.Context, p theme.Palette, m MigrationModalState) {
-	quitting := m.Action == "Quitting Orca…"
-	moving := m.Action == "Importing…"
-	busy := quitting || moving || m.Loading
-	status := "Orca is still open."
+// handoffStatus says how far the move is, and what the button that closes Orca reads.
+func handoffStatus(m MigrationModalState) (status, quitLabel string) {
+	status, quitLabel = "Orca is still open.", "Quit Orca"
 	if m.Preview != nil && len(m.Preview.LiveBlockers) > 0 {
 		pids := make([]string, 0, len(m.Preview.LiveBlockers))
 		for _, b := range m.Preview.LiveBlockers {
@@ -231,52 +230,57 @@ func (a *App) renderOrcaHandoffWait(c *ui.Context, p theme.Palette, m MigrationM
 		status = "Orca is still running in the background (" + strings.Join(pids, "; ") + ")."
 	}
 	if m.Reason == orcarpc.MigrationReasonOrcaTerminalsBusy {
-		status = "Orca's background terminal daemon is still running active shells."
+		status, quitLabel = "Orca's background terminal daemon is still running active shells.", "Quit Orca & close terminals"
 	}
-	if quitting {
-		status = "Closing background Orca processes…"
-	} else if moving {
+	switch m.Action {
+	case "Quitting Orca…":
+		return "Closing background Orca processes…", "Quitting Orca…"
+	case "Importing…":
 		status = "Moving your Orca profile…"
 	}
+	return status, quitLabel
+}
 
-	quitLabel := "Quit Orca"
-	if m.Reason == orcarpc.MigrationReasonOrcaTerminalsBusy {
-		quitLabel = "Quit Orca & close terminals"
-	}
-	if quitting {
-		quitLabel = "Quitting Orca…"
-	}
+// renderOrcaHandoffWait is the only setup screen while Orca blocks the default profile handoff.
+func (a *App) renderOrcaHandoffWait(p theme.Palette, m migrationMemo) {
+	quitting := func() bool { return m.Get().Action == "Quitting Orca…" }
+	working := func() bool { return quitting() || m.Get().Action == "Importing…" }
+	busy := func() bool { return working() || m.Get().Loading }
+	status := func() string { text, _ := handoffStatus(m.Get()); return text }
 
-	ui.Column(c).FillWidth().Gap(12).Children(func() {
-		ui.Text(c, "GOrca is taking over your Orca profile: projects, tabs, and your Orca Mobile and Remote Server pairings, so paired devices reconnect without pairing again. Orca has to be closed while this happens.").
-			FontSize(theme.FontSM).TextColor(p.TextSecondary).Wrap()
-		ui.Row(c).FillWidth().Gap(10).Padding(10, 12).AlignItems(ui.Center).Radius(theme.RadiusMD).
-			Background(p.BgSurface).Border(1, p.BorderSubtle).Role(ui.RoleStatus).Label(status).Children(func() {
-			uikit.Spinner(c, 14, p.Accent)
-			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, status).FontSize(theme.FontSM).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).Wrap()
-				if !quitting && !moving {
-					hint := "GOrca continues automatically once Orca exits, or click Quit Orca to close remaining tray and background helper processes."
-					if m.Reason == orcarpc.MigrationReasonOrcaTerminalsBusy {
-						hint = "If Orca's window is already closed, click Quit Orca & close terminals to shut down leftover background shells and continue."
-					}
-					ui.Text(c, hint).FontSize(theme.FontSM).TextColor(p.TextSecondary).Wrap()
-				}
+	ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+		ui.Text("GOrca is taking over your Orca profile: projects, tabs, and your Orca Mobile and Remote Server pairings, so paired devices reconnect without pairing again. Orca has to be closed while this happens.").
+			Style(s.FontSize(theme.FontSM), s.TextColor(p.TextSecondary))
+		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Padding(10, 12), s.Align(s.Center), s.Radius(theme.RadiusMD), s.Background(p.BgSurface), s.BorderWidth(1), s.BorderColor(p.BorderSubtle)).Role(ui.RoleStatus).Label(status).Children(func() {
+			uikit.Spinner(14, p.Accent)
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+				ui.Text(status).Style(s.FontSize(theme.FontSM), s.FontWeight(s.Weight(theme.WeightSemibold)), s.TextColor(p.TextPrimary))
+				ui.Show(rx.Not(working), func() {
+					ui.Text(func() string {
+						if m.Get().Reason == orcarpc.MigrationReasonOrcaTerminalsBusy {
+							return "If Orca's window is already closed, click Quit Orca & close terminals to shut down leftover background shells and continue."
+						}
+						return "GOrca continues automatically once Orca exits, or click Quit Orca to close remaining tray and background helper processes."
+					}).Style(s.FontSize(theme.FontSM), s.TextColor(p.TextSecondary))
+				})
 			})
 		})
-		if m.ActionError != "" && !quitting && !moving && !waitingForOrcaError(m.ActionError) {
-			uikit.Alert(c, "Could not finish moving Orca", p, uikit.AlertProps{Tone: uikit.ToneDanger, Description: m.ActionError})
-		}
-		if m.PreviewError != "" {
-			uikit.Alert(c, "Could not check Orca", p, uikit.AlertProps{Tone: uikit.ToneDanger, Description: m.PreviewError})
-		}
+		ui.Show(func() bool {
+			v := m.Get()
+			return v.ActionError != "" && !working() && !waitingForOrcaError(v.ActionError)
+		}, func() {
+			uikit.Alert("Could not finish moving Orca", p, uikit.AlertProps{Tone: uikit.ToneDanger, Description: func() string { return m.Get().ActionError }})
+		})
+		ui.Show(func() bool { return m.Get().PreviewError != "" }, func() {
+			uikit.Alert("Could not check Orca", p, uikit.AlertProps{Tone: uikit.ToneDanger, Description: func() string { return m.Get().PreviewError }})
+		})
 	})
-	theme.HDivider(c, p.BorderSubtle)
-	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Box(c).Grow(1).MinWidth(0)
-		if uikit.Button(c, "Check now", p, uikit.ButtonProps{
+	theme.HDivider(p.BorderSubtle)
+	ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.Box().Style(s.Grow(1), s.MinWidth(0))
+		uikit.Button("Check now", p, uikit.ButtonProps{
 			Variant: uikit.BtnDefault, Icon: icons.Refresh, Disabled: busy,
-		}).Clicked() {
+		}).OnClick(func() {
 			a.mu.Lock()
 			a.Migration.lastHandoffAttempt = time.Time{}
 			cl, mm := a.client, a.Migration
@@ -284,12 +288,10 @@ func (a *App) renderOrcaHandoffWait(c *ui.Context, p theme.Palette, m MigrationM
 			if cl != nil {
 				go a.checkOrcaHandoff(cl, mm)
 			}
-		}
-		if uikit.Button(c, quitLabel, p, uikit.ButtonProps{
+		})
+		uikit.Button(func() string { _, label := handoffStatus(m.Get()); return label }, p, uikit.ButtonProps{
 			Variant: uikit.BtnPrimary, Disabled: busy, Loading: quitting,
-		}).Clicked() {
-			a.quitOrcaAndImport(true)
-		}
+		}).OnClick(func() { a.quitOrcaAndImport(true) })
 	})
 }
 

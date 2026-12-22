@@ -98,7 +98,7 @@ func TestMobilePairingWhileBrowsingRemoteMachine(t *testing.T) {
 	posted := make(chan func(), 16)
 	app.PostUI = func(fn func()) { posted <- fn }
 	app.Invalidate = func() { posted <- func() {} }
-	tester := ui.NewTester(app.View, 1100, 1000)
+	tester := newAppTester(app, app.View, 1100, 1000)
 	click := func(label string) {
 		t.Helper()
 		if err := tester.Click(label); err != nil {
@@ -136,7 +136,7 @@ func TestMobilePairingWhileBrowsingRemoteMachine(t *testing.T) {
 	await(func() bool {
 		return app.Pairing.PairingURL == "orca://pair?code=rotated" && app.Pairing.QRBitmap != nil
 	})
-	tester.Scroll(550, 500, 0, 500)
+	tester.Scroll(ui.Point{X: 550, Y: 500}, 0, 500)
 	tester.Frame()
 	click("Unpair")
 	click("Confirm unpair")

@@ -2,11 +2,14 @@ package sidebar
 
 import (
 	"fmt"
+	"strconv"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -26,9 +29,23 @@ type ResourceSurface struct {
 	WorktreeID, PaneID, TabID, Title, Kind, Provider, SessionID string
 }
 
+// The Resource Manager's tabs.
+const (
+	tabResources = iota
+	tabPTYs
+	tabCleanup
+)
+
+// resourceManager is the state of the Resource Manager. rev is touched after a
+// change of its plain fields.
 type resourceManager struct {
-	open, confirm, busy       bool
-	tab                       int
+	rev  rx.Rev
+	open *ui.Signal[bool]
+	// confirm asks before something ends for good, and confirmRestart before
+	// the daemon restarts, which ends nothing.
+	confirm, confirmRestart   *ui.Signal[bool]
+	tab                       *ui.Signal[int]
+	busy                      bool
 	data                      ResourceSnapshot
 	err                       error
 	action, id, title, detail string
@@ -38,10 +55,15 @@ type resourceManager struct {
 	generation                uint64
 }
 
+func newResourceManager() resourceManager {
+	return resourceManager{open: ui.NewSignal(false), confirm: ui.NewSignal(false), confirmRestart: ui.NewSignal(false), tab: ui.NewSignal(tabResources)}
+}
+
 func (r *resourceManager) refresh(cb Callbacks, actionErr error) {
 	r.busy, r.err = true, actionErr
 	r.generation++
 	generation := r.generation
+	r.rev.Touch()
 	done := func(data ResourceSnapshot, err error) {
 		if generation != r.generation {
 			return
@@ -54,227 +76,307 @@ func (r *resourceManager) refresh(cb Callbacks, actionErr error) {
 		if actionErr == nil {
 			r.err = err
 		}
+		r.rev.Touch()
 	}
 	if r.shown != "" && cb.LoadRemoteResources != nil {
 		cb.LoadRemoteResources(r.shown, done)
 	} else {
-		cb.LoadResources(r.tab == 2, done)
+		cb.LoadResources(r.tab.Peek() == tabCleanup, done)
 	}
 }
 
 func (r *resourceManager) ask(action, id, title, detail string) {
 	r.action, r.id, r.title, r.detail = action, id, title, detail
-	r.open, r.confirm = false, true
+	r.rev.Touch()
+	r.open.Set(false)
+	if action == "restart" {
+		r.confirmRestart.Set(true)
+	} else {
+		r.confirm.Set(true)
+	}
 }
 
-func renderResourceManager(c *ui.Context, r *resourceManager, scopeOpen *bool, p theme.Palette, cb Callbacks) {
-	trigger := uikit.ActionIcon(c, icons.Activity, p, uikit.ActionIconProps{
-		BoxSize: 28, GlyphSize: 14, Title: "Resource Manager", Active: r.open,
-	})
-	shown := r.machine
-	if !r.pinned && cb.LoadRemoteResources != nil {
-		for _, machine := range cb.Machines {
-			if machine.Active && machineOnline(machine) {
-				shown = machine.ID
-				break
-			}
-		}
+// pin shows one machine whatever machine is active.
+func (r *resourceManager) pin(machine string) {
+	r.pinned, r.machine = true, machine
+	r.rev.Touch()
+}
+
+// show makes shown the machine whose resources are listed.
+func (r *resourceManager) show(shown string, cb Callbacks) {
+	if r.shown == shown {
+		return
 	}
-	if r.shown != shown {
-		r.shown = shown
-		r.data = ResourceSnapshot{}
-		r.generation++
-		r.busy = false
-		if r.open {
-			r.refresh(cb, nil)
-		}
+	r.shown = shown
+	r.data = ResourceSnapshot{}
+	r.generation++
+	r.busy = false
+	r.rev.Touch()
+	if r.open.Peek() {
+		r.refresh(cb, nil)
 	}
-	if trigger.Clicked() {
-		r.open = !r.open
-		*scopeOpen = false
-		if r.open && !r.busy {
-			r.refresh(cb, nil)
-		}
+}
+
+// resourceView is the mounted Resource Manager.
+type resourceView struct {
+	*view
+	r *resourceManager
+}
+
+// is follows a condition over the manager's plain fields.
+func (v resourceView) is(fn func() bool) func() bool {
+	return func() bool {
+		v.r.rev.Track()
+		return fn()
 	}
-	ui.PopoverBase(c, trigger, &r.open, func(panel ui.Element) {
-		uikit.StyleMenuPopup(panel, 416, p)
-		panel.AttachTo(trigger, ui.AnchorTopEnd, ui.AnchorBottomEnd).MarginBottom(4).
-			MaxWidthPercent(98).MaxHeightPercent(99).Column().Height(640).Padding(0).
-			Radius(8).Border(1, p.Border).Clip()
-		panel.Children(func() {
-			r.header(c, p, cb)
-			theme.HDivider(c, p.BorderSubtle)
-			if r.err != nil {
-				ui.Text(c, r.err.Error()).FontSize(theme.FontSM).TextColor(p.Danger).Wrap().Padding(6, 12)
-			}
-			if r.busy {
-				ui.Text(c, "Updating local resources…").FontSize(theme.FontSM).TextColor(p.TextMuted).Padding(8, 12)
-				return
-			}
-			if r.shown != "" {
-				cb.OnOpenResourcePTY, cb.OnOpenResourceSurface = nil, nil
-				if r.tab != 0 {
-					ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Gap(8).Children(func() {
-						ui.Text(c, "This tab is available on the local machine only").FontSize(12).TextColor(p.TextMuted)
-						if uikit.Button(c, "Show local machine", p, uikit.ButtonProps{Icon: icons.Desktop, Size: theme.SizeSM}).Clicked() {
-							r.pinned, r.machine = true, ""
-						}
-					})
-					return
+}
+
+func (v resourceView) text(fn func() string) func() string {
+	return func() string {
+		v.r.rev.Track()
+		return fn()
+	}
+}
+
+// resourceBody is what fills the panel under its tabs.
+type resourceBody struct {
+	busy, elsewhere bool
+	tab             int
+}
+
+func (v *view) resourceManager() {
+	r, p, cb := &v.s.resources, v.p, v.cb
+	rv := resourceView{v, r}
+	trigger := uikit.ActionIcon(icons.Activity, p, uikit.ActionIconProps{BoxSize: 28, GlyphSize: 14, Title: "Resource Manager", Active: r.open.Get})
+	ui.Watch(func() string {
+		r.rev.Track()
+		if !r.pinned && cb.LoadRemoteResources != nil {
+			for _, machine := range v.machines() {
+				if machine.Active && machineOnline(machine) {
+					return machine.ID
 				}
 			}
-			switch r.tab {
-			case 0:
-				r.renderResources(c, p, cb)
-			case 1:
-				r.renderPTYs(c, p, cb)
-			case 2:
-				ui.Scroll(c.Key("cleanup-list")).Fill().MinHeight(0).Padding(12).Gap(8).Children(func() {
-					r.cleanup(c, p)
-				})
-			}
-		})
+		}
+		return r.machine
+	}, func(shown, _ string) { r.show(shown, cb) })
+	trigger.OnClick(func() {
+		r.open.Set(!r.open.Peek())
+		v.s.scopeOpen.Set(false)
+		if r.open.Peek() && !r.busy {
+			r.refresh(cb, nil)
+		}
 	})
+	ui.PopoverBase(trigger, r.open, func(panel ui.Element) {
+		uikit.StyleMenuPopup(panel, 416, p)
+		panel.Style(style.MaxWidth(style.Percent(98)), style.MaxHeight(style.Percent(99)), style.Direction(style.Vertical), style.Height(640), style.Padding(0),
+			style.Radius(8), style.BorderWidth(1), style.BorderColor(p.Border), style.Overflow(style.Clip))
+		rv.header()
+		theme.HDivider(p.BorderSubtle)
+		ui.Show(rv.is(func() bool { return r.err != nil }), func() {
+			ui.Text(rv.text(func() string {
+				if r.err == nil {
+					return ""
+				}
+				return r.err.Error()
+			})).Style(style.FontSize(theme.FontSM), style.TextColor(p.Danger), style.Padding(6, 12))
+		})
+		ui.DynamicOn(func() resourceBody {
+			r.rev.Track()
+			tab := r.tab.Get()
+			return resourceBody{r.busy, r.shown != "" && tab != tabResources, tab}
+		}, rv.body)
+	}, ui.Placement{Side: ui.SideTop, Align: style.End, Offset: 4})
 }
 
-func (r *resourceManager) header(c *ui.Context, p theme.Palette, cb Callbacks) {
-	ui.Row(c).FillWidth().Height(39).PaddingX(8).AlignItems(ui.Center).Gap(2).Shrink(0).Children(func() {
+func (v resourceView) body(b resourceBody) {
+	r, p := v.r, v.p
+	switch {
+	case b.busy:
+		ui.Text("Updating local resources…").Style(style.FontSize(theme.FontSM), style.TextColor(p.TextMuted), style.Padding(8, 12))
+	case b.elsewhere:
+		ui.Column().Style(fillBoth, centered, style.Gap(8)).Children(func() {
+			ui.Text("This tab is available on the local machine only").Style(style.FontSize(12), style.TextColor(p.TextMuted))
+			uikit.Button("Show local machine", p, uikit.ButtonProps{Icon: icons.Desktop, Size: theme.SizeSM}).OnClick(func() { r.pin("") })
+		})
+	case b.tab == tabPTYs:
+		v.ptys()
+	case b.tab == tabCleanup:
+		ui.ScrollView().Style(fillBoth, style.MinHeight(0), style.Padding(12), style.Gap(8)).Children(v.cleanup)
+	default:
+		v.resources()
+	}
+}
+
+func (v resourceView) header() {
+	r, p, cb := v.r, v.p, v.cb
+	busy := v.is(func() bool { return r.busy })
+	ui.Row().Style(fillWidth, style.Height(39), style.PaddingX(8), style.Align(style.Center), style.Gap(2), style.NoShrink(true)).Children(func() {
 		for i, item := range [...]struct {
 			label string
 			icon  *ui.SVG
 		}{{"Resources", icons.Activity}, {"PTYs", icons.Terminal}, {"Cleanup", icons.Sparkles}} {
-			btn := ui.ButtonBase(c.Key(item.label)).Label(item.label).Height(39).PaddingX(4).
-				Disabled(r.busy).Cursor(ui.CursorPointer)
-			fg := p.TextSecondary
-			if r.tab == i || btn.Hovered() {
-				fg = p.TextPrimary
-			}
-			btn.Children(func() {
-				ui.Column(c).FillHeight().Children(func() {
-					ui.Row(c).Grow(1).AlignItems(ui.Center).Gap(5).Children(func() {
-						ui.Icon(c, item.icon).Size(12, 12).TextColor(fg)
-						ui.Text(c, item.label).FontSize(12).TextColor(fg).SingleLine()
-						if i == 1 && len(r.data.PTYs) > 0 {
-							ui.Text(c, fmt.Sprint(len(r.data.PTYs))).FontSize(11).TextColor(p.TextMuted).FontFeatures("tnum")
-						}
-						if i == 2 && r.tree.orphans > 0 {
-							ui.Text(c, fmt.Sprint(r.tree.orphans)).PaddingX(4).Radius(theme.RadiusPill).
-								Background(p.WarningSoft).FontSize(10).TextColor(p.Warning).FontFeatures("tnum")
-						}
-					})
-					mark := ui.Box(c).Height(2).FillWidth().Shrink(0)
-					if r.tab == i {
-						mark.Background(p.TextPrimary)
-					}
-				})
-			})
-			if btn.Clicked() && r.tab != i {
-				r.tab = i
-				if i == 2 && r.shown == "" {
-					r.refresh(cb, nil)
-				}
-			}
+			v.tabButton(i, item.label, item.icon, busy)
 		}
-		ui.Box(c).Grow(1).MinWidth(0)
-		if uikit.ActionIcon(c, icons.Refresh, p, uikit.ActionIconProps{
-			Title: "Refresh resources", BoxSize: 24, GlyphSize: 12, Disabled: r.busy, Static: true,
-		}).Clicked() {
-			r.refresh(cb, nil)
-		}
-		uikit.ActionIcon(c, icons.Desktop, p, uikit.ActionIconProps{
-			Title: "Resource machine", BoxSize: 24, GlyphSize: 13, Static: true,
-		}).PopoverMenuButton(func(m *ui.Menu) {
-			if m.Item("Follow active workspace").Radio(!r.pinned).Chosen() {
+		ui.Box().Style(grow)
+		uikit.ActionIcon(icons.Refresh, p, uikit.ActionIconProps{Title: "Refresh resources", BoxSize: 24, GlyphSize: 12, Disabled: busy}).
+			OnClick(func() { r.refresh(cb, nil) })
+		uikit.ActionIcon(icons.Desktop, p, uikit.ActionIconProps{Title: "Resource machine", BoxSize: 24, GlyphSize: 13}).PopoverMenuButton(func(m *ui.Menu) {
+			m.Item("Follow active workspace").Radio(!r.pinned).OnClick(func() {
 				r.pinned, r.machine = false, ""
-			}
-			if m.Item("Local machine").Radio(r.pinned && r.machine == "").Chosen() {
-				r.pinned, r.machine = true, ""
-			}
-			for _, machine := range cb.Machines {
-				if machine.ID != "" && machineOnline(machine) && cb.LoadRemoteResources != nil &&
-					m.Item(machine.Name).ID(machine.ID).Radio(r.pinned && r.machine == machine.ID).Chosen() {
-					r.pinned, r.machine = true, machine.ID
+				r.rev.Touch()
+			})
+			m.Item("Local machine").Radio(r.pinned && r.machine == "").OnClick(func() { r.pin("") })
+			for _, machine := range v.now().machines {
+				if machine.ID != "" && machineOnline(machine) && cb.LoadRemoteResources != nil {
+					m.Item(machine.Name).ID(machine.ID).Radio(r.pinned && r.machine == machine.ID).OnClick(func() { r.pin(machine.ID) })
 				}
 			}
 		})
-		uikit.ActionIcon(c, icons.MoreHorizontal, p, uikit.ActionIconProps{
-			Title: "More actions", BoxSize: 24, GlyphSize: 14, Disabled: r.busy, Static: true,
-		}).PopoverMenuButton(func(m *ui.Menu) {
-			if resourceMenuItem(m.Item("Restart local daemon…"), "Restart local daemon…", icons.Refresh).
-				Disabled(!cb.CanRestartDaemon).Chosen() {
+		uikit.ActionIcon(icons.MoreHorizontal, p, uikit.ActionIconProps{Title: "More actions", BoxSize: 24, GlyphSize: 14, Disabled: busy}).PopoverMenuButton(func(m *ui.Menu) {
+			resourceMenuItem(m.Item("Restart local daemon…"), "Restart local daemon…", icons.Refresh, false, p).Disabled(!get(cb.CanRestartDaemon)).OnClick(func() {
 				r.ask("restart", "", "Restart local daemon?", "Local connections will reconnect. Running terminals and agents stay alive.")
-			}
-			killLabel := "Kill all sessions…"
+			})
+			kill := "Kill all sessions…"
 			if r.shown != "" {
-				killLabel = "Kill all local sessions…"
+				kill = "Kill all local sessions…"
 			}
-			if resourceMenuItem(m.Item(killLabel), killLabel, icons.Trash).Danger().Chosen() {
+			resourceMenuItem(m.Item(kill), kill, icons.Trash, true, p).Danger().OnClick(func() {
 				r.ask("all", "", "Kill all local sessions?", "This ends every running local terminal and its processes. Paired machines are not affected.")
-			}
+			})
 		})
 	})
 }
 
-func resourceMenuItem(item *ui.MenuItem, title string, glyph *ui.SVG) *ui.MenuItem {
+func (v resourceView) tabButton(i int, label string, icon *ui.SVG, busy func() bool) {
+	r, p := v.r, v.p
+	on := func() bool { return r.tab.Get() == i }
+	ink := style.Of(style.TextColor(p.TextSecondary), style.GroupHover(style.TextColor(p.TextPrimary)), style.When(on, style.TextColor(p.TextPrimary)))
+	ui.ButtonBase().Group().Label(label).Disabled(busy).Style(style.Height(39), style.PaddingX(4), pointer).OnClick(func() {
+		if r.tab.Peek() == i {
+			return
+		}
+		r.tab.Set(i)
+		if i == tabCleanup && r.shown == "" {
+			r.refresh(v.cb, nil)
+		}
+	}).Children(func() {
+		ui.Column().Style(style.Height(style.Fill)).Children(func() {
+			ui.Row().Style(style.Grow(1), style.Align(style.Center), style.Gap(5)).Children(func() {
+				ui.Icon(icon).Style(size(12, 12), ink)
+				ui.Text(label).Style(style.FontSize(12), ink, style.SingleLine(true))
+				switch i {
+				case tabPTYs:
+					ui.Show(v.is(func() bool { return len(r.data.PTYs) > 0 }), func() {
+						ui.Text(v.text(func() string { return strconv.Itoa(len(r.data.PTYs)) })).Style(style.FontSize(11), style.TextColor(p.TextMuted), tabularNums)
+					})
+				case tabCleanup:
+					ui.Show(v.is(func() bool { return r.tree.orphans > 0 }), func() {
+						ui.Text(v.text(func() string { return strconv.Itoa(r.tree.orphans) })).Style(style.PaddingX(4), style.Radius(theme.RadiusPill),
+							style.Background(p.WarningSoft), style.FontSize(10), style.TextColor(p.Warning), tabularNums)
+					})
+				}
+			})
+			ui.Box().Style(style.Height(2), fillWidth, style.NoShrink(true), style.When(on, style.Background(p.TextPrimary)))
+		})
+	})
+}
+
+func resourceMenuItem(item *ui.MenuItem, title string, glyph *ui.SVG, danger bool, p theme.Palette) *ui.MenuItem {
 	return item.Content(func(row ui.MenuItemContent) {
-		c := row.Context
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, glyph).Size(14, 14).TextColor(row.Text)
-			ui.Text(c, title).FontSize(12).TextColor(row.Text).SingleLine()
+		ink := p.TextPrimary
+		if danger {
+			ink = p.Danger
+		}
+		if row.Disabled {
+			ink = p.TextMuted
+		}
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Icon(glyph).Style(size(14, 14), style.TextColor(ink))
+			ui.Text(title).Style(style.FontSize(12), style.TextColor(ink), style.SingleLine(true))
 		})
 	})
 }
 
-func renderResourceConfirmation(c *ui.Context, r *resourceManager, p theme.Palette, cb Callbacks) {
-	if uikit.Modal(c, &r.confirm, p, uikit.ModalProps{
-		Title: r.title, Subtitle: r.detail, OkText: "Confirm", DangerOk: r.action != "restart",
-	}, nil) {
-		r.confirm, r.open, r.busy = false, true, true
-		var scope orcarpc.EndResourcePTYs
-		scope.All = r.action == "all"
-		scope.OrphansOnly = r.action == "orphans"
-		for _, row := range r.data.PTYs {
-			if (scope.OrphansOnly && row.Orphan) || (r.action == "end" && row.ID == r.id) {
-				scope.PTYs = append(scope.PTYs, orcarpc.ResourcePTYIdentity{ID: row.ID, Incarnation: row.Incarnation})
-			}
-		}
-		cb.RunResourceAction(r.action, r.id, scope, func(err error) { r.refresh(cb, err) })
+// renderResourceConfirmation asks before a Resource Manager action runs.
+func renderResourceConfirmation(r *resourceManager, p theme.Palette, cb Callbacks) {
+	for _, dialog := range []struct {
+		open   *ui.Signal[bool]
+		danger bool
+	}{{r.confirm, true}, {r.confirmRestart, false}} {
+		uikit.Modal(dialog.open, p, uikit.ModalProps{
+			TitleFunc:    func() string { r.rev.Track(); return r.title },
+			SubtitleFunc: func() string { r.rev.Track(); return r.detail },
+			OkText:       "Confirm", DangerOk: dialog.danger,
+			OnOk: func() {
+				if dialog.open.Peek() { // not pressed again as it fades out
+					dialog.open.Set(false)
+					r.run(cb)
+				}
+			},
+		}, func() {})
 	}
 }
 
-func (r *resourceManager) cleanup(c *ui.Context, p theme.Palette) {
-	orphans := r.tree.orphans
-	resourceRow(c, "Orphan terminals", fmt.Sprintf("%d standalone terminals with no workspace tab", orphans), "", p, func() {
-		if uikit.Button(c, "End all", p, uikit.ButtonProps{Size: theme.SizeSM, Disabled: orphans == 0}).Clicked() {
+// run carries out what the user confirmed and lists the resources again.
+func (r *resourceManager) run(cb Callbacks) {
+	r.busy = true
+	r.rev.Touch()
+	r.open.Set(true)
+	scope := orcarpc.EndResourcePTYs{All: r.action == "all", OrphansOnly: r.action == "orphans"}
+	for _, row := range r.data.PTYs {
+		if (scope.OrphansOnly && row.Orphan) || (r.action == "end" && row.ID == r.id) {
+			scope.PTYs = append(scope.PTYs, orcarpc.ResourcePTYIdentity{ID: row.ID, Incarnation: row.Incarnation})
+		}
+	}
+	cb.RunResourceAction(r.action, r.id, scope, func(err error) { r.refresh(cb, err) })
+}
+
+func (v resourceView) cleanup() {
+	r, p := v.r, v.p
+	resourceRow("Orphan terminals", v.text(func() string {
+		return strconv.Itoa(r.tree.orphans) + " standalone terminals with no workspace tab"
+	}), p, func() {
+		uikit.Button("End all", p, uikit.ButtonProps{Size: theme.SizeSM, Disabled: v.is(func() bool { return r.tree.orphans == 0 })}).OnClick(func() {
 			r.ask("orphans", "", "End orphan terminals?", "This ends the listed standalone terminals. Terminals owned by workspace tabs or agents are not included.")
-		}
-	})
-	resourceRow(c, "Worktrees", "Remove merged or archived local worktrees without forcing Git", "", p, nil)
-	if r.data.WorkspaceErr != nil {
-		ui.Text(c, r.data.WorkspaceErr.Error()).TextColor(p.Danger).FontSize(theme.FontSM).Wrap()
-	} else if len(r.data.Worktrees) == 0 {
-		ui.Text(c, "No merged or archived worktrees").TextColor(p.TextMuted).FontSize(theme.FontSM)
-	}
-	for _, wt := range r.data.Worktrees {
-		resourceRow(c.Key(wt.ID), wt.Label(), wt.Reason+" · "+wt.Path, "", p, func() {
-			if uikit.Button(c, "Remove…", p, uikit.ButtonProps{Size: theme.SizeSM, Label: "Remove " + wt.Label()}).Clicked() {
-				r.ask("remove", wt.ID, "Remove "+wt.Label()+"?", "Git will refuse to remove a worktree with local changes.")
-			}
 		})
-	}
+	})
+	resourceRow("Worktrees", rx.Const("Remove merged or archived local worktrees without forcing Git"), p, nil)
+	failure := v.text(func() string {
+		if r.data.WorkspaceErr == nil {
+			return ""
+		}
+		return r.data.WorkspaceErr.Error()
+	})
+	ui.Show(func() bool { return failure() != "" }, func() {
+		ui.Text(failure).Style(style.TextColor(p.Danger), style.FontSize(theme.FontSM))
+	}, func() {
+		ui.Show(v.is(func() bool { return len(r.data.Worktrees) == 0 }), func() {
+			ui.Text("No merged or archived worktrees").Style(style.TextColor(p.TextMuted), style.FontSize(theme.FontSM))
+		})
+	})
+	type worktree struct{ id, label, detail string }
+	ui.For(func() []worktree {
+		r.rev.Track()
+		var out []worktree
+		for _, wt := range r.data.Worktrees {
+			out = append(out, worktree{wt.ID, wt.Label(), wt.Reason + " · " + wt.Path})
+		}
+		return out
+	}, func(wt worktree) string { return wt.id }, func(wt worktree) {
+		resourceRow(wt.label, rx.Const(wt.detail), p, func() {
+			uikit.Button("Remove…", p, uikit.ButtonProps{Size: theme.SizeSM, Label: "Remove " + wt.label}).OnClick(func() {
+				r.ask("remove", wt.id, "Remove "+wt.label+"?", "Git will refuse to remove a worktree with local changes.")
+			})
+		})
+	})
 }
 
-func resourceRow(c *ui.Context, title, detail, value string, p theme.Palette, action func()) {
-	ui.Row(c).FillWidth().Padding(8, 10).Gap(8).AlignItems(ui.Center).Radius(theme.RadiusSM).Background(p.FillQuaternary).Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, title).FontSize(theme.FontSM).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine().Ellipsis("…")
-			if detail != "" {
-				ui.Text(c, detail).FontSize(theme.FontXS).TextColor(p.TextMuted).SingleLine().Ellipsis("…")
-			}
+func resourceRow(title string, detail func() string, p theme.Palette, action func()) {
+	ui.Row().Style(fillWidth, style.Padding(8, 10), style.Gap(8), style.Align(style.Center), style.Radius(theme.RadiusSM), style.Background(p.FillQuaternary)).Children(func() {
+		ui.Column().Style(grow, style.Gap(2)).Children(func() {
+			ui.Text(title).Style(style.FontSize(theme.FontSM), weight(theme.WeightSemibold), style.TextColor(p.TextPrimary), oneLine)
+			ui.Text(detail).Style(style.FontSize(theme.FontXS), style.TextColor(p.TextMuted), oneLine)
 		})
-		if value != "" {
-			ui.Text(c, value).FontSize(theme.FontXS).TextColor(p.TextSecondary).Shrink(0)
-		}
 		if action != nil {
 			action()
 		}

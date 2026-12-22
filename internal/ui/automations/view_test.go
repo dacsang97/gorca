@@ -5,6 +5,7 @@ import (
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
@@ -19,7 +20,7 @@ func TestAutomationsSearchMatchesComposedWorkspace(t *testing.T) {
 		LatestRun:  &orcarpc.AutomationRunItem{WorkspaceDisplayName: &name},
 	}, {Automation: orcarpc.AutomationItem{ID: "unrelated", Name: "Daily"}}}
 	for _, query := range []string{"daily MÜNCHEN", "Re\u0301vision"} {
-		s.SearchQuery = query
+		s.SearchQuery.Set(query)
 		if got := s.FilteredRows(); len(got) != 1 || got[0].Automation.ID != "matched" {
 			t.Fatalf("search %q returned %+v", query, got)
 		}
@@ -152,14 +153,14 @@ func TestAutomationsMultiHostFilteringProfileResetAndOpenSession(t *testing.T) {
 	var openedMachineID, openedRunID string
 	var openedWorkspace, openedLink string
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, s, Callbacks{
+	tester := ui.NewTester(func() {
+		Render(s, Callbacks{
 			Palette:     theme.Dark,
-			RailVisible: true,
-			Machines: []MachineInfo{
+			RailVisible: rx.Const(true),
+			Machines: rx.Const([]MachineInfo{
 				{ID: "", Name: "This computer", Online: true},
 				{ID: "studio-1", Name: "Studio Mac", Online: true},
-			},
+			}),
 			OnOpenRunLink: func(_, workspaceID, link string) {
 				openedWorkspace, openedLink = workspaceID, link
 			},
@@ -197,11 +198,15 @@ func TestAutomationsMultiHostFilteringProfileResetAndOpenSession(t *testing.T) {
 	if got := s.RunsByRowKey[RowKey("", "auto-local-1")][0].OutputSnapshot.Content; got != "Full untruncated 20KB report body! [Open report](file:///tmp/report.md)" {
 		t.Fatalf("unexpected merged snapshot: %q", got)
 	}
+	s.Rev.Touch()
 	tester.Frame()
 
-	if err := tester.Click("Open report"); err != nil {
-		t.Fatal(err)
+	// The link is part of its paragraph's text.
+	link, ok := tester.AccessNamed("Open report")
+	if !ok {
+		t.Fatal("the output has no link to the report")
 	}
+	tester.ClickAt(ui.Point{X: link.Bounds.X + link.Bounds.W/2, Y: link.Bounds.Y + link.Bounds.H/2})
 	if openedWorkspace != wtLocal || openedLink != "file:///tmp/report.md" {
 		t.Fatalf("output link opened %q in %q", openedLink, openedWorkspace)
 	}
@@ -216,6 +221,7 @@ func TestAutomationsMultiHostFilteringProfileResetAndOpenSession(t *testing.T) {
 	// Verify 1-click "Resume" button directly on the Runs dashboard table row as well!
 	openedMachineID, openedRunID = "unset", ""
 	s.ShowRunsList(RowKey("", "auto-local-1"))
+	s.Rev.Touch()
 	tester.Frame()
 	if err := tester.Click("Resume"); err != nil {
 		t.Fatalf("Click(Resume) on Runs dashboard row: %v", err)
@@ -235,6 +241,7 @@ func TestAutomationsMultiHostFilteringProfileResetAndOpenSession(t *testing.T) {
 	if selMap["kind"] != "ssh" || selMap["targetId"] != "ssh-1" || selMap["targetGeneration"] != 2 {
 		t.Fatalf("expected wrapped selector with targetGeneration=2, got: %#v", eo)
 	}
+	checkReactive(t, tester)
 }
 
 func TestAutomationsEditorModalPinsRepoHooksTrustHashAndDefaultsTerminalSurface(t *testing.T) {
@@ -253,26 +260,26 @@ func TestAutomationsEditorModalPinsRepoHooksTrustHashAndDefaultsTerminalSurface(
 		},
 	}
 	s.OpenCreateModal("", machines)
-	s.Editor.Name = "Nightly Worktree Audit"
-	s.Editor.PromptBuf = ui.NewTextBuffer("Run tests and summarize failures")
-	s.Editor.WorkspaceIndex = 1 // new_per_run
-	s.Editor.SetupIndex = 1     // Run & pin trusted setup
-	s.Editor.PermissionMode = "bypassPermissions"
+	s.Editor.Name.Set("Nightly Worktree Audit")
+	s.Editor.PromptBuf.Set(ui.NewTextBuffer("Run tests and summarize failures"))
+	s.Editor.WorkspaceIndex.Set(1) // new_per_run
+	s.Editor.SetupIndex.Set(1)     // Run & pin trusted setup
+	s.Editor.PermissionMode.Set("bypassPermissions")
 
 	var hooksQueriedFor string
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, s, Callbacks{
+	tester := ui.NewTester(func() {
+		Render(s, Callbacks{
 			Palette:  theme.Dark,
-			Machines: machines,
+			Machines: rx.Const(machines),
 			OnLoadRepoHooks: func(machineID, repoID, baseBranch string) {
 				hooksQueriedFor = machineID + "::" + repoID + "::" + baseBranch
-				s.Editor.HooksLoading = false
-				s.Editor.HooksInfo = &orcarpc.RepoHooksInfo{
+				s.Editor.HooksLoading.Set(false)
+				s.Editor.HooksInfo.Set(&orcarpc.RepoHooksInfo{
 					Found:          true,
 					SetupCommands:  []string{"npm ci"},
 					SetupTrustHash: "deadbeefcafe0123456789abcdef0123456789abcdef0123456789abcdef0123",
 					TrustContent:   "npm ci",
-				}
+				})
 			},
 		})
 	}, 1100, 800)
@@ -289,8 +296,8 @@ func TestAutomationsEditorModalPinsRepoHooksTrustHashAndDefaultsTerminalSurface(
 	}
 
 	// Verify hourly interval > 1 & custom 5-field cron compile without forbidden prefixes (`C2`), and runContext has workspace-run (`H1`)
-	s.Editor.Preset = "hourly"
-	s.Editor.IntervalHours = "4"
+	s.Editor.Preset.Set("hourly")
+	s.Editor.IntervalHours.Set("4")
 	sub, vErr := BuildEditorSubmission(&s.Editor, machines[0])
 	if vErr != "" {
 		t.Fatalf("BuildEditorSubmission failed: %v", vErr)
@@ -302,8 +309,8 @@ func TestAutomationsEditorModalPinsRepoHooksTrustHashAndDefaultsTerminalSurface(
 	if rcMap["kind"] != "workspace-run" || rcMap["projectHostSetupId"] != "setup:local:repo-gorca" {
 		t.Fatalf("expected Orca Mobile compatible runContext (kind=workspace-run, projectHostSetupId), got %#v", rcMap)
 	}
-	s.Editor.Preset = "custom"
-	s.Editor.CustomSchedule = "0 9 * * 1-5"
+	s.Editor.Preset.Set("custom")
+	s.Editor.CustomSchedule.Set("0 9 * * 1-5")
 	subCron, vErr2 := BuildEditorSubmission(&s.Editor, machines[0])
 	if vErr2 != "" || subCron.Payload["rrule"] != "0 9 * * 1-5" {
 		t.Fatalf("expected raw 5-field cron without CRON: prefix, got err=%q rrule=%v", vErr2, subCron.Payload["rrule"])
@@ -324,16 +331,17 @@ func TestAutomationsEditorModalPinsRepoHooksTrustHashAndDefaultsTerminalSurface(
 
 	// Verify empty-state "Create First Automation" button opens the Create modal (`M2`)
 	emptyState := NewState()
-	emptyTester := ui.NewTester(func(c *ui.Context) {
-		Render(c, emptyState, Callbacks{Palette: theme.Dark, Machines: machines})
+	emptyTester := ui.NewTester(func() {
+		Render(emptyState, Callbacks{Palette: theme.Dark, Machines: rx.Const(machines)})
 	}, 900, 640)
 	emptyTester.Frame()
 	if err := emptyTester.Click("Create First Automation"); err != nil {
 		t.Fatalf("Click(Create First Automation): %v", err)
 	}
-	if !emptyState.Editor.Open {
+	if !emptyState.Editor.Open.Peek() {
 		t.Fatal("expected clicking 'Create First Automation' in empty state to open Create modal")
 	}
+	checkReactive(t, tester, emptyTester)
 }
 
 func TestAutomationSetupEditDoesNotReuseApprovalForChangedOrUninspectedCommands(t *testing.T) {
@@ -345,26 +353,27 @@ func TestAutomationSetupEditDoesNotReuseApprovalForChangedOrUninspectedCommands(
 	}})
 	d := &s.Editor
 	mach := MachineInfo{Projects: []state.Project{{ID: "repo-1", Path: "/repo"}}}
-	d.HooksLoadedFor = d.hookTarget()
-	d.HooksInfo = &orcarpc.RepoHooksInfo{SetupTrustHash: "previous-pin", TrustContent: "echo previous"}
+	d.HooksLoadedFor.Set(d.hookTarget())
+	d.HooksInfo.Set(&orcarpc.RepoHooksInfo{SetupTrustHash: "previous-pin", TrustContent: "echo previous"})
 
 	if sub, err := BuildEditorSubmission(d, mach); err != "" || sub.Payload["setupTrustHash"] != "previous-pin" {
 		t.Fatalf("an unchanged, inspected pin should be reusable: %+v, %q", sub.Payload, err)
 	}
-	d.HooksInfo = &orcarpc.RepoHooksInfo{SetupTrustHash: "changed-pin", TrustContent: "echo changed"}
+	d.HooksInfo.Set(&orcarpc.RepoHooksInfo{SetupTrustHash: "changed-pin", TrustContent: "echo changed"})
 	if _, err := BuildEditorSubmission(d, mach); err != "Review and approve the current setup commands before saving." {
 		t.Fatalf("changed content silently reused approval: %q", err)
 	}
-	d.BaseBranch = "release"
+	d.BaseBranch.Set("release")
 	if _, err := BuildEditorSubmission(d, mach); err != "Wait for the current setup commands to be checked." {
 		t.Fatalf("a changed branch used a previous inspection: %q", err)
 	}
-	d.HooksLoadedFor = d.hookTarget()
-	d.HooksErr = "Inspection failed."
-	if _, err := BuildEditorSubmission(d, mach); err != d.HooksErr {
+	d.HooksLoadedFor.Set(d.hookTarget())
+	d.HooksErr.Set("Inspection failed.")
+	if _, err := BuildEditorSubmission(d, mach); err != d.HooksErr.Peek() {
 		t.Fatalf("failed inspection allowed submission: %q", err)
 	}
-	d.HooksInfo, d.HooksErr = &orcarpc.RepoHooksInfo{}, ""
+	d.HooksInfo.Set(&orcarpc.RepoHooksInfo{})
+	d.HooksErr.Set("")
 	if sub, err := BuildEditorSubmission(d, mach); err != "" || sub.Payload["setupTrustHash"] != "" {
 		t.Fatalf("an empty inspection should clear the stale pin: %+v, %q", sub.Payload, err)
 	}
@@ -387,21 +396,21 @@ func TestAutomationsDrillDownNavigationTemplatesAndStudioPayload(t *testing.T) {
 
 	// 1. Clicking a starter template card in Empty State opens Create studio pre-filled with template values
 	tplState := NewState()
-	tplTester := ui.NewTester(func(c *ui.Context) {
-		Render(c, tplState, Callbacks{Palette: theme.Dark, Machines: machines})
+	tplTester := ui.NewTester(func() {
+		Render(tplState, Callbacks{Palette: theme.Dark, Machines: rx.Const(machines)})
 	}, 1100, 760)
 	tplTester.Frame()
 	if err := tplTester.Click("Release readiness"); err != nil {
 		t.Fatalf("Click(Release readiness template): %v", err)
 	}
-	if !tplState.Editor.Open || tplState.Editor.Name != "Release readiness" || tplState.Editor.Preset != "weekly" || tplState.Editor.Weekday != "FR" {
+	if !tplState.Editor.Open.Peek() || tplState.Editor.Name.Peek() != "Release readiness" || tplState.Editor.Preset.Peek() != "weekly" || tplState.Editor.Weekday.Peek() != "FR" {
 		t.Fatalf("expected Release readiness template to prefill studio draft, got %+v", tplState.Editor)
 	}
 
 	// Verify missedRunGraceMinutes & precheck.timeoutSeconds compile into RPC payload
-	tplState.Editor.MissedRunGraceMinutes = "180"
-	tplState.Editor.PrecheckCommand = "git fetch -q origin"
-	tplState.Editor.PrecheckTimeoutSeconds = "120"
+	tplState.Editor.MissedRunGraceMinutes.Set("180")
+	tplState.Editor.PrecheckCommand.Set("git fetch -q origin")
+	tplState.Editor.PrecheckTimeoutSeconds.Set("120")
 	sub, vErr := BuildEditorSubmission(&tplState.Editor, machines[0])
 	if vErr != "" {
 		t.Fatalf("BuildEditorSubmission from template failed: %v", vErr)
@@ -483,8 +492,8 @@ func TestAutomationsDrillDownNavigationTemplatesAndStudioPayload(t *testing.T) {
 		t.Fatalf("expected initial EffectivePageView() == 'automations', got %q", got)
 	}
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		Render(c, s, Callbacks{Palette: theme.Dark, RailVisible: true, Machines: machines})
+	tester := ui.NewTester(func() {
+		Render(s, Callbacks{Palette: theme.Dark, RailVisible: rx.Const(true), Machines: rx.Const(machines)})
 	}, 1200, 800)
 	tester.Frame()
 
@@ -538,6 +547,7 @@ func TestAutomationsDrillDownNavigationTemplatesAndStudioPayload(t *testing.T) {
 	if got := s.EffectivePageView(); got != "automations" {
 		t.Fatalf("expected breadcrumb click to return to 'automations' list, got %q", got)
 	}
+	checkReactive(t, tplTester, tester)
 }
 
 func TestRunStatusLabelsShowInterruptedRuns(t *testing.T) {

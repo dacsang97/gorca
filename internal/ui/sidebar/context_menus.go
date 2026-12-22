@@ -9,6 +9,7 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -38,8 +39,14 @@ type removeTarget struct {
 
 // spaceRemoveKind reports how a Space row can be removed: the main checkout
 // cannot be, folder workspaces and Spaces sharing the project path are
-// workspaces, and any other Space is a git worktree with its own folder.
+// workspaces, and any other Space is a git worktree with its own folder. It
+// may read the disk: views use spaceRemoveKindBy.
 func spaceRemoveKind(project state.Project, wt state.Worktree) removeKind {
+	return spaceRemoveKindBy(project, wt, workspace.PathsEqual)
+}
+
+// spaceRemoveKindBy is spaceRemoveKind with same comparing two paths.
+func spaceRemoveKindBy(project state.Project, wt state.Worktree, same func(a, b string) bool) removeKind {
 	switch {
 	case wt.ID == "":
 		return removeNone
@@ -47,157 +54,154 @@ func spaceRemoveKind(project state.Project, wt state.Worktree) removeKind {
 		return removeWorkspace
 	case wt.IsMain:
 		return removeNone
-	case project.Path != "" && wt.Path != "" && workspace.PathsEqual(wt.Path, project.Path):
+	case project.Path != "" && wt.Path != "" && same(wt.Path, project.Path):
 		return removeWorkspace
 	default:
 		return removeWorktree
 	}
 }
 
-// menuOpen returns the persistent open flag for the context menu at key.
-func (s *State) menuOpen(key string) *bool {
-	if s.projectMenus == nil {
-		s.projectMenus = make(map[string]*bool)
-	}
-	open := s.projectMenus[key]
-	if open == nil {
-		open = new(bool)
-		s.projectMenus[key] = open
-	}
-	return open
-}
-
 func (s *State) askRemove(t removeTarget) {
 	s.removeTarget = t
-	s.removeOpen = true
+	s.Rev.Touch()
+	s.removeOpen.Set(true)
+}
+
+// menuProject is the project a menu acts on, as it is when it is asked for.
+type menuProject struct {
+	machineID string
+	project   state.Project
+	colorIdx  int
 }
 
 // projectContextMenu gives target (a project header or rail button) a
 // right-click menu: the project's color, written to Orca's repo badgeColor so
 // it follows the profile to every machine, and Remove Project. Every machine's
-// projects get it; the actions run on machineID, the machine that holds them.
-func projectContextMenu(c *ui.Context, s *State, target ui.Element, menuKey, machineID string, project state.Project, autoIdx int, cb Callbacks) {
-	if project.ID == "" {
-		return
-	}
-	projectMenuItems(c, s, ui.ContextMenuBase(c, target, s.menuOpen(menuKey)), machineID, project, autoIdx, cb)
+// projects get it; the actions run on the machine that holds them.
+func (v *view) projectContextMenu(target ui.Element, open *ui.Signal[bool], now func() (menuProject, bool)) {
+	ui.Watch(open.Get, func(on, _ bool) {
+		if at, ok := now(); on && (!ok || at.project.ID == "") {
+			open.Set(false) // a Space of no known project has nothing to offer
+		}
+	})
+	v.projectMenuItems(ui.ContextMenuBase(target, open), now)
 }
 
-func projectMenuItems(c *ui.Context, s *State, menu ui.MenuParts, machineID string, project state.Project, autoIdx int, cb Callbacks) {
-	p := cb.Palette
+func (v *view) projectMenuItems(menu *ui.MenuParts, now func() (menuProject, bool)) {
+	st, p, cb := v.s, v.p, v.cb
 	menu.Popup(func(panel ui.Element) {
 		uikit.StyleMenuPopup(panel, 248, p)
+		at, ok := now()
+		if !ok {
+			return
+		}
+		project, machineID := at.project, at.machineID
+		// Items act on the project as it is when they are chosen.
+		item := func(icon *ui.SVG, label string, danger bool, act func(menuProject)) {
+			uikit.MenuRow(menu, icon, label, "", danger, nil, p).OnClick(func() {
+				if at, ok := now(); ok {
+					act(at)
+				}
+			})
+		}
+		action := func(icon *ui.SVG, label, name string) {
+			item(icon, label, false, func(at menuProject) { cb.OnProjectAction(at.machineID, at.project, name) })
+		}
 		if cb.OnProjectAction != nil {
-			if project.Kind == "folder" && uikit.MenuRow(c, menu, icons.Folder, "Manage Workspaces…", "", false, false, p).Clicked() {
-				cb.OnProjectAction(machineID, project, "manage")
+			if project.Kind == "folder" {
+				action(icons.Folder, "Manage Workspaces…", "manage")
+				action(icons.Refresh, "Scan for Repositories…", "scan")
 			}
-			if project.Kind == "folder" && uikit.MenuRow(c, menu, icons.Refresh, "Scan for Repositories…", "", false, false, p).Clicked() {
-				cb.OnProjectAction(machineID, project, "scan")
-			}
-			if uikit.MenuRow(c, menu, icons.Rename, "Rename Project…", "", false, false, p).Clicked() {
-				cb.OnProjectAction(machineID, project, "rename")
-			}
-			if project.ProjectGroupID != "" && uikit.MenuRow(c, menu, icons.ArrowRight, "Detach from Project", "", false, false, p).Clicked() {
-				cb.OnProjectAction(machineID, project, "detach")
+			action(icons.Rename, "Rename Project…", "rename")
+			if project.ProjectGroupID != "" {
+				action(icons.ArrowRight, "Detach from Project", "detach")
 			}
 		}
 		if cb.OnOpenMachineProject != nil || cb.OnCreateSpace != nil {
-			if uikit.MenuRow(c, menu, icons.Plus, "New workspace…", "", false, false, p).Clicked() {
-				if cb.OnOpenMachineProject != nil {
-					cb.OnOpenMachineProject(machineID, project)
-				} else {
-					s.OpenNewSpace(project)
-				}
-			}
+			item(icons.Plus, "New workspace…", false, func(at menuProject) { v.openNewSpace(at.machineID, at.project) })
 		}
-		if project.Path != "" && uikit.MenuRow(c, menu, icons.Copy, "Copy project path", "", false, false, p).Clicked() {
-			c.WriteClipboard(project.Path)
+		if project.Path != "" {
+			item(icons.Copy, "Copy project path", false, func(at menuProject) { ui.Current().WriteClipboard(at.project.Path) })
 		}
 		if cb.OnUpdateWorkspace != nil {
-			for _, m := range cb.Machines {
+			for _, m := range v.now().machines {
 				if m.ID != machineID {
 					continue
 				}
 				for _, wt := range m.Spaces {
-					if wt.Archived && wt.RepoID == project.ID && uikit.MenuRow(c, menu, icons.Folder, "Restore "+WorkspaceTitle(project, wt), "", false, false, p).Clicked() {
-						cb.OnUpdateWorkspace(machineID, wt.ID, "isArchived", false)
+					if wt.Archived && wt.RepoID == project.ID {
+						id := wt.ID
+						item(icons.Folder, "Restore "+WorkspaceTitle(project, wt), false, func(at menuProject) {
+							cb.OnUpdateWorkspace(at.machineID, id, "isArchived", false)
+						})
 					}
 				}
 			}
 		}
 		if cb.OnSetProjectColor != nil {
-			ui.Text(c, "Color").FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).
-				TextColor(p.TextMuted).SingleLine().Padding(4, 9)
+			ui.Text("Color").Style(style.FontSize(theme.FontXS), weight(theme.WeightSemibold), style.TextColor(p.TextMuted), style.SingleLine(true), style.Padding(4, 9))
 			current := theme.ProjectBadgeColor(project.BadgeColor)
-			colorRow(c, menu, "Auto", theme.SpaceColor(autoIdx), current == "", p, func() {
-				cb.OnSetProjectColor(machineID, project.ID, theme.DefaultBadgeColor)
-			})
+			chosen := ui.NewSignal(current)
+			pick := func(value, stored string) func() {
+				return func() {
+					if value != current {
+						cb.OnSetProjectColor(machineID, project.ID, stored)
+					}
+				}
+			}
+			colorRow(menu, chosen, "", "Auto", theme.SpaceColor(at.colorIdx), p).OnClick(pick("", theme.DefaultBadgeColor))
 			for _, choice := range theme.SpaceColorChoices {
-				colorRow(c, menu, choice.Name, ui.Hex(choice.Hex), current == choice.Hex, p, func() {
-					cb.OnSetProjectColor(machineID, project.ID, choice.Hex)
-				})
+				colorRow(menu, chosen, choice.Hex, choice.Name, style.Hex(choice.Hex), p).OnClick(pick(choice.Hex, choice.Hex))
 			}
 		}
 		if cb.OnRemoveProject != nil {
 			if cb.OnSetProjectColor != nil {
-				menuSeparator(c, p)
+				menuSeparator(menu, p)
 			}
-			if uikit.MenuRow(c, menu, icons.Trash, "Remove Project", "", true, false, p).Clicked() {
-				s.askRemove(removeTarget{kind: removeProject, machine: machineID, id: project.ID, name: ProjectLabel(project), path: project.Path})
-			}
+			item(icons.Trash, "Remove Project", true, func(at menuProject) {
+				st.askRemove(removeTarget{kind: removeProject, machine: at.machineID, id: at.project.ID, name: ProjectLabel(at.project), path: at.project.Path})
+			})
 		}
 	})
 }
 
 // projectRootActionMenu exposes the folder's workspace and repository actions
 // from its plus button.
-func projectRootActionMenu(c *ui.Context, s *State, machineID string, project state.Project, cb Callbacks, key string) bool {
-	if cb.OnProjectAction == nil {
-		return false
-	}
-	p := cb.Palette
-	menu := ui.MenuBase(c, s.menuOpen(key))
-	trigger := menu.Trigger.Size(20, 20).Radius(4).Label("Add to " + ProjectLabel(project)).Tooltip("Add to " + ProjectLabel(project)).AlignItems(ui.Center).Justify(ui.Center).Cursor(ui.CursorPointer)
-	if trigger.Hovered() || *s.menuOpen(key) {
-		trigger.Background(p.FillSecondary)
-	}
-	trigger.Children(func() { ui.Icon(c, icons.Plus).Size(13, 13).TextColor(p.TextSecondary) })
-	clicked := trigger.Clicked()
+func (v *view) projectRootActionMenu(open *ui.Signal[bool], name func() string, now func() (menuProject, bool)) {
+	p, cb := v.p, v.cb
+	label := func() string { return "Add to " + name() }
+	menu := rowMenuTrigger(open, label, label, icons.Plus, 13, p)
 	menu.Popup(func(panel ui.Element) {
 		uikit.StyleMenuPopup(panel, 248, p)
-		if uikit.MenuRow(c, menu, icons.FolderPlus, "Add Existing Workspace…", "", false, false, p).Clicked() {
-			clicked = true
-			cb.OnProjectAction(machineID, project, "add")
-		}
-		if uikit.MenuRow(c, menu, icons.Plus, "Create New Workspace…", "", false, false, p).Clicked() {
-			clicked = true
-			cb.OnProjectAction(machineID, project, "create")
-		}
-		if uikit.MenuRow(c, menu, icons.GitCommit, "Clone Repository…", "", false, false, p).Clicked() {
-			clicked = true
-			cb.OnProjectAction(machineID, project, "clone")
-		}
-		if uikit.MenuRow(c, menu, icons.Refresh, "Scan for Repositories…", "", false, false, p).Clicked() {
-			clicked = true
-			cb.OnProjectAction(machineID, project, "scan")
+		for _, item := range []struct {
+			icon          *ui.SVG
+			label, action string
+		}{
+			{icons.FolderPlus, "Add Existing Workspace…", "add"},
+			{icons.Plus, "Create New Workspace…", "create"},
+			{icons.GitCommit, "Clone Repository…", "clone"},
+			{icons.Refresh, "Scan for Repositories…", "scan"},
+		} {
+			uikit.MenuRow(menu, item.icon, item.label, "", false, nil, p).OnClick(func() {
+				if at, ok := now(); ok {
+					cb.OnProjectAction(at.machineID, at.project, item.action)
+				}
+			})
 		}
 	})
-	return clicked
 }
 
 // machineContextMenu gives a saved machine's header a right-click menu to
 // rename it, as Orca's host header menu does. This computer keeps its name.
-func machineContextMenu(c *ui.Context, s *State, target ui.Element, m MachineCatalog, cb Callbacks) {
-	if m.ID == "" || cb.OnRenameMachine == nil {
-		return
-	}
-	p := cb.Palette
-	menu := ui.ContextMenuBase(c, target, s.menuOpen("machine-menu:"+m.ID))
+func (l *projectList) machineContextMenu(target ui.Element, key string) {
+	menu := ui.ContextMenuBase(target, ui.NewSignal(false))
 	menu.Popup(func(panel ui.Element) {
-		uikit.StyleMenuPopup(panel, 188, p)
-		if uikit.MenuRow(c, menu, icons.Rename, "Rename Machine…", "", false, false, p).Clicked() {
-			s.BeginMachineRename(m)
-		}
+		uikit.StyleMenuPopup(panel, 188, l.p)
+		uikit.MenuRow(menu, icons.Rename, "Rename Machine…", "", false, nil, l.p).OnClick(func() {
+			if r, ok := l.row(key); ok {
+				l.s.BeginMachineRename(*r.machine)
+			}
+		})
 	})
 }
 
@@ -228,77 +232,129 @@ type renameTarget struct {
 
 // spaceNoun names a Space the way its menu does: folder workspaces and Spaces
 // at the project path are workspaces, every other Space is a worktree.
-func spaceNoun(project state.Project, wt state.Worktree) string {
-	if project.Kind == "folder" || spaceRemoveKind(project, wt) == removeWorkspace {
+func spaceNoun(project state.Project, kind removeKind) string {
+	if project.Kind == "folder" || kind == removeWorkspace {
 		return "Workspace"
 	}
 	return "Worktree"
 }
 
+// menuSpace is the Space a menu acts on, as it is when it is asked for.
+type menuSpace struct {
+	machineID, machineStatus string
+	project                  state.Project
+	wt                       state.Worktree
+	title                    string
+}
+
+func (m menuSpace) unreachable() bool {
+	return m.machineID != "" && (m.machineStatus == "Offline" || m.machineStatus == "Unavailable")
+}
+
 // spaceContextMenu gives a Space row a right-click menu to rename it, as
 // Orca's sidebar does, and to remove it, named for what removing does
 // (worktree or workspace). The main checkout can be renamed, not removed.
-func spaceContextMenu(c *ui.Context, s *State, target ui.Element, menuKey, machineID, machineStatus string, project state.Project, wt state.Worktree, title string, cb Callbacks) {
-	kind := spaceRemoveKind(project, wt)
-	unreachable := machineID != "" && (machineStatus == "Offline" || machineStatus == "Unavailable")
-	canRemove := kind != removeNone && cb.OnRemoveWorktree != nil && !unreachable
-	canRename := wt.ID != "" && cb.OnRenameWorkspace != nil
-	canEdit := wt.ID != "" && cb.OnUpdateWorkspace != nil && !unreachable
-	if !canRemove && !canRename && !canEdit && wt.Path == "" && wt.Branch == "" {
-		return
+//
+// The menu names what the last look at the disk told, and follows a newer one
+// it asks for as it opens; Remove asks the disk itself before it says what it
+// is about to delete.
+func (v *view) spaceContextMenu(target ui.Element, now func() (menuSpace, bool)) {
+	st, p, cb := v.s, v.p, v.cb
+	open := ui.NewSignal(false)
+	offers := func(at menuSpace) (remove, rename, edit bool) {
+		// Which kind of Space it is does not decide whether it can be removed.
+		remove = spaceRemoveKindBy(at.project, at.wt, lexicalSame) != removeNone && cb.OnRemoveWorktree != nil && !at.unreachable()
+		return remove, at.wt.ID != "" && cb.OnRenameWorkspace != nil, at.wt.ID != "" && cb.OnUpdateWorkspace != nil && !at.unreachable()
 	}
-	noun := spaceNoun(project, wt)
-	p := cb.Palette
-	menu := ui.ContextMenuBase(c, target, s.menuOpen(menuKey))
+	ui.Watch(open.Get, func(on, _ bool) {
+		if !on {
+			return
+		}
+		at, ok := now()
+		if remove, rename, edit := offers(at); !ok || !remove && !rename && !edit && at.wt.Path == "" && at.wt.Branch == "" {
+			open.Set(false)
+		} else if at.machineID == "" && !at.wt.IsMain && filepath.IsAbs(at.project.Path) && filepath.IsAbs(at.wt.Path) && !lexicalSame(at.project.Path, at.wt.Path) {
+			st.followPaths([]string{at.project.Path, at.wt.Path})
+		}
+	})
+	menu := ui.ContextMenuBase(target, open)
 	menu.Popup(func(panel ui.Element) {
 		uikit.StyleMenuPopup(panel, 216, p)
+		at, ok := now()
+		if !ok {
+			return
+		}
+		canRemove, canRename, canEdit := offers(at)
+		noun := func() string {
+			st.Rev.Track()
+			return spaceNoun(at.project, spaceRemoveKindBy(at.project, at.wt, st.samePath(at.machineID)))
+		}
+		// Items act on the Space as it is when they are chosen.
+		row := func(el ui.Element, act func(menuSpace)) {
+			el.OnClick(func() {
+				if at, ok := now(); ok {
+					act(at)
+				}
+			})
+		}
+		item := func(icon *ui.SVG, label string, act func(menuSpace)) {
+			row(uikit.MenuRow(menu, icon, label, "", false, nil, p), act)
+		}
 		if canEdit {
 			label := "Pin workspace"
-			if wt.IsPinned {
+			if at.wt.IsPinned {
 				label = "Unpin workspace"
 			}
-			if uikit.MenuRow(c, menu, icons.Pin, label, "", false, false, p).Clicked() {
-				cb.OnUpdateWorkspace(machineID, wt.ID, "isPinned", !wt.IsPinned)
-			}
+			pin := !at.wt.IsPinned
+			item(icons.Pin, label, func(at menuSpace) { cb.OnUpdateWorkspace(at.machineID, at.wt.ID, "isPinned", pin) })
 		}
-		if canRename && uikit.MenuRow(c, menu, icons.Rename, "Rename "+noun+"…", "", false, false, p).Clicked() {
-			s.askRename(renameTarget{machine: machineID, id: wt.ID, title: "Rename " + noun, current: title})
+		if canRename {
+			row(uikit.MenuRow(menu, icons.Rename, func() string { return "Rename " + noun() + "…" }, "", false, nil, p), func(at menuSpace) {
+				st.askRename(renameTarget{machine: at.machineID, id: at.wt.ID, title: "Rename " + ui.Untrack(noun), current: at.title})
+			})
 		}
-		if wt.Path != "" && uikit.MenuRow(c, menu, icons.Copy, "Copy path", "", false, false, p).Clicked() {
-			c.WriteClipboard(wt.Path)
+		if at.wt.Path != "" {
+			item(icons.Copy, "Copy path", func(at menuSpace) { ui.Current().WriteClipboard(at.wt.Path) })
 		}
-		if wt.Branch != "" && uikit.MenuRow(c, menu, icons.Branch, "Copy branch name", "", false, false, p).Clicked() {
-			c.WriteClipboard(wt.Branch)
+		if at.wt.Branch != "" {
+			item(icons.Branch, "Copy branch name", func(at menuSpace) { ui.Current().WriteClipboard(at.wt.Branch) })
 		}
 		if canEdit {
-			menuSeparator(c, p)
-			ui.Text(c, "Workspace status").FontSize(theme.FontXS).TextColor(p.TextMuted).Padding(4, 9)
+			menuSeparator(menu, p)
+			ui.Text("Workspace status").Style(style.FontSize(theme.FontXS), style.TextColor(p.TextMuted), style.Padding(4, 9))
 			for _, choice := range workspaceStatuses {
 				var icon *ui.SVG
-				if wt.WorkspaceStatus == choice.value {
+				if at.wt.WorkspaceStatus == choice.value {
 					icon = icons.CircleCheck
 				}
-				if uikit.MenuRow(c, menu, icon, choice.label, "", false, false, p).Clicked() && wt.WorkspaceStatus != choice.value {
-					cb.OnUpdateWorkspace(machineID, wt.ID, "workspaceStatus", choice.value)
-				}
+				item(icon, choice.label, func(at menuSpace) {
+					if at.wt.WorkspaceStatus != choice.value {
+						cb.OnUpdateWorkspace(at.machineID, at.wt.ID, "workspaceStatus", choice.value)
+					}
+				})
 			}
-			if project.ID != "" && !wt.IsMain && uikit.MenuRow(c, menu, icons.Folder, "Archive workspace", "", false, false, p).Clicked() {
-				cb.OnUpdateWorkspace(machineID, wt.ID, "isArchived", true)
+			if at.project.ID != "" && !at.wt.IsMain {
+				item(icons.Folder, "Archive workspace", func(at menuSpace) { cb.OnUpdateWorkspace(at.machineID, at.wt.ID, "isArchived", true) })
 			}
 		}
 		if canRemove {
 			if canRename || canEdit {
-				menuSeparator(c, p)
+				menuSeparator(menu, p)
 			}
-			if uikit.MenuRow(c, menu, icons.Trash, "Remove "+noun, "", true, false, p).Clicked() {
-				s.askRemove(removeTarget{kind: kind, machine: machineID, id: wt.ID, name: title, path: wt.Path})
-			}
+			row(uikit.MenuRow(menu, icons.Trash, func() string { return "Remove " + noun() }, "", true, nil, p), func(at menuSpace) {
+				if kind := spaceRemoveKindBy(at.project, at.wt, st.samePathNow(at.machineID)); kind != removeNone {
+					st.askRemove(removeTarget{kind: kind, machine: at.machineID, id: at.wt.ID, name: at.title, path: at.wt.Path})
+				}
+			})
 		}
 	})
 }
 
 func (s *State) askRename(t renameTarget) {
-	s.renameTarget, s.renameName, s.renameOpen = t, t.current, true
+	s.renameTarget = t
+	s.Rev.Touch()
+	s.renameName.Set(t.current)
+	s.renameOpen.Set(true)
 }
 
 // renameCommit applies the rename rule: the name is trimmed, and an
@@ -309,80 +365,6 @@ func renameCommit(current, next string) (string, bool) {
 		return "", false
 	}
 	return name, true
-}
-
-// renderRenameDialog asks for a Space's new name.
-func renderRenameDialog(c *ui.Context, s *State, cb Callbacks) {
-	t := s.renameTarget
-	if t.id == "" || !s.renameOpen {
-		s.renameTarget, s.renameOpen = renameTarget{}, false
-		return
-	}
-	p := cb.Palette
-	name, ok := renameCommit(t.current, s.renameName)
-	var submitted bool
-	confirmed := uikit.Modal(c, &s.renameOpen, p, uikit.ModalProps{
-		Title:      t.title,
-		Subtitle:   t.current,
-		Width:      380,
-		OkText:     "Rename",
-		OkDisabled: !ok,
-		OnClose:    func() { s.renameTarget = renameTarget{} },
-	}, func() {
-		input := uikit.Input(c, &s.renameName, p, uikit.InputProps{Label: "Name", Placeholder: t.current})
-		submitted = input.Submitted()
-	})
-	if (confirmed || submitted) && ok {
-		if cb.OnRenameWorkspace != nil {
-			cb.OnRenameWorkspace(t.machine, t.id, name)
-		}
-		s.renameTarget, s.renameOpen = renameTarget{}, false
-	}
-}
-
-// renderRemoveDialog asks before a Remove menu action runs.
-func renderRemoveDialog(c *ui.Context, s *State, cb Callbacks) {
-	t := s.removeTarget
-	if t.kind == removeNone {
-		s.removeOpen = false
-		return
-	}
-	var title, okText, body string
-	switch t.kind {
-	case removeProject:
-		title, okText = "Remove Project", "Remove Project"
-		body = "“" + t.name + "” is removed from the project list on every machine that shares this profile. Its files stay on disk."
-	case removeWorktree:
-		title, okText = "Remove Worktree", "Remove Worktree"
-		body = "This runs git worktree remove and deletes the folder " + t.path + ". Git refuses if it has uncommitted changes."
-	case removeWorkspace:
-		title, okText = "Remove Workspace", "Remove Workspace"
-		body = "“" + t.name + "” is removed from the sidebar. Its files stay on disk."
-	}
-	p := cb.Palette
-	if uikit.Modal(c, &s.removeOpen, p, uikit.ModalProps{
-		Title:    title,
-		Subtitle: t.name,
-		Width:    420,
-		OkText:   okText,
-		DangerOk: true,
-		OnClose:  func() { s.removeTarget = removeTarget{} },
-	}, func() {
-		ui.Text(c, body).FontSize(theme.FontSM + 0.5).TextColor(p.TextSecondary).Wrap()
-	}) {
-		switch t.kind {
-		case removeProject:
-			if cb.OnRemoveProject != nil {
-				cb.OnRemoveProject(t.machine, t.id)
-			}
-		case removeWorktree, removeWorkspace:
-			if cb.OnRemoveWorktree != nil {
-				cb.OnRemoveWorktree(t.machine, t.id)
-			}
-		}
-		s.removeTarget = removeTarget{}
-		s.removeOpen = false
-	}
 }
 
 // ProjectLabel is the name a project goes by in the sidebar.
@@ -396,28 +378,19 @@ func ProjectLabel(project state.Project) string {
 	return filepath.Base(project.Path)
 }
 
-func menuSeparator(c *ui.Context, p theme.Palette) {
-	ui.Box(c).FillWidth().Height(1).MarginY(3).Background(p.BorderSubtle)
+func menuSeparator(menu *ui.MenuParts, p theme.Palette) {
+	menu.Separator().Style(fillWidth, style.Height(1), style.MarginY(3), style.Background(p.BorderSubtle))
 }
 
 // colorRow is one radio item of the color menu: swatch, name, check when chosen.
-func colorRow(c *ui.Context, m ui.MenuParts, label string, fill ui.Color, selected bool, p theme.Palette, pick func()) {
-	item := m.RadioItem(selected).Label(label).
-		Height(28).PaddingX(9).Radius(theme.RadiusSM - 1).Gap(8).
-		AlignItems(ui.Center).AlignSelf(ui.Stretch).Transition(theme.MenuItemTransition)
-	if item.Pressed() {
-		item.Background(p.FillSecondary)
-	} else if item.Hovered() || item.Focused() || item.Highlighted() {
-		item.Background(p.FillTertiary)
-	}
-	item.Children(func() {
-		uikit.SpaceAvatar(c, fill, 16)
-		ui.Text(c, label).FontSize(theme.FontSM + 0.5).TextColor(p.TextPrimary).SingleLine().Grow(1)
-		if selected {
-			ui.Icon(c, icons.Check).Size(12, 12).TextColor(p.TextSecondary).Shrink(0)
-		}
+func colorRow(m *ui.MenuParts, chosen *ui.Signal[string], value, label string, color style.Color, p theme.Palette) ui.Element {
+	return m.RadioItem(chosen, value).Label(label).Style(style.Height(28), style.PaddingX(9), style.Radius(theme.RadiusSM-1), style.Gap(8),
+		style.Align(style.Center), style.AlignSelf(style.Stretch), theme.MenuItemTransition,
+		hoverFill(p.FillTertiary), style.Pressed(style.Background(p.FillSecondary))).Children(func() {
+		uikit.SpaceAvatar(color, 16)
+		ui.Text(label).Style(style.FontSize(theme.FontSM+0.5), style.TextColor(p.TextPrimary), style.SingleLine(true), style.Grow(1))
+		ui.Show(func() bool { return chosen.Get() == value }, func() {
+			ui.Icon(icons.Check).Style(size(12, 12), style.TextColor(p.TextSecondary), style.NoShrink(true))
+		})
 	})
-	if item.Clicked() && !selected {
-		pick()
-	}
 }

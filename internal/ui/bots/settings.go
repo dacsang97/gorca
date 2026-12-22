@@ -1,12 +1,12 @@
 package bots
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -22,6 +22,7 @@ type botPreferences struct {
 	editor                *ToolEditor
 }
 
+// homeListing is what a folder of the bot's home holds.
 type homeListing struct {
 	names   []string
 	err     error
@@ -34,265 +35,205 @@ func (d *DetailPanel) openPreferences(b Bot, page string) {
 	d.prefs = botPreferences{page: page, focus: b.LookFocus, at: b.TidyAt}
 }
 
-func renderSettings(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
-	d := &s.Panel
-	prefs := &d.prefs
-	back := func() {
-		prefs.generator.stop()
-		s.ClearKeys()
-		switch {
-		case prefs.removeTool != "":
-			prefs.removeTool = ""
-		case prefs.tool != "":
-			prefs.tool = ""
-		case prefs.renaming:
-			prefs.renaming = false
-		case prefs.remove:
-			prefs.remove = false
-		case prefs.page != "":
-			prefs.page = ""
-		default:
-			d.settings = false
-		}
-	}
-	if s.NewBot == nil && prefs.editor == nil {
-		c.OnWindowShortcut(0, ui.KeyEscape, back)
-	}
-	header := ui.Row(c).FillWidth().Height(44).Shrink(0).PaddingX(6).Gap(4).AlignItems(ui.Center)
-	header.Children(func() {
-		title := "Back to bot home"
-		if prefs.page != "" {
-			title = "Back to Settings"
-			if prefs.tool != "" {
-				title = "Back to Tools"
-			}
-		}
-		if panelIcon(c, title, icons.ChevronLeft, p) {
-			back()
-		}
-		crumb := func(key, label string, click func()) {
-			btn := ui.ButtonBase(c.Key(key)).Label(label).Shrink(1).MinWidth(0).Padding(4, 3).Radius(4).Cursor(ui.CursorPointer)
-			if btn.Hovered() {
-				btn.Background(p.FillTertiary)
-			}
-			btn.Children(func() {
-				ui.Text(c, label).SingleLine().MinWidth(0).Ellipsis("…").FontSize(theme.FontBase).TextColor(p.TextSecondary)
-			})
-			if btn.Clicked() {
-				click()
-			}
-			ui.Text(c, "/").FontSize(theme.FontBase).TextColor(p.TextMuted)
-		}
-		crumb("bot-home", b.Name, func() { s.ClearKeys(); prefs.generator.stop(); d.settings = false })
-		label := "Settings"
-		if prefs.page != "" {
-			if header.LayoutBounds().W > 300 || prefs.page == "Tools" {
-				crumb("bot-settings", "Settings", func() { s.ClearKeys(); d.openPreferences(b, "") })
-			}
-			label = prefs.page
-		}
-		ui.Text(c, label).FontSize(theme.FontBase).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine().Shrink(0)
-	})
-	theme.HDivider(c, p.BorderSubtle)
-	ui.Scroll(c.Key("bot-prefs-" + b.ID + "-" + prefs.page)).Fill().Children(func() {
-		ui.Column(c).FillWidth().Padding(12).Gap(16).Children(func() {
-			if prefs.page == "" {
-				settingsRoot(c, s, b, cb)
-			} else {
-				settingsPage(c, s, b, cb)
-			}
-		})
-	})
-	if prefs.editor != nil {
-		renderToolEditor(c, s, b, cb, prefs.editor)
+func (v *view) prefs() *botPreferences { return &v.s.Panel.prefs }
+
+// settingsBack leaves what is open in the settings, the innermost first.
+func (v *view) settingsBack() {
+	prefs := v.prefs()
+	prefs.generator.stop()
+	v.s.ClearKeys()
+	switch {
+	case prefs.removeTool != "":
+		prefs.removeTool = ""
+	case prefs.tool != "":
+		prefs.tool = ""
+	case prefs.renaming:
+		prefs.renaming = false
+	case prefs.remove:
+		prefs.remove = false
+	case prefs.page != "":
+		prefs.page = ""
+	default:
+		v.s.Panel.settings = false
 	}
 }
 
-func inset(c *ui.Context, p theme.Palette, title string, body func()) {
-	ui.Column(c).FillWidth().Gap(6).Children(func() {
-		if title != "" {
-			ui.Text(c, title).PaddingLeft(12).FontSize(theme.FontSM).FontWeight(theme.WeightMedium).TextColor(p.TextMuted)
-		}
-		ui.Column(c).FillWidth().Radius(10).Clip().Background(p.TextPrimary.Alpha(.04)).Children(body)
+func (v *view) settings() {
+	s, prefs := v.s, v.prefs()
+	page := v.read(func() string { return prefs.page })
+	ui.Show(v.read(func() bool { return s.NewBot == nil && prefs.editor == nil }), func() {
+		ui.Shortcut(0, ui.KeyEscape, func() { v.change(v.settingsBack) })
 	})
-}
-
-func prefRow(c *ui.Context, p theme.Palette, icon *ui.SVG, title, value string, open func(), control func()) {
-	ui.Row(c).FillWidth().MinHeight(36).AlignItems(ui.Center).PaddingRight(10).Gap(4).Children(func() {
-		var row ui.Element
-		if open != nil {
-			row = ui.ButtonBase(c.Key("pref-" + title)).Row().Label("Open " + title).Cursor(ui.CursorPointer)
-			if row.Hovered() {
-				row.Background(p.FillTertiary)
-			}
-		} else {
-			row = ui.Row(c)
-		}
-		row.Grow(1).MinWidth(0).MinHeight(36).Padding(5, 0, 5, 12).Gap(6).AlignItems(ui.Center).Children(func() {
-			if icon != nil {
-				ui.Icon(c, icon).Size(15, 15).TextColor(p.TextSecondary).Shrink(0)
-			}
-			label := ui.Text(c, title).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary)
-			if value == "" {
-				label.MinWidth(0).Shrink(1).Wrap()
-			} else {
-				label.SingleLine().Shrink(0)
-			}
-			ui.Box(c).Grow(1).MinWidth(0)
-			if value != "" {
-				ui.Text(c, value).FontSize(theme.FontSM).TextColor(p.TextMuted).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
-			}
-			if open != nil && control == nil {
-				ui.Icon(c, icons.ChevronRight).Size(14, 14).Shrink(0).TextColor(p.TextMuted)
-			}
-		})
-		if open != nil && row.Clicked() {
-			open()
-		}
-		if control != nil {
-			control()
-			if open != nil && panelIcon(c, "Configure "+title, icons.ChevronRight, p) {
-				open()
-			}
-		}
-	})
-}
-
-func prefSwitch(c *ui.Context, p theme.Palette, title string, on bool, change func(bool)) func() {
-	return func() {
-		if uikit.Switch(c.Key("toggle-"+title), &on, p, uikit.SwitchProps{Label: "Toggle " + title, Size: theme.SizeSM}) {
-			change(on)
-		}
-	}
-}
-
-func settingsRoot(c *ui.Context, s *State, b Bot, cb Callbacks) {
-	p, d := cb.Palette, &s.Panel.prefs
-	goTo := func(page string) func() { return func() { s.Panel.openPreferences(b, page) } }
-	inset(c, p, "", func() {
-		ui.Row(c).FillWidth().Padding(12).Gap(10).AlignItems(ui.Center).Children(func() {
-			pic := ui.ButtonBase(c.Key("picture")).Size(36, 36).Radius(8).Clip().Background(p.FillTertiary).Justify(ui.Center).AlignItems(ui.Center).Label("Change picture").Cursor(ui.CursorPointer)
-			pic.Children(func() {
-				if avatar := Picture(b.Avatar); avatar != nil {
-					ui.Image(c, avatar).Size(36, 36)
+	v.settingsHeader(page)
+	theme.HDivider(v.p.BorderSubtle)
+	ui.DynamicOn(page, func(name string) {
+		ui.ScrollView().Key("bot-prefs-"+v.botID+"-"+name).Style(fill, style.Height(style.Fill)).Children(func() {
+			ui.Column().Style(fill, style.Padding(12), style.Gap(16)).Children(func() {
+				if name == "" {
+					v.settingsRoot()
 				} else {
-					icons.RenderAgent(c, b.Agent, 20, p.TextPrimary)
+					v.settingsPage(name)
 				}
 			})
-			if pic.Clicked() {
-				goTo("Picture")()
+		})
+	})
+	ui.DynamicOn(v.read(func() *ToolEditor { return prefs.editor }), func(e *ToolEditor) {
+		if e != nil {
+			v.toolEditor(e)
+		}
+	})
+}
+
+func (v *view) settingsHeader(page func() string) {
+	s, p, prefs := v.s, v.p, v.prefs()
+	header := ui.Row().Style(fill, style.Height(44), style.NoShrink(true), style.Padding(0, 6, 0, 6), style.Gap(4), style.Align(style.Center))
+	size := header.Size()
+	header.Children(func() {
+		title := v.read(func() string {
+			switch {
+			case prefs.page == "":
+				return "Back to bot home"
+			case prefs.tool != "":
+				return "Back to Tools"
 			}
-			if !d.renaming {
-				name := ui.ButtonBase(c.Key("rename")).Grow(1).MinWidth(0).Row().Justify(ui.Start).AlignItems(ui.Center).Label("Rename bot").Cursor(ui.CursorPointer)
-				name.Children(func() {
-					ui.Text(c, b.Name).FontSize(theme.FontMD).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine().Ellipsis("…")
+			return "Back to Settings"
+		})
+		uikit.ActionIcon(icons.ChevronLeft, p, uikit.ActionIconProps{TitleFunc: title, BoxSize: theme.ControlSM, GlyphSize: 15}).
+			Key("settings-back").OnClick(func() { v.change(v.settingsBack) })
+		crumb := func(key string, label func() string, run func()) {
+			ui.ButtonBase().Key(key).Label(label).
+				Style(style.Shrink(1), style.MinWidth(0), style.Padding(4, 3), style.Radius(4), style.Cursor(style.CursorPointer), v.hoverFill()).
+				OnClick(func() { v.change(run) }).
+				Children(func() {
+					ui.Text(label).Style(oneLine, style.MinWidth(0), style.FontSize(theme.FontBase), style.TextColor(p.TextSecondary))
 				})
-				if name.Clicked() || panelIcon(c, "Edit name", icons.Rename, p) {
-					d.name = b.Name
-					d.renaming = true
-				}
+			ui.Text("/").Style(style.FontSize(theme.FontBase), style.TextColor(p.TextMuted))
+		}
+		crumb("bot-home", func() string { return v.bot().Name }, func() {
+			s.ClearKeys()
+			prefs.generator.stop()
+			s.Panel.settings = false
+		})
+		// A narrow panel keeps its room for the page's own title.
+		ui.Show(func() bool { return page() != "" && (page() == "Tools" || size.Get().Width > 300) }, func() {
+			crumb("bot-settings", func() string { return "Settings" }, func() {
+				s.ClearKeys()
+				s.Panel.openPreferences(v.bot(), "")
+			})
+		})
+		ui.Text(func() string { return choose(page() == "", "Settings", page()) }).
+			Style(style.FontSize(theme.FontBase), semibold, style.TextColor(p.TextPrimary), style.SingleLine(true), style.NoShrink(true))
+	})
+}
+
+func (v *view) inset(title string, body func()) {
+	ui.Column().Style(fill, style.Gap(6)).Children(func() {
+		if title != "" {
+			ui.Text(title).Style(style.Padding(0, 0, 0, 12), v.small(v.p.TextMuted), medium)
+		}
+		ui.Column().Style(fill, style.Radius(10), style.Overflow(style.Clip), style.Background(insetFill)).Children(body)
+	})
+}
+
+// divided makes parts with a line between each.
+func (v *view) divided(parts ...func()) {
+	for i, part := range parts {
+		if i > 0 {
+			theme.HDivider(v.p.BorderSubtle)
+		}
+		part()
+	}
+}
+
+// pref is a row of the settings. It opens a page, holds a control, or both.
+type pref struct {
+	icon    *ui.SVG
+	title   string
+	value   func() string // nil is none
+	open    func()
+	control func()
+}
+
+func (v *view) prefRow(row pref) {
+	p := v.p
+	value := func() string {
+		if row.value == nil {
+			return ""
+		}
+		return row.value()
+	}
+	ui.Row().Style(fill, style.MinHeight(36), style.Align(style.Center), style.Padding(0, 10, 0, 0), style.Gap(4)).Children(func() {
+		var body ui.Element
+		if row.open != nil {
+			body = ui.ButtonBase().Key("pref-"+row.title).Label("Open "+row.title).
+				Style(style.Direction(style.Horizontal), style.Cursor(style.CursorPointer), v.hoverFill()).
+				OnClick(func() { v.change(row.open) })
+		} else {
+			body = ui.Row()
+		}
+		body.Style(grow, style.MinHeight(36), style.Padding(5, 0, 5, 12), style.Gap(6), style.Align(style.Center)).Children(func() {
+			if row.icon != nil {
+				ui.Icon(row.icon).Style(square(15), style.TextColor(p.TextSecondary))
+			}
+			valued := func() bool { return value() != "" }
+			ui.Text(row.title).Style(style.FontSize(theme.FontBase), medium, style.TextColor(p.TextPrimary), style.MinWidth(0),
+				style.When(valued, style.SingleLine(true), style.NoShrink(true)))
+			ui.Box().Style(grow)
+			ui.Show(valued, func() { ui.Text(value).Style(v.small(p.TextMuted), oneLine, style.Shrink(1), style.MinWidth(0)) })
+			if row.open != nil && row.control == nil {
+				ui.Icon(icons.ChevronRight).Style(square(14), style.TextColor(p.TextMuted))
+			}
+		})
+		if row.control != nil {
+			row.control()
+			if row.open != nil {
+				v.panelIcon("Configure "+row.title, icons.ChevronRight, row.open)
+			}
+		}
+	})
+}
+
+func (v *view) prefSwitch(title string, on func(Bot) bool, set func(bool)) func() {
+	return func() {
+		v.toggle(func() bool { return on(v.bot()) }, set, uikit.SwitchProps{Label: "Toggle " + title, Size: theme.SizeSM}).Key("toggle-" + title)
+	}
+}
+
+// rename edits the bot's name in place.
+func (v *view) rename() {
+	s, d, p := v.s, v.prefs(), v.p
+	ui.Show(v.read(func() bool { return d.renaming }), func() {
+		save := func() {
+			name := strings.TrimSpace(d.name)
+			if botNameError(name, v.botID, s.Bots) != "" {
 				return
 			}
-			problem := botNameError(strings.TrimSpace(d.name), b.ID, s.Bots)
-			input := uikit.Input(c.Key("bot-name"), &d.name, p, uikit.InputProps{Label: "Bot name", Grow: true, Size: theme.SizeSM, AutoFocus: true, Invalid: problem != ""})
-			save := panelIcon(c, "Save name", icons.Check, p)
-			name := strings.TrimSpace(d.name)
-			if (input.Submitted() || save) && botNameError(name, b.ID, s.Bots) == "" {
-				if name != b.Name && cb.OnRename != nil {
-					cb.OnRename(b, name)
-				}
-				d.renaming = false
+			if name != v.bot().Name && v.cb.OnRename != nil {
+				v.cb.OnRename(v.bot(), name)
 			}
-		})
-		if d.renaming {
-			if problem := botNameError(strings.TrimSpace(d.name), b.ID, s.Bots); problem != "" {
-				ui.Text(c, problem).Padding(0, 12, 10, 12).FontSize(theme.FontSM).TextColor(p.Warning).Wrap()
-			}
+			d.renaming = false
 		}
+		v.input(func() string { return d.name }, func(name string) { d.name = name }, uikit.InputProps{
+			Label: "Bot name", Grow: true, Size: theme.SizeSM, AutoFocus: true, Invalid: func() bool { return v.renameProblem() != "" },
+		}).OnSubmit(func() { v.change(save) }).Key("bot-name")
+		v.panelIcon("Save name", icons.Check, save)
+	}, func() {
+		edit := func() { d.name, d.renaming = v.bot().Name, true }
+		ui.ButtonBase().Key("rename").Label("Rename bot").
+			Style(grow, style.Direction(style.Horizontal), style.Justify(style.Start), style.Align(style.Center), style.Cursor(style.CursorPointer)).
+			OnClick(func() { v.change(edit) }).
+			Children(func() {
+				ui.Text(func() string { return v.bot().Name }).Style(style.FontSize(theme.FontMD), semibold, style.TextColor(p.TextPrimary), oneLine)
+			})
+		v.panelIcon("Edit name", icons.Rename, edit)
 	})
-	inset(c, p, "Agent", func() {
-		prefRow(c, p, icons.Bot, "Agent", agentNames[indexOf(agents, b.Agent)], goTo("Agent"), nil)
-		theme.HDivider(c, p.BorderSubtle)
-		prefRow(c, p, icons.Shield, "Permissions", PermissionName(b.PermissionMode), goTo("Permissions"), nil)
-		theme.HDivider(c, p.BorderSubtle)
-		prefRow(c, p, icons.Desktop, "Computer", "This computer", goTo("Computer"), nil)
-		theme.HDivider(c, p.BorderSubtle)
-		prefRow(c, p, icons.Activity, "Active", "", nil, prefSwitch(c, p, "Active", !b.Paused, func(on bool) { cb.OnPause(b, !on) }))
-	})
-	if b.Agent == "claude" {
-		inset(c, p, "Schedule", func() {
-			var frequency, at string
-			if b.LookAroundOn {
-				for _, opt := range lookFrequencies {
-					if b.LookAroundAt == opt.id {
-						frequency = opt.short
-					}
-				}
-			}
-			if b.TidyUpOn {
-				at = b.TidyAt
-			}
-			prefRow(c, p, icons.Search, "Look around", frequency, goTo("Look around"), prefSwitch(c, p, "Look around", b.LookAroundOn, func(on bool) { cb.OnLookAround(b, on) }))
-			theme.HDivider(c, p.BorderSubtle)
-			prefRow(c, p, icons.Clock, "Memory upkeep", at, goTo("Memory upkeep"), prefSwitch(c, p, "Memory upkeep", b.TidyUpOn, func(on bool) { cb.OnTidyUp(b, on, b.TidyEvery, b.TidyAt) }))
-		})
+}
+
+func (v *view) renameProblem() string {
+	v.s.Rev.Track()
+	d := v.prefs()
+	if !d.renaming {
+		return ""
 	}
-	inset(c, p, "Items", func() {
-		prefRow(c, p, icons.Clock, "Stale after", "", nil, func() {
-			options := make([]uikit.Option[string], 0, len(staleDays))
-			label := func(v string) string {
-				if v == "never" {
-					return "Never"
-				}
-				return v + " days"
-			}
-			for _, v := range staleDays {
-				options = append(options, uikit.Option[string]{Value: v, Label: label(v)})
-			}
-			v := b.ItemsStale
-			uikit.Select(c.Key("stale"), &v, label(v), options, p, uikit.SelectProps{Label: "Mark items stale after", Size: theme.SizeSM})
-			if v != b.ItemsStale {
-				cb.OnItemsStale(b, v)
-			}
-		})
-	})
-	if b.WorkspaceID != "" {
-		inset(c, p, "Soul and memory", func() {
-			prefRow(c, p, icons.Sparkles, "Soul", "", goTo("Soul"), nil)
-			theme.HDivider(c, p.BorderSubtle)
-			prefRow(c, p, icons.Layers, "Memory", "", goTo("Memory"), nil)
-		})
-	}
-	inset(c, p, "Access", func() {
-		prefRow(c, p, icons.Plug, "Connectors", "GitHub, Webhooks", goTo("Connectors"), nil)
-		theme.HDivider(c, p.BorderSubtle)
-		prefRow(c, p, icons.Hammer, "Tools", fmt.Sprint(len(s.Detail(b.ID).Tools)+len(s.Detail(b.ID).Inherited)), goTo("Tools"), nil)
-		if b.WorkspaceID != "" {
-			theme.HDivider(c, p.BorderSubtle)
-			prefRow(c, p, icons.File, "Skills", "", goTo("Skills"), nil)
-		}
-	})
-	inset(c, p, "Notifications", func() {
-		for i, n := range []struct{ key, title string }{{"needsPermission", "When it needs your permission"}, {"taskComplete", "When it finishes"}, {"couldNotFinish", "When it could not finish"}} {
-			if i > 0 {
-				theme.HDivider(c, p.BorderSubtle)
-			}
-			prefRow(c, p, nil, n.title, "", nil, prefSwitch(c, p, n.title, b.Notifications[n.key], func(on bool) { cb.OnNotification(b, n.key, on) }))
-		}
-	})
-	if !d.remove {
-		if uikit.Button(c.Key("delete-bot"), "Delete bot…", p, uikit.ButtonProps{Icon: icons.Trash, Variant: uikit.BtnGhost, Size: theme.SizeSM}).Clicked() {
-			d.remove = true
-		}
-	} else {
-		panelNote(c, "Delete "+b.Name+"? Its home folder will stay on disk.", p)
-		ui.Row(c).Gap(8).Children(func() {
-			if action(c, "cancel-delete", "Cancel", p, false) {
-				d.remove = false
-			}
-			if uikit.Button(c.Key("confirm-delete"), "Delete bot", p, uikit.ButtonProps{Variant: uikit.BtnDanger, Size: theme.SizeSM, Disabled: s.Busy["remove"]}).Clicked() {
-				cb.OnDelete(b)
-			}
-		})
-	}
+	return botNameError(strings.TrimSpace(d.name), v.botID, v.s.Bots)
 }

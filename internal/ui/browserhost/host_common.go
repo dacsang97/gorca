@@ -9,28 +9,63 @@ import (
 	"image/jpeg"
 	"image/png"
 	"math"
+	"slices"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/image/draw"
 )
 
-func renderBackgroundWebView(c *ui.Context, pageID string, wv ui.NativeWebView, width, height float32) {
+// backgroundPage is a page kept laid out at its capture size out of sight.
+type backgroundPage struct {
+	id            string
+	view          ui.NativeWebView
+	width, height float32
+}
+
+// renderBackgroundPages mounts the pages for as long as they are listed.
+func renderBackgroundPages(pages func() []backgroundPage) {
+	list := ui.NewMemoFunc(pages, slices.Equal)
+	// A row made of the page alone outlives a change of the capture size.
+	type mounted struct {
+		id   string
+		view ui.NativeWebView
+	}
+	mounts := ui.NewMemoFunc(func() []mounted {
+		pages := list.Get()
+		out := make([]mounted, len(pages))
+		for i, page := range pages {
+			out[i] = mounted{page.id, page.view}
+		}
+		return out
+	}, slices.Equal)
+	ui.For(mounts, func(m mounted) mounted { return m }, func(m mounted) {
+		var width, height float32 // Kept by a page on its way out.
+		size := func() (float32, float32) {
+			for _, page := range list.Get() {
+				if page.id == m.id {
+					width, height = page.width, page.height
+				}
+			}
+			return width, height
+		}
+		renderBackgroundWebView(m.id, m.view,
+			func() float32 { w, _ := size(); return w },
+			func() float32 { _, h := size(); return h })
+	})
+}
+
+func renderBackgroundWebView(pageID string, wv ui.NativeWebView, width, height func() float32) {
 	// Keep the native view laid out at the capture size. MyGo unmounts fully
 	// clipped views, so park it in a nonempty, transparent clip behind the chrome.
-	ui.Box(c).
+	ui.Box().
 		Key("gorca-bg-wv-"+pageID).
-		Absolute().
-		Right(0).
-		Bottom(0).
-		Size(1, 1).
-		ZIndex(-1).
-		Opacity(0).
-		Clip().
+		Style(s.Position(s.Absolute), s.Right(0), s.Bottom(0), s.Width(1), s.Height(1), s.ZIndex(-1), s.Opacity(0), s.Overflow(s.Clip)).
 		IgnoreInput(true).
 		AccessHidden(true).
 		Children(func() {
-			ui.WebView(c, wv).Absolute().Left(0).Top(0).Size(width, height)
+			ui.WebView(wv).Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(width), s.Height(height))
 		})
 }
 

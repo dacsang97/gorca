@@ -45,7 +45,7 @@ func clickModel(t *testing.T, tester *ui.Tester, label string) {
 	if !ok {
 		t.Fatalf("the picker lists no %s: %v", label, tester.Texts())
 	}
-	tester.ClickAt(row.Bounds.X+row.Bounds.W/2, row.Bounds.Y+row.Bounds.H/2)
+	tester.ClickAt(ui.Point{X: row.Bounds.X + row.Bounds.W/2, Y: row.Bounds.Y + row.Bounds.H/2})
 	settle(tester)
 }
 
@@ -63,7 +63,7 @@ func agentTile(t *testing.T, tester *ui.Tester, name string) ui.AccessInfo {
 func clickAgentTile(t *testing.T, tester *ui.Tester, name string) {
 	t.Helper()
 	tile := agentTile(t, tester, name).Bounds
-	tester.ClickAt(tile.X+tile.W/2, tile.Y+tile.H/2)
+	tester.ClickAt(ui.Point{X: tile.X + tile.W/2, Y: tile.Y + tile.H/2})
 	settle(tester)
 }
 
@@ -75,7 +75,7 @@ func setEffort(t *testing.T, tester *ui.Tester, stop, stops int) {
 		t.Fatal("the picker has no effort slider")
 	}
 	b := slider.Bounds
-	tester.ClickAt(b.X+uikit.StopSliderThumb/2+(b.W-uikit.StopSliderThumb)*float32(stop)/float32(stops-1), b.Y+b.H/2)
+	tester.ClickAt(ui.Point{X: b.X + uikit.StopSliderThumb/2 + (b.W-uikit.StopSliderThumb)*float32(stop)/float32(stops-1), Y: b.Y + b.H/2})
 	settle(tester)
 }
 
@@ -90,7 +90,7 @@ type pickerChat struct {
 	targets []*orcarpc.ChatTarget
 }
 
-func newPickerChat(t *testing.T, w, h int, rows ...obj) *pickerChat {
+func newPickerChat(t *testing.T, w, h float32, rows ...obj) *pickerChat {
 	t.Helper()
 	pc := &pickerChat{}
 	pc.s = newChat(t, snapshot(t, false, nil, rows...))
@@ -98,7 +98,7 @@ func newPickerChat(t *testing.T, w, h int, rows ...obj) *pickerChat {
 	pc.s.SetOptions(chatOptions())
 	cb := onHost(&Callbacks{Palette: theme.Dark}, &pc.s, &pc.targets)
 	cb.OnSetOption = func(_, key, value string) { pc.options = append(pc.options, optionPick{key, value}) }
-	pc.tester = pane(pc.s, cb, w, h)
+	pc.tester = pane(t, pc.s, cb, w, h)
 	pc.tester.Frame()
 	return pc
 }
@@ -129,7 +129,7 @@ func TestPickerTriggerShowsTheAgentInForceAndTheStagedOne(t *testing.T) {
 	if got, want := s.choice(), (modelChoice{agent: "claude", model: "Sonnet 4.5", effort: "Medium"}); got != want {
 		t.Fatalf("the trigger shows %+v, want %+v", got, want)
 	}
-	trigger, ok := tester.Access("Model: Sonnet 4.5")
+	trigger, ok := tester.AccessNamed("Model: Sonnet 4.5")
 	if !ok || trigger.Description != "Sonnet 4.5 · Claude · Medium" || !tester.HasText("Medium") {
 		t.Fatalf("trigger for the agent in force: %+v (found=%v), %v", trigger, ok, tester.Texts())
 	}
@@ -141,11 +141,12 @@ func TestPickerTriggerShowsTheAgentInForceAndTheStagedOne(t *testing.T) {
 		Options: map[string]string{"model": "gpt-5.2", "effort": "high", "fastMode": "true"},
 	}
 	s.SetOptions(staged)
+	s.Rev.Touch()
 	tester.Frame()
 	if got, want := s.choice(), (modelChoice{agent: "codex", model: "GPT-5.2", effort: "High", fast: true}); got != want {
 		t.Fatalf("with a switch staged the trigger shows %+v, want %+v", got, want)
 	}
-	trigger, ok = tester.Access("Model: GPT-5.2")
+	trigger, ok = tester.AccessNamed("Model: GPT-5.2")
 	if want := "GPT-5.2 · Codex · High\nSwitches to Codex for your next message"; !ok || trigger.Description != want || !tester.HasText("High Fast") {
 		t.Fatalf("trigger for the staged agent: %+v (found=%v), %v", trigger, ok, tester.Texts())
 	}
@@ -164,6 +165,7 @@ func TestPickerTriggerShowsTheAgentInForceAndTheStagedOne(t *testing.T) {
 	}
 	codex := &orcarpc.ChatSessionOptions{Agent: "codex", Models: hostModels("codex").Models}
 	s.SetOptions(codex)
+	s.Rev.Touch()
 	tester.Frame()
 	if got, want := s.choice(), (modelChoice{agent: "codex", model: "GPT-5.2 Codex", effort: "Medium"}); got != want {
 		t.Fatalf("on Codex the trigger shows %+v, want %+v", got, want)
@@ -340,6 +342,7 @@ func TestPickerShowsWhyTheHostRefusedAPick(t *testing.T) {
 
 	const reason = "OpenCode can't ask before it acts, so this chat stays on Claude while it asks for approval."
 	s.TargetPicked(nil, reason)
+	s.Rev.Touch()
 	settle(tester)
 	if !tester.HasText(reason) || tester.HasText("Switches to Codex for your next message") {
 		t.Fatalf("the refusal does not take the notice's place: %v", tester.Texts())
@@ -361,6 +364,7 @@ func TestPickerShowsWhyTheHostRefusedAPick(t *testing.T) {
 		t.Fatalf("a dismissed refusal: %v", tester.Texts())
 	}
 	s.TargetPicked(nil, reason)
+	s.Rev.Touch()
 	settle(tester)
 	clickModel(t, tester, "GPT-5.2 Codex")
 	if tester.HasText(reason) {
@@ -407,7 +411,7 @@ func TestPickerSearchesAcrossAgents(t *testing.T) {
 	tester.Type("open")
 	settle(tester)
 	clickModel(t, tester, "OpenCode")
-	if search, _ := tester.Access("Search all models and agents…"); search.Value != "" {
+	if search, _ := tester.AccessNamed("Search all models and agents…"); search.Value != "" {
 		t.Fatalf("the search still reads %q after an agent was chosen", search.Value)
 	}
 	if !agentTile(t, tester, "OpenCode").Checked || !tester.HasText("SWE-1.5") || len(pc.targets) != 0 || len(pc.options) != 0 {
@@ -501,7 +505,7 @@ func TestPickerKeys(t *testing.T) {
 
 func TestPickerStaysInsideANarrowPane(t *testing.T) {
 	for _, width := range []int{380, 520, 900} {
-		pc := newPickerChat(t, width, 600, row("u1", 1, userMsg("Go")))
+		pc := newPickerChat(t, float32(width), 600, row("u1", 1, userMsg("Go")))
 		tester := pc.tester
 		tester.Frame()
 		openPicker(t, tester, "Model: Sonnet 4.5")
@@ -519,17 +523,13 @@ func TestPickerStaysInsideANarrowPane(t *testing.T) {
 }
 
 func TestSwitchDividerNamesBothSidesAndWhen(t *testing.T) {
-	var s *SessionState
-	tester := ui.NewTester(func(c *ui.Context) {
-		c.SetTheme(theme.Dark.UITheme())
-		Render(c, s, Callbacks{Palette: theme.Dark})
-	}, 900, 600)
-	at := tester.Now().Add(-3 * time.Minute)
-	s = newChat(t, snapshot(t, false, nil,
+	at := clock().Add(-3 * time.Minute)
+	s := newChat(t, snapshot(t, false, nil,
 		row("u1", 1, userMsg("Go")),
 		row("sw", 2, switched("codex", "", "claude", "Opus 4.1"), observedAt(at)),
 	))
 	s.SetAgents(hostAgents())
+	tester := pane(t, s, &Callbacks{Palette: theme.Dark}, 900, 600)
 	tester.Frame()
 	divider, ok := tester.AccessByRole(ui.RoleSeparator, "Switched from Codex to Claude")
 	if !ok {
@@ -537,7 +537,7 @@ func TestSwitchDividerNamesBothSidesAndWhen(t *testing.T) {
 	}
 	from, _ := tester.Find("Codex")
 	to, _ := tester.Find("Opus 4.1")
-	when, ok := tester.Find("· " + at.In(tester.Now().Location()).Format("3:04 PM"))
+	when, ok := tester.Find("· " + at.In(clock().Location()).Format("3:04 PM"))
 	if !ok || from.W == 0 || from.X >= to.X || to.X >= when.X {
 		t.Fatalf("divider reads from=%+v to=%+v when=%+v (found=%v): %v", from, to, when, ok, tester.Texts())
 	}
@@ -554,12 +554,14 @@ func TestSwitchDividerNamesBothSidesAndWhen(t *testing.T) {
 func TestEmptyChatAndPlaceholderNameTheStagedAgent(t *testing.T) {
 	s := newChat(t, snapshot(t, false, nil))
 	s.SetAgents(hostAgents())
+	s.Rev.Touch()
 	s.SetOptions(chatOptions())
-	tester := pane(s, &Callbacks{Palette: theme.Dark}, 900, 600)
+	s.Rev.Touch()
+	tester := pane(t, s, &Callbacks{Palette: theme.Dark}, 900, 600)
 	tester.Frame()
 	placeholder := func() string {
 		t.Helper()
-		field, ok := tester.Access("Message")
+		field, ok := tester.AccessNamed("Message")
 		if !ok {
 			t.Fatal("no composer")
 		}
@@ -570,6 +572,7 @@ func TestEmptyChatAndPlaceholderNameTheStagedAgent(t *testing.T) {
 	}
 
 	s.TargetPicked(&orcarpc.ChatTarget{Agent: "codex", Label: "Codex"}, "")
+	s.Rev.Touch()
 	tester.Frame()
 	if !tester.HasText("Start a chat with Codex") || !tester.HasText("Ask Codex to inspect code, explain output, or make a change.") ||
 		placeholder() != "Ask Codex anything" {

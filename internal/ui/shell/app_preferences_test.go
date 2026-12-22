@@ -8,7 +8,6 @@ import (
 
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/theme"
-	"github.com/egoist/mygo/ui"
 )
 
 // Theme and font size are this app's own: saved beside its local state and
@@ -49,7 +48,7 @@ func TestBotsFoldIsSavedWithThisApp(t *testing.T) {
 	app := NewApp(state.NewStore(nil), nil, "")
 	app.PreferencesPath = path
 	app.settings.ShowAppRail = false
-	tester := ui.NewTester(func(c *ui.Context) { app.View(c) }, 1024, 720)
+	tester := newAppTester(app, func() { app.View() }, 1024, 720)
 	tester.Frame()
 	if err := tester.Click("Collapse Bots"); err != nil {
 		t.Fatal(err, tester.Texts())
