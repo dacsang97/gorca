@@ -21,14 +21,18 @@ func localPeerExecutable(conn net.Conn) (string, FileID, error) {
 		return "", FileID{}, err
 	}
 	// Held open while it is read: the pid can't be reused meanwhile.
-	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE, false, pid)
 	if err != nil {
 		return "", FileID{}, err
 	}
 	defer windows.CloseHandle(h)
 	var creation, exit, kernel, user windows.Filetime
-	if err := windows.GetProcessTimes(h, &creation, &exit, &kernel, &user); err != nil || exit.Nanoseconds() != 0 || creation.Nanoseconds() >= accepted.UnixNano() {
-		return "", FileID{}, errors.New("the peer process is gone or newer than its connection")
+	if err := windows.GetProcessTimes(h, &creation, &exit, &kernel, &user); err != nil || creation.Nanoseconds() >= accepted.UnixNano() {
+		return "", FileID{}, errors.New("the peer process is newer than its connection")
+	}
+	// Whether it still runs is asked of the process: its exit time is undefined until it exits.
+	if ev, err := windows.WaitForSingleObject(h, 0); err != nil || ev != uint32(windows.WAIT_TIMEOUT) {
+		return "", FileID{}, errors.New("the peer process is gone")
 	}
 	buf := make([]uint16, windows.MAX_LONG_PATH)
 	n := uint32(len(buf))

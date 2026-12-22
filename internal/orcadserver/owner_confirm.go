@@ -4,9 +4,9 @@ package orcadserver
 // command tool, seeing or setting a webhook's key, binding the webhook listener off loopback), and
 // pairing a device makes a new owner's app. From a paired phone, the phone is the owner's
 // confirmation. From the GOrca desktop, orcad asks the owner itself, in a dialog it shows (never
-// one the client draws) naming exactly what the request will do, then has them prove it is them
-// (Touch ID or their password) where macOS can. Only macOS has that dialog: elsewhere these are
-// done on a paired phone.
+// one the client draws) naming exactly what the request will do. macOS then has them prove it is
+// them (Touch ID or their password); Windows takes the dialog's answer alone. Linux has no dialog:
+// there these are done on a paired phone.
 
 import (
 	"context"
@@ -36,12 +36,14 @@ var (
 	errDetailTooLarge = errors.New("this is too long to confirm here; do it on your paired phone, or make it shorter")
 )
 
-// ownerDialog shows orcad's own confirmation (detail in full), then has macOS check it is the
+// ownerDialog shows orcad's own confirmation (detail in full), then on macOS checks it is the
 // owner (summary as the reason it gives); nil when the owner allowed it, errOwnerDeclined when they
 // did not, errNoOwnerDialog or errNoOwnerCheck when it could not ask. Tests replace it.
 var ownerDialog = func(ctx context.Context, title, summary, detail string) error {
 	if runtime.GOOS != "darwin" {
-		return errNoOwnerDialog
+		ctx, cancel := context.WithTimeout(ctx, ownerConfirmTimeout)
+		defer cancel()
+		return nativeOwnerDialog(ctx, title, detail)
 	}
 	ctx, cancel := context.WithTimeout(ctx, ownerConfirmTimeout+15*time.Second)
 	defer cancel()
