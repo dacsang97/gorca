@@ -134,12 +134,14 @@ func (f *fakePTYBackend) Done() <-chan struct{} { return f.done }
 func (f *fakePTYBackend) Spawn(context.Context, BridgeSpawnRequest) (BridgeSpawnResponse, error) {
 	return BridgeSpawnResponse{}, nil
 }
+
 func (f *fakePTYBackend) Write(_ uint32, data []byte) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.writes = append(f.writes, append([]byte(nil), data...))
 	return nil
 }
+
 func (f *fakePTYBackend) WriteFenced(_ uint32, expectedFgPgid int32, data []byte) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -163,11 +165,13 @@ func (f *fakePTYBackend) Inspect(_ context.Context, ptyID uint32) (BridgeInspect
 	}
 	return resp, nil
 }
+
 func (f *fakePTYBackend) setFg(fg int32) {
 	f.mu.Lock()
 	f.fg = fg
 	f.mu.Unlock()
 }
+
 func (f *fakePTYBackend) take() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
