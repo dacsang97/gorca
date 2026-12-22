@@ -5,12 +5,38 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
 func parseRepoProjectWorkspaceArgs(args ...string) ParsedArgs {
 	specs := effectiveCommandSpecs()
 	return NormalizeCommandPositionals(specs, ParseArgs(args, specs))
+}
+
+func TestWorkspaceCleanupTimeoutKeepsHost(t *testing.T) {
+	for _, tc := range []struct {
+		name, environment, want string
+		remote                  bool
+	}{
+		{name: "local", want: "workspace cleanup report --environment=local"},
+		{name: "saved", environment: "studio", remote: true, want: "workspace cleanup report '--environment=studio'"},
+		{name: "flag-like name", environment: "--studio.west", remote: true, want: "workspace cleanup report '--environment=--studio.west'"},
+		{name: "direct pairing", remote: true, want: "using the same pairing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := &cliTransport{environmentID: tc.environment, isRemote: tc.remote, callFn: func(_ context.Context, method string, _ any) (json.RawMessage, string, *CLIError) {
+				if method != "workspaceCleanup.runNow" {
+					t.Fatalf("unexpected RPC: %s", method)
+				}
+				return nil, "host", newCLIError("runtime_timeout", "deadline", nil)
+			}}
+			_, _, _, _, err := dispatchWorkspaceCleanup(context.Background(), tr, "workspace cleanup run")
+			if err == nil || err.Code != "runtime_timeout" || !strings.Contains(err.Message, tc.want) {
+				t.Fatalf("timeout should advise %q, got %#v", tc.want, err)
+			}
+		})
+	}
 }
 
 func TestProjectSetupDeleteForceIsOnlySentWhenRequested(t *testing.T) {
