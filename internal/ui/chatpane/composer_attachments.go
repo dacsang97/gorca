@@ -169,11 +169,7 @@ func renderAttachButton(c *ui.Context, s *SessionState, bar optionBar, cb Callba
 		Tooltip:  "Attach file",
 		Disabled: !s.f.takesFiles || len(s.attachments) >= attachmentLimit,
 	}
-	text := "Attach file"
-	if bar.compact {
-		text = ""
-	}
-	if uikit.Button(c.Key("attach"), text, bar.p, props).Shrink(0).KeepFocus().Clicked() {
+	if uikit.Button(c.Key("attach"), "", bar.p, props).Shrink(0).KeepFocus().Clicked() {
 		cb.OnPickFiles(s.SessionID)
 	}
 }

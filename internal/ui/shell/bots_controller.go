@@ -51,6 +51,8 @@ type botsMeta struct {
 	seq         atomic.Uint64 // numbers each reload in the order started
 	memOrig     string        // MEMORY.md as loaded, to tell what the owner changed
 	editorDoc   *editorpane.DocState
+	// machineName is this computer's name as its own runtime reports it.
+	machineName atomic.Pointer[string]
 	drafts      map[botFileKey]botFileDraft
 	permCancel  map[string]context.CancelFunc // bot id -> its permission request still waiting
 	forks       map[string]*botForkIntent     // "source session|reply id" -> its fork, until it is settled
@@ -150,6 +152,13 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 			a.InvalidateViews()
 		})
 		return
+	}
+	// Read again with the pages: the runtime may have restarted or been renamed.
+	if pages || a.botsMeta.machineName.Load() == nil {
+		var status orcarpc.StatusResult
+		if a.botsCall(botsCallTimeout, "status.get", map[string]any{}, &status) == nil && status.MachineName != "" {
+			a.botsMeta.machineName.Store(&status.MachineName)
+		}
 	}
 	var rooms struct{ Groups []bots.Group }
 	if list.BotsEnabled {
@@ -711,8 +720,8 @@ func (a *App) renderBotChat(c *ui.Context, b bots.Bot, pal theme.Palette) {
 	cb.BotName, cb.BotPurpose, cb.BotPicture = b.Name, b.Specialty, bots.Picture(b.Avatar)
 	inventory := cb.Agents
 	cb.Agents = func() []orcarpc.RegisteredAgent { return bots.ChatAgents(inventory()) }
-	// The bot's own machine and name, never the folder or branch of a workspace open elsewhere.
-	cb.Context = chatpane.Context{Machine: a.botMachineName(), Bot: b.Name}
+	// The bot's own machine and home folder, never a branch or another machine's name.
+	cb.Context = chatpane.Context{Machine: a.localMachineName(), Folder: b.Name, FolderPath: cb.Context.FolderPath}
 	cb.OnPickFiles = a.pickChatFiles
 	cb.RenderFork = a.renderBotFork(b)
 	cb.RenderBotPermission = func(c *ui.Context, p theme.Palette, enabled bool) {

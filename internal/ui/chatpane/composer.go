@@ -215,8 +215,9 @@ func renderComposerCard(c *ui.Context, s *SessionState, cb Callbacks) (barWidth 
 			agent = s.nextAgent()
 		}
 		placeholder := "Ask " + s.agentLabel(agent) + " anything"
+		// Orca's bot placeholder also offers "@ or /"; this composer has neither menu.
 		if cb.BotName != "" {
-			placeholder = "Message " + cb.BotName
+			placeholder = "Ask anything"
 		}
 		if f.working {
 			placeholder = "Send a message to run after this turn…"
@@ -353,9 +354,6 @@ func renderPrimaryAction(c *ui.Context, s *SessionState, cb Callbacks) {
 type Context struct {
 	// Machine names the computer the workspace runs on.
 	Machine string
-	// Bot names the bot a bot chat talks to; its line shows the machine,
-	// then the bot under it, and no folder or branch.
-	Bot string
 	// Folder labels the workspace; FolderPath is where it is on Machine.
 	Folder     string
 	FolderPath string
@@ -385,12 +383,9 @@ const (
 // about as wide as this row.
 func renderContextLine(c *ui.Context, s *SessionState, barWidth float32, cb Callbacks) {
 	ctx := cb.Context
-	if ctx.Bot != "" {
-		renderBotContextLine(c, ctx, cb.Palette)
-		return
-	}
 	machine, branch := ctx.Machine, ctx.Branch
-	if barWidth > 0 && barWidth < compactBarWidth {
+	// A bot chat's line is its machine alone, so a narrow pane keeps it.
+	if barWidth > 0 && barWidth < compactBarWidth && cb.BotName == "" {
 		machine = ""
 	}
 	if barWidth > 0 && barWidth < contextBranchBarWidth {
@@ -414,24 +409,6 @@ func renderContextLine(c *ui.Context, s *SessionState, barWidth float32, cb Call
 		if branch != "" {
 			contextCopy(c.Key("branch"), s, copiedBranch, icons.Branch, branch, branch, "Copy branch name", true, cb.Palette)
 		}
-	})
-}
-
-// renderBotContextLine is a bot chat's caption: the machine the bot runs on, then the bot. A
-// narrow pane cuts the names, whose tooltips keep them whole.
-func renderBotContextLine(c *ui.Context, ctx Context, p theme.Palette) {
-	ui.Column(c.Key("context")).FillWidth().MinWidth(0).Shrink(0).Gap(0).PaddingX(12).Children(func() {
-		segment := func(key string, glyph *ui.SVG, text string) {
-			if text == "" {
-				return
-			}
-			ui.Row(c.Key(key)).Height(contextLineHeight).MinWidth(0).Shrink(1).Gap(4).AlignItems(ui.Center).
-				Tooltip(text).Label(text).Children(func() {
-				contextSegmentBody(c, glyph, text, false, p.TextMuted)
-			})
-		}
-		segment("machine", icons.Server, ctx.Machine)
-		segment("bot", icons.Bot, ctx.Bot)
 	})
 }
 

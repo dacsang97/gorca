@@ -7,7 +7,6 @@ import (
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/theme"
-	"github.com/egoist/mygo/ui"
 )
 
 // Choosing 25 files keeps the first 20 in order and says 5 were left out; a chat that can no
@@ -107,21 +106,17 @@ func TestContextRingShowsTheReading(t *testing.T) {
 	}
 }
 
-// A bot chat's caption is its machine, then the bot, with no folder or branch.
-func TestBotContextLineShowsMachineThenBot(t *testing.T) {
-	tester := pane(idleChat(t), &Callbacks{Palette: theme.Dark, BotName: "Ana", Context: Context{Machine: "This computer", Bot: "Ana", Branch: "main"}}, 900, 640)
+// A bot chat's caption is its machine then its folder, on one line that a narrow pane keeps.
+func TestBotContextLineIsOneLineOfMachineAndFolder(t *testing.T) {
+	tester := pane(idleChat(t), &Callbacks{Palette: theme.Dark, BotName: "Ana", Context: Context{Machine: "Ana's Mac", Folder: "Ana home", FolderPath: "/bots/ana"}}, 360, 640)
 	tester.Frame()
 	tester.Frame()
-	machine, ok1 := tester.Find("This computer")
-	bot, ok2 := tester.Find("Ana")
+	machine, ok1 := tester.Find("Ana's Mac")
+	folder, ok2 := tester.Find("Ana home")
 	if !ok1 || !ok2 {
 		t.Fatalf("caption: %v", tester.Texts())
 	}
-	if bot.Y <= machine.Y {
-		t.Fatalf("bot at %v is not under the machine at %v", bot.Y, machine.Y)
+	if folder.X <= machine.X || folder.Y >= machine.Y+machine.H {
+		t.Fatalf("folder at %v is not beside the machine at %v", folder, machine)
 	}
-	if _, ok := tester.Find("main"); ok {
-		t.Fatal("a bot chat's caption shows a branch")
-	}
-	var _ ui.Rect = machine
 }

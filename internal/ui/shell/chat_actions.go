@@ -303,6 +303,9 @@ func (a *App) chatContext(snap state.Snapshot, worktreeID string) chatpane.Conte
 	for _, m := range a.machineCatalogsForSidebar(snap) {
 		if m.Active {
 			ctx.Machine = m.Name
+			if m.ID == "" {
+				ctx.Machine = a.localMachineName()
+			}
 			break
 		}
 	}

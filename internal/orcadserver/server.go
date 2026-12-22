@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -1169,6 +1170,21 @@ func (s *runtimeServer) dispatchCatalogRegistration(ctx context.Context, req loc
 	}
 	return out, rpcErr
 }
+
+// computerName is the name this computer's owner gave it (Orca's runtime-machine-name): macOS's
+// ComputerName; the hostname elsewhere, or when that lookup fails.
+var computerName = sync.OnceValue(func() string {
+	if runtime.GOOS == "darwin" {
+		ctx, cancel := context.WithTimeout(context.Background(), 750*time.Millisecond)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, "/usr/sbin/scutil", "--get", "ComputerName").Output()
+		if name := strings.TrimSpace(string(out)); err == nil && name != "" {
+			return name
+		}
+	}
+	host, _ := os.Hostname()
+	return host
+})
 
 func statusPlatformName() string {
 	if runtime.GOOS == "windows" {
