@@ -158,6 +158,9 @@ func prepareProfileCLI(userDataRoot, explicitCliBinary string, dev bool) (string
 	if err := preparePosixZshStartupWrapper(absRoot); err != nil {
 		return "", err
 	}
+	if err := prepareAgentCLIAlias(absRoot, targetBin, name); err != nil {
+		return "", err
+	}
 	return prepareUnixCLILauncher(absRoot, binDir, targetBin, name)
 }
 
@@ -232,6 +235,29 @@ func prepareUnixCLILauncher(userDataRoot, binDir, targetBin, name string) (strin
 		}
 	}
 	return filepath.Join(binDir, name), nil
+}
+
+// agentCLIAliasDir holds `orca`, this profile's CLI under Orca's name. Only agent sessions get it
+// on PATH: imported bots' notes and skills say `orca …`, which must not reach an installed Orca.
+// Terminals keep the user's own `orca`.
+func agentCLIAliasDir(userDataRoot string) string {
+	return filepath.Join(userDataRoot, "cli", "agent-bin")
+}
+
+// prepareAgentCLIAlias writes the alias. A login shell can still put another `orca` ahead of it;
+// Orca's own macOS launcher then runs ORCA_CLI_COMMAND, the session's CLI.
+func prepareAgentCLIAlias(userDataRoot, targetBin, name string) error {
+	dir := agentCLIAliasDir(userDataRoot)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	dst, script := filepath.Join(dir, "orca"), unixLauncher(targetBin, userDataRoot, name)
+	if cur, err := os.ReadFile(dst); err != nil || string(cur) != script {
+		if err := writeExecutableAtomic(dst, []byte(script), 0o700); err != nil {
+			return err
+		}
+	}
+	return os.Chmod(dst, 0o700)
 }
 
 // BuildUnixCLILauncherScript generates the POSIX profile-scoped `gorca` launcher script.
@@ -459,6 +485,9 @@ func BuildChildProcessEnv(p ChildEnvParams) (map[string]string, []string) {
 	pathKey, basePath := resolveInheritedPath(env)
 	if p.LauncherPath != "" {
 		binDir := filepath.Dir(p.LauncherPath)
+		if p.StructuredSession && p.UserDataRoot != "" && runtime.GOOS != "windows" {
+			basePath = PrependDirToPath(agentCLIAliasDir(p.UserDataRoot), basePath)
+		}
 		env[pathKey] = PrependDirToPath(binDir, basePath)
 		env["GORCA_CLI_COMMAND"] = p.LauncherPath
 		env["ORCA_CLI_COMMAND"] = p.LauncherPath
