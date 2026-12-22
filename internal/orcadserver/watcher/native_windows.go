@@ -77,6 +77,7 @@ func startNativeSubscription(ctx context.Context, sub *Subscription) error {
 		}
 		return err
 	}
+	sub.backend = "ReadDirectoryChangesW"
 	// Windows only starts buffering changes on the first read, not when the
 	// directory handle opens. Arm before returning a live subscription.
 	if err := arm(); err != nil {

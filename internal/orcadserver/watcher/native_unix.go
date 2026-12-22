@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,7 +14,7 @@ import (
 )
 
 const (
-	nativePollInterval = 120 * time.Millisecond
+	minPollInterval    = time.Second
 	nativeCrawlTimeout = time.Minute
 	nativeReadDirBatch = 256
 )
@@ -33,39 +34,77 @@ func startNativeSubscription(ctx context.Context, sub *Subscription) error {
 		return &SidecarError{Op: "subscribe", Message: "watch path is not a directory"}
 	}
 	cf := compileFilter(sub.path, sub.filter)
-	prev, err := snapshotTree(ctx, sub.done, cf)
+
+	changes := newChangeQueue(cf)
+	stop, err := watchTree(cf, changes)
+	if err == nil {
+		sub.backend = treeBackend
+		go func() {
+			defer close(sub.batches)
+			defer sub.Close()
+			lost := changes.deliver(sub)
+			stop()
+			if !lost {
+				return
+			}
+			log.Printf("orcad: watching %s by scanning: %s stopped covering it", sub.path, treeBackend)
+			deliverNativeBatch(sub, []Event{{Kind: EventOverflow, Path: sub.path}})
+			if prev, _, err := timedSnapshot(ctx, sub.done, cf); err == nil {
+				pollTree(ctx, sub, cf, prev, minPollInterval)
+			}
+		}()
+		return nil
+	}
+
+	sub.backend = "scan"
+	log.Printf("orcad: watching %s by scanning: %v", sub.path, err)
+	prev, pause, err := timedSnapshot(ctx, sub.done, cf)
 	if err != nil {
 		return fmt.Errorf("initialize watcher snapshot: %w", err)
 	}
-
 	go func() {
 		defer close(sub.batches)
 		defer sub.Close()
-		ticker := time.NewTicker(nativePollInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-sub.done:
-				return
-			case <-ticker.C:
-				curr, err := snapshotTree(ctx, sub.done, cf)
-				if err != nil {
-					// A partial tree is not a baseline. Signal lost precision and stop
-					// instead of reporting false deletes or repeatedly timing out.
-					if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-						deliverNativeBatch(sub, []Event{{Kind: EventOverflow, Path: sub.path}})
-					}
-					return
-				}
-				batch := diffTrees(cf, prev, curr)
-				prev = curr
-				if len(batch) > 0 {
-					deliverNativeBatch(sub, batch)
-				}
-			}
-		}
+		pollTree(ctx, sub, cf, prev, pause)
 	}()
 	return nil
+}
+
+// timedSnapshot also returns how long to wait before the next scan. Reading a
+// large tree takes seconds, so the wait grows with it and scanning stays under
+// a tenth of one core.
+func timedSnapshot(ctx context.Context, done <-chan struct{}, cf compiledFilter) (map[string]entryMeta, time.Duration, error) {
+	start := time.Now()
+	tree, err := snapshotTree(ctx, done, cf)
+	return tree, max(minPollInterval, 10*time.Since(start)), err
+}
+
+// pollTree finds changes by scanning, for trees the system cannot report on.
+func pollTree(ctx context.Context, sub *Subscription, cf compiledFilter, prev map[string]entryMeta, pause time.Duration) {
+	timer := time.NewTimer(pause)
+	defer timer.Stop()
+	for {
+		select {
+		case <-sub.done:
+			return
+		case <-timer.C:
+		}
+		curr, pause, err := timedSnapshot(ctx, sub.done, cf)
+		if err != nil {
+			// A partial tree is not a baseline. Signal lost precision and stop
+			// instead of reporting false deletes or repeatedly timing out.
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+				deliverNativeBatch(sub, []Event{{Kind: EventOverflow, Path: sub.path}})
+			}
+			return
+		}
+		batch := diffTrees(cf, prev, curr)
+		prev = curr
+		if len(batch) > 0 {
+			deliverNativeBatch(sub, batch)
+		}
+		timer.Reset(pause)
+	}
 }
 
 func (cf compiledFilter) shouldDescend(rel string) bool {
