@@ -177,3 +177,11 @@ func TestResizeKeepsHistory(t *testing.T) {
 		}
 	}
 }
+
+func TestHugeCSIParametersStayOnTheScreen(t *testing.T) {
+	for _, final := range "ABCDEFGHILMPSTXZ@adefr`" {
+		v := newVTState(20, 5, "")
+		v.Feed(fmt.Appendf(nil, "a\r\n\x1b[9223372036854775807%c", final))
+		v.Feed([]byte("text\r\n"))
+	}
+}

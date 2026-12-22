@@ -961,6 +961,9 @@ func (v *vtState) feedEscapeByte(b byte) {
 	}
 }
 
+// maxCSIParam bounds a parameter, so adding one to a position cannot overflow.
+const maxCSIParam = 1<<16 - 1
+
 func parseCSIIntsInto(s []byte, buf *[16]int) []int {
 	if len(s) == 0 {
 		return nil
@@ -984,7 +987,7 @@ func parseCSIIntsInto(s []byte, buf *[16]int) []int {
 			continue
 		}
 		if !inColon && b >= '0' && b <= '9' {
-			val = val*10 + int(b-'0')
+			val = min(val*10+int(b-'0'), maxCSIParam)
 		}
 	}
 	if count < len(buf) {
