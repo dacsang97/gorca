@@ -170,7 +170,7 @@ func renderGroupForm(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 // EnterRoom points the pane at a group's chat. Another group or thread starts empty.
 func (s *State) EnterRoom(group, thread string) {
 	if s.GroupID != group || s.ThreadID != thread {
-		s.Room = Room{}
+		s.Room, s.Panel.member = Room{}, ""
 	}
 	s.GroupID, s.ThreadID = group, thread
 }

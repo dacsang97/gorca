@@ -39,6 +39,9 @@ type GroupRoom struct {
 	Face    func(c *ui.Context, botID string, size float32)
 	Faces   func(c *ui.Context)
 	OnOlder func()
+	// OnBot shows a member's details; OnTitle the room's own.
+	OnBot   func(botID string)
+	OnTitle func()
 }
 
 const (
@@ -65,11 +68,17 @@ func RenderGroup(c *ui.Context, s *SessionState, room GroupRoom, cb Callbacks) {
 	}
 	s.focusFree = root.FocusWithin() || !c.Root().FocusWithin()
 	root.Children(func() {
-		ui.Row(c).FillWidth().Height(theme.HeaderH).Shrink(0).Justify(ui.Center).AlignItems(ui.Center).Gap(theme.Space2).Children(func() {
-			if room.Faces != nil {
-				room.Faces(c)
+		ui.Row(c).FillWidth().Height(theme.HeaderH).Shrink(0).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
+			title := nameButton(c.Key("room-title"), "Show "+room.Name+" details", room.OnTitle != nil, p)
+			title.Children(func() {
+				if room.Faces != nil {
+					room.Faces(c)
+				}
+				ui.Text(c, room.Name).FontSize(theme.FontSM).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary).SingleLine()
+			})
+			if room.OnTitle != nil && title.Clicked() {
+				room.OnTitle()
 			}
-			ui.Text(c, room.Name).FontSize(theme.FontSM).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary).SingleLine()
 		})
 		renderGroupTimeline(c, s, room, cb)
 		renderComposer(c, s, cb)
@@ -167,10 +176,16 @@ func renderGroupTurn(c *ui.Context, s *SessionState, room GroupRoom, post GroupP
 	p := cb.Palette
 	ui.Column(c).FillWidth().PaddingY(8).Gap(8).Children(func() {
 		ui.Row(c).FillWidth().Height(theme.ControlMD).AlignItems(ui.Center).Gap(theme.Space2).Children(func() {
-			if room.Face != nil {
-				room.Face(c, post.BotID, groupFaceSize)
+			who := nameButton(c.Key("who"), "Show "+post.Bot, room.OnBot != nil && post.BotID != "", p).MarginLeft(-4)
+			who.Children(func() {
+				if room.Face != nil {
+					room.Face(c, post.BotID, groupFaceSize)
+				}
+				ui.Text(c, post.Bot).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary).SingleLine().Shrink(1).MinWidth(0)
+			})
+			if room.OnBot != nil && post.BotID != "" && who.Clicked() {
+				room.OnBot(post.BotID)
 			}
-			ui.Text(c, post.Bot).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary).SingleLine().Shrink(1).MinWidth(0)
 			switch {
 			case post.Working:
 				uikit.Spinner(c, 11, p.TextMuted)
@@ -194,6 +209,19 @@ func renderGroupTurn(c *ui.Context, s *SessionState, room GroupRoom, post GroupP
 		turn.BotName, turn.RenderFork = post.Bot, nil
 		renderMessageActions(c, s, it, row, false, true, turn)
 	})
+}
+
+// nameButton holds a face and a name, and presses as one when clickable.
+func nameButton(c *ui.Context, label string, clickable bool, p theme.Palette) ui.Element {
+	if !clickable {
+		return ui.Row(c).PaddingX(4).Gap(theme.Space2).AlignItems(ui.Center).Shrink(1).MinWidth(0)
+	}
+	b := ui.ButtonBase(c).Label(label).Height(theme.ControlMD).PaddingX(4).Gap(theme.Space2).Radius(theme.RadiusMD).
+		AlignItems(ui.Center).Shrink(1).MinWidth(0).Cursor(ui.CursorPointer)
+	if b.Hovered() || b.FocusVisible() {
+		b.Background(p.FillTertiary)
+	}
+	return b
 }
 
 // mention adds "@name " to the message being written.

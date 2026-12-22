@@ -378,7 +378,7 @@ func (a *App) botsDo(what, bot, busyKey string, timeout time.Duration, method st
 }
 
 func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks {
-	a.cancelOtherBotPermissions(a.Bots.SelectedID)
+	a.cancelOtherBotPermissions(a.Bots.PanelBotID())
 	upd := func(b bots.Bot, updates map[string]any) {
 		a.Bots.ActionError = ""
 		a.botsDo("Saving "+b.Name, b.ID, "", botsCallTimeout, "bots.update", map[string]any{"botId": b.ID, "updates": updates}, nil)
@@ -443,15 +443,7 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 			}
 			return ch
 		},
-		OnSelect: func(id string) {
-			a.botsMeta.stashEditor()
-			a.botsMeta.editorSeq++
-			a.Bots.ClearKeys()
-			a.Bots.OpenFailure = ""
-			a.Bots.GroupID, a.Bots.ChatID, a.Bots.Confirm, a.Bots.ActionError = "", "", "", ""
-			a.Bots.SelectedID, a.Bots.Editing, a.Bots.Tab = id, "", bots.TabChat
-			a.InvalidateViews()
-		},
+		OnSelect:    a.selectBot,
 		OnTab:       func(tab int) { a.botsMeta.editorSeq++; a.Bots.ClearKeys(); a.Bots.Tab = tab; a.InvalidateViews() },
 		RenderFiles: func(c *ui.Context, b bots.Bot) { a.renderBotFiles(c, b, pal) },
 		RenderRoom:  func(c *ui.Context, g bots.Group) { a.renderBotRoom(c, g, pal) },
@@ -671,6 +663,17 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 	}
 }
 
+// selectBot shows the bot's own chat in the centre, leaving a group.
+func (a *App) selectBot(id string) {
+	a.botsMeta.stashEditor()
+	a.botsMeta.editorSeq++
+	a.Bots.ClearKeys()
+	a.Bots.OpenFailure = ""
+	a.Bots.GroupID, a.Bots.ChatID, a.Bots.Confirm, a.Bots.ActionError = "", "", "", ""
+	a.Bots.SelectedID, a.Bots.Editing, a.Bots.Tab = id, "", bots.TabChat
+	a.InvalidateViews()
+}
+
 // Bot homes still back file and chat operations, but have their own sidebar rows.
 func (a *App) botHomeIDs() map[string]bool {
 	if a.Bots == nil || !a.botsMeta.enabled.Load() {
@@ -785,6 +788,9 @@ func (a *App) openBotFileAt(b bots.Bot, file string, line, col int) {
 	if cl == nil || b.WorkspaceID == "" {
 		a.PostToast("This bot's home is not reachable from here")
 		return
+	}
+	if a.Bots.GroupID != "" {
+		a.selectBot(b.ID) // a group has no editor: its member's files open beside its own chat
 	}
 	a.botsMeta.editorSeq++
 	seq := a.botsMeta.editorSeq

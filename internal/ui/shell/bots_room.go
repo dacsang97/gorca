@@ -39,6 +39,8 @@ func (a *App) renderBotRoom(c *ui.Context, g bots.Group, p theme.Palette) {
 		Face:     func(c *ui.Context, botID string, size float32) { s.Face(c, botID, size, p) },
 		Faces:    func(c *ui.Context) { s.GroupFaces(c, g, 20, p) },
 		OnOlder:  func() { a.openBotRoom(g.ID, thread, msgs[0].Sequence) },
+		OnBot:    s.ShowMember,
+		OnTitle:  func() { s.ShowMember("") },
 	}
 	reload := func() {
 		a.postUI(func() {

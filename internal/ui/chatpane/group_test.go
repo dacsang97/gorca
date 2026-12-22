@@ -102,3 +102,22 @@ func TestGroupTurnShowsItsPartsAndItsBotCanBeMentioned(t *testing.T) {
 		t.Fatal(err, slices.Clone(busy.Texts()))
 	}
 }
+
+func TestGroupNamesOpenDetails(t *testing.T) {
+	s := NewSessionState("group:g/", "", "")
+	var opened []string
+	room := &GroupRoom{
+		Name: "Eco", Posts: []GroupPost{{ID: "a", BotID: "a1", Bot: "Ada", Parts: []string{"done"}}},
+		OnBot: func(id string) { opened = append(opened, id) }, OnTitle: func() { opened = append(opened, "title") },
+	}
+	tt, frames := groupTester(s, room, Callbacks{})
+	for _, label := range []string{"Show Ada", "Show Eco details"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err, tt.Texts())
+		}
+		frames()
+	}
+	if !slices.Equal(opened, []string{"a1", "title"}) {
+		t.Fatalf("opened %q", opened)
+	}
+}

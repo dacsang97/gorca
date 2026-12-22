@@ -112,3 +112,55 @@ func TestReplyPickerSetsWhoAnswers(t *testing.T) {
 		}
 	}
 }
+
+// A member's details open in the group's own panel, follow another member, and give way to the
+// group again; a bot that is gone opens nothing.
+func TestAGroupPanelShowsAMembersDetails(t *testing.T) {
+	s := groupState()
+	s.EnterRoom("g", "")
+	s.Room.Group = s.Groups[0]
+	cb := Callbacks{Palette: theme.Dark, Embedded: true}
+	tt := ui.NewTester(func(c *ui.Context) {
+		c.SetTheme(theme.Dark.UITheme())
+		Render(c, s, cb)
+	}, 1200, 700)
+	frames := func() { tt.Frame(); tt.Frame() }
+	frames()
+	s.Panel.Hidden = true
+	s.ShowMember("a")
+	frames()
+	if s.Panel.Hidden || !tt.HasText("Platform / Ada") || tt.HasText("Members") {
+		t.Fatalf("Ada's details are not shown: %q", tt.Texts())
+	}
+	if s.GroupID != "g" || s.PanelBotID() != "a" {
+		t.Fatalf("group %q, panel %q", s.GroupID, s.PanelBotID())
+	}
+	s.ShowMember("z")
+	frames()
+	if !tt.HasText("Platform / Zed") || tt.HasText("Platform / Ada") {
+		t.Fatalf("did not switch bots: %q", tt.Texts())
+	}
+	s.ShowMember("gone")
+	if s.PanelBotID() != "z" {
+		t.Fatalf("a missing bot changed the panel to %q", s.PanelBotID())
+	}
+	if err := tt.Click("Back to group"); err != nil {
+		t.Fatal(err, tt.Texts())
+	}
+	frames()
+	if !tt.HasText("Members") || tt.HasText("Platform / Zed") {
+		t.Fatalf("not back at the group: %q", tt.Texts())
+	}
+	if err := tt.Click("Details of Zed"); err != nil {
+		t.Fatal(err, tt.Texts())
+	}
+	s.Bots = s.Bots[:1] // Zed is deleted while shown.
+	frames()
+	if !tt.HasText("This bot is no longer here.") {
+		t.Fatalf("a deleted bot: %q", tt.Texts())
+	}
+	s.EnterRoom("g", "other")
+	if s.PanelBotID() != "" {
+		t.Fatalf("another chat still shows %q", s.PanelBotID())
+	}
+}

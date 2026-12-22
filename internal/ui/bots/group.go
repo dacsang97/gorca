@@ -45,7 +45,84 @@ func renderGroupDetail(c *ui.Context, s *State, cb Callbacks) {
 		if cb.RenderRoom != nil {
 			cb.RenderRoom(c, g)
 		}
-	}, func() { renderGroupPanel(c, s, g, cb) })
+	}, func() {
+		if d.member != "" {
+			renderMemberPanel(c, s, cb)
+			return
+		}
+		renderGroupPanel(c, s, g, cb)
+	})
+}
+
+// ShowMember shows a member's details in the group's right panel, opening the panel; "" goes
+// back to the group's own. A bot that is gone shows nothing new.
+func (s *State) ShowMember(botID string) {
+	d := &s.Panel
+	if botID != "" && !slices.ContainsFunc(s.Bots, func(b Bot) bool { return b.ID == botID }) {
+		return
+	}
+	d.Hidden = false
+	if d.member == botID {
+		return
+	}
+	d.prefs.generator.stop()
+	*d = DetailPanel{owner: "group:" + s.GroupID, member: botID, split: d.split, strip: d.strip}
+}
+
+// PanelBotID is the bot whose details are on screen: the selected one, or in a group the member
+// its panel shows.
+func (s *State) PanelBotID() string {
+	if s.GroupID != "" {
+		return s.Panel.member
+	}
+	return s.SelectedID
+}
+
+// renderMemberPanel is a member's own right panel, inside the group. What would open in the
+// centre goes to the bot's chat, as the group has no place for it.
+func renderMemberPanel(c *ui.Context, s *State, cb Callbacks) {
+	d, p := &s.Panel, cb.Palette
+	i := slices.IndexFunc(s.Bots, func(b Bot) bool { return b.ID == d.member })
+	if i < 0 {
+		ui.Column(c).Fill().MinWidth(0).Background(p.BgSidebar).Children(func() {
+			renderMemberCrumb(c, s, Bot{}, cb)
+			panelNote(c, "This bot is no longer here.", p)
+		})
+		return
+	}
+	b, inner := s.Bots[i], cb
+	open := func() { openBot(s, cb, b.ID) }
+	if cb.OnNewChat != nil {
+		inner.OnNewChat = func(bot Bot) { open(); cb.OnNewChat(bot) }
+	}
+	if cb.OnOpenFile != nil {
+		inner.OnOpenFile = func(bot Bot, file string) { open(); cb.OnOpenFile(bot, file) }
+	}
+	if cb.OnTab != nil {
+		inner.OnTab = func(tab int) { open(); cb.OnTab(tab) }
+	}
+	renderRightPanel(c, s, b, inner)
+}
+
+// renderMemberCrumb is the way back from a member's details: "Group / Bot", and to its chat.
+func renderMemberCrumb(c *ui.Context, s *State, b Bot, cb Callbacks) {
+	p, g := cb.Palette, s.OpenGroup()
+	ui.Row(c.Key("member-crumb")).FillWidth().Padding(6, 8).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+		if panelIcon(c, "Back to group", icons.ArrowLeft, p) {
+			s.ShowMember("")
+		}
+		title := g.Name
+		if b.ID != "" {
+			title += " / " + b.Name
+		}
+		ui.Text(c, title).FontSize(theme.FontBase).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+		if b.ID != "" && uikit.Button(c.Key("member-chat"), "Open chat", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM}).Shrink(0).Clicked() {
+			openBot(s, cb, b.ID)
+		}
+	})
+	if b.ID != "" && !slices.ContainsFunc(g.Members, func(m struct{ BotID string }) bool { return m.BotID == b.ID }) {
+		panelNote(c, "No longer in this group.", p)
+	}
 }
 
 func renderGroupTabs(c *ui.Context, s *State, g Group, cb Callbacks) {
@@ -132,7 +209,7 @@ func renderGroupPanel(c *ui.Context, s *State, g Group, cb Callbacks) {
 						continue
 					}
 					b := s.Bots[i]
-					row := ui.ButtonBase(c.Key("member-"+b.ID)).FillWidth().Padding(5, 8).Radius(theme.RadiusMD).Label("Open " + b.Name).Cursor(ui.CursorPointer)
+					row := ui.ButtonBase(c.Key("member-"+b.ID)).FillWidth().Padding(5, 8).Radius(theme.RadiusMD).Label("Details of " + b.Name).Cursor(ui.CursorPointer)
 					if row.Hovered() {
 						row.Background(p.FillTertiary)
 					}
@@ -146,7 +223,7 @@ func renderGroupPanel(c *ui.Context, s *State, g Group, cb Callbacks) {
 						})
 					})
 					if row.Clicked() {
-						openBot(s, cb, b.ID)
+						s.ShowMember(b.ID)
 					}
 				}
 			})

@@ -62,6 +62,9 @@ func renderRightPanel(c *ui.Context, s *State, b Bot, cb Callbacks) {
 			panelToggle(c, d, p)
 		})
 		theme.HDivider(c, p.BorderSubtle)
+		if d.member != "" {
+			renderMemberCrumb(c, s, b, cb)
+		}
 		ui.Column(c.Key("panel-" + b.ID)).FillWidth().Grow(1).MinHeight(0).Clip().Children(func() {
 			switch d.tab {
 			case panelChats:

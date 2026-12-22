@@ -15,6 +15,8 @@ import (
 
 // DetailPanel belongs to Bots. Changing its split or tab leaves Projects alone.
 type DetailPanel struct {
+	// member is the bot whose details a group's panel shows, "" for the group's own.
+	member                 string
 	activity               *itemActivity
 	history                *historySearch
 	prefs                  botPreferences
