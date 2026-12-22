@@ -140,7 +140,7 @@ func activateRuntimeImage(profile, stagedImage, digest string) (string, error) {
 		return "", err
 	}
 	target := filepath.Join(currentDir, name)
-	if err := os.Rename(tmpFile, target); err != nil {
+	if err := replacePrivateFile(tmpFile, target); err != nil {
 		return "", err
 	}
 	return target, nil
@@ -191,7 +191,7 @@ func stageRuntimeImage(profile, verifiedSource, digest string) (string, error) {
 		return "", err
 	}
 	generation := filepath.Join(cache, digest)
-	if err := os.Rename(staging, generation); err != nil {
+	if err := replacePrivateFile(staging, generation); err != nil {
 		// Another launcher may have published the same generation first.
 		if image, verifyErr := verifiedRuntimeImage(profile, digest, name); verifyErr == nil {
 			return image, nil
@@ -264,7 +264,7 @@ func stageCompanionCLIImage(profile, verifiedSource, runtimeDigest, cliDigest st
 		return "", err
 	}
 	targetBin := filepath.Join(genDir, name)
-	if err := os.Rename(tmpBin, targetBin); err != nil {
+	if err := replacePrivateFile(tmpBin, targetBin); err != nil {
 		if existing, gotDigest, vErr := verifiedCompanionCLIImage(profile, runtimeDigest); vErr == nil && gotDigest == cliDigest {
 			return existing, nil
 		}
@@ -357,7 +357,7 @@ func syncConPTYDir(sourceDir, targetDir, dllDigest, openConsoleDigest string) er
 		tmpFile := filepath.Join(tmpDir, name)
 		err = copyRuntimeImage(filepath.Join(sourceDir, name), tmpFile, want)
 		if err == nil {
-			err = os.Rename(tmpFile, dst)
+			err = replacePrivateFile(tmpFile, dst)
 		}
 		_ = os.RemoveAll(tmpDir)
 		if err != nil {
