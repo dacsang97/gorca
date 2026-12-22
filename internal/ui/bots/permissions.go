@@ -90,17 +90,23 @@ func agentName(agent string) string {
 	return agent
 }
 
-// permissionIcon is the composer glyph of a mode: an alert shield for Full access.
+// permissionIcon is a mode's glyph, Orca's: a hand to ask, an alert shield for Full access.
 func permissionIcon(mode string) *ui.SVG {
-	if mode == FullAccess {
+	switch mode {
+	case "acceptEdits":
+		return icons.FilePenLine
+	case "plan":
+		return icons.PencilRuler
+	case FullAccess:
 		return icons.ShieldAlert
 	}
-	return icons.Shield
+	return icons.Hand
 }
 
-// RenderPermissionPicker is the composer's permission control of a bot chat: a shield icon whose
-// tooltip and accessible name say the mode in force, opening a menu of the modes. pending is a mode
-// asked for and not yet saved (shown apart from the mode in force); onPick gets the chosen mode.
+// RenderPermissionPicker is the composer's permission control of a bot: the mode's icon, whose
+// tooltip and accessible name say whose permission it is and the mode in force, opening Orca's
+// menu of one-line modes (a mode's description shows on hover). pending is a mode asked for and
+// not yet saved (shown apart from the mode in force); onPick gets the chosen mode.
 func RenderPermissionPicker(c *ui.Context, s *State, b Bot, pending string, enabled bool, p theme.Palette, onPick func(mode string)) {
 	if s.PermMenus == nil {
 		s.PermMenus = map[string]*bool{}
@@ -111,7 +117,7 @@ func RenderPermissionPicker(c *ui.Context, s *State, b Bot, pending string, enab
 		s.PermMenus[b.ID] = open
 	}
 	name := PermissionName(b.PermissionMode)
-	label := "Permissions: " + name
+	label := "Permissions for " + b.Name + ": " + name
 	if pending != "" {
 		label += " (asking for " + PermissionName(pending) + ")"
 	}
@@ -126,9 +132,7 @@ func RenderPermissionPicker(c *ui.Context, s *State, b Bot, pending string, enab
 		Disabled: !enabled || pending != "",
 	}).Shrink(0)
 	m.Popup(func(panel ui.Element) {
-		uikit.StyleMenuPopup(panel, 280, p)
-		ui.Text(c, "Permissions for "+b.Name).FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).
-			TextColor(p.TextMuted).SingleLine().Padding(4, 9)
+		uikit.StyleMenuPopup(panel, 288, p)
 		for _, ch := range PermissionChoices(b.Agent, b.PermissionMode) {
 			if permissionMenuRow(c.Key("perm-"+ch.ID), m, ch, ch.ID == b.PermissionMode, p).Clicked() && ch.ID != b.PermissionMode {
 				onPick(ch.ID)
@@ -138,23 +142,29 @@ func RenderPermissionPicker(c *ui.Context, s *State, b Bot, pending string, enab
 }
 
 func permissionMenuRow(c *ui.Context, m ui.MenuParts, ch PermissionChoice, selected bool, p theme.Palette) ui.Element {
-	item := m.RadioItem(selected).Label(ch.Name).
-		MinHeight(30).PaddingX(9).PaddingY(5).Radius(theme.RadiusXS).Gap(8).
+	item := m.RadioItem(selected).Label(ch.Name).Tooltip(ch.Detail).
+		MinHeight(26).PaddingX(10).PaddingY(5).Radius(theme.RadiusSM).Gap(8).
 		AlignItems(ui.Center).AlignSelf(ui.Stretch).Transition(theme.MenuItemTransition)
 	if item.Pressed() {
 		item.Background(p.FillSecondary)
 	} else if item.Hovered() || item.Focused() || item.Highlighted() {
 		item.Background(p.FillTertiary)
 	}
+	ink, iconInk := p.TextPrimary, p.TextSecondary
+	if ch.ID == FullAccess {
+		ink, iconInk = p.Warning, p.Warning
+	}
 	item.Children(func() {
-		ui.Icon(c, permissionIcon(ch.ID)).Size(14, 14).TextColor(p.TextSecondary).Shrink(0)
-		ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
-			ui.Text(c, ch.Name).FontSize(theme.FontSM + 0.5).TextColor(p.TextPrimary).SingleLine()
-			ui.Text(c, ch.Detail).FontSize(theme.FontXS).TextColor(p.TextMuted)
+		// The dot's room stays when empty, so every row's icon and name line up.
+		ui.Row(c).Width(14).Shrink(0).Justify(ui.Center).Children(func() {
+			if selected {
+				ui.Box(c).Size(8, 8).Radius(theme.RadiusPill).Background(p.TextPrimary)
+			}
 		})
-		if selected {
-			ui.Icon(c, icons.Check).Size(12, 12).TextColor(p.TextSecondary).Shrink(0)
-		}
+		ui.Row(c).Gap(6).Grow(1).MinWidth(0).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, permissionIcon(ch.ID)).Size(14, 14).TextColor(iconInk).Shrink(0)
+			ui.Text(c, ch.Name).FontSize(theme.FontBase).TextColor(ink).SingleLine()
+		})
 	})
 	return item
 }
