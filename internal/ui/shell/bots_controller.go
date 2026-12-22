@@ -410,12 +410,11 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 		RenderCloudWebhook: a.renderCloudWebhook,
 		SearchChats:        a.searchBotChats,
 		LoadItemEvents:     a.loadItemEvents,
-		OnCloudSettings:    a.openCloudSettings, CloudEmail: a.cloudEmail(),
-		LocalActions: a.localBotActions(),
-		Palette:      pal,
-		RailVisible:  railVisible,
-		OnRefresh:    func() { go a.refreshBots(true, "") },
-		OnBack:       func() { a.SetActiveSection(apprail.SectionWorkspaces) },
+		LocalActions:       a.localBotActions(),
+		Palette:            pal,
+		RailVisible:        railVisible,
+		OnRefresh:          func() { go a.refreshBots(true, "") },
+		OnBack:             func() { a.SetActiveSection(apprail.SectionWorkspaces) },
 		LiveChat: func(ch bots.Chat) bots.Chat {
 			if sess := a.chatSession(ch.ID); sess != nil {
 				if ask, at, working, ok := sess.SidebarActivity(); ok {

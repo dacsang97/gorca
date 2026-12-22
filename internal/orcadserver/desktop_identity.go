@@ -256,7 +256,7 @@ func (s *runtimeServer) pairingOfferConsent(ctx context.Context, scope, reach st
 		what = "another computer"
 	}
 	detail := "Pair " + what + " with Orca on this computer. Once paired, it acts as you in Orca: it can see webhook keys, approve tools and change your bots."
-	switch err := askOwner(ctx, "Orca: pair a new device", "pair "+what, detail); {
+	switch err := askOwner(ctx, "GOrca: pair a new device", "pair "+what, detail); {
 	case err == nil:
 		return true, nil
 	case errors.Is(err, errNoOwnerDialog) && !s.hasDesktop():

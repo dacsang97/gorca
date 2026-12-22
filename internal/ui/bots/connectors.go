@@ -77,17 +77,6 @@ func connectorsCountLabel(d *connectorPage) string {
 
 func renderConnectors(c *ui.Context, s *State, b Bot, cb Callbacks, note func(string)) {
 	p := cb.Palette
-	if cb.OnCloudSettings != nil {
-		account := cb.CloudEmail
-		if account == "" {
-			account = "Sign in"
-		}
-		inset(c, p, "", func() {
-			if connectorRow(c, p, icons.Cloud, "Orca Cloud", account, cb.CloudEmail != "", nil) {
-				cb.OnCloudSettings()
-			}
-		})
-	}
 	if cb.LoadConnectors == nil {
 		note("Connectors require a local daemon.")
 		return

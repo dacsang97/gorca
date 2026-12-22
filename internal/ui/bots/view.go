@@ -16,8 +16,6 @@ type Callbacks struct {
 	LoadItemEvents     func(Bot, Item, func([]ItemEvent, bool, error))
 	SearchChats        func(Bot, string, func([]string, int, error))
 	RenderCloudWebhook func(*ui.Context, string)
-	OnCloudSettings    func()
-	CloudEmail         string
 	LocalActions
 	Palette                  theme.Palette
 	RailVisible              bool

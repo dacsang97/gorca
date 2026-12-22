@@ -66,7 +66,7 @@ func renderSchedules(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbac
 		if noDesktop {
 			panelNote(c, NoDesktopNote, p)
 		}
-		uikit.SectionGroup(c, "Prechecks", "A precheck is a shell command that runs as you before an automation starts, outside any agent's permission mode. Orca asks you to confirm it.", p, func() {
+		uikit.SectionGroup(c, "Prechecks", "A precheck is a shell command that runs as you before an automation starts, outside any agent's permission mode. GOrca asks you to confirm it.", p, func() {
 			for _, a := range d.Automations {
 				a := a
 				draft, ok := s.PrecheckDrafts[a.ID]

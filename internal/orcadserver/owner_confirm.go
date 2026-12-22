@@ -13,7 +13,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -28,7 +30,7 @@ const (
 )
 
 var (
-	errNoOwnerDialog  = errors.New("Orca could not show its confirmation on this computer (no screen session); do this on your paired phone")
+	errNoOwnerDialog  = errors.New("GOrca could not show its confirmation on this computer (no screen session); do this on your paired phone")
 	errNoOwnerCheck   = errors.New("this Mac can't check it is you (Touch ID or a login password): set a login password, or do this on your paired phone")
 	errOwnerDeclined  = errors.New("you did not confirm this")
 	errDetailTooLarge = errors.New("this is too long to confirm here; do it on your paired phone, or make it shorter")
@@ -44,7 +46,7 @@ var ownerDialog = func(ctx context.Context, title, summary, detail string) error
 	ctx, cancel := context.WithTimeout(ctx, ownerConfirmTimeout+15*time.Second)
 	defer cancel()
 	script := `display dialog "` + appleScriptString(detail) + `" with title "` + appleScriptString(title) +
-		`" buttons {"Cancel", "Allow"} default button "Cancel" cancel button "Cancel" with icon caution giving up after 120`
+		`" buttons {"Cancel", "Allow"} default button "Cancel" cancel button "Cancel" with icon ` + ownerDialogIcon() + ` giving up after 120`
 	out, err := exec.CommandContext(ctx, "/usr/bin/osascript", "-e", script).CombinedOutput()
 	if err != nil {
 		if strings.Contains(string(out), "-128") || strings.Contains(string(out), "User canceled") {
@@ -57,6 +59,33 @@ var ownerDialog = func(ctx context.Context, title, summary, detail string) error
 		return errOwnerDeclined
 	}
 	return ownerPresence(ctx, summary)
+}
+
+// ownerDialogIcon is the icon clause of the confirmation: GOrca's own app icon when orcad runs
+// from the packaged app bundle (Contents/Resources/AppIcon.icns beside it), the caution icon
+// everywhere else (a development build, a loose binary, a missing file). The path is derived from
+// orcad's own location, never from a client, and is quoted as an AppleScript string.
+func ownerDialogIcon() string {
+	self, err := os.Executable()
+	if err != nil || devBuild {
+		return "caution"
+	}
+	return ownerIconClause(self)
+}
+
+func ownerIconClause(orcadPath string) string {
+	if real, err := filepath.EvalSymlinks(orcadPath); err == nil {
+		orcadPath = real
+	}
+	dir := filepath.Dir(orcadPath)
+	if filepath.Base(dir) != "Resources" || filepath.Base(filepath.Dir(dir)) != "Contents" || !strings.HasSuffix(filepath.Dir(filepath.Dir(dir)), ".app") {
+		return "caution"
+	}
+	icon := filepath.Join(dir, "AppIcon.icns")
+	if fi, err := os.Stat(icon); err != nil || !fi.Mode().IsRegular() {
+		return "caution"
+	}
+	return `(POSIX file "` + appleScriptString(icon) + `" as alias)`
 }
 
 // ownerPresence asks macOS to check it is the owner (Touch ID or their login password,
@@ -109,7 +138,7 @@ func askOwner(ctx context.Context, title, summary, detail string) error {
 	if r := []rune(summary); len(r) > 120 {
 		summary = string(r[:120]) + "…"
 	}
-	return ownerDialog(ctx, title, "Orca: "+summary, "Orca asks you to confirm:\n\n"+visibleText(detail))
+	return ownerDialog(ctx, title, "GOrca: "+summary, "GOrca asks you to confirm:\n\n"+visibleText(detail))
 }
 
 // visibleText shows what could hide in text: direction overrides, zero-width and other invisible
@@ -185,7 +214,7 @@ const appOnlyGuidance = "Only the owner does this: in the GOrca app installed on
 
 // appOnlyNoDesktop: the same, where orcad knows no GOrca desktop here (an app run from a disk
 // image or another folder, or Linux): only a paired phone does it.
-const appOnlyNoDesktop = "Only the owner does this, and this computer's GOrca app is not one Orca recognises (install it in Applications from the release), so do it on your paired phone."
+const appOnlyNoDesktop = "Only the owner does this, and this computer's GOrca app is not one GOrca recognises (install it in Applications from the release), so do it on your paired phone."
 
 // appPrincipal is the caller's app principal: a paired device's, or the desktop's.
 func appPrincipal(ctx context.Context, given *paired.Principal) *paired.Principal {
