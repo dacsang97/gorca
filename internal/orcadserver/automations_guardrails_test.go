@@ -93,9 +93,25 @@ func TestAutomationWorktreePruneSixGatesPreservesDirtyUnpushedAndRevert(t *testi
 			CreatedAt:    ts,
 			DispatchedAt: &ts,
 		}
-		prov, failStatus, err := s.automations.ProvisionAutomationWorkspace(ctx, profID, auto, r)
+		runAutomation := auto
+		if i == 1 {
+			runAutomation.Name = "日次監査"
+			r.Title = "日次監査 #1"
+		}
+		prov, failStatus, err := s.automations.ProvisionAutomationWorkspace(ctx, profID, runAutomation, r)
 		if err != nil {
 			t.Fatalf("ProvisionAutomationWorkspace(%d) failed (%s): %v", i, failStatus, err)
+		}
+		if i == 1 {
+			if wt := prov.Worktree; wt.DisplayName != r.Title || !strings.HasPrefix(wt.Branch, "auto-task-") {
+				t.Fatalf("non-Latin run workspace: displayName=%q, branch=%q", wt.DisplayName, wt.Branch)
+			}
+			reloaded, rpcErr := s.catalog.resolveWorktree(ctx, prov.Worktree.ID)
+			if rpcErr != nil || reloaded.DisplayName != r.Title {
+				t.Fatalf("reloaded workspace display name = %q, error = %v", reloaded.DisplayName, rpcErr)
+			}
+		} else if wt := prov.Worktree; wt.DisplayName != wt.Branch {
+			t.Fatalf("ASCII run workspace: displayName=%q, branch=%q", wt.DisplayName, wt.Branch)
 		}
 		wtID := prov.Worktree.ID
 		r.WorkspaceID = &wtID

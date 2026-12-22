@@ -242,10 +242,10 @@ type rgLineMatch struct {
 	Text    string
 }
 
-// --crlf lets $ match before CRLF, but rejects an explicit CR and changes \z
-// and negated multiline matching. Only odd runs of backslashes start an escape.
+// --crlf lets $ match before CRLF, but prevents matching between CR and LF.
+// Disable it for explicit CR escapes, \z, and negated multiline matching.
 var rgCRLFIncompatibleRegex = regexp.MustCompile(`(?i)\r|\(\s*\?[[:word:][:space:]]*-[[:word:][:space:]]*m|` +
-	`(?:^|[^\\])(?:\\\\)*\\(?:[rz]|[xu]\s*\{[[:space:]0]*d\s*\}|(?:x\s*0|u(?:\s*0){3}|u(?:\s*0){7})\s*d)`)
+	`(?:^|[^\\])(?:\\\\)*\\(?:[rz]|c\s*m|0*15(?:[^0-9]|$)|o\s*\{[[:space:]0]*15\s*\}|(?:[xu]\s*\{|N\s*\{\s*U\+)[[:space:]0]*d\s*\}|(?:x\s*0|u(?:\s*0){3}|u(?:\s*0){7})\s*d)`)
 
 // searchWorkspaceContentRG runs hardened `rg --json` inside treePath, re-verifying every matched
 // path against os.OpenRoot and converting byte offsets to 1-based UTF-8 rune columns.
@@ -264,8 +264,12 @@ func searchWorkspaceContentRG(
 	args := append(baseRGArgs(false), "--json")
 	if !useRegex {
 		args = append(args, "--fixed-strings")
-	} else if strings.Contains(query, "$") && !rgCRLFIncompatibleRegex.MatchString(query) {
-		args = append(args, "--crlf")
+	} else {
+		// Keep ripgrep's default engine unless the pattern needs PCRE2.
+		args = append(args, "--engine", "auto")
+		if strings.Contains(query, "$") && !rgCRLFIncompatibleRegex.MatchString(query) {
+			args = append(args, "--crlf")
+		}
 	}
 	if wholeWord {
 		args = append(args, "--word-regexp")
