@@ -122,6 +122,10 @@ type SessionState struct {
 	modeMenu bool
 	// bounds is the pane's box on the last frame, which the picker stays in.
 	bounds ui.Rect
+	// mentions are the members a group's messages may name; linked keeps each reply with
+	// those names made links.
+	mentions []orcarpc.MentionName
+	linked   map[string]string
 	// caretToEnd asks the composer to put its caret after a message that
 	// was put back.
 	caretToEnd bool

@@ -1,6 +1,7 @@
 package chatpane
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -39,6 +40,8 @@ type GroupRoom struct {
 	Face    func(c *ui.Context, botID string, size float32)
 	Faces   func(c *ui.Context)
 	OnOlder func()
+	// Names are the members an @Name in a message addresses.
+	Names []orcarpc.MentionName
 	// OnBot shows a member's details; OnTitle the room's own.
 	OnBot   func(botID string)
 	OnTitle func()
@@ -59,6 +62,9 @@ func (s *SessionState) ScrollToLatest() { s.list = ui.ListState{FollowEnd: true}
 func RenderGroup(c *ui.Context, s *SessionState, room GroupRoom, cb Callbacks) {
 	p := cb.Palette
 	s.syncGroup(room, cb.Offline)
+	s.MDOpts.LinkColor = func(dest string) (ui.Color, bool) {
+		return p.Accent, strings.HasPrefix(dest, MentionScheme)
+	}
 	cb.BotName = room.Name
 
 	root := ui.Column(c).Fill().Background(p.ChatCanvas)
@@ -99,6 +105,9 @@ func (s *SessionState) syncGroup(room GroupRoom, offline bool) {
 		}
 		rows[i] = &orcarpc.ChatItem{ItemID: post.ID, ObservedAt: post.At, Body: body}
 		byID[post.ID] = rows[i]
+	}
+	if !slices.Equal(s.mentions, room.Names) {
+		s.mentions, s.linked = room.Names, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -203,7 +212,7 @@ func renderGroupTurn(c *ui.Context, s *SessionState, room GroupRoom, post GroupP
 			return
 		}
 		for i, part := range post.Parts {
-			markdown.View(c.Key(i), part, s.mdOpts(p)).FillWidth()
+			markdown.View(c.Key(i), s.linkMentions(part), s.mdOpts(p)).FillWidth()
 		}
 		turn := cb
 		turn.BotName, turn.RenderFork = post.Bot, nil
@@ -222,6 +231,52 @@ func nameButton(c *ui.Context, label string, clickable bool, p theme.Palette) ui
 		b.Background(p.FillTertiary)
 	}
 	return b
+}
+
+// MentionScheme starts the link an @Name in a member's reply becomes; a member's id follows.
+const MentionScheme = "mention:"
+
+var mentionLabel = strings.NewReplacer(`\`, `\\`, "[", `\[`, "]", `\]`, "*", `\*`, "_", `\_`)
+
+// linkMentions is text with each @Name of a member made a link to them, in bold.
+func (s *SessionState) linkMentions(text string) string {
+	if linked, ok := s.linked[text]; ok {
+		return linked
+	}
+	var out strings.Builder
+	last := 0
+	for _, m := range orcarpc.FindMentions(text, s.mentions) {
+		if m.Start > 0 && text[m.Start-1] == '[' {
+			continue // already a link's words
+		}
+		out.WriteString(text[last:m.Start])
+		out.WriteString("[**" + mentionLabel.Replace(text[m.Start:m.End]) + "**](" + MentionScheme + m.IDs[0] + ")")
+		last = m.End
+	}
+	linked := text
+	if last > 0 {
+		out.WriteString(text[last:])
+		linked = out.String()
+	}
+	if s.linked == nil {
+		s.linked = map[string]string{}
+	}
+	s.linked[text] = linked
+	return linked
+}
+
+// mentionSpans is the owner's words with each @Name of a member marked; nil when none is named.
+func (s *SessionState) mentionSpans(text string, color ui.Color) []ui.Span {
+	var spans []ui.Span
+	last := 0
+	for _, m := range orcarpc.FindMentions(text, s.mentions) {
+		spans = append(spans, ui.Span{Text: text[last:m.Start]}, ui.Span{Text: text[m.Start:m.End], Color: color, Weight: theme.WeightSemibold})
+		last = m.End
+	}
+	if spans != nil {
+		spans = append(spans, ui.Span{Text: text[last:]})
+	}
+	return spans
 }
 
 // Draft is the message being written.

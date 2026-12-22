@@ -1,7 +1,10 @@
 package shell
 
 import (
+	"fmt"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcad"
@@ -29,12 +32,25 @@ func (a *App) renderBotRoom(c *ui.Context, g bots.Group, p theme.Palette) {
 		a.botsMeta.room = key
 		sess.ScrollToLatest()
 	}
-	sess.MDOpts.OnLink = func(link string) { a.openChatLink("folder:"+g.FolderWorkspaceID, link) }
+	sess.MDOpts.OnLink = func(link string) {
+		if id, ok := strings.CutPrefix(link, chatpane.MentionScheme); ok {
+			s.ShowMember(id)
+			return
+		}
+		a.openChatLink("folder:"+g.FolderWorkspaceID, link)
+	}
+	var names []orcarpc.MentionName
+	for _, m := range g.Members {
+		if i := slices.IndexFunc(s.Bots, func(b bots.Bot) bool { return b.ID == m.BotID }); i >= 0 {
+			names = append(names, orcarpc.MentionName{ID: m.BotID, Name: s.Bots[i].Name})
+		}
+	}
 
 	msgs := s.Room.Messages
 	room := chatpane.GroupRoom{
 		Name:     g.Name,
 		Posts:    roomPosts(msgs),
+		Names:    names,
 		Working:  bots.RoomWorking(msgs),
 		HasOlder: s.Room.HasOlder,
 		Face:     func(c *ui.Context, botID string, size float32) { s.Face(c, botID, size, p) },
@@ -108,6 +124,9 @@ func roomPosts(msgs []bots.Message) []chatpane.GroupPost {
 		post := chatpane.GroupPost{ID: m.ID, Text: m.Text, At: m.CreatedAt, Caption: m.Author.Kind == "bot"}
 		out = append(out, post)
 		for i, t := range m.Turns {
+			if asker := slices.IndexFunc(m.Turns, func(a bots.Turn) bool { return t.HandedBy != "" && a.BotID == t.HandedBy }); asker >= 0 {
+				out = append(out, chatpane.GroupPost{ID: m.ID + "/asked" + strconv.Itoa(i), Text: m.Turns[asker].BotName + " asked " + t.BotName, At: m.CreatedAt, Caption: true})
+			}
 			turn := chatpane.GroupPost{
 				ID: m.ID + "/" + strconv.Itoa(i), BotID: t.BotID, Bot: t.BotName, At: m.CreatedAt + t.DurationMs,
 				Parts: orcarpc.GroupReplyParts(t.Reply, t.Answer), Working: bots.TurnWorking(t),
@@ -117,6 +136,9 @@ func roomPosts(msgs []bots.Message) []chatpane.GroupPost {
 				turn.Note = bots.TurnNote(t)
 			}
 			out = append(out, turn)
+		}
+		if m.PausedAfter > 0 {
+			out = append(out, chatpane.GroupPost{ID: m.ID + "/paused", Text: fmt.Sprintf("Paused after %d hand-offs. Reply to continue.", m.PausedAfter), At: m.CreatedAt, Caption: true})
 		}
 	}
 	return out

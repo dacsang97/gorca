@@ -143,3 +143,24 @@ func TestGroupPicksTheRespondersModel(t *testing.T) {
 		t.Fatalf("picked %q", picked)
 	}
 }
+
+// A member's name with spaces is marked whole, in a reply and in the owner's words; quoted code
+// and a markdown link's words are left alone.
+func TestGroupMentionsAreMarked(t *testing.T) {
+	s := NewSessionState("group:g/", "", "")
+	s.mentions = []orcarpc.MentionName{{ID: "e", Name: "Agent Platform Engineer"}}
+	for in, want := range map[string]string{
+		"ask @Agent Platform Engineer now": "ask [**@Agent Platform Engineer**](mention:e) now",
+		"`@Agent Platform Engineer`":       "`@Agent Platform Engineer`",
+		"[@Agent Platform Engineer](u)":    "[@Agent Platform Engineer](u)",
+		"nobody here":                      "nobody here",
+	} {
+		if got := s.linkMentions(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+	spans := s.mentionSpans("hi @agent platform engineer!", theme.Dark.Accent)
+	if len(spans) != 3 || spans[1].Text != "@agent platform engineer" || spans[2].Text != "!" {
+		t.Fatalf("spans %+v", spans)
+	}
+}

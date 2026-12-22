@@ -527,8 +527,15 @@ func renderUser(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, row int, p
 // renderUserText draws a user's words. A long message shows its start
 // over the button that shows the rest.
 func renderUserText(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, row int, text string, p theme.Palette) {
+	spans := s.mentionSpans(text, p.Accent)
 	words := func() ui.Element {
-		return ui.Text(c, text).FontSize(theme.FontMD).LineHeight(1.45).TextColor(p.ChatText).Shrink(0).Selectable()
+		var t ui.Element
+		if spans != nil {
+			t = ui.RichText(c, spans...)
+		} else {
+			t = ui.Text(c, text)
+		}
+		return t.FontSize(theme.FontMD).LineHeight(1.45).TextColor(p.ChatText).Shrink(0).Selectable()
 	}
 	if len(text) <= userFoldBytes && strings.Count(text, "\n") < userFoldLines {
 		words()

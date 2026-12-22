@@ -16,7 +16,14 @@ type Chat struct {
 	ID, Title, Agent, Status, LastAsk string
 	UpdatedAt                         int64
 	Home, Closed                      bool
+	// GroupID is the room a member chat belongs to; such a chat is not one of the bot's own.
+	GroupID string
 }
+
+// listed reports whether a chat shows among the bot's own: a group's member chat only while it
+// waits for the owner.
+func (ch Chat) listed() bool { return !ch.Closed && (ch.GroupID == "" || ch.NeedsReply) }
+
 type Source struct {
 	App  string
 	Bots []struct {
@@ -50,12 +57,16 @@ type Message struct {
 	Author     struct{ Kind, Name string }
 	ServeState string
 	Turns      []Turn
+	// PausedAfter is how many hand-offs ran when a cap refused the next one.
+	PausedAfter int
 }
 type (
 	Turn struct {
 		OperationID, BotID, BotName          string
 		Reply, Answer, Error, Outcome, State string
-		DurationMs                           int64
+		// HandedBy is the bot that handed this turn the post.
+		HandedBy   string
+		DurationMs int64
 	}
 	Room struct {
 		Group    Group

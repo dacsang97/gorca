@@ -299,7 +299,7 @@ func renderPanelChats(c *ui.Context, s *State, b Bot, cb Callbacks) {
 		}
 	}
 	chats := slices.DeleteFunc(slices.Clone(liveChats(data.Chats, cb)), func(ch Chat) bool {
-		return ch.Closed || q != "" && !history[ch.ID] && len(workers[ch.ID]) == 0 && !chatMatches(b, ch, q) && !strings.Contains(strings.ToLower(ch.LastAnswer), q)
+		return !ch.listed() || q != "" && !history[ch.ID] && len(workers[ch.ID]) == 0 && !chatMatches(b, ch, q) && !strings.Contains(strings.ToLower(ch.LastAnswer), q)
 	})
 	rank := func(ch Chat) int {
 		switch {
