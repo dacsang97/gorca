@@ -56,20 +56,19 @@ func TestPictureIsSavedOnlyWhenSaveIsPressed(t *testing.T) {
 
 func TestPictureCancelAndDefaultColorClearThemselves(t *testing.T) {
 	b := Bot{ID: "b", Name: "Scout", Avatar: "mascot:A1", AvatarColor: "#c9b8e8", AvatarOutfit: "party"}
-	_, tt, saves, click := pictureTester(t, b)
+	_, _, saves, click := pictureTester(t, b)
 	click("Color Sky")
 	click("Outfit None")
 	click("Save picture")
 	if len(*saves) != 1 || (*saves)[0] != (lookSave{"mascot:A1", "", ""}) {
 		t.Fatalf("the default color and no outfit save as \"\" so orcad clears them: %v", *saves)
 	}
-	_, tt, saves, click = pictureTester(t, b)
+	_, _, saves, click = pictureTester(t, b)
 	click("Next picture")
 	click("Cancel")
 	if len(*saves) != 0 {
 		t.Fatal("Cancel saved")
 	}
-	_ = tt
 }
 
 func TestAnUploadedPictureIsOneMoreFaceAndKeepsItsLook(t *testing.T) {
