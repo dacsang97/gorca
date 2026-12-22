@@ -146,13 +146,10 @@ func (m *agentSessionManager) createFork(ctx context.Context, env orcarpc.AgentS
 	// A retry is answered from its receipt first, even if the source or the bot is gone since.
 	m.mu.Lock()
 	if existing := m.sessions[sid]; existing != nil {
-		replay, refusal, ok := m.checkEnvelopeAndReplayLocked(existing, env, callerKey, true)
+		reply := mutationReplyLocked(existing, env, callerKey, true)
 		m.mu.Unlock()
-		if !ok {
-			if replay != nil {
-				return replay, nil
-			}
-			return refusal, nil
+		if reply != nil {
+			return reply, nil
 		}
 		return refuse("agent_session_conflict", "Another chat already has this id.")
 	}
@@ -184,11 +181,8 @@ func (m *agentSessionManager) createFork(ctx context.Context, env orcarpc.AgentS
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	existing := m.sessions[sid]
-	if replay, refusal, ok := m.checkEnvelopeAndReplayLocked(existing, env, callerKey, true); !ok {
-		if replay != nil {
-			return replay, nil
-		}
-		return refusal, nil
+	if reply := mutationReplyLocked(existing, env, callerKey, true); reply != nil {
+		return reply, nil
 	}
 	if existing != nil {
 		return refuse("agent_session_conflict", "Another chat already has this id.")
