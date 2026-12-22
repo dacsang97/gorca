@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
@@ -42,7 +43,7 @@ type Message struct {
 	Turns      []Turn
 }
 type (
-	Turn struct{ BotName, Reply, Error, Outcome, State string }
+	Turn struct{ BotName, Reply, Answer, Error, Outcome, State string }
 	Room struct {
 		Group    Group
 		Messages []Message
@@ -79,6 +80,7 @@ type LocalState struct {
 	Sources                                         []Source
 	Groups                                          []Group
 	Room                                            Room
+	RoomList                                        ui.ListState // the room transcript's place
 	GroupID, ThreadID, ChatID, Confirm, ActionError string
 	Drafts                                          map[string]string
 }
@@ -194,22 +196,7 @@ func renderRoom(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 		}
 	})
 	theme.HDivider(c, p.BorderSubtle)
-	ui.Scroll(c.Key("room-" + g.ID + s.ThreadID)).FillWidth().Grow(1).MinHeight(0).Children(func() {
-		ui.Column(c).FillWidth().Padding(20).Gap(14).Children(func() {
-			if s.Room.HasOlder && len(s.Room.Messages) > 0 && action(c, "older", "Load older messages", p, false) {
-				cb.OnRoom(g.ID, s.ThreadID, s.Room.Messages[0].Sequence)
-			}
-			if len(s.Room.Messages) == 0 {
-				ui.Text(c, "Mention a bot with @ or ask the group a question.").TextColor(p.TextMuted).Wrap()
-			}
-			replies := &markdown.Options{Theme: p.MarkdownTheme(), WrapCode: true, OnLink: func(link string) { cb.OnRoomLink(g, link) }}
-			for _, msg := range s.Room.Messages {
-				ui.Column(c.Key(msg.ID)).FillWidth().Gap(14).Children(func() {
-					renderRoomMessage(c, msg, replies, p)
-				})
-			}
-		})
-	})
+	renderRoomMessages(c, s, p, cb)
 	ui.Row(c).FillWidth().Padding(12).Gap(8).AlignItems(ui.Center).Children(func() {
 		key := g.ID + "/" + s.ThreadID
 		draft := s.Drafts[key]
@@ -222,6 +209,47 @@ func renderRoom(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 			cb.OnGroupSend(g, s.ThreadID, draft)
 		}
 	})
+}
+
+// renderRoomMessages is the room's transcript. It opens at the newest message and follows the
+// end while it shows it; rows are known by message, so older ones load in above the reader.
+func renderRoomMessages(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
+	g, msgs := s.Room.Group, s.Room.Messages
+	ui.Column(c.Key("room-" + g.ID + s.ThreadID)).FillWidth().Grow(1).MinHeight(0).Children(func() {
+		if len(msgs) == 0 {
+			ui.Text(c, "Mention a bot with @ or ask the group a question.").Padding(20).TextColor(p.TextMuted).Wrap()
+			return
+		}
+		list := &s.RoomList
+		list.FollowEnd = true
+		list.Key = func(i int) any { return msgs[i].ID }
+		replies := &markdown.Options{Theme: p.MarkdownTheme(), WrapCode: true, OnLink: func(link string) { cb.OnRoomLink(g, link) }}
+		top := float32(20)
+		if s.Room.HasOlder {
+			top = 44 // Room for the button over the first message.
+		}
+		ui.List(c, list, len(msgs), func(i int) {
+			ui.Column(c).FillWidth().PaddingX(20).Gap(14).Children(func() {
+				renderRoomMessage(c, msgs[i], replies, p)
+			})
+		}).Fill().Gap(14).Padding(top, 0, 20, 0)
+		if first, last := list.Visible(); s.Room.HasOlder && first == 0 && last >= first {
+			ui.Row(c).Absolute().Top(8).Left(0).Right(0).Justify(ui.Center).PassThrough().Children(func() {
+				if action(c, "older", "Load older messages", p, false) {
+					cb.OnRoom(g.ID, s.ThreadID, msgs[0].Sequence)
+				}
+			})
+		}
+	})
+}
+
+// EnterRoom points the pane at a group's chat. Another group or thread starts empty, and at
+// its newest message.
+func (s *State) EnterRoom(group, thread string) {
+	if s.GroupID != group || s.ThreadID != thread {
+		s.Room, s.RoomList = Room{}, ui.ListState{}
+	}
+	s.GroupID, s.ThreadID = group, thread
 }
 
 func renderRoomMessage(c *ui.Context, msg Message, replies *markdown.Options, p theme.Palette) {
@@ -241,10 +269,13 @@ func renderRoomMessage(c *ui.Context, msg Message, replies *markdown.Options, p 
 	}
 	for _, turn := range msg.Turns {
 		roomText(c, turn.BotName, p, func() {
-			if turn.Reply != "" {
-				markdown.View(c, turn.Reply, replies).FillWidth()
-			} else {
+			parts := orcarpc.GroupReplyParts(turn.Reply, turn.Answer)
+			if len(parts) == 0 {
 				ui.Text(c, turnNote(turn)).FontSize(theme.FontBase).TextColor(p.TextMuted).Wrap()
+				return
+			}
+			for i, part := range parts {
+				markdown.View(c.Key(i), part, replies).FillWidth()
 			}
 		})
 	}

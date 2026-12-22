@@ -283,10 +283,7 @@ func (a *App) localBotActions() bots.LocalActions {
 func (a *App) openBotRoom(id, thread string, before int) {
 	s := a.Bots
 	s.ClearKeys()
-	if s.GroupID != id || s.ThreadID != thread {
-		s.Room = bots.Room{}
-	}
-	s.GroupID, s.ThreadID = id, thread
+	s.EnterRoom(id, thread)
 	a.botsMeta.roomSeq++
 	seq := a.botsMeta.roomSeq
 	go func() {

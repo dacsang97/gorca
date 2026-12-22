@@ -2,6 +2,7 @@ package orcadserver
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -327,4 +328,18 @@ func TestGroupStopTouchesOnlyThisRoomsTurns(t *testing.T) {
 		msgs := e.groupMessages(t, g["id"].(string), "")
 		return len(msgs) == 2 && msgs[1].ServeState == "done"
 	})
+}
+
+// A record saved before turns had an answer loads, and the next member sees an imported turn's
+// answer with its reply.
+func TestGroupTurnAnswerReachesContextAndOldRecordsLoad(t *testing.T) {
+	var msg botGroupMessage
+	if err := json.Unmarshal([]byte(`{"id":"m","turns":[{"botId":"a","botName":"A","reply":"Sent it.","state":"done"}]}`), &msg); err != nil || msg.Turns[0].Answer != "" {
+		t.Fatalf("old record: %+v %v", msg, err)
+	}
+	msg.Turns[0].Answer = "The build is green."
+	got := groupContextFor([]botGroupMessage{msg}, botGroupMember{BotID: "b", SessionID: "s"})
+	if !strings.Contains(got, `Sent it.\n\nThe build is green.`) {
+		t.Fatalf("context: %s", got)
+	}
 }

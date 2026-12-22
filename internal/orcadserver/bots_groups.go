@@ -24,6 +24,7 @@ import (
 
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
+	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
 const (
@@ -87,17 +88,20 @@ type botGroupAuthor struct {
 }
 
 type botGroupTurn struct {
-	OperationID string   `json:"operationId"`
-	BotID       string   `json:"botId"`
-	BotName     string   `json:"botName"`
-	Avatar      *string  `json:"avatar"`
-	Agent       string   `json:"agent"`
-	SessionID   string   `json:"sessionId"`
-	Error       string   `json:"error,omitempty"`
-	Reply       *string  `json:"reply,omitempty"`
-	Outcome     string   `json:"outcome,omitempty"`
-	DurationMs  int64    `json:"durationMs,omitempty"`
-	HandedOff   []string `json:"handedOff,omitempty"`
+	OperationID string  `json:"operationId"`
+	BotID       string  `json:"botId"`
+	BotName     string  `json:"botName"`
+	Avatar      *string `json:"avatar"`
+	Agent       string  `json:"agent"`
+	SessionID   string  `json:"sessionId"`
+	Error       string  `json:"error,omitempty"`
+	Reply       *string `json:"reply,omitempty"`
+	// Answer is the turn's answer to another member's request, sent as mail. Orca's imported
+	// turns have it; GOrca's own group turns do not record mail they send.
+	Answer     string   `json:"answer,omitempty"`
+	Outcome    string   `json:"outcome,omitempty"`
+	DurationMs int64    `json:"durationMs,omitempty"`
+	HandedOff  []string `json:"handedOff,omitempty"`
 	// GOrca: where the turn stands (queued, running, done, stopped, failed), and the member chat
 	// message that carries it (so Stop can take it off that chat's queue).
 	State         string `json:"state,omitempty"`
@@ -588,8 +592,15 @@ func groupContextFor(msgs []botGroupMessage, mem botGroupMember) string {
 			lines = append(lines, line{Author: m.Author, Text: m.Text})
 		}
 		for _, t := range m.Turns {
-			if t.Reply != nil && *t.Reply != "" && t.BotID != mem.BotID {
-				lines = append(lines, line{Author: botGroupAuthor{Kind: "bot", ID: t.BotID, Name: t.BotName}, Text: *t.Reply})
+			if t.BotID == mem.BotID {
+				continue
+			}
+			var reply string
+			if t.Reply != nil {
+				reply = *t.Reply
+			}
+			if parts := orcarpc.GroupReplyParts(reply, t.Answer); len(parts) > 0 {
+				lines = append(lines, line{Author: botGroupAuthor{Kind: "bot", ID: t.BotID, Name: t.BotName}, Text: strings.Join(parts, "\n\n")})
 			}
 		}
 	}
