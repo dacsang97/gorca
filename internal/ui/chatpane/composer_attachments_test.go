@@ -39,6 +39,24 @@ func TestAttachPickedKeepsTwentyInOrder(t *testing.T) {
 	}
 }
 
+// The round button is a circle of Orca's size in every state and width, on the bar's middle line.
+func TestPrimaryButtonIsACircle(t *testing.T) {
+	for _, width := range []int{900, 340} {
+		s := idleChat(t)
+		tester := pane(s, &Callbacks{Palette: theme.Light, BotName: "Ana", OnPickFiles: func(string) {}}, width, 640)
+		for _, draft := range []string{"", "one\ntwo\nthree"} {
+			s.composer.Set(draft)
+			tester.Frame()
+			tester.Frame()
+			send, ok := tester.Find("Send")
+			attach, _ := tester.Find("Attach file")
+			if !ok || send.W != primarySize || send.H != primarySize || send.Y+send.H/2 != attach.Y+attach.H/2 {
+				t.Errorf("width %d draft %q: Send %+v, Attach %+v", width, draft, send, attach)
+			}
+		}
+	}
+}
+
 // The bar has Attach file at its start for a chat that asks for it, and a chip says why its file
 // could not go.
 func TestAttachButtonAndFailedChip(t *testing.T) {

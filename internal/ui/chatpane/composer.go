@@ -274,7 +274,7 @@ func renderComposerCard(c *ui.Context, s *SessionState, cb Callbacks) (barWidth 
 			s.clearNotice()
 		}
 
-		actions := ui.Row(c.Key("actions")).FillWidth().Gap(4)
+		actions := ui.Row(c.Key("actions")).FillWidth().Gap(4).AlignItems(ui.Center)
 		// The bar's width is the pane's to give, whatever it holds; before
 		// its first layout it is taken to have room.
 		w := actions.LayoutBounds().W
@@ -306,35 +306,51 @@ func renderComposerCard(c *ui.Context, s *SessionState, cb Callbacks) (barWidth 
 	return barWidth
 }
 
+// primarySize is the composer's round button across, both ways (Orca's size-8).
+const primarySize float32 = 32
+
 // renderPrimaryAction is the composer's round button: Send, or Stop while
 // the agent works and there is nothing to send.
 func renderPrimaryAction(c *ui.Context, s *SessionState, cb Callbacks) {
 	p := cb.Palette
 	f := &s.f
 	stops := f.working && !s.drafting()
-	props := uikit.ButtonProps{
-		Variant:  uikit.BtnPrimary,
-		Icon:     icons.ArrowUp,
-		Label:    "Send",
-		Tooltip:  "Send (Enter)",
-		Disabled: !s.drafting() || !f.canSend,
-		Loading:  f.sending != nil,
-	}
+	label, tip, glyph, glyphSize := "Send", "Send (Enter)", icons.ArrowUp, float32(16)
+	sending := !stops && f.sending != nil
+	disabled := !stops && (sending || !s.drafting() || !f.canSend)
 	if stops {
-		props = uikit.ButtonProps{Variant: uikit.BtnFilled, Icon: icons.ChatStop, Label: "Stop", Tooltip: "Stop the agent (Esc)"}
+		label, tip, glyph, glyphSize = "Stop", "Stop the agent (Esc)", icons.ChatStop, 14
 	}
 	// A press leaves the focus in the message being written.
-	action := uikit.Button(c.Key("primary"), "", p, props).
-		Width(theme.ControlMD).PaddingLeft(0).PaddingRight(0).Radius(theme.RadiusPill).Shrink(0).KeepFocus()
-	if stops {
+	action := ui.ButtonBase(c.Key("primary")).Label(label).Tooltip(tip).
+		Size(primarySize, primarySize).Radius(theme.RadiusPill).Shrink(0).KeepFocus().
+		AlignItems(ui.Center).Justify(ui.Center).Cursor(ui.CursorPointer).
+		Disabled(disabled).DimDisabled(false).Transition(theme.ButtonTransition)
+	bg, fg := p.Solid, p.SolidText
+	switch {
+	case stops:
 		action.KeyShortcuts(0, ui.KeyEscape)
-		// A step above the filled button's own fill, to read on the card.
+		bg, fg = p.FillSecondary, p.SecondaryText
 		if action.Hovered() || action.Focused() {
-			action.Background(p.Fill)
-		} else {
-			action.Background(p.FillSecondary)
+			bg = p.Fill
 		}
+	case disabled:
+		// Orca's neutral grey, not a faded accent.
+		bg, fg = p.TextPrimary.Alpha(.12), p.TextMuted
+		action.Cursor(ui.CursorNotAllowed)
+	case action.Pressed():
+		bg = p.SolidActive
+	case action.Hovered():
+		bg = p.SolidHover
 	}
+	action.Background(bg).TextColor(fg)
+	action.Children(func() {
+		if sending {
+			uikit.Spinner(c, glyphSize, fg)
+			return
+		}
+		ui.Icon(c, glyph).Size(glyphSize, glyphSize).TextColor(fg).Shrink(0)
+	})
 	action.ObserveInput(func(ev ui.InputEvent) {
 		if ev.Kind == ui.InputPointerDown {
 			s.primaryPresses = ev.Clicks
