@@ -693,9 +693,19 @@ func (c catalog) dispatchFilesExtra(ctx context.Context, principal *paired.Princ
 			RelativePath  string `json:"relativePath"`
 			ContentBase64 string `json:"contentBase64"`
 			Append        bool   `json:"append"`
+			CreateMode    *int   `json:"createMode"`
 		}
 		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" {
 			return nil, rpcError("invalid_argument", "Invalid writeBase64 arguments"), true
+		}
+		mode := os.FileMode(0o644)
+		if req.Method == "files.writeBase64Chunk" && p.CreateMode != nil {
+			if *p.CreateMode < 0 || *p.CreateMode > 0o777 {
+				return nil, rpcError("invalid_argument", "Invalid createMode"), true
+			}
+			if !p.Append {
+				mode = os.FileMode(*p.CreateMode) | 0o200
+			}
 		}
 		rel, ok := normalizeSafeRelPath(p.RelativePath, false)
 		if !ok {
@@ -719,7 +729,7 @@ func (c catalog) dispatchFilesExtra(ctx context.Context, principal *paired.Princ
 		if req.Method == "files.writeBase64Chunk" && p.Append {
 			flags = os.O_WRONLY | os.O_CREATE | os.O_APPEND
 		}
-		wf, err := root.OpenFile(filepath.FromSlash(rel), flags, 0o644)
+		wf, err := root.OpenFile(filepath.FromSlash(rel), flags, mode)
 		if err != nil {
 			return nil, fileFailure(err), true
 		}
