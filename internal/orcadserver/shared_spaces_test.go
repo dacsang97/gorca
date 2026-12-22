@@ -160,6 +160,33 @@ func TestGitProjectSharedSpaceAndOptionalWorktree(t *testing.T) {
 	if rows := list(); len(rows) != 2 || git("worktree", "list", "--porcelain") != gitList {
 		t.Fatalf("removing the shared space altered Git worktrees: %+v", rows)
 	}
+
+	git("remote", "add", "backup", ".")
+	git("remote", "add", "origin", ".")
+	git("update-ref", "refs/remotes/backup/feature/nested", "HEAD")
+	git("update-ref", "refs/remotes/origin/feature/nested", "base")
+	git("update-ref", "refs/remotes/backup/only-backup", "base")
+	for _, tc := range []struct{ name, base string }{
+		{"new-from-origin", "feature/nested"},
+		{"new-from-backup", "only-backup"},
+	} {
+		created := call("worktree.create", orcarpc.WorktreeCreateParams{
+			Repo: repoSelector, Name: tc.name, BaseBranch: tc.base,
+		}).(map[string]any)["worktree"].(orcarpc.WorktreeInfo)
+		if created.Branch != tc.name || git("rev-parse", "refs/heads/"+tc.name) != git("rev-parse", "base") {
+			t.Fatalf("expected %q from remote-only %q at base tip; got %+v", tc.name, tc.base, created)
+		}
+	}
+	git("remote", "add", "mirror", ".")
+	git("update-ref", "refs/remotes/mirror/only-backup", "HEAD")
+	_, rpcErr := s.dispatchLocal(context.Background(), localrpc.Request{
+		ID: "ambiguous-base", Method: "worktree.create", Params: mustJSON(orcarpc.WorktreeCreateParams{
+			Repo: repoSelector, Name: "ambiguous", BaseBranch: "only-backup",
+		}),
+	})
+	if rpcErr == nil || rpcErr.Code != "invalid_argument" {
+		t.Fatalf("expected ambiguous remote base to be rejected, got %v", rpcErr)
+	}
 }
 
 func spaceRPCCaller(t *testing.T, s *runtimeServer) func(string, any) any {

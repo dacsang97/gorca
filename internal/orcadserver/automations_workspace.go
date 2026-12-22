@@ -524,7 +524,11 @@ func (svc *AutomationService) ProvisionAutomationWorkspace(
 		if bErr != nil {
 			return out, "dispatch_failed", bErr
 		}
-		gitArgs = append(gitArgs, vb)
+		base, err := resolveWorktreeStartPoint(ctx, repo.Path, vb)
+		if err != nil {
+			return out, "dispatch_failed", err
+		}
+		gitArgs = append(gitArgs, base)
 	}
 	if _, stderr, err := runGitCommand(ctx, repo.Path, 45*time.Second, gitArgs...); err != nil {
 		return out, "dispatch_failed", fmt.Errorf("Failed to create automation worktree: %s", firstNonempty(strings.TrimSpace(string(stderr)), err.Error()))
