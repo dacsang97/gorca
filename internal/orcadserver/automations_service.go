@@ -795,8 +795,10 @@ func (svc *AutomationService) saveRunMutation(ctx context.Context, store *profil
 	return mutateAutomationsInStore(ctx, store, profileID, false, true, func(autos []Automation, runs []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
 		for i := range runs {
 			if runs[i].ID == updated.ID {
-				// Never overwrite a user-cancelled run (`errorCode == "runCancelled"`) with a late exit result!
-				if runs[i].ErrorCode == "runCancelled" && updated.ErrorCode != "runCancelled" {
+				// Late writes may enrich a finished run, but must not change its outcome.
+				current := &runs[i]
+				if (IsFinalAutomationRunStatus(current.Status) && updated.Status != current.Status) ||
+					(current.ErrorCode == "runCancelled" && updated.ErrorCode != "runCancelled") {
 					return autos, runs, false, false, nil
 				}
 				runs[i] = updated

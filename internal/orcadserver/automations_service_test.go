@@ -96,6 +96,45 @@ func TestAutomationServiceKeepsScheduledAndManualRunsSeparate(t *testing.T) {
 	}
 }
 
+func TestAutomationServicePreservesFinalRunOutcome(t *testing.T) {
+	srv, _ := setupAutomationTestServer(t, "absent")
+	ctx := context.Background()
+	store := srv.catalog.currentStore()
+	profileID := store.ActiveProfileID()
+	save := func(run AutomationRun) {
+		t.Helper()
+		if err := srv.automations.saveRunMutation(ctx, store, profileID, run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := AutomationRun{ID: "run-1", AutomationID: "auto-1", Status: "running"}
+	save(run)
+	run.Status = "completed"
+	save(run)
+	for _, status := range []string{"running", "dispatch_failed"} {
+		stale := run
+		stale.Status = status
+		save(stale)
+		_, runs, err := loadAutomationSnapshotFromStore(ctx, store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(runs) != 1 || runs[0].Status != "completed" {
+			t.Fatalf("late %q changed the completed run: %+v", status, runs)
+		}
+	}
+	pane := "retained-pane"
+	run.TerminalPaneKey = &pane
+	save(run)
+	_, runs, err := loadAutomationSnapshotFromStore(ctx, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].Status != "completed" || runs[0].TerminalPaneKey == nil || *runs[0].TerminalPaneKey != pane {
+		t.Fatalf("same-outcome metadata did not persist: %+v", runs)
+	}
+}
+
 func TestAutomationServiceDedupesFoldedScheduledSkips(t *testing.T) {
 	const first int64 = 1000
 	last := int64(3000)
