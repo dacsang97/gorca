@@ -51,6 +51,9 @@ func ensureSettingsData(s *State, b Bot, cb Callbacks) {
 		ensureTopics(prefs, b, cb)
 	}
 	ensureConnectors(prefs, b, cb)
+	if cb.SettingsAgents != nil {
+		cb.SettingsAgents() // starts the agent list the Picture page's Generate section waits for
+	}
 }
 
 func ensureSkills(prefs *botPreferences, b Bot, cb Callbacks) {

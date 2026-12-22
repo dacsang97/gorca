@@ -137,3 +137,22 @@ func TestRightPanelConnectorRowOpensConnectorsSettings(t *testing.T) {
 		t.Fatalf("the Discord row did not open the Connectors settings: tab=%d settings=%v page=%q", s.Panel.tab, s.Panel.settings, s.Panel.prefs.page)
 	}
 }
+
+func TestOpeningSettingsWarmsTheAgentList(t *testing.T) {
+	asked := 0
+	s, _, _ := rightPanelTester(t, Bot{ID: "b", Name: "Scout"}, 380, Callbacks{SettingsAgents: func() map[string]bool { asked++; return nil }})
+	if asked != 0 {
+		t.Fatalf("the agent list was read before Settings opened: %d", asked)
+	}
+	s.Panel.openPreferences(Bot{ID: "b", Name: "Scout"}, "")
+	tt := ui.NewTester(func(c *ui.Context) {
+		c.SetTheme(theme.Dark.UITheme())
+		ui.Column(c).Fill().Children(func() {
+			renderRightPanel(c, s, Bot{ID: "b", Name: "Scout"}, Callbacks{Palette: theme.Dark, SettingsAgents: func() map[string]bool { asked++; return nil }})
+		})
+	}, 380, 700)
+	tt.Frame()
+	if asked == 0 {
+		t.Fatal("opening Settings did not start reading the agent list, so Generate a picture appears late")
+	}
+}
