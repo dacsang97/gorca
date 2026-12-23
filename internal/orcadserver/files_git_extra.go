@@ -1352,7 +1352,13 @@ func readGitBlobOrEmpty(ctx context.Context, cwd, spec string) ([]byte, bool, bo
 	if len(out) > maxDiffSideBytes {
 		return nil, false, true
 	}
-	return out, bytes.IndexByte(out, 0) != -1, false
+	return out, isGitDiffBinary(spec, out), false
+}
+
+func isGitDiffBinary(path string, data []byte) bool {
+	return (strings.EqualFold(filepath.Ext(path), ".pdf") &&
+		bytes.Contains(data[:min(len(data), 1024)], []byte("%PDF-"))) ||
+		bytes.IndexByte(data, 0) != -1
 }
 
 func buildGitDiffPayload(orig []byte, origBin, origLarge bool, mod []byte, modBin, modLarge bool, remoteCall bool) map[string]any {
@@ -1494,7 +1500,7 @@ func (c catalog) dispatchGitExtra(ctx context.Context, principal *paired.Princip
 						modLarge = true
 					} else {
 						modBytes = b
-						modBin = bytes.IndexByte(b, 0) != -1
+						modBin = isGitDiffBinary(rel, b)
 					}
 				}
 				_ = root.Close()
