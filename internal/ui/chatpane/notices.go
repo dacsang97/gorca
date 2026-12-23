@@ -241,20 +241,52 @@ func (s *SessionState) turnLine(body *orcarpc.ChatBody) turnLine {
 func (r item) renderTurn() {
 	s, p := r.s, r.p
 	line := follow(s, func() turnLine { return s.turnLine(r.body()) })
+	foldable := follow(s, func() bool { return s.tl.foldable[r.id] })
+	open := follow(s, func() bool { return foldable.Get() && s.open(r.id, false) })
+	label := func() string { return line.Get().label }
+	tip := follow(s, func() string {
+		if !foldable.Get() {
+			return ""
+		}
+		if open.Get() {
+			return "Hide turn details"
+		}
+		if sum := s.tl.foldCounts[r.id].summary(); sum != "" {
+			return "Show " + sum
+		}
+		return "Show turn details"
+	})
 	ui.Column().Style(style.Width(style.Fill), style.Padding(theme.Space1, 0, theme.Space2, 0)).Children(func() {
-		ui.Row().Style(style.MinHeight(theme.ControlXS), style.Gap(rowGap)).Children(func() {
-			ui.Show(func() bool { return line.Get().spinning }, func() { uikit.Spinner(rowGlyph, p.UrgencyWorking) })
-			ui.DynamicOn(func() *ui.SVG { return line.Get().glyph }, func(glyph *ui.SVG) {
-				if glyph != nil {
-					ui.Icon(glyph).Style(style.Width(rowGlyph), style.Height(rowGlyph), style.TextColor(p.TextMuted), style.NoShrink(true))
+		ui.DynamicOn(foldable.Get, func(folds bool) {
+			if !folds {
+				ui.Row().Style(style.MinHeight(theme.ControlXS), style.Gap(rowGap)).Children(func() {
+					ui.Show(func() bool { return line.Get().spinning }, func() { uikit.Spinner(rowGlyph, p.UrgencyWorking) })
+					ui.DynamicOn(func() *ui.SVG { return line.Get().glyph }, func(glyph *ui.SVG) {
+						if glyph != nil {
+							ui.Icon(glyph).Style(style.Width(rowGlyph), style.Height(rowGlyph), style.TextColor(p.TextMuted), style.NoShrink(true))
+						}
+					})
+					ui.Text(label).Style(style.FontSize(theme.FontBase), style.FontFeatures("tnum"), style.TextColor(p.TextMuted), style.SingleLine(true), style.NoShrink(true),
+						style.When(func() bool { return line.Get().live }, style.TextColor(p.TextPrimary)))
+					ui.DynamicOn(func() int64 { return line.Get().since }, func(since int64) {
+						if since > 0 {
+							renderElapsed(time.UnixMilli(since), p)
+						}
+					})
+				})
+				return
+			}
+			btn := rowLine(func() string {
+				if open.Get() {
+					return label() + ", hide details"
 				}
-			})
-			ui.Text(func() string { return line.Get().label }).Style(style.FontSize(theme.FontBase), style.FontFeatures("tnum"), style.TextColor(p.TextMuted), style.SingleLine(true), style.NoShrink(true),
-				style.When(func() bool { return line.Get().live }, style.TextColor(p.TextPrimary)))
-			ui.DynamicOn(func() int64 { return line.Get().since }, func(since int64) {
-				if since > 0 {
-					renderElapsed(time.UnixMilli(since), p)
-				}
+				return label() + ", show details"
+			}, true).Tooltip(tip.Get).OnClick(r.toggle)
+			btn.Children(func() {
+				ui.Row().Style(style.Gap(theme.Space1), style.Align(style.Center)).Children(func() {
+					ui.Text(label).Style(style.FontSize(theme.FontBase), style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true), rowInk(p.TextMuted, p.TextPrimary))
+					chevron(open, p)
+				})
 			})
 		})
 	})

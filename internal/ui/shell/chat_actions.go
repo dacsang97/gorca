@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcadserver/workspace"
@@ -344,10 +345,117 @@ func (a *App) chatContext(snap state.Snapshot, worktreeID string) chatpane.Conte
 }
 
 // renderChatTab draws a chat tab and wires its pane to the chat's host.
-func (a *App) renderChatTab(tab splittree.Tab, p theme.Palette) {
+func (a *App) renderChatTab(paneID string, tab splittree.Tab, p theme.Palette) {
 	ui.DynamicOn(func() *chatpane.SessionState { a.rev.Track(); return a.chatSession(tab.SessionID) }, func(sess *chatpane.SessionState) {
-		chatpane.Render(sess, a.chatCallbacks(tab.WorktreeID, p))
+		cb := a.chatCallbacks(tab.WorktreeID, p)
+		cb.OnHandOff = func(_, ctx string) { a.handOffChat(paneID, tab.WorktreeID, ctx) }
+		cb.OnContinueInTerminal = func(_, agent, provID string) {
+			a.continueChatInTerminal(paneID, tab.WorktreeID, agent, provID)
+		}
+		cb.OnSplitRight = func() { a.splitPane(paneID, splittree.AxisHorizontal, tab.WorktreeID) }
+		cb.OnSplitDown = func() { a.splitPane(paneID, splittree.AxisVertical, tab.WorktreeID) }
+		chatpane.Render(sess, cb)
 	})
+}
+
+// handOffChat starts a new chat in paneID seeded with the previous chat's context excerpt.
+func (a *App) handOffChat(paneID, wtID, contextText string) {
+	contextText = strings.TrimSpace(contextText)
+	if contextText == "" {
+		a.PostToast("No chat context to hand off")
+		return
+	}
+	a.launchChatAsync(a.Client(), paneID, wtID, "", nil, "Continue from this conversation context:\n\n"+contextText, nil)
+}
+
+// chatTerminalResumeCommand formats the shell-safe CLI command to resume a provider conversation.
+func chatTerminalResumeCommand(agent, providerSessionID string) string {
+	agent = strings.ToLower(strings.TrimSpace(agent))
+	sid := strings.TrimSpace(providerSessionID)
+	if agent == "" || sid == "" {
+		return ""
+	}
+	q := "'" + strings.ReplaceAll(sid, "'", `'\''`) + "'"
+	switch agent {
+	case "codex", "muse":
+		return agent + " resume " + q
+	case "antigravity":
+		return "agy --conversation " + q
+	case "opencode", "kimi", "pi":
+		return agent + " --session " + q
+	case "copilot":
+		return "copilot --resume=" + q
+	case "kiro":
+		return "kiro --resume-id " + q
+	case "cline":
+		return "cline --id " + q
+	case "rovo":
+		return "rovo --restore " + q
+	case "claude", "omp", "cursor", "gemini", "droid", "grok", "devin", "qwen", "codebuddy", "hermes", "prime-agent", "jcode", "zcode":
+		return agent + " --resume " + q
+	default:
+		return ""
+	}
+}
+
+// continueChatInTerminal opens a terminal tab in paneID resuming the chat's provider conversation.
+func (a *App) continueChatInTerminal(paneID, wtID, agent, providerSessionID string) {
+	cl := a.Client()
+	if cl == nil {
+		a.PostToast("orcad is not connected yet")
+		return
+	}
+	if wtID == "" {
+		wtID = a.Store.Snapshot().ActiveWorktreeID
+	}
+	cmd := chatTerminalResumeCommand(agent, providerSessionID)
+	if cmd == "" {
+		a.PostToast("Cannot resume this agent in a terminal")
+		return
+	}
+	go func() {
+		info, err := cl.TerminalCreate(context.Background(), orcarpc.TerminalCreateParams{
+			Worktree:    wtID,
+			Command:     cmd,
+			LaunchAgent: agent,
+			Title:       agent,
+		})
+		if err != nil {
+			a.PostToast("Could not continue in terminal: " + chatReason(err))
+			return
+		}
+		a.postUI(func() {
+			if a.Client() != cl {
+				return
+			}
+			a.Layout.Lock()
+			if a.Layout.ActiveWorkspaceID != "" && wtID != "" && !workspace.WorktreeIDsEqual(a.Layout.ActiveWorkspaceID, wtID) {
+				a.Layout.Unlock()
+				return
+			}
+			if a.TermManager != nil && a.TermManager.Attach != nil {
+				a.TermManager.Attach(context.Background(), info.Handle, wtID)
+			}
+			if a.Layout.FindPane(paneID) != nil {
+				a.focusPaneLocked(paneID)
+			}
+			title := info.Title
+			if title == "" {
+				title = agent
+			}
+			a.Layout.OpenOrFocusTab(splittree.Tab{
+				Kind:           splittree.TabTerminal,
+				Title:          title,
+				WorktreeID:     wtID,
+				TerminalHandle: info.Handle,
+				Agent:          agent,
+				Shell:          info.Shell,
+			}, nil)
+			a.Layout.Unlock()
+			a.persistLayoutAsync()
+			a.InvalidateViews()
+		})
+	}()
 }
 
 // setChatOption changes a chat's model, effort or mode; done hears how the host took it.
@@ -367,6 +475,7 @@ func (a *App) chatCallbacks(worktreeID string, p theme.Palette) chatpane.Callbac
 	return chatpane.Callbacks{
 		Palette:  p,
 		Offline:  a.offline,
+		OnToast:  a.PostToast,
 		Context:  rx.Derive(func() chatpane.Context { return a.chatContext(a.snapshot(), worktreeID) }).Get,
 		Mentions: func() []uikit.MentionCandidate { return a.chatMentions(worktreeID, p) },
 		OnSend: func(sessionID, messageID, text string, attachments []chatpane.PendingAttachment) {

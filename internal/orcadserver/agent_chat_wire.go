@@ -500,7 +500,7 @@ func agentSessionHistoryPageLocked(rec *persistedAgentSession, direction string,
 	if len(items) == 0 && cursor != nil {
 		nextCursor = *cursor
 	}
-	return map[string]any{
+	page := map[string]any{
 		"sessionId":      rec.SessionID,
 		"epoch":          rec.Epoch,
 		"fence":          rec.Fence,
@@ -524,6 +524,10 @@ func agentSessionHistoryPageLocked(rec *persistedAgentSession, direction string,
 		"working":             sessionWorking(rec),
 		"contextUsage":        contextUsageWire(rec),
 	}
+	if rec.ProviderSessionID != "" {
+		page["providerSessionId"] = rec.ProviderSessionID
+	}
+	return page
 }
 
 // snapshotEventLocked is the frame that opens an `agentSession.subscribe`
@@ -759,6 +763,9 @@ func (m *agentSessionManager) publishLocked(sessionID string) {
 		"working":      sessionWorking(rec),
 		"contextUsage": contextUsageWire(rec),
 		"hostNow":      time.Now().UnixMilli(),
+	}
+	if rec.ProviderSessionID != "" {
+		frame["providerSessionId"] = rec.ProviderSessionID
 	}
 	if b.queueChanged {
 		frame["queuedMessages"] = journalQueuedMessagesWire(rec)

@@ -115,6 +115,7 @@ func RenderGroup(s *SessionState, room func() GroupRoom, cb Callbacks) {
 		})
 		v.renderGroupTimeline()
 		v.renderComposer()
+		v.attachContextMenu()
 	})
 }
 

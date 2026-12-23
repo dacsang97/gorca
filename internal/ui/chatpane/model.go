@@ -170,6 +170,7 @@ type SessionState struct {
 	// host took it.
 	pending *unconfirmedDraft
 	tl      timeline
+	tlDirty bool
 	f       frame
 
 	// orderMu guards the requests InOrder runs one after the other.
@@ -240,6 +241,8 @@ type frame struct {
 	takesFiles bool
 	// contextUsage is the newest context reading of the chat's conversation.
 	contextUsage *orcarpc.ChatContextUsage
+	// providerSessionID is the provider's own conversation id, when reported.
+	providerSessionID string
 }
 
 func NewSessionState(sessionID, worktreeID, agentID string) *SessionState {
@@ -639,9 +642,10 @@ func (s *SessionState) sync(offline bool) {
 	s.mu.Lock()
 	j := &s.journal
 	f := &s.f
-	rebuilt := !f.built || f.version != j.Version
+	rebuilt := !f.built || f.version != j.Version || s.tlDirty
 	if rebuilt {
-		s.tl = buildTimeline(j.Rows())
+		s.tl = buildTimeline(j.Rows(), s.expanded)
+		s.tlDirty = false
 		f.version, f.built = j.Version, true
 		s.forget()
 	}
@@ -668,6 +672,7 @@ func (s *SessionState) sync(offline bool) {
 	f.endReason = j.EndReason
 	f.queued = j.Queued
 	f.contextUsage = j.ContextUsage
+	f.providerSessionID = j.ProviderSessionID
 	if s.link != linkLive {
 		// Until the stream is back the reading may be stale; the snapshot brings the current one.
 		f.contextUsage = nil
@@ -795,6 +800,9 @@ func (s *SessionState) open(id string, byDefault bool) bool {
 // stays under the pointer in a chat that follows its end.
 func (s *SessionState) toggle(id string, byDefault bool) {
 	s.expanded[id] = !s.open(id, byDefault)
+	if s.tl.foldable[id] {
+		s.tlDirty = true
+	}
 	if s.list != nil {
 		s.list.HoldPlace()
 	}
