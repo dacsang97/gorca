@@ -48,6 +48,25 @@ func writeFakeCLI(t *testing.T, dir, name, versionOutput string) string {
 	return p
 }
 
+func TestVersionProbeDisablesLazyInstall(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shim")
+	}
+	t.Setenv("MISE_OFFLINE", "0")
+	t.Setenv("AQUA_DISABLE_LAZY_INSTALL", "false")
+	shim := filepath.Join(t.TempDir(), "claude")
+	const script = `#!/bin/sh
+[ "$MISE_OFFLINE:$MISE_AUTO_INSTALL:$MISE_EXEC_AUTO_INSTALL:$MISE_NOT_FOUND_AUTO_INSTALL:$AQUA_DISABLE_LAZY_INSTALL" = "1:0:0:0:true" ] || exit 1
+echo '2.1.0 (Claude Code)'
+`
+	if err := os.WriteFile(shim, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := probeCLIVersion(t.Context(), ProviderClaude, shim); got != "2.1.0" {
+		t.Fatalf("probe through lazy shim = %q, want 2.1.0", got)
+	}
+}
+
 func TestCodexAndClaudeFixtureNormalization(t *testing.T) {
 	// Codex UserPromptSubmit, PreToolUse, PermissionRequest, Stop, Interrupt, and subagent isolation.
 	codexPrompt := NormalizeCodexPayload([]byte(`{
