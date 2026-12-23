@@ -129,6 +129,9 @@ type EventRequest struct {
 	ChildParentSessionID string `json:"childParentSessionId,omitempty"`
 	CodexTranscriptPath  string `json:"codexTranscriptPath,omitempty"`
 	ChildTeammateName    string `json:"childTeammateName,omitempty"`
+	// ChildToolActivity marks a Claude child update taken from a tool hook. It does not prove
+	// that a SubagentStop will follow: built-in helpers such as web-fetch send only tool hooks.
+	ChildToolActivity bool `json:"childToolActivity,omitempty"`
 	// HasUserInput marks an Antigravity event that carries the user's input, which is how a
 	// top-level conversation is told apart from a helper agent running inside the same pane.
 	HasUserInput bool `json:"hasUserInput,omitempty"`

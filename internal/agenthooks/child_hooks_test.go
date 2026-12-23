@@ -96,3 +96,16 @@ func TestClaudeChildHookInstallVersionGate(t *testing.T) {
 		}
 	}
 }
+
+func TestClaudeChildToolHooksAreNotLifecycleEvidence(t *testing.T) {
+	for event, want := range map[string]bool{
+		"SubagentStart": false, "SubagentStop": false,
+		"PreToolUse": true, "PermissionRequest": true, "PostToolUse": true, "PostToolBatch": true,
+	} {
+		raw := `{"hook_event_name":"` + event + `","session_id":"lead","agent_id":"a1b1d1b5d1b0ecfc9","agent_type":"web-fetch","tool_name":"WebFetch"}`
+		ev := NormalizeClaudePayload([]byte(raw), "", 0)
+		if ev == nil || ev.ChildToolActivity != want {
+			t.Fatalf("%s: want ChildToolActivity=%v, got %+v", event, want, ev)
+		}
+	}
+}

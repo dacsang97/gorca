@@ -1132,6 +1132,11 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		trackAntigravityBackgroundCommand(b, ev)
 	}
 
+	childrenDropped := false
+	if ev.Provider == agenthooks.ProviderClaude && (ev.Kind == agenthooks.KindPromptStart || ev.Kind == agenthooks.KindTurnEnd) {
+		childrenDropped = b.dropUnstartedChildren()
+	}
+
 	switch ev.Kind {
 	case agenthooks.KindSessionStart:
 		b.AgentType = ev.Provider
@@ -1272,7 +1277,8 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 	b.FenceComplete = b.ActiveSessionID != "" &&
 		(!b.Active || b.CurrentTurnID != "" || b.LastSeq > 0 || b.AgentType == agenthooks.ProviderAntigravity)
 
-	publish = prevActive != b.Active ||
+	publish = childrenDropped ||
+		prevActive != b.Active ||
 		prevAgent != b.AgentType ||
 		prevState != b.State ||
 		prevTool != b.ToolName ||
