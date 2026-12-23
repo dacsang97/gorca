@@ -521,6 +521,7 @@ func TestAgentRowActiveAndUnreadBellToggle(t *testing.T) {
 	snap := state.Snapshot{Agents: []*state.AgentItem{a1, a2}}
 
 	var jumped string
+	var peeked string
 	var toggledID string
 	var toggledUnread bool
 	tester := newTester(t, func() {
@@ -528,6 +529,7 @@ func TestAgentRowActiveAndUnreadBellToggle(t *testing.T) {
 			Palette:              theme.Dark,
 			ActiveTerminalHandle: rx.Const("term_2"),
 			OnJumpToAgent:        func(a *state.AgentItem) { jumped = a.ID },
+			OnPeekAgent:          func(a *state.AgentItem) { peeked = a.ID },
 			OnSetAgentUnread: func(a *state.AgentItem, unread bool) {
 				toggledID = a.ID
 				toggledUnread = unread
@@ -548,13 +550,20 @@ func TestAgentRowActiveAndUnreadBellToggle(t *testing.T) {
 		t.Fatalf("mark-read bell failed: jumped=%q toggledID=%q unread=%v", jumped, toggledID, toggledUnread)
 	}
 
-	// Hovering a read Done agent reveals the mark-unread bell.
+	// Hovering a read Done agent reveals both Peek and the mark-unread bell.
 	box, ok := tester.Find("Finished read")
 	if !ok {
 		t.Fatalf("missing read agent row")
 	}
 	tester.MoveTo(center(box))
 	tester.Frame()
+	if err := tester.Click("Peek Finished read"); err != nil {
+		t.Fatalf("missing hover peek button: %v", err)
+	}
+	tester.Frame()
+	if jumped != "" || peeked != "a2" {
+		t.Fatalf("peek button failed: jumped=%q peeked=%q", jumped, peeked)
+	}
 	if err := tester.Click("Mark Finished read as unread"); err != nil {
 		t.Fatalf("missing hover mark-unread bell: %v", err)
 	}

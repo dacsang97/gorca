@@ -62,6 +62,7 @@ type Callbacks struct {
 	// OnSetProjectColor stores a project color (#rrggbb).
 	OnSetProjectColor     func(machineID, repoID, color string)
 	OnJumpToAgent         func(agent *state.AgentItem)
+	OnPeekAgent           func(agent *state.AgentItem)
 	OnSetAgentUnread      func(agent *state.AgentItem, unread bool)
 	OnCloseAgent          func(agent *state.AgentItem) // closes the agent's own tab on its machine
 	OnOpenThread          func(Thread)

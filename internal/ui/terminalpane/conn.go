@@ -66,6 +66,7 @@ type OrcadTermConn struct {
 	streamID       atomic.Uint32
 	remoteViewport bool // set before the connection is published
 	viewportMu     sync.Mutex
+	readOnly       bool // set before the connection is published; drops input, resize, and viewport claims
 	pauseMu        sync.Mutex
 	inputMu        sync.Mutex // serialize new keystrokes with reconnect replay
 
@@ -146,6 +147,10 @@ func (c *OrcadTermConn) SetStreamID(id uint32) {
 
 func (c *OrcadTermConn) StreamID() uint32 {
 	return c.streamID.Load()
+}
+
+func (c *OrcadTermConn) ReadOnly() bool {
+	return c.readOnly
 }
 
 func (c *OrcadTermConn) SetOnMobileStateChanged(fn func()) {
@@ -256,7 +261,7 @@ func (c *OrcadTermConn) HandleMultiplexEvent(ev orcarpc.MultiplexStreamEvent) {
 			c.desktopFitMode = ev.Mode
 			changed = true
 		}
-		if !c.remoteViewport && prevMode == "remote-desktop-fit" && ev.Mode == "desktop-fit" && c.desktopWindowActive && c.desktopCols > 0 && c.desktopRows > 0 && (c.desktopCols != c.lastCols || c.desktopRows != c.lastRows) {
+		if !c.readOnly && !c.remoteViewport && prevMode == "remote-desktop-fit" && ev.Mode == "desktop-fit" && c.desktopWindowActive && c.desktopCols > 0 && c.desktopRows > 0 && (c.desktopCols != c.lastCols || c.desktopRows != c.lastRows) {
 			refitLocal = true
 		}
 		nextFit := ev.Mode == "mobile-fit"
@@ -291,7 +296,7 @@ func (c *OrcadTermConn) HandleMultiplexEvent(ev orcarpc.MultiplexStreamEvent) {
 	if changed {
 		notify = c.mobileStateNotifyLocked()
 	}
-	syncViewport := c.remoteViewport && !ownershipKnown && c.canResizePairedViewport() && c.desktopWindowActive
+	syncViewport := !c.readOnly && c.remoteViewport && !ownershipKnown && c.canResizePairedViewport() && c.desktopWindowActive
 	c.mu.Unlock()
 
 	if notify != nil {
@@ -539,6 +544,9 @@ func (c *OrcadTermConn) FlushPendingOutput() {
 // Delay a tab's pause from the time it leaves the screen, not when it
 // attached. A quick round trip then needs neither a wire pause nor a replay.
 func (c *OrcadTermConn) setVisibility(visible, windowVisible bool) {
+	if c.readOnly {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
@@ -862,6 +870,9 @@ func (c *OrcadTermConn) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
+	if c.readOnly {
+		return len(p), nil
+	}
 	now := time.Now().UnixNano()
 	c.lastInteractionNano.Store(now)
 	c.mu.Lock()
@@ -909,7 +920,7 @@ func (c *OrcadTermConn) Write(p []byte) (int, error) {
 // Local desktop resizes remain passive. A paired pane must claim its measured
 // grid to apply it; passive Resize only registers dimensions with Orca Electron.
 func (c *OrcadTermConn) Resize(cols, rows int) error {
-	if cols <= 0 || rows <= 0 {
+	if c.readOnly || cols <= 0 || rows <= 0 {
 		return nil
 	}
 	if c.remoteViewport {

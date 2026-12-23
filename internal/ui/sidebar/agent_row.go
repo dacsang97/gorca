@@ -13,13 +13,13 @@ import (
 
 // agentView is what an agent's row shows.
 type agentView struct {
-	title, sub, description, provider string
-	depth                             int
-	since                             int64 // when its state began, in Unix nanoseconds; 0 is unknown
-	urgency                           state.Urgency
-	kids, open                        bool
-	active, unread, failed            bool
-	pinned, closable, detailed        bool
+	title, sub, description, provider    string
+	depth                                int
+	since                                int64 // when its state began, in Unix nanoseconds; 0 is unknown
+	urgency                              state.Urgency
+	kids, open                           bool
+	active, unread, failed               bool
+	pinned, peekable, closable, detailed bool
 }
 
 func (l *agentList) agentView(key string) agentView {
@@ -33,7 +33,7 @@ func (l *agentList) agentView(key string) agentView {
 		title: cleanAgentTitle(a.Name), sub: a.WorktreeName, provider: a.Provider, depth: row.depth, urgency: a.RolledUrgency,
 		kids: row.hasKids, open: row.expanded, active: isAgentActive(a, m.machine, cb),
 		unread: a.Unread || row.hasKids && !row.expanded && a.RolledUnread, failed: a.Status == "failed" || a.Status == "error",
-		pinned: st.pinnedAgents[agentMachineKey(a.MachineID, a.ID)], closable: cb.OnCloseAgent != nil && agentClosable(row), detailed: st.Detailed,
+		pinned: st.pinnedAgents[agentMachineKey(a.MachineID, a.ID)], peekable: cb.OnPeekAgent != nil && a.TerminalHandle != "", closable: cb.OnCloseAgent != nil && agentClosable(row), detailed: st.Detailed,
 	}
 	since := a.StateSince
 	if since.IsZero() {
@@ -172,6 +172,14 @@ func (l *agentList) agentRow(key string) {
 							return "Pin " + title()
 						}, Active: func() bool { return now.Get().pinned }}).OnClick(func() { l.togglePin(key) })
 					}, func() { ageLabel(func() int64 { return now.Get().since }, p) })
+				})
+				ui.Show(func() bool { return now.Get().peekable && hovered() }, func() {
+					uikit.ActionIcon(icons.Eye, p, uikit.ActionIconProps{BoxSize: 20, GlyphSize: 12, TitleFunc: func() string { return "Peek " + title() }, Tooltip: "Peek terminal"}).
+						OnClick(func() {
+							if a := l.agent(key); a != nil && cb.OnPeekAgent != nil {
+								cb.OnPeekAgent(a)
+							}
+						})
 				})
 				ui.Row().Style(size(18, 18), style.NoShrink(true), centered).Children(func() { l.agentMark(key, now, hovered) })
 				ui.Show(func() bool { return now.Get().closable && hovered() }, func() {

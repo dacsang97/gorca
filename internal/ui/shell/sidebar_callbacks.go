@@ -179,6 +179,7 @@ func (a *App) sidebarCallbacks(p theme.Palette) sidebar.Callbacks {
 			})
 		},
 		OnJumpToAgent:        a.jumpToAgent,
+		OnPeekAgent:          a.peekAgent,
 		OnSetAgentUnread:     a.setAgentUnread,
 		OnCloseAgent:         a.closeAgent,
 		ThreadsEnabled:       func() bool { a.rev.Track(); return a.settings != nil && a.settings.ExperimentalThreads },

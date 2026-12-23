@@ -3,6 +3,9 @@ package terminalpane
 import "errors"
 
 func (c *OrcadTermConn) setDesktopActive(windowActive, focused bool) {
+	if c.readOnly {
+		return
+	}
 	c.mu.Lock()
 	active := windowActive && focused
 	sync := c.remoteViewport && windowActive && (!c.desktopWindowActive || active && !c.desktopActive) &&
@@ -20,6 +23,9 @@ func (c *OrcadTermConn) setDesktopActive(windowActive, focused bool) {
 // Record actual interaction, not VT focus replies or other background writes.
 // The input writer sends the claim before the keystroke over the same stream.
 func (c *OrcadTermConn) noteDesktopActivity() {
+	if c.readOnly {
+		return
+	}
 	c.mu.Lock()
 	// Keyboard/text input only arrives while this terminal has focus in an active window.
 	c.desktopActive = true
@@ -90,6 +96,9 @@ func (c *OrcadTermConn) claimActiveDesktop() {
 // Explicit reclaim is sent only after the host releases any phone hold.
 // Serialize claims with layout so delayed focus can't overwrite a newer grid.
 func (c *OrcadTermConn) claimDesktopViewport(requireActive bool) error {
+	if c.readOnly {
+		return nil
+	}
 	c.viewportMu.Lock()
 	defer c.viewportMu.Unlock()
 	c.mu.Lock()
