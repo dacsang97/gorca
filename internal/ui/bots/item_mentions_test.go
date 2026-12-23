@@ -3,6 +3,7 @@ package bots
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
@@ -61,5 +62,83 @@ func TestItemCommentPicksABotAndKeepsItUntilPosted(t *testing.T) {
 	frames()
 	if got := posted[len(posted)-1]; got != "@Ada " {
 		t.Fatalf("a typed name was sent as %q", got)
+	}
+}
+
+// The list goes with its comment box as the item page scrolls the box out of sight.
+func TestItemMentionListClosesAsItsBoxScrollsAway(t *testing.T) {
+	s := NewState()
+	s.SetBots([]Bot{{ID: "b", Name: "Scout"}})
+	s.Details["b"] = &Detail{Items: []Item{{Number: 3, Title: "Ship", Status: "doing"}}}
+	cb := Callbacks{
+		Palette:  theme.Dark,
+		Mentions: func(string) []uikit.MentionCandidate { return []uikit.MentionCandidate{{ID: "a1", Name: "Ada"}} },
+		LoadItemEvents: func(_ Bot, _ Item, done func([]ItemEvent, bool, error)) {
+			events := make([]ItemEvent, 40)
+			for i := range events {
+				events[i].Kind = "comment"
+				events[i].Body.Text = "a note"
+			}
+			done(events, false, nil)
+		},
+	}
+	tt := mountBot(t, s, cb, "b", func(v *view) { v.itemPage(3) }, 420, 400)
+	frames := func() { tt.Frame(); tt.Frame() }
+	frames()
+	if err := tt.Click("Reply to item"); err != nil {
+		t.Fatal(err, tt.Texts())
+	}
+	tt.Type("@")
+	frames()
+	if !tt.HasText("Ada") {
+		t.Fatalf("no list: %q", tt.Texts())
+	}
+	tt.Scroll(ui.Point{X: 200, Y: 300}, 0, 1000)
+	frames()
+	frames()
+	if tt.HasText("Ada") {
+		t.Fatalf("the list outlived its box: %q", tt.Texts())
+	}
+}
+
+// The list belongs to a focused box: a kept draft ending in "@" opens none by itself, and
+// one open goes as the focus leaves.
+func TestItemMentionListNeedsTheFocus(t *testing.T) {
+	s := NewState()
+	s.SetBots([]Bot{{ID: "b", Name: "Scout"}})
+	s.Details["b"] = &Detail{Items: []Item{{Number: 3, Title: "Ship", Status: "doing"}}}
+	s.Drafts["item-b-3"] = "ask @"
+	cb := Callbacks{
+		Palette:  theme.Dark,
+		Mentions: func(string) []uikit.MentionCandidate { return []uikit.MentionCandidate{{ID: "a1", Name: "Ada"}} },
+	}
+	tt := mountBot(t, s, cb, "b", func(v *view) { v.itemPage(3) }, 420, 500)
+	frames := func() { tt.Frame(); tt.Frame(); tt.Advance(time.Second) }
+	frames()
+	if tt.HasText("Ada") {
+		t.Fatalf("a list on a box nobody is in: %q", tt.Texts())
+	}
+	// A draft changed from outside, as a failed post or a remade page does.
+	s.Drafts["item-b-3"] = "ask @A"
+	s.Rev.Touch()
+	frames()
+	if tt.HasText("Ada") {
+		t.Fatalf("a list opened by a change to an unfocused box: %q", tt.Texts())
+	}
+	if err := tt.Click("Reply to item"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(0, ui.KeyBackspace)
+	frames()
+	if !tt.HasText("Ada") {
+		t.Fatalf("no list in the focused box: %q", tt.Texts())
+	}
+	if err := tt.Click("Activity"); err != nil {
+		t.Log(err)
+	}
+	tt.ClickAt(ui.Point{X: 10, Y: 450})
+	frames()
+	if tt.HasText("Ada") {
+		t.Fatalf("the list stayed after the focus left: %q", tt.Texts())
 	}
 }

@@ -46,6 +46,8 @@ type MentionPicker struct {
 	menu   *ui.Signal[mentionMenu]
 	// dismissed is the "@" Escape closed the list at, -1 for none.
 	dismissed, version int
+	// focused says the field has the keyboard, set by Follow.
+	focused func() bool
 }
 
 type mentionMenu struct {
@@ -74,7 +76,8 @@ func (m *MentionPicker) Close() { m.show(mentionMenu{}) }
 func (m *MentionPicker) Refresh() {
 	var next mentionMenu
 	from, to := m.source.Selection()
-	if from == to && !m.source.Composing() {
+	// A field nobody is in offers nothing, however its text changes.
+	if from == to && !m.source.Composing() && (m.focused == nil || m.focused()) {
 		start, query, ok := mentionQuery(m.source.Text(), to)
 		if !ok || start != m.dismissed {
 			m.dismissed = -1
@@ -170,8 +173,15 @@ func (m *MentionPicker) pick(menu mentionMenu, at int) {
 }
 
 // Follow has the list read field again as its caret moves without an edit, by a press or a
-// navigation key, and closes it as the field loses the focus.
+// navigation key, and closes it as the field loses the focus or scrolls out of sight.
 func (m *MentionPicker) Follow(field ui.Element) {
+	m.focused = field.Focused
+	// The list is kept inside the window, so it would stay over a field that left it.
+	ui.Watch(field.InView(ui.InViewOptions{Amount: .5}).Get, func(shown, _ bool) {
+		if !shown {
+			m.Close()
+		}
+	})
 	field.ObserveInput(func(ev ui.InputEvent) {
 		if ev.Kind == ui.InputPointerUp {
 			m.Refresh()
