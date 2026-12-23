@@ -58,7 +58,7 @@ func TestChatContextMenuActionsAndIDs(t *testing.T) {
 		"Split Right",
 		"Split Down",
 		"Copy Session ID",
-		"Copy Orca Session ID",
+		"Copy GOrca Session ID",
 	}
 	for _, want := range wantItems {
 		if !tester.HasText(want) {
@@ -69,8 +69,8 @@ func TestChatContextMenuActionsAndIDs(t *testing.T) {
 	tester.Frame()
 	savePNG(t, "chat-context-menu-dark", tester)
 
-	// Copy Orca Session ID.
-	if err := tester.Click("Copy Orca Session ID"); err != nil {
+	// Copy GOrca Session ID (keeps the orca_session_id: mailbox prefix on the clipboard).
+	if err := tester.Click("Copy GOrca Session ID"); err != nil {
 		t.Fatal(err)
 	}
 	tester.Frame()
@@ -152,7 +152,7 @@ func TestChatContextMenuHidesProviderItemsWhenMissing(t *testing.T) {
 	if tester.HasText("Copy Session ID") || tester.HasText("Continue in terminal") {
 		t.Fatalf("menu offered provider actions without provider session id: %v", tester.Texts())
 	}
-	if !tester.HasText("Copy Orca Session ID") || !tester.HasText("Copy Context") || !tester.HasText("Find in chat") {
+	if !tester.HasText("Copy GOrca Session ID") || !tester.HasText("Copy Context") || !tester.HasText("Find in chat") {
 		t.Fatalf("menu missing base actions: %v", tester.Texts())
 	}
 }

@@ -230,8 +230,8 @@ func (v *view) renderContextMenu(open *ui.Signal[bool], at *ui.Signal[ui.Point])
 				})
 			}
 			if showOrcaID {
-				uikit.MenuRow(menu, icons.Copy, "Copy Orca Session ID", "", false, nil, p).OnClick(func() {
-					v.copyWithToast(OrcaSessionIDPrefix+s.SessionID, "Orca session ID copied")
+				uikit.MenuRow(menu, icons.Copy, "Copy GOrca Session ID", "", false, nil, p).OnClick(func() {
+					v.copyWithToast(OrcaSessionIDPrefix+s.SessionID, "GOrca session ID copied")
 				})
 			}
 		}
