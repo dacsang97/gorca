@@ -250,8 +250,8 @@ func saveNamedTerminalAttachment(data []byte, name string) (string, error) {
 }
 
 func writeClipboardAttachment(data []byte, suffix string) (string, error) {
-	dir := filepath.Join(os.TempDir(), "gorca-clipboard-images")
-	if err := orcad.EnsurePrivateDir(dir); err != nil {
+	dir, err := clipboardAttachmentDir()
+	if err != nil {
 		return "", err
 	}
 	id, err := orcad.NewUUIDv4()
