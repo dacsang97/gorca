@@ -1,0 +1,63 @@
+name: Bug report
+description: Report a bug or regression in GOrca desktop, gorcad, or the CLI
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Affected surface
+      options:
+        - gorca-desktop (UI / GPU terminal)
+        - gorcad (daemon / PTY / RPC)
+        - gorca (CLI)
+        - Mobile / Web Shell
+        - Automations / Agent hooks
+        - Packaging / Updater
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: GOrca version & OS
+      description: Version/commit and platform (GOrca supports macOS ARM64 and Windows x64).
+      placeholder: "e.g. v0.23.0 on macOS 15.3 (arm64) / Windows 11 (x64)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the actual behavior vs what you expected.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+
+  - type: input
+    id: upstream_ref
+    attributes:
+      label: Related upstream or reference commit (optional)
+      description: If related to an upstream Orca commit/PR or reference repo, cite it here.
+      placeholder: "e.g. stablyai/orca#<pr> · <sha>"
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / diagnostics (optional)
+      render: text
+    validations:
+      required: false

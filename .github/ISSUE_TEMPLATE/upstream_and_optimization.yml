@@ -1,0 +1,50 @@
+name: Upstream port or optimization
+description: Track an in-scope upstream Orca port or code/performance optimization before opening a PR
+title: ""
+body:
+  - type: textarea
+    id: provenance
+    attributes:
+      label: Upstream / reference provenance
+      description: Record the exact commit SHA, PR link, and compare range or reference repo file paths.
+      placeholder: |
+        - Source repo: stablyai/orca (or herdrdev/herdr-app, herdrdev/herdr-core, stencil-hq/tern)
+        - Commit / PR: <sha> (PR #<num>)
+        - Compare / Paths: <link or file paths>
+    validations:
+      required: true
+
+  - type: dropdown
+    id: subsystem
+    attributes:
+      label: Target GOrca subsystem
+      options:
+        - gorca-desktop (internal/ui)
+        - gorcad (internal/orcad, internal/orcadserver)
+        - gorca CLI (internal/orcacli)
+        - RPC & mobile pairing (internal/orcarpc)
+        - Terminal & PTY (tuiidle, linediff)
+        - Agent hooks & sessions (internal/agenthooks)
+        - Build / packaging / CI
+        - Multiple subsystems
+    validations:
+      required: true
+
+  - type: textarea
+    id: scope
+    attributes:
+      label: What changes and why
+      description: Summarize the bug fix, parity gap, or measurable code/performance optimization.
+    validations:
+      required: true
+
+  - type: textarea
+    id: verification
+    attributes:
+      label: Acceptance criteria & verification plan
+      placeholder: |
+        - Regression tests / benchmarks to add or update
+        - `CGO_ENABLED=0 go test -count=1 -tags=mygo_nowebview ...`
+        - `CGO_ENABLED=0 go build` (`./cmd/gorca`, `./cmd/gorcad`, `./cmd/gorca-desktop`)
+    validations:
+      required: true
