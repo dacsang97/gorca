@@ -10,7 +10,7 @@
   <p>
     <a href="https://github.com/dacsang97/gorca/actions/workflows/ci.yml"><img src="https://github.com/dacsang97/gorca/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <img src="https://img.shields.io/badge/CGO__ENABLED-0-00ADD8?logo=go&logoColor=white" alt="CGO_ENABLED=0" />
-    <img src="https://img.shields.io/badge/platform-macOS%20ARM64%20%7C%20Windows%20x64-1B2026" alt="macOS ARM64 | Windows x64" />
+    <img src="https://img.shields.io/badge/platform-macOS%20ARM64%20%7C%20Windows%20x64%20%7C%20Ubuntu%20x64-1B2026" alt="macOS ARM64 | Windows x64 | Ubuntu x64" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="Apache-2.0 License" /></a>
   </p>
 </div>
@@ -25,7 +25,7 @@ Run Claude Code, Codex, Gemini, OpenCode, and shells side by side in separate Gi
 
 ## Get started
 
-[Download the latest release](https://github.com/dacsang97/gorca/releases/latest) for macOS 13.5+ on Apple Silicon (`.dmg`) or Windows x64 (`.exe`).
+[Download the latest release](https://github.com/dacsang97/gorca/releases/latest) for macOS 13.5+ on Apple Silicon (`.dmg`), Windows x64 (`.exe`) or Ubuntu 24.04 on x64 (`.deb`: `sudo apt install ./gorca_<version>_amd64.deb`). On Linux the desktop needs GTK 4.14 and WebKitGTK 6.0, which the package depends on, so Ubuntu 22.04 (GTK 4.6) cannot install the app; `gorcad` and the `gorca` CLI build and run there from source (`CGO_ENABLED=0 go build ./cmd/gorcad ./cmd/gorca`). Start at login is off until you turn it on in Settings › Runtime.
 
 **Already using Orca?** GOrca automatically imports your profile and takes over device pairings on first launch. Read [Switching from Orca](https://gorca.sangn.dev/docs/migration/) before opening the app.
 

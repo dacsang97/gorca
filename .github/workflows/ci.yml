@@ -71,6 +71,8 @@ jobs:
           go build -o /dev/null ./scripts/desktop-digest.go
           go build -o /dev/null ./scripts/dev-mygo.go
           bash -n scripts/package-macos.sh
+          bash -n scripts/package-linux.sh
+          bash scripts/test-release-feed.sh
           pwsh -NoProfile -Command '$e = $null; [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/package-windows.ps1), [ref]$null, [ref]$e) | Out-Null; if ($e) { $e; exit 1 }'
 
       - name: Save Go cache for every branch and tag
@@ -78,6 +80,54 @@ jobs:
         uses: ./.github/actions/go-cache
         with:
           job: check-${{ matrix.goos }}
+          mode: save
+
+  # The release's Linux packaging path, up to but not including publishing: the .deb is built, then
+  # installed on a clean Ubuntu 24.04, its desktop is started under Xvfb (X11), and the package is removed.
+  package-linux:
+    name: Package & smoke test (linux-amd64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - uses: ./.github/actions/go-cache
+        with:
+          job: package-linux
+
+      - name: Install the smoke test's tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends jq xvfb x11-utils imagemagick dbus-x11 libgl1-mesa-dri fonts-dejavu-core desktop-file-utils
+
+      - name: Build the .deb
+        run: bash scripts/package-linux.sh "$RUNNER_TEMP/dist"
+
+      - name: Install it, start the desktop under Xvfb, remove it
+        run: bash scripts/smoke-linux-desktop.sh "$RUNNER_TEMP"/dist/linux-amd64/gorca_*_amd64.deb "$RUNNER_TEMP/evidence"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: linux-amd64-package-smoke
+          path: |
+            ${{ runner.temp }}/dist/linux-amd64/gorca_*_amd64.deb
+            ${{ runner.temp }}/evidence
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Save Go cache for every branch and tag
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/go-cache
+        with:
+          job: package-linux
           mode: save
 
   test:
