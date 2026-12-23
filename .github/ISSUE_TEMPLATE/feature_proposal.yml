@@ -1,0 +1,60 @@
+name: Feature or design proposal
+description: Propose a new feature, UX improvement, or architectural change for review before coding
+title: "[Proposal]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Proposal issues capture design direction, provenance, and tradeoffs for review before any code or PR is opened.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem & value for GOrca
+      description: What user pain, parity gap, or capability improvement does this address?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior & design direction
+      description: Outline the intended UX, CLI, or architectural approach and key tradeoffs.
+    validations:
+      required: true
+
+  - type: textarea
+    id: provenance
+    attributes:
+      label: Upstream / reference provenance (optional)
+      description: Cite exact repo, commit SHA, PR URL, and source paths if informed by stablyai/orca, herdrdev/herdr-app, herdrdev/herdr-core, or stencil-hq/tern.
+      placeholder: |
+        - Repo: stablyai/orca | herdrdev/herdr-app | herdrdev/herdr-core | stencil-hq/tern
+        - Commit / PR: <sha> / #<pr>
+        - Paths: <relevant files>
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: invariants
+    attributes:
+      label: GOrca invariants & open decisions
+      options:
+        - label: Preserves CGO_ENABLED=0 and pure-Go gorcad (no Node/Bun/Electron/Rust runtime dependency)
+        - label: Supports both macOS ARM64 and Windows x64
+        - label: Needs owner product / UX decision before implementation
+    validations:
+      required: false
+
+  - type: dropdown
+    id: priority
+    attributes:
+      label: Rough effort / priority
+      options:
+        - High priority / Low effort
+        - High priority / Medium effort
+        - Medium priority / Medium effort
+        - Exploratory / High effort
+    validations:
+      required: false
