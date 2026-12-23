@@ -50,7 +50,7 @@ body:
     attributes:
       label: Related reference commit (optional)
       description: If related to a commit or PR in a reference repo, cite it here.
-      placeholder: "e.g. stablyai/orca#<pr> · <sha>"
+      placeholder: "e.g. <owner>/<repo>#<pr> · <sha>"
     validations:
       required: false
 

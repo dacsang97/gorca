@@ -28,9 +28,8 @@ body:
     id: provenance
     attributes:
       label: Reference provenance (optional)
-      description: Cite exact repo, commit SHA, PR URL, and source paths if informed by stablyai/orca, herdrdev/herdr-app, herdrdev/herdr-core, or stencil-hq/tern.
+      description: Cite exact commit SHA, PR URL, or source paths if applicable.
       placeholder: |
-        - Repo: stablyai/orca | herdrdev/herdr-app | herdrdev/herdr-core | stencil-hq/tern
         - Commit / PR: <sha> / #<pr>
         - Paths: <relevant files>
     validations:

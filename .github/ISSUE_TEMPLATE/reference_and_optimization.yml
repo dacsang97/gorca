@@ -8,7 +8,6 @@ body:
       label: Reference provenance
       description: Record the exact commit SHA, PR link, and compare range or reference repo file paths.
       placeholder: |
-        - Source repo: stablyai/orca | herdrdev/herdr-app | herdrdev/herdr-core | stencil-hq/tern
         - Commit / PR: <sha> (PR #<num>)
         - Compare / Paths: <link or file paths>
     validations:
