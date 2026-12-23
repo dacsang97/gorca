@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.24.0](https://github.com/dacsang97/gorca/compare/v0.23.0...v0.24.0) (2026-12-23)
+
+
+### Features
+
+* **chat:** collapse settled turns and add right-click context menu ([#280](https://github.com/dacsang97/gorca/issues/280)) ([ce8e614](https://github.com/dacsang97/gorca/commit/ce8e614da79a8e2f0c3ca1056a66ce8916e1a029))
+
+
+### Bug Fixes
+
+* **agenthooks:** prevent version probes from installing tools ([#270](https://github.com/dacsang97/gorca/issues/270)) ([7660361](https://github.com/dacsang97/gorca/commit/7660361fa352990f14cd962efd59f85416eb2bda))
+* **cli:** print browser eval values directly ([#271](https://github.com/dacsang97/gorca/issues/271)) ([fa417d7](https://github.com/dacsang97/gorca/commit/fa417d79445b8ea6f6d35bc531c7a4c5ee06026b))
+* **diagnostics:** redact complete private key blocks ([#269](https://github.com/dacsang97/gorca/issues/269)) ([4cda4ff](https://github.com/dacsang97/gorca/commit/4cda4ff4352c91ae467f0574dde05fd6d41c12a3))
+* **files:** preserve execute bits on remote imports ([#265](https://github.com/dacsang97/gorca/issues/265)) ([82165e0](https://github.com/dacsang97/gorca/commit/82165e0e1cf155a3c597e5a4b569ab5abccab6a6))
+* **git:** prefer the same-name branch when switching to a remote ([#266](https://github.com/dacsang97/gorca/issues/266)) ([65cdd41](https://github.com/dacsang97/gorca/commit/65cdd41260e5a2fec34dd775133044c54911fe21))
+
 ## [0.23.0](https://github.com/dacsang97/gorca/compare/v0.22.4...v0.23.0) (2026-12-23)
 
 
