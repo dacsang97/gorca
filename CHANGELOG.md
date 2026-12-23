@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.24.1](https://github.com/dacsang97/gorca/compare/v0.24.0...v0.24.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **tabs:** preserve split panel focus and clear stale tab titles ([#284](https://github.com/dacsang97/gorca/issues/284)) ([0d42582](https://github.com/dacsang97/gorca/commit/0d425822dc05950a9cd8507cef1284908c9cd09a))
+
 ## [0.24.0](https://github.com/dacsang97/gorca/compare/v0.23.0...v0.24.0) (2026-12-23)
 
 
