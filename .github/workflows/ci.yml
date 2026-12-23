@@ -137,9 +137,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # ubuntu-22.04 holds gorcad and the gorca CLI to Ubuntu 22.04 (git 2.34, glibc 2.35) too; the
-        # desktop itself needs GTK 4.14, which 22.04 does not have, so only 24.04 packages it.
-        os: [windows-latest, macos-latest, ubuntu-latest, ubuntu-22.04]
+        # ubuntu-latest moves with GitHub (26.04 now). The two LTS releases GOrca supports are pinned:
+        # 24.04 packages the desktop, and 22.04 holds gorcad and the gorca CLI (git 2.34, glibc 2.35)
+        # to it too, though its GTK 4.6 is too old for the desktop.
+        os: [windows-latest, macos-latest, ubuntu-latest, ubuntu-24.04, ubuntu-22.04]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -154,12 +155,16 @@ jobs:
         with:
           job: test
 
-      # The desktop's text engine loads GTK's libraries, and the tests that draw text need it and a font.
-      - name: Install the desktop's system libraries
+      # The desktop's text engine loads GTK's libraries, and the tests that draw text need it and a
+      # font. zsh and ripgrep are what the terminal and search tests run against; Ubuntu 22.04's
+      # ripgrep 13 lacks what the PCRE2 search tests need (24.04 has 14), so it is left out there and
+      # those tests skip.
+      - name: Install the desktop's system libraries and the tools the tests use
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends libgtk-4-1 fonts-dejavu-core
+          sudo apt-get install -y -qq --no-install-recommends libgtk-4-1 fonts-dejavu-core zsh
+          if [ "$(. /etc/os-release && echo "$VERSION_ID")" != 22.04 ]; then sudo apt-get install -y -qq --no-install-recommends ripgrep; fi
 
       - name: Run unit, migration, E2EE, cutover journal & contract suites
         env:
@@ -174,7 +179,7 @@ jobs:
           CGO_ENABLED: '0'
         run: go test -count=1 -tags=gorcarelease,mygo_nowebview -run 'TestTheDesktop|TestAReleaseTakes|TestTheBundleStamp|TestATampered|TestSensitiveActions|TestPairingAsks|TestCommandToolsFromTheDesktop|TestOwnerConfirmations|TestAPrecheckFromTheDesktop|TestRootOwned|TestOnlyAPhoneOrTheDesktop' ./internal/orcadserver/
       - name: Exercise native terminal sleep, restart and wake
-        if: runner.os == 'macOS'
+        if: runner.os != 'Windows'
         env:
           CGO_ENABLED: '0'
           GORCA_TEST_RUST_PTY_BIN: native
