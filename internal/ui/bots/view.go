@@ -18,6 +18,9 @@ type Callbacks struct {
 	LoadItemEvents     func(Bot, Item, func([]ItemEvent, bool, error))
 	SearchChats        func(Bot, string, func([]string, int, error))
 	RenderCloudWebhook func(string)
+	// Mentions is who "@" offers in an item's comment box: every bot but botID; nil when bots
+	// are off.
+	Mentions func(botID string) []uikit.MentionCandidate
 	LocalActions
 	Palette                  theme.Palette
 	RailVisible              func() bool

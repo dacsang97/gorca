@@ -36,6 +36,11 @@ func (a *App) localBotActions() bots.LocalActions {
 		OnItemChange: func(b bots.Bot, it bots.Item, key, text string) {
 			params := map[string]any{"botId": b.ID, "item": it.Number}
 			method := "bots.items.owner.comment"
+			// The draft the comment was made from, which a posted comment clears.
+			var draft string
+			if text != "" {
+				draft = s.Drafts[key]
+			}
 			if text == "" {
 				method = "bots.items.owner.status"
 				params["status"] = "done"
@@ -43,7 +48,7 @@ func (a *App) localBotActions() bots.LocalActions {
 				params["text"] = text
 			}
 			run(key, method, params, func(_ map[string]any) {
-				if s.Drafts[key] == text {
+				if s.Drafts[key] == draft {
 					delete(s.Drafts, key)
 				}
 			})

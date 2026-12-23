@@ -281,9 +281,7 @@ func (v *view) renderMessageField() {
 			if picker != nil && picker.Key(k.Key, k.Mods) {
 				return true
 			}
-			if k.Mods&(ui.Cmd|ui.Ctrl) != 0 && (k.Key == ui.KeyZ || k.Key == ui.KeyY) {
-				s.picks.undoing = true
-			}
+			s.picks.Key(k.Key, k.Mods)
 			// Shift+Enter breaks the line; plain Enter sends.
 			if k.Key != ui.KeyEnter || k.Mods != 0 {
 				return false

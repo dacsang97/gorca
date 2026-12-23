@@ -423,6 +423,7 @@ func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 		RenderCloudWebhook: a.renderCloudWebhook,
 		SearchChats:        a.searchBotChats,
 		LoadItemEvents:     a.loadItemEvents,
+		Mentions:           a.itemMentions(pal),
 		LocalActions:       a.localBotActions(),
 		Palette:            pal,
 		RailVisible:        a.railVisible,

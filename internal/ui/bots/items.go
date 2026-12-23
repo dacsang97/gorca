@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
+	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
@@ -76,20 +78,20 @@ func (v *view) itemCard(item func() Item) {
 	s, p := v.s, v.p
 	number := ui.Untrack(item).Number
 	line := func(get func(Item) string, attrs ...style.Attr) {
-		text := func() string { return get(item()) }
+		text := func() string { return orcarpc.PlainBotMentions(get(item())) }
 		ui.Show(func() bool { return text() != "" }, func() { ui.Text(text).Style(attrs...) })
 	}
 	after := func(prefix, text string) string { return choose(text == "", "", prefix+text) }
 	ui.Column().Style(fill, style.Padding(12, 10), style.Gap(8), style.Radius(theme.RadiusMD), style.Background(p.BgSurface), style.BorderWidth(1), style.BorderColor(p.BorderSubtle)).Children(func() {
 		ui.Row().Style(fill, style.Gap(8), style.Align(style.Center)).Children(func() {
 			ui.Textf("#%d", number).Style(v.small(p.TextMuted), style.NoShrink(true))
-			ui.Text(func() string { return item().Title }).Style(style.FontSize(theme.FontBase), medium, style.TextColor(p.TextPrimary), grow)
+			ui.Text(func() string { return orcarpc.PlainBotMentions(item().Title) }).Style(style.FontSize(theme.FontBase), medium, style.TextColor(p.TextPrimary), grow)
 			ui.DynamicOn(func() string { return item().Status }, func(status string) {
 				uikit.StatusBadge(strings.ReplaceAll(status, "_", " "), statusTone(status), p)
 			})
 		})
 		ui.Show(func() bool { return item().Description != "" }, func() {
-			ui.Text(func() string { return item().Description }).Style(style.FontSize(theme.FontBase), style.TextColor(p.TextPrimary)).Selectable()
+			ui.Text(func() string { return orcarpc.PlainBotMentions(item().Description) }).Style(style.FontSize(theme.FontBase), style.TextColor(p.TextPrimary)).Selectable()
 		})
 		line(func(it Item) string { return after("Waiting on ", it.WaitingOn) }, v.small(p.TextSecondary))
 		ui.Show(func() bool { return item().Stale }, func() { uikit.Tag("Stale", p, uikit.TagProps{Tone: uikit.ToneWarning}) })
@@ -101,11 +103,16 @@ func (v *view) itemCard(item func() Item) {
 		unready := func() bool { return busy() || strings.TrimSpace(draft()) == "" }
 		reply := func() {
 			if !unready() {
-				v.cb.OnItemChange(v.bot(), item(), key, draft())
+				// The draft reads "@Name"; the comment carries the picked bot's link.
+				text := draft()
+				if picks := s.picks[key]; picks != nil {
+					picks.Sync(text, -1)
+					text = uikit.LinkMentions(text, picks.List())
+				}
+				v.cb.OnItemChange(v.bot(), item(), key, text)
 			}
 		}
-		v.input(draft, func(text string) { s.Drafts[key] = text }, uikit.InputProps{Label: "Reply to item", Placeholder: "Leave a comment"}).
-			OnSubmit(func() { v.change(reply) }).Key(key)
+		v.itemReply(key, draft, func() { v.change(reply) })
 		ui.Row().Style(fill, style.Gap(theme.Space2), style.Wrap(true)).Children(func() {
 			v.action(key+"-comment", "Reply", unready, reply)
 			ui.Show(func() bool { st := item().Status; return st != "done" && st != "canceled" }, func() {
@@ -137,7 +144,7 @@ func (v *view) questions(item func() Item, number int) {
 	ui.For(asks, func(q ask) int { return q.index }, func(q ask) {
 		key := fmt.Sprintf("answer-%s-%d-%d", v.botID, number, q.index)
 		busy := v.busy(key)
-		ui.Text(q.Text).Style(style.FontSize(theme.FontBase), style.TextColor(v.p.TextPrimary))
+		ui.Text(orcarpc.PlainBotMentions(q.Text)).Style(style.FontSize(theme.FontBase), style.TextColor(v.p.TextPrimary))
 		ui.Row().Style(fill, style.Gap(8), style.Wrap(true)).Children(func() {
 			for i, option := range q.Options {
 				label, variant := option, uikit.BtnDefault
@@ -156,4 +163,85 @@ func (v *view) questions(item func() Item, number int) {
 			}
 		})
 	})
+}
+
+// itemReply is the owner's comment box, where "@" picks another bot. Its draft and picks stay
+// until the comment is posted.
+func (v *view) itemReply(key string, draft func() string, post func()) {
+	s, p := v.s, v.p
+	value, changed := control(v, draft, func(text string) { s.Drafts[key] = text })
+	picks := s.picks[key]
+	if picks == nil {
+		if s.picks == nil {
+			s.picks = map[string]*uikit.MentionPicks{}
+		}
+		picks = &uikit.MentionPicks{}
+		s.picks[key] = picks
+	}
+	offered := func() []uikit.MentionCandidate {
+		if v.cb.Mentions == nil {
+			return nil
+		}
+		return v.cb.Mentions(v.botID)
+	}
+	var picker *uikit.MentionPicker
+	field := uikit.Input(value, p, uikit.InputProps{Label: "Reply to item", Placeholder: "Leave a comment"})
+	sync := func() {
+		_, caret := field.TextSelection()
+		picks.Sync(value.Peek(), caret)
+	}
+	picker = uikit.NewMentionPicker(uikit.MentionSource{
+		Candidates: offered,
+		Text:       value.Peek,
+		Selection:  field.TextSelection,
+		Composing:  field.Composing,
+		Replace: func(start, end int, text string) {
+			field.ReplaceText(start, end, text)
+			changed(value.Peek())
+		},
+		Picked: func(start int, c uikit.MentionCandidate) {
+			_, caret := field.TextSelection()
+			picks.Add(value.Peek(), uikit.MentionPick{Start: start, End: start + 1 + utf8.RuneCountInString(c.Name), ID: c.ID, Name: c.Name}, caret)
+		},
+	})
+	field.OnChange(func() { changed(value.Peek()) })
+	// Before the input takes a key, so that Enter picks rather than posts.
+	field.OnTextKey(func(k ui.TextKey) bool {
+		if picker.Key(k.Key, k.Mods) {
+			return true
+		}
+		picks.Key(k.Key, k.Mods)
+		return false
+	})
+	field.TextRanges(func() []ui.TextRange {
+		value.Get()
+		picks.Rev.Track()
+		s.Rev.Track()
+		sync()
+		if len(picks.List()) == 0 {
+			return nil
+		}
+		return picks.Ranges(value.Peek(), offered(), p)
+	})
+	field.OnSubmit(post).Key(key)
+	picker.Follow(field.Element)
+	ui.Watch(value.Get, func(_, _ string) {
+		if _, kept := s.Drafts[key]; !kept {
+			picks.Reset() // posted
+		}
+		sync()
+		picker.Refresh()
+	})
+	picker.Render(field.Element, p)
+	hint := ui.NewMemo(func() string {
+		value.Get()
+		picks.Rev.Track()
+		s.Rev.Track()
+		sync()
+		if len(picks.List()) == 0 {
+			return ""
+		}
+		return picks.Hint(value.Peek(), offered())
+	})
+	ui.Show(func() bool { return hint.Get() != "" }, func() { ui.Text(hint.Get).Style(v.small(p.TextMuted)) })
 }

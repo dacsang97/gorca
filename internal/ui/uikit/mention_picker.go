@@ -159,6 +159,28 @@ func (m *MentionPicker) pick(menu mentionMenu, at int) {
 	m.Close()
 }
 
+// Follow has the list read field again as its caret moves without an edit, by a press or a
+// navigation key, and closes it as the field loses the focus.
+func (m *MentionPicker) Follow(field ui.Element) {
+	field.ObserveInput(func(ev ui.InputEvent) {
+		if ev.Kind == ui.InputPointerUp {
+			m.Refresh()
+		}
+	})
+	field.OnKeyUp(func(ev ui.KeyEvent) bool {
+		switch ev.Key {
+		case ui.KeyLeft, ui.KeyRight, ui.KeyHome, ui.KeyEnd:
+			m.Refresh()
+		}
+		return false
+	})
+	field.OnFocus(func(on bool) {
+		if !on {
+			m.Close()
+		}
+	})
+}
+
 // Render makes the list over field while it is open.
 func (m *MentionPicker) Render(field ui.Element, p theme.Palette) {
 	ui.Show(m.Open, func() {

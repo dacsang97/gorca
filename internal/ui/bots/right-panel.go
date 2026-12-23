@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
@@ -301,9 +302,9 @@ func (v *view) panelItems(status string) {
 			if it.Status != status {
 				continue
 			}
-			r := row{number: it.Number, title: it.Title}
+			r := row{number: it.Number, title: orcarpc.PlainBotMentions(it.Title)}
 			if status == "needs_you" && len(it.Questions) > 0 {
-				r.detail = it.Questions[0].Text
+				r.detail = orcarpc.PlainBotMentions(it.Questions[0].Text)
 			}
 			rows = append(rows, r)
 		}

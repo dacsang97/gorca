@@ -2,8 +2,12 @@ package orcadserver
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
 	"github.com/dacsang97/gorca/internal/orcarpc"
@@ -12,8 +16,11 @@ import (
 // plainChat adds a chat that is not a bot's, holding the tool token "tt_plain".
 func (e *mailEnv) plainChat(t *testing.T) string {
 	t.Helper()
-	const sid = "sess_plain"
+	sid := "sess_plain"
 	e.m.mu.Lock()
+	if e.m.sessions[sid] != nil {
+		sid += hexHexRandom(6)
+	}
 	e.m.sessions[sid] = &persistedAgentSession{SessionID: sid, Agent: "claude", WorktreeID: "wt-plain", WorktreePath: t.TempDir(), Status: "idle", Fence: 1, Epoch: "e1", ToolToken: "tt_plain", Receipts: map[string]operationReceipt{}}
 	e.m.toolTokens["tt_plain"] = map[string]string{"ORCA_AGENT_SESSION_ID": sid}
 	e.m.mu.Unlock()
@@ -118,5 +125,105 @@ func TestBotMentionContextSkipsWhoCannotBeAskedAndChecksPickedChats(t *testing.T
 	e.mustCall(t, "bots.update", map[string]any{"botId": e.beta, "updates": map[string]any{"paused": true}})
 	if got := context(e.alphaHome, beta); got != "" {
 		t.Errorf("paused: %q", got)
+	}
+}
+
+// Only a person's own message reads the bots it names, however it reaches the chat.
+func TestWhichSendsReadTheBotsTheyName(t *testing.T) {
+	e := newMailEnv(t)
+	ctx := context.Background()
+	link := orcarpc.BotMentionLink("Beta", e.beta)
+	call := func(t *testing.T, method string, params map[string]any) map[string]any {
+		t.Helper()
+		out, rpcErr := e.srv.dispatchLocal(ctx, localrpc.Request{ID: "1", Method: method, Params: mustJSON(params)})
+		if rpcErr != nil {
+			t.Fatalf("%s: %+v", method, rpcErr)
+		}
+		var obj map[string]any
+		_ = json.Unmarshal(mustJSON(out), &obj)
+		return obj
+	}
+	queue := func(t *testing.T, sid string, owners ...bool) {
+		t.Helper()
+		e.m.mu.Lock()
+		for i, owner := range owners {
+			e.m.sessions[sid].QueuedMessages = append(e.m.sessions[sid].QueuedMessages, queuedUserMessage{MessageID: fmt.Sprint("q", i), Text: link, State: "waiting", Owner: owner})
+		}
+		e.m.mu.Unlock()
+		call(t, "agentSession.queuedMessagesSendAll", map[string]any{"sessionId": sid})
+	}
+	// held sends while a copy of the chat is being made, then lets it go.
+	held := func(t *testing.T, sid string, sendCtx context.Context) {
+		t.Helper()
+		e.m.mu.Lock()
+		e.m.sessions["copy"] = &persistedAgentSession{SessionID: "copy", AwaitingTurnEnd: true, NativeFork: &nativeForkSource{Tried: true, Agent: "omp", SourceSessionID: sid, TriedAt: time.Now().UnixMilli()}}
+		e.m.mu.Unlock()
+		if _, rpcErr := e.m.submitTurn(sendCtx, sid, mustJSON(link), "held"); rpcErr != nil {
+			t.Fatalf("held: %+v", rpcErr)
+		}
+		e.m.mu.Lock()
+		delete(e.m.sessions, "copy")
+		e.m.releaseForkSourceLocked(sid)
+		e.m.mu.Unlock()
+	}
+
+	for _, tc := range []struct {
+		name  string
+		reads bool
+		send  func(t *testing.T, sid string)
+	}{
+		{"agent.send", false, func(t *testing.T, sid string) { call(t, "agent.send", map[string]any{"sessionId": sid, "text": link}) }},
+		{"send all of the owner's", true, func(t *testing.T, sid string) { queue(t, sid, true, true) }},
+		{"send all with another's", false, func(t *testing.T, sid string) { queue(t, sid, true, false) }},
+		{"owner's held for a fork", true, func(t *testing.T, sid string) { held(t, sid, withOwnerMessage(ctx)) }},
+		{"another's held for a fork", false, func(t *testing.T, sid string) { held(t, sid, ctx) }},
+		{"a launch prompt", false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sid string
+			if tc.send != nil {
+				sid = e.plainChat(t)
+				tc.send(t, sid)
+			} else {
+				root, _ := e.srv.botsRoot()
+				bots, _ := e.srv.normalizedBots(ctx)
+				_, alpha := findBot(bots, e.alpha)
+				out := call(t, "agent.launch", map[string]any{"worktree": "path:" + filepath.Join(root, botString(alpha, "folder")), "agent": "claude", "surface": "chat", "prompt": link})
+				sid = out["outcome"].(map[string]any)["sessionId"].(string)
+			}
+			waitFor(t, "the turn", func() bool { return len(e.sendsTo(sid)) == 1 })
+			if got := e.sendsTo(sid)[0].text; strings.Contains(got, "<orca_context>") != tc.reads || !strings.Contains(got, link) {
+				t.Fatalf("prompt:\n%s", got)
+			}
+			// Each case leaves no chat behind for the next.
+			e.mu.Lock()
+			e.sends = nil
+			e.mu.Unlock()
+		})
+	}
+}
+
+// No search result or alert shows a link.
+func TestSearchAndAlertsReadALinkByName(t *testing.T) {
+	e := newMailEnv(t)
+	ctx := context.Background()
+	link := orcarpc.BotMentionLink("Beta", e.beta)
+	e.m.mu.Lock()
+	e.m.sessions[e.alphaHome].Items = []*agentRenderItem{{ID: "u", Kind: rowUser, Text: "ask " + link}, {ID: "a", Kind: rowAssistant, Text: "asked " + link}}
+	e.m.mu.Unlock()
+	rec := e.session(e.alphaHome)
+	find, rpcErr := e.srv.dispatchLocal(ctx, localrpc.Request{ID: "1", Method: "agentSession.find", Params: mustJSON(map[string]any{"sessionId": e.alphaHome, "query": "@beta"})})
+	if rpcErr != nil {
+		t.Fatalf("find: %+v", rpcErr)
+	}
+	for name, got := range map[string]string{
+		"find":        string(mustJSON(find)),
+		"chat search": string(mustJSON(e.mustCall(t, "bots.chats.search", map[string]any{"botId": e.alpha, "query": "@beta"}))),
+		"alert":       e.m.structuredAlertRequest(rec.WorktreeID, e.alphaHome, "done").AgentLastAssistant,
+		"last answer": botLastAnswer(&rec),
+	} {
+		if strings.Contains(got, "bot:"+e.beta) || name != "chat search" && !strings.Contains(got, "@Beta") {
+			t.Errorf("%s: %s", name, got)
+		}
 	}
 }

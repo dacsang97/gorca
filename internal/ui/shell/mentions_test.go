@@ -97,3 +97,12 @@ func TestChatMentionsLeaveOutTheChatsOwnBot(t *testing.T) {
 		t.Errorf("bots off: %v", got)
 	}
 }
+
+// An item's comment box offers every bot but the item's own.
+func TestItemMentionsLeaveOutTheItemsBot(t *testing.T) {
+	app := sampleBotsApp(t)
+	got := app.itemMentions(theme.Dark)("b1")
+	if len(got) != 1 || got[0].ID != "b2" {
+		t.Fatalf("rows %+v", got)
+	}
+}

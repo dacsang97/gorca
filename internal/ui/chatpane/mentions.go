@@ -1,7 +1,6 @@
 package chatpane
 
 import (
-	"slices"
 	"unicode/utf8"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
@@ -27,38 +26,25 @@ func (v *view) mentionPicker(field *ui.TextAreaElement) *uikit.MentionPicker {
 				return
 			}
 			_, caret := field.TextSelection()
-			s.picks.add(s.composer.String(), mentionPick{Start: start, End: start + 1 + utf8.RuneCountInString(c.Name), ID: c.ID, Name: c.Name}, caret)
+			s.picks.Add(s.composer.String(), uikit.MentionPick{Start: start, End: start + 1 + utf8.RuneCountInString(c.Name), ID: c.ID, Name: c.Name}, caret)
 		},
 	})
 	field.TextRanges(func() []ui.TextRange {
 		s.shown.Track()
 		s.composer.Edits()
-		s.picks.rev.Track()
+		s.picks.Rev.Track()
 		if s.mentions != nil {
 			return draftMentionRanges(s.composer.String(), s.mentions, func(start, end int) ui.TextRange {
 				return uikit.MentionRange(start, end, p)
 			})
 		}
-		return s.pickRanges(v.cb.Mentions, p)
-	})
-	// The caret moves without an edit: a press or a navigation key reads it again.
-	field.ObserveInput(func(ev ui.InputEvent) {
-		if ev.Kind == ui.InputPointerUp {
-			picker.Refresh()
+		s.syncPicks()
+		if len(s.picks.List()) == 0 {
+			return nil
 		}
+		return s.picks.Ranges(s.composer.String(), v.cb.Mentions(), p)
 	})
-	field.OnKeyUp(func(ev ui.KeyEvent) bool {
-		switch ev.Key {
-		case ui.KeyLeft, ui.KeyRight, ui.KeyHome, ui.KeyEnd:
-			picker.Refresh()
-		}
-		return false
-	})
-	field.OnFocus(func(on bool) {
-		if !on {
-			picker.Close()
-		}
-	})
+	picker.Follow(field.Element)
 	ui.Watch(s.composer.Edits, func(_, _ uint64) {
 		s.syncPicks()
 		picker.Refresh()
@@ -68,53 +54,34 @@ func (v *view) mentionPicker(field *ui.TextAreaElement) *uikit.MentionPicker {
 	return picker
 }
 
-// renderPickHint says under the field why a picked bot will get nothing, as Orca's chip does.
-// The message still sends.
+// renderPickHint says under the field why a picked bot will get nothing. The message still sends.
 func (v *view) renderPickHint() {
 	s, p := v.s, v.p
 	hint := ui.NewMemo(func() string {
 		s.shown.Track()
 		s.composer.Edits()
-		s.picks.rev.Track()
+		s.picks.Rev.Track()
 		s.syncPicks()
-		if len(s.picks.picks) == 0 {
+		if len(s.picks.List()) == 0 {
 			return ""
 		}
-		offered := v.cb.Mentions()
-		if offered == nil {
-			return ""
-		}
-		for _, pick := range readingPicks(s.composer.String(), s.picks.picks) {
-			switch i := slices.IndexFunc(offered, func(c uikit.MentionCandidate) bool { return c.ID == pick.ID }); {
-			case i < 0:
-				return pick.Name + " no longer exists; this message won't reach it"
-			case offered[i].Disabled:
-				return pick.Name + " is paused"
-			}
-		}
-		return ""
+		return s.picks.Hint(s.composer.String(), v.cb.Mentions())
 	})
 	ui.Show(func() bool { return hint.Get() != "" }, func() {
 		ui.Text(hint.Get).Style(style.PaddingX(6), style.FontSize(theme.FontXS), style.TextColor(p.TextMuted))
 	})
 }
 
-// pickRanges marks the draft's picks, muted for a bot that cannot be asked.
-func (s *SessionState) pickRanges(candidates func() []uikit.MentionCandidate, p theme.Palette) []ui.TextRange {
-	s.syncPicks()
-	if len(s.picks.picks) == 0 {
-		return nil
+// syncPicks moves the picks with what the composer holds now.
+func (s *SessionState) syncPicks() {
+	if s.picks.Idle() {
+		return
 	}
-	offered := candidates()
-	var out []ui.TextRange
-	for _, pick := range readingPicks(s.composer.String(), s.picks.picks) {
-		r := uikit.MentionRange(pick.Start, pick.End, p)
-		if offered != nil && !slices.ContainsFunc(offered, func(c uikit.MentionCandidate) bool { return c.ID == pick.ID && !c.Disabled }) {
-			r.Color, r.Background = p.TextMuted, p.FillTertiary
-		}
-		out = append(out, r)
+	caret := -1
+	if s.caret != nil {
+		_, caret = s.caret()
 	}
-	return out
+	s.picks.Sync(s.composer.String(), caret)
 }
 
 // draftMentionRanges marks the room's @Names in a post being written. The matcher counts bytes

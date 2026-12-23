@@ -17,6 +17,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 )
@@ -59,7 +60,7 @@ type draft struct {
 	id   string
 	text string
 	// picks are the bots picked in text, which the send writes as links.
-	picks       []mentionPick
+	picks       []uikit.MentionPick
 	attachments []PendingAttachment
 	// unconfirmed says the send got no answer: the host may hold the message.
 	unconfirmed bool
@@ -73,7 +74,7 @@ type unconfirmedDraft struct {
 	// full is the composer's text with the message put back; rest is what
 	// it held besides the message.
 	full, rest string
-	restPicks  []mentionPick
+	restPicks  []uikit.MentionPick
 	// files of the total attachments, at the front, are the message's.
 	files, total int
 }
@@ -140,7 +141,7 @@ type SessionState struct {
 	reply    *replyTarget
 	composer *ui.TextBuffer
 	// picks are the bots picked in the composer's text; caret is its field's selection.
-	picks       draftPicks
+	picks       uikit.MentionPicks
 	caret       func() (start, end int)
 	attachments []PendingAttachment
 	// expanded, drafts and derived keep what rows show by ItemID: the
@@ -718,7 +719,7 @@ func (s *SessionState) sync(offline bool) {
 				s.reply = nil
 			}
 			s.composer.Set(p.rest)
-			s.picks.set(p.rest, p.restPicks)
+			s.picks.Set(p.rest, p.restPicks)
 			s.caretToEnd = true
 			s.attachments = s.attachments[p.files:]
 		}
@@ -734,24 +735,24 @@ func (s *SessionState) sync(offline bool) {
 func (s *SessionState) putBack(restore *draft) {
 	text, rest := restore.text, ""
 	picks := restore.picks
-	var restPicks []mentionPick
+	var restPicks []uikit.MentionPick
 	if restore.reply != nil {
 		if s.reply == nil {
 			s.reply = restore.reply
 		} else {
 			quoted := restore.reply.message(text)
-			picks = shiftPicks(picks, utf8.RuneCountInString(quoted)-utf8.RuneCountInString(text))
+			picks = uikit.ShiftMentions(picks, utf8.RuneCountInString(quoted)-utf8.RuneCountInString(text))
 			text = quoted
 		}
 	}
 	if typed := s.composer.String(); strings.TrimSpace(typed) != "" {
 		s.syncPicks()
-		restPicks = slices.Clone(s.picks.picks)
-		picks = append(slices.Clone(picks), shiftPicks(restPicks, utf8.RuneCountInString(text)+1)...)
+		restPicks = slices.Clone(s.picks.List())
+		picks = append(slices.Clone(picks), uikit.ShiftMentions(restPicks, utf8.RuneCountInString(text)+1)...)
 		text, rest = text+"\n"+typed, typed
 	}
 	s.composer.Set(text)
-	s.picks.set(text, picks)
+	s.picks.Set(text, picks)
 	s.caretToEnd = true
 	s.attachments = append(restore.attachments, s.attachments...)
 	s.pending = nil
@@ -819,20 +820,20 @@ func (s *SessionState) submit(text string, cb Callbacks) bool {
 		d.reply, s.reply = s.reply, nil
 	}
 	s.syncPicks()
-	if len(s.picks.picks) > 0 && !slashCommand.MatchString(text) {
+	if len(s.picks.List()) > 0 && !slashCommand.MatchString(text) {
 		lead := utf8.RuneCountInString(typed) - utf8.RuneCountInString(strings.TrimLeftFunc(typed, unicode.IsSpace))
-		for _, p := range readingPicks(typed, s.picks.picks) {
-			d.picks = append(d.picks, p.mentionPick)
+		for _, p := range uikit.ReadingMentions(typed, s.picks.List()) {
+			d.picks = append(d.picks, p.MentionPick)
 		}
-		d.picks = shiftPicks(d.picks, -lead)
+		d.picks = uikit.ShiftMentions(d.picks, -lead)
 	}
-	s.picks.reset()
+	s.picks.Reset()
 	s.attachments, s.pending = nil, nil
 	s.mu.Lock()
 	s.sending, s.notice = d, ""
 	s.mu.Unlock()
 	s.f.sending, s.f.notice = d, ""
-	cb.OnSend(s.SessionID, d.id, d.reply.message(linkPicks(d.text, d.picks)), d.attachments)
+	cb.OnSend(s.SessionID, d.id, d.reply.message(uikit.LinkMentions(d.text, d.picks)), d.attachments)
 	s.Rev.Touch()
 	return true
 }

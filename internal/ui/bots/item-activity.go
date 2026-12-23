@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
@@ -167,5 +168,5 @@ func (e ItemEvent) text() string {
 	if text == "" {
 		text = strings.ReplaceAll(e.Kind, "_", " ")
 	}
-	return text
+	return orcarpc.PlainBotMentions(text)
 }

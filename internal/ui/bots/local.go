@@ -3,6 +3,8 @@ package bots
 import (
 	"context"
 	"slices"
+
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 )
 
 type Chat struct {
@@ -107,6 +109,8 @@ type LocalState struct {
 	Room                                            Room
 	GroupID, ThreadID, ChatID, Confirm, ActionError string
 	Drafts                                          map[string]string
+	// picks are the bots picked in a draft, by its key.
+	picks map[string]*uikit.MentionPicks
 }
 type LocalActions struct {
 	OnSchedule   func(Bot, string, string, string)

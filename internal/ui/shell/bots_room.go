@@ -211,6 +211,18 @@ func (a *App) roomMentions(members []bots.GroupMember, p theme.Palette) []uikit.
 // chatMentions is who "@" offers in a chat of worktreeID: every bot but the one whose own
 // folder it is. Bots sharing a name say which is which.
 func (a *App) chatMentions(worktreeID string, p theme.Palette) []uikit.MentionCandidate {
+	return a.botMentions(p, func(b bots.Bot) bool { return b.WorkspaceID != "" && b.WorkspaceID == worktreeID })
+}
+
+// itemMentions is who "@" offers in the comment box of one bot's item: every other bot.
+func (a *App) itemMentions(p theme.Palette) func(botID string) []uikit.MentionCandidate {
+	return func(botID string) []uikit.MentionCandidate {
+		return a.botMentions(p, func(b bots.Bot) bool { return b.ID == botID })
+	}
+}
+
+// botMentions is every bot "@" offers but the ones skip names; nil while bots are off.
+func (a *App) botMentions(p theme.Palette, skip func(bots.Bot) bool) []uikit.MentionCandidate {
 	a.rev.Track()
 	a.Bots.Rev.Track()
 	if !a.botsMeta.enabled.Load() {
@@ -222,7 +234,7 @@ func (a *App) chatMentions(worktreeID string, p theme.Palette) []uikit.MentionCa
 	}
 	out := make([]uikit.MentionCandidate, 0, len(a.Bots.Bots))
 	for _, b := range a.Bots.Bots {
-		if b.WorkspaceID != "" && b.WorkspaceID == worktreeID {
+		if skip(b) {
 			continue
 		}
 		c := a.mentionCandidate(b, p)
