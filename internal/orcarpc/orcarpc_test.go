@@ -241,6 +241,24 @@ func TestLocalUnixSocketKeepaliveFilterAndRedactSecrets(t *testing.T) {
 	}
 }
 
+func TestRedactSecretsPrivateKeyBlocks(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"PEM in token field", "{\"token\":\"-----BEGIN OPENSSH PRIVATE KEY-----\\nkey-body\\n-----END OPENSSH PRIVATE KEY-----\",\"ok\":true}", `{"token":"[REDACTED]","ok":true}`},
+		{"PGP with trailing text", "key=-----BEGIN PGP PRIVATE KEY BLOCK-----\nkey-body\n-----END PGP PRIVATE KEY BLOCK-----\nnext", "key=[REDACTED]\nnext"},
+		{"truncated PEM", "private_key: -----BEGIN PRIVATE KEY-----\nkey-body", "private_key: [REDACTED]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := RedactSecrets(tc.in); got != tc.want {
+				t.Errorf("RedactSecrets = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestDiskBaselineSignatureAndAgentFingerprint(t *testing.T) {
 	sig1 := DiskBaselineSignature("hello\nworld")
 	sig2 := DiskBaselineSignature("hello\nworld")

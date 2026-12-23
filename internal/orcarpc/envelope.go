@@ -129,10 +129,13 @@ var LoopbackRuntimeClientCapabilities = func() []string {
 var (
 	rePairingCode = regexp.MustCompile(`orca://pair\?code=[A-Za-z0-9_-]+`)
 	reTokenField  = regexp.MustCompile(`("(?:authToken|deviceToken|exchangeToken|token|pairingUrl|inviteToken)"\s*:\s*")[^"]+(")`)
+	rePrivateKey  = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)|-----BEGIN PGP PRIVATE KEY BLOCK-----.*?(?:-----END PGP PRIVATE KEY BLOCK-----|\z)`)
 )
 
-// RedactSecrets strips bearer tokens and pairing URLs from diagnostic strings.
+// RedactSecrets strips private keys, tokens and pairing codes from diagnostic strings.
 func RedactSecrets(s string) string {
+	// Remove the whole block before field redaction can remove its opening marker.
+	s = rePrivateKey.ReplaceAllString(s, "[REDACTED]")
 	s = rePairingCode.ReplaceAllString(s, "orca://pair?code=[REDACTED]")
 	s = reTokenField.ReplaceAllString(s, `${1}[REDACTED]${2}`)
 	return s
