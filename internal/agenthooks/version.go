@@ -191,6 +191,14 @@ func probeCLIVersion(parent context.Context, provider, binaryPath string) string
 	env := os.Environ()
 	binDir := filepath.Dir(binaryPath)
 	env = append(env, "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// A background probe must not install a missing tool through a lazy shim.
+	env = append(env,
+		"MISE_OFFLINE=1",
+		"MISE_AUTO_INSTALL=0",
+		"MISE_EXEC_AUTO_INSTALL=0",
+		"MISE_NOT_FOUND_AUTO_INSTALL=0",
+		"AQUA_DISABLE_LAZY_INSTALL=true",
+	)
 	if scratchDir != "" {
 		env = append(env, "CODEX_HOME="+scratchDir)
 	}
