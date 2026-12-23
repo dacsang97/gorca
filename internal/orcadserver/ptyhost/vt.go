@@ -643,6 +643,22 @@ func (v *vtState) activeGrid() *vtGrid {
 	return v.primary
 }
 
+// kittyKeyboardFlags returns the active Kitty keyboard protocol flags.
+func (v *vtState) kittyKeyboardFlags() int {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if len(v.kittyStack) == 0 {
+		return 0
+	}
+	return int(v.kittyStack[len(v.kittyStack)-1])
+}
+
+func (v *vtState) altScreenOn() bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.altScreen
+}
+
 // deleteRow removes row top, moves the rows down to bot up by one and leaves
 // bot blank, reusing the removed row's cells for it.
 func (g *vtGrid) deleteRow(top, bot int, sgrID uint32) {
@@ -1076,6 +1092,16 @@ func (v *vtState) handleCSI(params []byte, final byte) {
 			flags := uint(0)
 			if len(nums) > 0 && nums[0] >= 0 {
 				flags = uint(nums[0])
+			}
+			var current uint
+			if len(v.kittyStack) > 0 {
+				current = v.kittyStack[len(v.kittyStack)-1]
+			}
+			switch csiParam(nums, 1, 1) {
+			case 2:
+				flags |= current
+			case 3:
+				flags = current &^ flags
 			}
 			if len(v.kittyStack) == 0 {
 				v.kittyStack = []uint{flags}

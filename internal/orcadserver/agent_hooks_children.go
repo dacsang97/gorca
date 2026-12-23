@@ -15,6 +15,8 @@ type paneHookChild struct {
 	State string `json:"state"`
 	Label string `json:"label,omitempty"`
 	Since int64  `json:"since"`
+	// Started records lifecycle evidence for the child, so its stop event can be expected.
+	Started bool `json:"started,omitempty"`
 }
 
 func (b *paneHookBinding) applyChildUpdate(ev agenthooks.EventRequest, sessionID string) (bool, bool, string) {
@@ -40,7 +42,15 @@ func (b *paneHookBinding) applyChildUpdate(ev agenthooks.EventRequest, sessionID
 		return false, false, ""
 	}
 	index := slices.IndexFunc(b.Children, func(child paneHookChild) bool { return child.ID == id })
-	switch ev.ChildState {
+	started := !ev.ChildToolActivity || (index >= 0 && b.Children[index].Started)
+	state := ev.ChildState
+	if !started && state == "working" {
+		// Claude's built-in helpers (web-fetch) send tool hooks but no SubagentStart or
+		// SubagentStop, so a working row would never clear. List them only while they wait
+		// for the user.
+		state = "done"
+	}
+	switch state {
 	case "done":
 		if index < 0 {
 			return false, false, ""
@@ -51,7 +61,7 @@ func (b *paneHookBinding) applyChildUpdate(ev agenthooks.EventRequest, sessionID
 			return false, false, ""
 		}
 		label := agenthooks.TruncateUTF8(strings.Join(strings.Fields(ev.ChildLabel), " "), agenthooks.MaxToolNameBytes)
-		child := paneHookChild{ID: id, State: ev.ChildState, Label: label, Since: time.Now().UnixMilli()}
+		child := paneHookChild{ID: id, State: ev.ChildState, Label: label, Since: time.Now().UnixMilli(), Started: started}
 		if index < 0 {
 			if len(b.Children) == maxPaneHookChildren {
 				return false, false, ""
@@ -64,7 +74,7 @@ func (b *paneHookBinding) applyChildUpdate(ev agenthooks.EventRequest, sessionID
 			}
 			if child.State == prev.State {
 				child.Since = prev.Since
-				if child.Label == prev.Label {
+				if child.Label == prev.Label && child.Started == prev.Started {
 					return false, false, ""
 				}
 			}
@@ -80,6 +90,17 @@ func (b *paneHookBinding) applyChildUpdate(ev agenthooks.EventRequest, sessionID
 		return true, true, "done"
 	}
 	return true, true, ""
+}
+
+// dropUnstartedChildren forgets Claude helpers that no stop event will ever clear, such as a
+// web-fetch whose permission request was denied. It reports whether any row was removed.
+func (b *paneHookBinding) dropUnstartedChildren() bool {
+	kept := slices.DeleteFunc(slices.Clone(b.Children), func(child paneHookChild) bool { return !child.Started })
+	if len(kept) == len(b.Children) {
+		return false
+	}
+	b.Children = kept
+	return true
 }
 
 func (b *paneHookBinding) hasOpenChildren() bool {

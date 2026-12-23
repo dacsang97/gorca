@@ -2327,6 +2327,40 @@ func readGitNameStatusEntries(ctx context.Context, cwd, fromRev, toRev string) [
 
 var branchSlugUnsafe = regexp.MustCompile(`[^\p{L}\p{M}\p{N}._/-]+`)
 
+// A bare remote-only branch lets older Git versions guess a checkout and
+// ignore worktree add -b. Resolve it to an explicit remote-tracking ref first.
+func resolveWorktreeStartPoint(ctx context.Context, path, base string) (string, error) {
+	if _, _, err := runGitCommand(ctx, path, 5*time.Second, "rev-parse", "--verify", "--end-of-options", base+"^{commit}"); err == nil {
+		return base, nil
+	}
+	remotes, _, err := runGitCommand(ctx, path, 5*time.Second, "remote")
+	if err != nil {
+		return "", err
+	}
+	if !strings.HasPrefix(base, "refs/") {
+		var matches []string
+		for remote := range strings.Lines(string(remotes)) {
+			remote = strings.TrimSpace(remote)
+			ref := "refs/remotes/" + remote + "/" + base
+			if _, _, err := runGitCommand(ctx, path, 5*time.Second, "show-ref", "--verify", "--quiet", ref); err != nil {
+				continue
+			}
+			if remote == "origin" {
+				return ref, nil
+			}
+			matches = append(matches, ref)
+		}
+		switch len(matches) {
+		case 1:
+			return matches[0], nil
+		case 0:
+		default:
+			return "", fmt.Errorf("base branch %q matches multiple remotes: %s", base, strings.Join(matches, ", "))
+		}
+	}
+	return "", fmt.Errorf("base branch %q does not resolve to a commit", base)
+}
+
 func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
 	store := c.currentStore()
 	switch req.Method {
@@ -2395,7 +2429,11 @@ func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Reque
 				if !isSafeGitRefOrArg(p.BaseBranch) {
 					return nil, rpcError("invalid_argument", "Invalid baseBranch"), true
 				}
-				gitArgs = append(gitArgs, strings.TrimSpace(p.BaseBranch))
+				base, err := resolveWorktreeStartPoint(ctx, repo.Path, strings.TrimSpace(p.BaseBranch))
+				if err != nil {
+					return nil, rpcError("invalid_argument", err.Error()), true
+				}
+				gitArgs = append(gitArgs, base)
 			}
 		}
 		if _, stderr, err := runGitCommand(ctx, repo.Path, 30*time.Second, gitArgs...); err != nil {

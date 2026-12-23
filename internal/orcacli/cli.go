@@ -137,11 +137,12 @@ func sameUserDataPath(a, b string) bool {
 }
 
 type cliTransport struct {
-	runtimeID    string
-	isRemote     bool
-	cachedStatus *orcarpc.StatusResult
-	callFn       func(ctx context.Context, method string, params any) (json.RawMessage, string, *CLIError)
-	closeFn      func()
+	environmentID string
+	runtimeID     string
+	isRemote      bool
+	cachedStatus  *orcarpc.StatusResult
+	callFn        func(ctx context.Context, method string, params any) (json.RawMessage, string, *CLIError)
+	closeFn       func()
 }
 
 func (t *cliTransport) close() {
@@ -281,9 +282,10 @@ func connectViaSavedEnvironment(ctx context.Context, userDataPath, selector stri
 		return nil, newCLIError("runtime_unavailable", err.Error(), nil)
 	}
 	return &cliTransport{
-		runtimeID:    cli.RuntimeID,
-		isRemote:     true,
-		cachedStatus: cli.InitialStatus,
+		environmentID: targetID,
+		runtimeID:     cli.RuntimeID,
+		isRemote:      true,
+		cachedStatus:  cli.InitialStatus,
 		callFn: func(cCtx context.Context, method string, params any) (json.RawMessage, string, *CLIError) {
 			var raw json.RawMessage
 			if cErr := cli.Call(cCtx, method, params, &raw); cErr != nil {

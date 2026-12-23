@@ -74,10 +74,10 @@ var (
 	ghRepoLink    = regexp.MustCompile(`^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$`)
 	ghRunLink     = regexp.MustCompile(`^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/actions/runs/([0-9]+)/?(?:[#?].*)?$`)
 	ghLoginText   = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
-	// A word, or key="quoted value" where \" and \\ stand for themselves (Orca's TOKEN).
+	// Within a quoted value only \", \\ and \! escape the next character.
 	onToken        = regexp.MustCompile(`([a-z-]+)="((?:[^"\\]|\\.)*)"|(\S+)`)
 	onQuotedStart  = regexp.MustCompile(`^[a-z-]+="`)
-	onQuotedEscape = regexp.MustCompile(`\\(.)`)
+	onQuotedEscape = regexp.MustCompile(`\\(["\\!])`)
 )
 
 // githubRepoOf is "owner/name" from that or a repository link; "" when it is neither.

@@ -40,8 +40,12 @@ func normalizeClaudeChild(m map[string]any, event, tool, sessionID, childID, run
 		}
 		state = "idle"
 	}
-	return childHookEvent(ProviderClaude, sessionID, "", childID, state,
+	ev := childHookEvent(ProviderClaude, sessionID, "", childID, state,
 		readStringField(m, "agent_type", "agentType"), runtimeID, pid)
+	if ev != nil && (state == "working" || state == "waiting") {
+		ev.ChildToolActivity = event != "SubagentStart"
+	}
+	return ev
 }
 
 func normalizeCodexChild(m map[string]any, event, tool, sessionID, childID, runtimeID string, pid int, identity codexRolloutIdentity, childPath string) *EventRequest {

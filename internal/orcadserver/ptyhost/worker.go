@@ -53,10 +53,13 @@ type workerSession struct {
 	exited        chan struct{} // Lazily installed under daemonWorker.mu for a fenced kill.
 	resume        *resumePane
 
-	mu       sync.Mutex
-	spawned  bool
-	alive    bool
-	exitSent bool
+	mu             sync.Mutex
+	spawned        bool
+	alive          bool
+	exitSent       bool
+	pendingQueries []pendingTerminalQuery
+	queryTail      []byte
+	teardownUntil  time.Time
 }
 
 // SGR motion with no buttons held (35 plus any Shift, Alt and Ctrl bits).
@@ -476,36 +479,68 @@ func (w *daemonWorker) onPtyData(ptyID uint32, fgPgid int32, data []byte) {
 	if sess == nil {
 		return
 	}
+	sess.mu.Lock()
+	prevFg := sess.fgPgid
+	rootPid := sess.pid
+	teardownUntil := sess.teardownUntil
 	fgChanged := false
-	if fgPgid > 0 {
-		sess.mu.Lock()
-		if sess.fgPgid != fgPgid {
-			sess.fgPgid = fgPgid
-			fgChanged = true
-		}
-		sess.mu.Unlock()
+	if fgPgid > 0 && sess.fgPgid != fgPgid {
+		sess.fgPgid = fgPgid
+		fgChanged = true
 	}
+	sess.mu.Unlock()
+	askerFg := fgPgid
+	if askerFg == 0 {
+		askerFg = prevFg
+	}
+	askerExited := false
+	if fgPgid > 0 && rootPid > 0 && fgPgid == int32(rootPid) && prevFg != 0 && prevFg != int32(rootPid) {
+		// The foreground returned to the root shell. A query in this read
+		// belongs to the command that just exited; answering it would write
+		// the reply into the shell that now owns the PTY.
+		askerFg = prevFg
+		askerExited = true
+	}
+	prevAlt := sess.vt.altScreenOn()
+	prevKitty := sess.vt.kittyKeyboardFlags()
 	var report func(string)
 	if sess.resume != nil {
 		report = func(body string) { w.resume.capture(sess.resume, body, time.Now().Unix()) }
 	}
 	seq, titleChanged, statusChanged, title, agentStatus, statusQuery, output, cursorReplies := sess.vt.feedWithResumeOutput(data, report)
-	if len(cursorReplies) != 0 && w.bridge != nil {
+	now := time.Now()
+	postAlt := sess.vt.altScreenOn()
+	postKitty := sess.vt.kittyKeyboardFlags()
+	modeReset := prevAlt && !postAlt || prevKitty > 0 && postKitty == 0
+	modeEnabled := !prevAlt && postAlt || prevKitty == 0 && postKitty > 0
+	if modeReset {
+		teardownUntil = now.Add(terminalTeardownWindow)
+	} else if modeEnabled {
+		teardownUntil = time.Time{}
+	}
+	sess.mu.Lock()
+	sess.teardownUntil = teardownUntil
+	sess.mu.Unlock()
+	replyExited := askerExited || modeReset || now.Before(teardownUntil)
+	sess.recordPTYQueries(data, askerFg, replyExited)
+	if len(cursorReplies) != 0 && w.bridge != nil && !replyExited {
 		// Reply before publishing output. A slow or second viewer must
 		// never send a cursor report into the shell that takes over later.
-		if fgPgid > 0 {
-			_ = w.bridge.WriteFenced(ptyID, fgPgid, cursorReplies)
+		if askerFg > 0 {
+			_ = w.bridge.WriteFenced(ptyID, askerFg, cursorReplies)
 		} else {
 			_ = w.bridge.Write(ptyID, cursorReplies)
 		}
 	}
-	if statusQuery && w.bridge != nil {
-		_ = w.bridge.Write(ptyID, []byte(programStatusQueryReply))
+	if statusQuery && w.bridge != nil && !replyExited {
+		if askerFg > 0 {
+			_ = w.bridge.WriteFenced(ptyID, askerFg, []byte(programStatusQueryReply))
+		} else {
+			_ = w.bridge.Write(ptyID, []byte(programStatusQueryReply))
+		}
 	}
 	if !hasStreams && w.bridge != nil {
-		for _, reply := range answerUnattachedQueries(output) {
-			_ = w.bridge.Write(ptyID, reply)
-		}
+		w.deliverUnattachedReplies(sess, answerUnattachedQueries(output), askerFg, replyExited)
 	}
 	w.broadcastDataFrame(sess.sessionID, seq, output)
 	if titleChanged || statusChanged || fgChanged {
@@ -553,6 +588,8 @@ func (w *daemonWorker) onPtyEvent(evt BridgeEvent) {
 	sess.alive = false
 	alreadySent := sess.exitSent
 	sess.exitSent = true
+	sess.pendingQueries = nil
+	sess.queryTail = nil
 	sess.mu.Unlock()
 	if !alreadySent {
 		w.broadcastFrameLocked(encodeWorkerBinaryExitFrame(sess.sessionID, evt.ExitCode, evt.Signal, cause.Closed))
@@ -955,7 +992,7 @@ func (w *daemonWorker) handleControl(ctx context.Context, method string, rawPayl
 			return nil, errors.New("terminal session not found")
 		}
 		if req.Data != "" && !sess.vt.staleMouseMotion(req.Data) {
-			if err := w.bridge.Write(sess.ptyID, []byte(req.Data)); err != nil {
+			if err := w.writeTerminalInput(sess, req.Data); err != nil {
 				return nil, err
 			}
 		}
