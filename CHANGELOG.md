@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.23.0](https://github.com/dacsang97/gorca/compare/v0.22.4...v0.23.0) (2026-12-23)
+
+
+### Features
+
+* **bots:** Orca parity v2 (sidebar, panels, mascot, templates, Discord, group chat) ([#246](https://github.com/dacsang97/gorca/issues/246)) ([f806afb](https://github.com/dacsang97/gorca/commit/f806afb1e621426b5b156e698a11ee358ff52e8e))
+
+
+### Bug Fixes
+
+* **agents:** stop listing Claude web-fetch helpers as sessions ([#267](https://github.com/dacsang97/gorca/issues/267)) ([346a4f8](https://github.com/dacsang97/gorca/commit/346a4f8b98d168c46ede2be274649b341b695d17))
+* **automations:** preserve literal backslashes in quoted filters ([#264](https://github.com/dacsang97/gorca/issues/264)) ([8fe62f6](https://github.com/dacsang97/gorca/commit/8fe62f6959727b1af3dd3f2008d4add75ac3b2ab))
+
 ## [0.22.4](https://github.com/dacsang97/gorca/compare/v0.22.3...v0.22.4) (2026-12-22)
 
 
