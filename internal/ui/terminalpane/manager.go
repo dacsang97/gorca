@@ -32,6 +32,7 @@ type PaneSession struct {
 	WorktreeID                string
 	Term                      *terminal.Terminal
 	Conn                      *OrcadTermConn
+	ReadOnly                  bool
 	SearchOpen                bool
 	SearchText                string
 	SearchInfo                terminal.SearchStatus
@@ -252,6 +253,17 @@ func wakeOutputClock(wake chan<- struct{}) {
 	case wake <- struct{}{}:
 	default:
 	}
+}
+
+// FontSize returns the configured terminal font size in DIPs.
+func (m *Manager) FontSize() int {
+	m.mu.Lock()
+	size := m.fontSize
+	m.mu.Unlock()
+	if size == 0 {
+		return 13
+	}
+	return size
 }
 
 // SetFontSize updates the terminal font size in DIPs across all active and future PTY views.

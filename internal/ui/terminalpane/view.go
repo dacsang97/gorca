@@ -108,19 +108,21 @@ func renderSession(sess *PaneSession, props ViewProps) {
 					}
 				})
 			}
-			if sess.Conn != nil {
+			if sess.Conn != nil && !sess.ReadOnly {
 				type activity struct{ window, focused bool }
 				ui.Watch(func() activity { return activity{c.WindowActive().Get(), term.Focused()} }, func(a, _ activity) {
 					sess.Conn.setDesktopActive(a.window, a.focused)
 				})
 			}
-			host.OnDataDrop(transfer.DropOptions{Formats: attachmentFormats}, func(drop transfer.Drop) {
-				focus()
-				if sess.Conn != nil {
-					sess.Conn.noteDesktopActivity()
-				}
-				sess.attachments.paste(drop.Data, false, sess.Term.Paste)
-			})
+			if !sess.ReadOnly {
+				host.OnDataDrop(transfer.DropOptions{Formats: attachmentFormats}, func(drop transfer.Drop) {
+					focus()
+					if sess.Conn != nil {
+						sess.Conn.noteDesktopActivity()
+					}
+					sess.attachments.paste(drop.Data, false, sess.Term.Paste)
+				})
+			}
 			host.ObserveInput(func(ev ui.InputEvent) {
 				if sess.linkPreview.card.keyboard {
 					// The input is the card's, but for a press beside it.
@@ -129,10 +131,10 @@ func renderSession(sess *PaneSession, props ViewProps) {
 					}
 				}
 				sess.observePreviewInput(ev)
-				if sess.Conn != nil && (ev.Kind == ui.InputText || ev.Kind == ui.InputKeyDown) {
+				if !sess.ReadOnly && sess.Conn != nil && (ev.Kind == ui.InputText || ev.Kind == ui.InputKeyDown) {
 					sess.Conn.noteDesktopActivity()
 				}
-				if ev.Kind == ui.InputPointerDown && ev.Button == 1 && props.OnAction != nil {
+				if !sess.ReadOnly && ev.Kind == ui.InputPointerDown && ev.Button == 1 && props.OnAction != nil {
 					sess.dismissLinkPreview()
 					menuAt.Set(ui.Point{X: ev.X, Y: ev.Y})
 					menuOpen.Set(true)
@@ -141,8 +143,10 @@ func renderSession(sess *PaneSession, props ViewProps) {
 
 			sess.followLinkPreview(c, host, term)
 			renderLinkPreview(sess, term, pal)
-			renderMenu(menuOpen, menuAt, props)
-			renderViewportOverlay(sess, pal, focus)
+			if !sess.ReadOnly {
+				renderMenu(menuOpen, menuAt, props)
+				renderViewportOverlay(sess, pal, focus)
+			}
 		})
 	})
 }

@@ -430,6 +430,13 @@ func main() {
 			termMgr.ClearError(handle)
 		},
 		SetFontSize: termMgr.SetFontSize,
+		OpenPeek: func(ctx context.Context, client *orcarpc.Client, ownClient bool, _, handle string, onDismiss func()) (func(theme.Palette), func(), error) {
+			ps, err := terminalpane.OpenPeek(ctx, client, ownClient, handle, termMgr.FontSize(), onDismiss)
+			if err != nil {
+				return nil, nil, err
+			}
+			return ps.Render, ps.Close, nil
+		},
 	})
 	app.PreferencesPath = filepath.Join(gorcaDataDir, "gorca-preferences.json")
 	app.LoadAppPreferences()
@@ -999,6 +1006,7 @@ func main() {
 		if app.BrowserManager != nil && app.BrowserManager.CloseAll != nil {
 			app.BrowserManager.CloseAll()
 		}
+		app.ClosePeek()
 		termMgr.CloseAll()
 		if cl := app.Client(); cl != nil {
 			_ = cl.Close()

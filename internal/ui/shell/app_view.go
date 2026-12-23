@@ -196,6 +196,7 @@ type App struct {
 	workspaceTabs          *tabstrip.State
 	// workbenchFocus asks the terminal on screen to take the keyboard.
 	workbenchFocus *ui.Signal[bool]
+	peek           peekState
 
 	TermManager    *TerminalAdapter
 	BrowserManager *BrowserAdapter
@@ -227,6 +228,7 @@ type TerminalAdapter struct {
 	SetVisibleHandles func(visible map[string]bool)
 	ClearErr          func(handle string)
 	SetFontSize       func(size int)
+	OpenPeek          func(ctx context.Context, client *orcarpc.Client, ownClient bool, machineID, handle string, onDismiss func()) (render func(theme.Palette), close func(), err error)
 }
 
 // TerminalViewProps is what the shell gives a terminal's view. Its conditions are followed.
@@ -266,6 +268,7 @@ func NewApp(store *state.Store, sup *orcad.Supervisor, layoutPath string) *App {
 		Palette:          command.NewState(),
 		workspaceTabs:    tabstrip.NewState(),
 		workbenchFocus:   ui.NewSignal(false),
+		peek:             newPeekState(),
 		botsMeta:         botsMeta{files: newBotFilesPanel()},
 		chatStatuses:     make(map[string]chatStatus),
 		AddPathModalOpen: ui.NewSignal(false),
