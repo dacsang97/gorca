@@ -66,6 +66,8 @@ type Callbacks struct {
 	RenderBarStart func(p theme.Palette, enabled func() bool)
 	// Placeholder, when set, is what the empty composer says.
 	Placeholder string
+	// Mentions lists who "@" in the composer offers; nil, or a nil list, offers no one.
+	Mentions func() []uikit.MentionCandidate
 	// Member, when set, gives whose model the composer shows and changes in place of the
 	// pane's own: a group's, for the one member that would answer, nil while none does.
 	// It is followed with the draft. OnSetMemberOption changes that member's chat.

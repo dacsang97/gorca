@@ -262,6 +262,7 @@ func (v *view) renderMessageField() {
 		}
 		return s.agentLabel(s.f.agentID)
 	})
+	var picker *uikit.MentionPicker
 	field := ui.TextAreaBufferBase(s.composer).Placeholder(func() string {
 		bot := v.bot.Get()
 		switch {
@@ -277,6 +278,9 @@ func (v *view) renderMessageField() {
 	}).
 		Lines(2, 10).
 		OnTextKey(func(k ui.TextKey) bool {
+			if picker != nil && picker.Key(k.Key, k.Mods) {
+				return true
+			}
 			// Shift+Enter breaks the line; plain Enter sends.
 			if k.Key != ui.KeyEnter || k.Mods != 0 {
 				return false
@@ -295,6 +299,9 @@ func (v *view) renderMessageField() {
 	field.Label("Message").
 		Style(style.Width(style.Fill), style.Padding(2, 6, 2, 6), style.FontSize(theme.FontMD), style.LineHeight(1.45), style.TextColor(p.TextPrimary), style.PlaceholderColor(p.TextPlaceholder)).
 		FocusRing(false).Disabled(rx.Not(v.canSend.Get))
+	if cb.Mentions != nil {
+		picker = v.mentionPicker(field)
+	}
 	if s.focusComposer {
 		field.AutoFocus()
 	}

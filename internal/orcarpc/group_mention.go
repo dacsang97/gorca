@@ -77,6 +77,9 @@ func isWordRune(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r)
 }
 
+// MentionMayStart reports whether the @ at byte at of a text being typed may open a mention.
+func MentionMayStart(text string, at int) bool { return mentionMayStart(text, at, -1) }
+
 // mentionMayStart reports whether the @ at byte at opens a mention: not inside a word, an address
 // or a handle. After "/", "=" or "#" only when that mark follows another mention ("@A/@B").
 func mentionMayStart(text string, at, lastEnd int) bool {

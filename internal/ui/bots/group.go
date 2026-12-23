@@ -104,22 +104,23 @@ func (s *State) PanelBotID() string {
 // GroupMember is a bot in a group, with its chat there.
 type GroupMember struct{ BotID, SessionID string }
 
+// RoomMembers are the members of one of the group's chats: its original room, or a thread.
+func (g Group) RoomMembers(thread string) []GroupMember {
+	if thread == "" {
+		return g.Members
+	}
+	for _, t := range g.Threads {
+		if t.ID == thread {
+			return t.Members
+		}
+	}
+	return nil
+}
+
 // Responder is the one member a post saying draft in thread would ask, picked as the daemon
 // picks: those @named, else by the reply mode, else the first. False when several would answer.
 func (s *State) Responder(g Group, thread, draft string) (GroupMember, Bot, bool) {
-	members := g.Members
-	if thread != "" {
-		members = nil
-		if i := slices.IndexFunc(g.Threads, func(t struct {
-			ID, Title string
-			Members   []GroupMember
-		},
-		) bool {
-			return t.ID == thread
-		}); i >= 0 {
-			members = g.Threads[i].Members
-		}
-	}
+	members := g.RoomMembers(thread)
 	names := make([]orcarpc.MentionName, 0, len(members))
 	for _, m := range members {
 		if i := slices.IndexFunc(s.Bots, func(b Bot) bool { return b.ID == m.BotID }); i >= 0 {

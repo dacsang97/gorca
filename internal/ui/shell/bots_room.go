@@ -13,6 +13,7 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/chatpane"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -72,7 +73,7 @@ func (a *App) renderBotThread(groupID, thread string, p theme.Palette) {
 	room := func() chatpane.GroupRoom {
 		g := group()
 		var names []orcarpc.MentionName
-		for _, m := range g.Members {
+		for _, m := range g.RoomMembers(thread) {
 			if b := a.botByID(m.BotID); b != nil {
 				names = append(names, orcarpc.MentionName{ID: m.BotID, Name: b.Name})
 			}
@@ -135,6 +136,7 @@ func (a *App) renderBotThread(groupID, thread string, p theme.Palette) {
 		},
 		Offline:     func() bool { a.rev.Track(); return a.Client() == nil },
 		Placeholder: "Message the group, @ to mention a bot",
+		Mentions:    func() []uikit.MentionCandidate { return a.roomMentions(group().RoomMembers(thread), p) },
 		Context: func() chatpane.Context {
 			a.rev.Track()
 			g := group()
@@ -174,6 +176,45 @@ func (a *App) renderBotThread(groupID, thread string, p theme.Palette) {
 			})
 		},
 	})
+}
+
+// roomMentions is who "@" offers in a group's chat: its members, then everyone. No row writes a
+// message the daemon would refuse: a member named "everyone" cannot be addressed, and while
+// there is one neither can the room.
+func (a *App) roomMentions(members []bots.GroupMember, p theme.Palette) []uikit.MentionCandidate {
+	if !a.botsMeta.enabled.Load() {
+		return nil
+	}
+	out := make([]uikit.MentionCandidate, 0, len(members)+1)
+	named := map[string]int{}
+	for _, m := range members {
+		if b := a.botByID(m.BotID); b != nil {
+			out = append(out, a.mentionCandidate(*b, p))
+			named[uikit.FoldMentionName(b.Name)]++
+		}
+	}
+	for i := range out {
+		c := &out[i]
+		switch name := uikit.FoldMentionName(c.Name); {
+		case name == "everyone":
+			c.Disabled, c.Detail = true, "Rename this bot: @everyone means the room"
+		case named[name] > 1:
+			c.Detail = "Same name: @" + c.Name + " asks each of them"
+		}
+	}
+	if len(out) > 0 && named["everyone"] == 0 {
+		out = append(out, uikit.MentionCandidate{ID: "everyone", Name: "everyone", Detail: "Every member"})
+	}
+	return out
+}
+
+// mentionCandidate is a bot as the @ picker lists it.
+func (a *App) mentionCandidate(b bots.Bot, p theme.Palette) uikit.MentionCandidate {
+	c := uikit.MentionCandidate{ID: b.ID, Name: b.Name, Face: func(size float32) { a.Bots.Face(b.ID, size, p) }}
+	if b.Paused {
+		c.Disabled, c.Detail = true, "Paused"
+	}
+	return c
 }
 
 // roomPost is a post's own row: the owner's words, or a caption in Orca's words for what a bot
