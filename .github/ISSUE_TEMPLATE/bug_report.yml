@@ -46,11 +46,11 @@ body:
       required: true
 
   - type: input
-    id: upstream_ref
+    id: reference_commit
     attributes:
-      label: Related upstream or reference commit (optional)
-      description: If related to an upstream Orca commit/PR or reference repo, cite it here.
-      placeholder: "e.g. stablyai/orca#<pr> · <sha>"
+      label: Related reference commit (optional)
+      description: If related to a commit or PR in a reference repo, cite it here.
+      placeholder: "e.g. <owner>/<repo>#<pr> · <sha>"
     validations:
       required: false
 
