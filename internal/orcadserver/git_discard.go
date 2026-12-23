@@ -100,6 +100,14 @@ func checkDiscardWorktrees(ctx context.Context, root *os.Root, repo string, remo
 	}
 	out, stderr, err := runGitCommand(ctx, repo, 5*time.Second, "worktree", "list", "--porcelain", "-z")
 	if err != nil {
+		// Git before 2.36 (Ubuntu 22.04 has 2.34) has no -z: read the newline form instead.
+		var plain []byte
+		plain, stderr, err = runGitCommand(ctx, repo, 5*time.Second, "worktree", "list", "--porcelain")
+		if err == nil {
+			out, err = nulTerminatedWorktreeList(plain)
+		}
+	}
+	if err != nil {
 		return fmt.Errorf("cannot check Git worktrees: %s", firstNonempty(strings.TrimSpace(string(stderr)), err.Error()))
 	}
 	main := true
@@ -135,6 +143,30 @@ func checkDiscardWorktrees(ctx context.Context, root *os.Root, repo string, remo
 		}
 	}
 	return nil
+}
+
+// nulTerminatedWorktreeList turns the newline form of `git worktree list --porcelain` into the
+// NUL-terminated one. A path with a newline in it cannot be told from the next attribute in the
+// newline form, so such a list is refused: the check must never miss a worktree.
+func nulTerminatedWorktreeList(plain []byte) ([]byte, error) {
+	var out []byte
+	for line := range bytes.SplitSeq(plain, []byte{'\n'}) {
+		line = bytes.TrimSuffix(line, []byte{'\r'})
+		if len(line) == 0 {
+			out = append(out, 0)
+			continue
+		}
+		known := false
+		for _, prefix := range []string{"worktree ", "HEAD ", "branch ", "bare", "detached", "locked", "prunable"} {
+			known = known || bytes.HasPrefix(line, []byte(prefix))
+		}
+		if !known {
+			return nil, errors.New("a worktree path contains a newline, which this Git (before 2.36) cannot list safely")
+		}
+		out = append(out, line...)
+		out = append(out, 0)
+	}
+	return out, nil
 }
 
 func checkDiscardRestore(root *os.Root, name string, removed map[string]bool) error {
