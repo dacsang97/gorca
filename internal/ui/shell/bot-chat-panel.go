@@ -55,7 +55,7 @@ func (a *App) loadChatActivity(botID string, data *bots.Detail) {
 
 func (a *App) searchBotChats(b bots.Bot, q string, finish func([]string, int, error)) {
 	cl := a.Client()
-	if cl == nil || cl.Local == nil {
+	if cl == nil {
 		finish(nil, 0, errors.New("Reconnect to search chat history."))
 		return
 	}
@@ -66,7 +66,7 @@ func (a *App) searchBotChats(b bots.Bot, q string, finish func([]string, int, er
 			Matches []struct{ ChatID string }
 			More    int
 		}
-		err := cl.Local.Call(ctx, "bots.chats.search", map[string]any{"botId": b.ID, "query": q, "limit": 100}, &out)
+		err := a.callBotRPC(ctx, cl, "bots.chats.search", map[string]any{"botId": b.ID, "query": q, "limit": 100}, &out)
 		var ids []string
 		for _, hit := range out.Matches {
 			ids = append(ids, hit.ChatID)
@@ -90,14 +90,14 @@ func (a *App) markChatSeen(b bots.Bot) {
 			continue
 		}
 		cl := a.Client()
-		if cl == nil || cl.Local == nil {
+		if cl == nil {
 			return
 		}
 		ch.Unseen = false
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			if err := cl.Local.Call(ctx, "bots.chats.seen", map[string]any{"sessionIds": []string{b.ChatSessionID}}, nil); err != nil {
+			if err := a.callBotRPC(ctx, cl, "bots.chats.seen", map[string]any{"sessionIds": []string{b.ChatSessionID}}, nil); err != nil {
 				a.PostToast("Could not mark chat as read: " + err.Error())
 			}
 		}()
@@ -107,7 +107,7 @@ func (a *App) markChatSeen(b bots.Bot) {
 
 func (a *App) loadItemEvents(b bots.Bot, it bots.Item, finish func([]bots.ItemEvent, bool, error)) {
 	cl := a.Client()
-	if cl == nil || cl.Local == nil {
+	if cl == nil {
 		finish(nil, false, errors.New("Reconnect to load this item’s activity."))
 		return
 	}
@@ -121,7 +121,7 @@ func (a *App) loadItemEvents(b bots.Bot, it bots.Item, finish func([]bots.ItemEv
 				NextEventsAfter int64
 			}
 		}
-		err := cl.Local.Call(ctx, "bots.items.owner.show", map[string]any{"botId": b.ID, "item": it.Number}, &out)
+		err := a.callBotRPC(ctx, cl, "bots.items.owner.show", map[string]any{"botId": b.ID, "item": it.Number}, &out)
 		if err == nil && out.Item.BotID != b.ID {
 			err = errors.New("This item has moved to another bot.")
 		}

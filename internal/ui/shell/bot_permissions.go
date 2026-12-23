@@ -23,9 +23,9 @@ func (a *App) setBotPermission(b bots.Bot, mode string) {
 	if mode == bots.FullAccess {
 		timeout = botsConfirmTimeout
 	}
-	local, err := a.botsLocal()
-	if err != nil {
-		a.PostToast("Changing permissions failed: " + err.Error())
+	cl := a.Client()
+	if cl == nil {
+		a.PostToast("Changing permissions failed: " + errBotsNotHere.Error())
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -38,7 +38,7 @@ func (a *App) setBotPermission(b bots.Bot, mode string) {
 	go func() {
 		defer cancel()
 		var out map[string]any
-		callErr := local.Call(ctx, "bots.update", map[string]any{"botId": b.ID, "updates": map[string]any{"permissionMode": mode}}, &out)
+		callErr := a.callBotRPC(ctx, cl, "bots.update", map[string]any{"botId": b.ID, "updates": map[string]any{"permissionMode": mode}}, &out)
 		cancelled := errors.Is(ctx.Err(), context.Canceled)
 		a.refreshBots(false, b.ID) // its answer is applied before the report below
 		a.postUI(func() {

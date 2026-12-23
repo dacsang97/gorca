@@ -793,3 +793,32 @@ func TestSidebarLayoutSavesOneAtATimeAndKeepsTheLatest(t *testing.T) {
 		t.Fatalf("writes = %s, want %s", got, want)
 	}
 }
+
+func TestRemoteClientShowsBotsAndResetsOnSwitch(t *testing.T) {
+	app := sampleBotsApp(t)
+	app.client = &orcarpc.Client{} // remote paired client: Local is nil
+	if !app.sidebarCallbacks(theme.Palette{}).ShowBots() {
+		t.Fatal("ShowBots returned false for a remote client")
+	}
+
+	app.Bots.SelectedID = "b1"
+	app.Bots.Unavailable = "stale"
+	prevSeq := app.botsMeta.seq.Load()
+	app.resetBotsForMachine()
+
+	if len(app.Bots.Bots) != 0 || app.Bots.SelectedID != "" || app.Bots.Unavailable != "" {
+		t.Fatalf("resetBotsForMachine left stale state: bots=%d selected=%q unavailable=%q", len(app.Bots.Bots), app.Bots.SelectedID, app.Bots.Unavailable)
+	}
+	if app.botsMeta.enabled.Load() {
+		t.Fatal("resetBotsForMachine left bots enabled")
+	}
+	if app.botsMeta.lastPoll.Load() != 0 {
+		t.Fatalf("resetBotsForMachine left lastPoll=%d, want 0", app.botsMeta.lastPoll.Load())
+	}
+	if app.Bots.Applied <= prevSeq {
+		t.Fatalf("Applied=%d did not advance past prevSeq=%d", app.Bots.Applied, prevSeq)
+	}
+	if app.Bots.Apply(bots.Refresh{Seq: prevSeq, Bots: []bots.Bot{{ID: "old"}}}) {
+		t.Fatal("stale in-flight refresh overwrote reset bots state")
+	}
+}

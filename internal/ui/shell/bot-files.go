@@ -36,7 +36,7 @@ func (f *botFilesPanel) reset() {
 
 func (a *App) renderBotFiles(b bots.Bot, p theme.Palette) {
 	ui.DynamicOn(func() *orcarpc.Client {
-		if cl := a.trackedClient(); b.WorkspaceID != "" && cl != nil && cl.Local != nil {
+		if cl := a.trackedClient(); b.WorkspaceID != "" && cl != nil {
 			return cl
 		}
 		return nil

@@ -522,6 +522,7 @@ func (a *App) SetMachineClient(c *orcarpc.Client, request MachineActivation, tar
 	a.mu.Unlock()
 	if oldID != id {
 		a.settings.ResetMachineHostSettings()
+		a.resetBotsForMachine()
 		a.replaceClient(nil)
 		a.Layout.Lock()
 		width, split, collapsed := a.Layout.SidebarWidth, a.Layout.SidebarSplitY, a.Layout.SidebarCollapsed

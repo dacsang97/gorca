@@ -957,3 +957,32 @@ func TestLocalBotTemplateDiscovery(t *testing.T) {
 		t.Fatalf("templates: %v", got)
 	}
 }
+
+func TestWorktreeLineageListMatchesOrcaShape(t *testing.T) {
+	e := setupBotsTestServer(t, nil, nil)
+	out, rpcErr := e.srv.dispatchLocal(context.Background(), localrpc.Request{ID: "1", Method: "worktree.lineageList"})
+	if rpcErr != nil {
+		t.Fatalf("worktree.lineageList failed: %+v", rpcErr)
+	}
+	raw, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"lineage", "workspaceLineage", "crossStoreLineage"} {
+		if _, ok := got[key].(map[string]any); !ok {
+			t.Fatalf("worktree.lineageList missing non-null map %q: %s", key, raw)
+		}
+	}
+	if _, legacy := got["lineageByWorktreeId"]; legacy {
+		t.Fatalf("unexpected legacy lineageByWorktreeId key: %s", raw)
+	}
+	if ident := e.srv.currentIdentity(); ident != nil && ident.Descriptor.InstallationID != "" {
+		if got["installationId"] != ident.Descriptor.InstallationID {
+			t.Fatalf("installationId = %v, want %q", got["installationId"], ident.Descriptor.InstallationID)
+		}
+	}
+}
