@@ -34,7 +34,7 @@ func TestWriteBase64ChunkPreservesExecutableMode(t *testing.T) {
 		params := mustJSON(map[string]any{
 			"worktree": "id:folder::" + dir, "relativePath": path,
 			"contentBase64": base64.StdEncoding.EncodeToString([]byte(content)),
-			"append": appendChunk, "createMode": mode,
+			"append":        appendChunk, "createMode": mode,
 		})
 		_, err, handled := cat.dispatchFilesExtra(t.Context(), nil, localrpc.Request{
 			Method: "files.writeBase64Chunk", Params: params,
