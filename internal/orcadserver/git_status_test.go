@@ -145,8 +145,16 @@ func TestGitSwitchRemotePrefersSameNameTracker(t *testing.T) {
 	want := git("rev-parse", "HEAD")
 	git("checkout", "a-tracker")
 	s := runtimeServer{catalog: catalog{repos: []orcarpc.RepoInfo{{ID: "fixture", Path: dir}}}}
+	listed, listErr := s.catalog.worktreeList(t.Context(), nil)
+	if listErr != nil {
+		t.Fatal(listErr)
+	}
+	rows := listed.(worktreeList).Worktrees
+	if len(rows) != 1 {
+		t.Fatalf("got %d worktrees, want one", len(rows))
+	}
 	p, _ := json.Marshal(map[string]any{
-		"worktree": "id:fixture::" + filepath.ToSlash(dir),
+		"worktree": "id:" + rows[0].ID,
 		"target":   map[string]string{"kind": "remote", "name": "origin/main"},
 	})
 	result, rpcErr := s.dispatch(t.Context(), nil, localrpc.Request{Method: "git.switchBranch", Params: p})
