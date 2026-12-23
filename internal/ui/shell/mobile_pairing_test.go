@@ -17,7 +17,7 @@ import (
 )
 
 func TestMobilePairingWhileBrowsingRemoteMachine(t *testing.T) {
-	root := t.TempDir()
+	root := privateTempDir(t)
 	ln, kind, err := localrpc.Listen(root)
 	if err != nil {
 		t.Fatal(err)

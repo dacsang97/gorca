@@ -108,7 +108,7 @@ func TestHelperRestartCannotOverwriteNewerMachineConnection(t *testing.T) {
 
 func helperRecoveryClient(t *testing.T) *orcarpc.Client {
 	t.Helper()
-	listener, kind, err := localrpc.Listen(t.TempDir())
+	listener, kind, err := localrpc.Listen(privateTempDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,4 +140,15 @@ func helperRecoveryClient(t *testing.T) *orcarpc.Client {
 	client := &orcarpc.Client{RuntimeID: runtimeID, Local: local}
 	t.Cleanup(func() { _ = client.Close() })
 	return client
+}
+
+// privateTempDir is a temporary folder only its owner can enter, as the folder of a runtime's
+// socket is: a socket in a shared-mode folder is refused.
+func privateTempDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }

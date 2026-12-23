@@ -27,7 +27,7 @@ import (
 )
 
 func TestStartupCanRestartAnOlderRuntime(t *testing.T) {
-	ln, kind, err := localrpc.Listen(t.TempDir())
+	ln, kind, err := localrpc.Listen(privateTempDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
