@@ -104,6 +104,7 @@ type State struct {
 	AgentHooks             *agenthooks.SetupStatus
 	AgentHooksBusy         bool
 	ProgramResumeError     string
+	LaunchAtLoginError     string // why the last change of Start at login failed
 	OrchestrationSkill     *orcaskills.Status
 	OrchestrationSkillBusy bool
 	Tailnet                *orcarpc.TailnetStatus
@@ -206,6 +207,11 @@ type Callbacks struct {
 	OnRefreshHooks      func()
 	// OnChangeExperimentalThreads persists whether the Threads sidebar is enabled.
 	OnChangeExperimentalThreads func(enabled bool)
+	// LaunchAtLogin reports whether GOrca starts when the user logs in, and OnChangeLaunchAtLogin
+	// changes it, giving why it could not. Both are nil on a system with no such setting here: the
+	// Startup section is then not shown.
+	LaunchAtLogin         func() bool
+	OnChangeLaunchAtLogin func(enabled bool) error
 	// OnRefreshAgents reads this computer's shell PATH and agent CLIs again.
 	OnRefreshAgents func()
 	// OnSetAgentSurfaces saves how new agents open on this computer.
