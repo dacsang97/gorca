@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -278,7 +280,7 @@ func TestDiscordAskedAndReplyLength(t *testing.T) {
 }
 
 func TestDiscordGatewayIdentifiesAndStopsWhenIntentsAreOff(t *testing.T) {
-	var identify map[string]any
+	identifies := make(chan map[string]any, 8)
 	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := websocket.Accept(w, r, nil)
 		if err != nil {
@@ -288,7 +290,9 @@ func TestDiscordGatewayIdentifiesAndStopsWhenIntentsAreOff(t *testing.T) {
 		_ = c.Write(ctx, websocket.MessageText, []byte(`{"op":10,"d":{"heartbeat_interval":45000}}`))
 		_, data, err := c.Read(ctx)
 		if err == nil {
+			var identify map[string]any
 			_ = json.Unmarshal(data, &identify)
+			identifies <- identify
 		}
 		_ = c.Close(4014, "disallowed intents")
 	}))
@@ -310,17 +314,20 @@ func TestDiscordGatewayIdentifiesAndStopsWhenIntentsAreOff(t *testing.T) {
 		defer d.mu.Unlock()
 		return d.status[e.alpha].State == "refused"
 	})
+	identify := <-identifies
 	d, _ := identify["d"].(map[string]any)
 	if identify["op"] != float64(2) || d["token"] != discordTestToken || d["intents"] != float64(discordIntents) {
 		t.Fatalf("identify: %v", identify)
 	}
-	if st := e.srv.discord().status[e.alpha]; !strings.Contains(st.Error, "Message Content Intent") {
+	e.srv.discord().mu.Lock()
+	st := e.srv.discord().status[e.alpha]
+	e.srv.discord().mu.Unlock()
+	if !strings.Contains(st.Error, "Message Content Intent") {
 		t.Fatalf("status: %+v", st)
 	}
 	// Connecting the token again, once the intent is on, tries again.
-	identify = nil
 	e.mustCall(t, "bots.discord.connectToken", map[string]any{"botId": e.alpha, "token": discordTestToken})
-	waitFor(t, "a second try", func() bool { return identify != nil })
+	waitFor(t, "a second try", func() bool { return len(identifies) > 0 })
 }
 
 func TestPeopleCanBeAddedOnlyFromDiscordOrGitHub(t *testing.T) {
@@ -447,5 +454,256 @@ func TestDiscordHasNoDefaultBotToChooseAndSaysWhy(t *testing.T) {
 	_, err := e.call(t, "bots.discord.setDefaultBot", map[string]any{"botId": e.alpha, "guildId": discordTestGuild})
 	if err == nil || err.Code != "not_supported_yet" || !strings.Contains(err.Message, "one GOrca bot") {
 		t.Fatalf("setDefaultBot: %+v", err)
+	}
+}
+
+// discordGoroutines counts the goroutines running the named function, to know when work that
+// answers to nobody has ended (or arrived at a lock).
+func discordGoroutines(marks ...string) int {
+	buf := make([]byte, 4<<20)
+	n := 0
+next:
+	for _, g := range strings.Split(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+		for _, mark := range marks {
+			if !strings.Contains(g, mark) {
+				continue next
+			}
+		}
+		n++
+	}
+	return n
+}
+
+func (e *mailEnv) turnWith(t *testing.T, text string) string {
+	t.Helper()
+	sid := ""
+	waitFor(t, "the turn with "+text, func() bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		for _, s := range e.sends {
+			if strings.Contains(s.text, text) {
+				sid = s.sid
+				return true
+			}
+		}
+		return false
+	})
+	return sid
+}
+
+func TestDiscordPendingReplySurvivesAReconnectButNotADisconnect(t *testing.T) {
+	const otherGuild = "200000000000000002"
+	frames := make(chan string)
+	connected := make(chan struct{}, 8)
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.CloseNow()
+		_ = c.Write(r.Context(), websocket.MessageText, []byte(`{"op":10,"d":{"heartbeat_interval":45000}}`))
+		if _, _, err := c.Read(r.Context()); err != nil {
+			return
+		}
+		ctx := c.CloseRead(r.Context())
+		_ = c.Write(ctx, websocket.MessageText, []byte(`{"op":0,"t":"READY","d":{"user":{"id":"`+discordTestSelf+`"}}}`))
+		connected <- struct{}{}
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case f := <-frames:
+				if f == "" {
+					return // drop the connection
+				}
+				_ = c.Write(ctx, websocket.MessageText, []byte(f))
+			}
+		}
+	}))
+	defer gw.Close()
+	oldURL, oldPause := discordGatewayURL, discordReconnect
+	discordGatewayURL, discordReconnect = "ws"+strings.TrimPrefix(gw.URL, "http"), time.Millisecond
+	fake := newFakeDiscord(t)
+	e := newMailEnv(t)
+	t.Cleanup(func() { e.settle() })
+	ctx, cancel := context.WithCancel(context.Background())
+	loops := discordGoroutines("runDiscordLoop")
+	t.Cleanup(func() {
+		cancel()
+		waitFor(t, "the connection to stop", func() bool { return discordGoroutines("runDiscordLoop") <= loops })
+		discordGatewayURL, discordReconnect = oldURL, oldPause
+	})
+	e.srv.discord().root = ctx
+	e.mustCall(t, "bots.update", map[string]any{"botId": e.alpha, "updates": map[string]any{"members": []map[string]any{{"id": discordTestPerson, "name": "Dana", "source": "discord"}}}})
+	e.mustCall(t, "bots.discord.connectToken", map[string]any{"botId": e.alpha, "token": discordTestToken, "guilds": []map[string]any{{"guildId": discordTestGuild}, {"guildId": otherGuild}}})
+	<-connected
+
+	waiting := discordGoroutines("deliverDiscordAsk.func")
+	ask := func(guild, channel, text string) string {
+		frames <- `{"op":0,"t":"MESSAGE_CREATE","d":{"id":"` + channel + `","channel_id":"` + channel + `","guild_id":"` + guild +
+			`","content":"` + text + `","author":{"id":"` + discordTestPerson + `","username":"dana"},"mentions":[{"id":"` + discordTestSelf + `"}]}}`
+		sid := e.turnWith(t, text)
+		waitFor(t, "the reply to be awaited", func() bool { return discordGoroutines("deliverDiscordAsk.func") > waiting })
+		return sid
+	}
+	answer := func(sid, text string) {
+		e.claude(sid, claudeInit, claudeResult(text, "b1"))
+		waitFor(t, "the wait to end", func() bool { return discordGoroutines("deliverDiscordAsk.func") <= waiting })
+	}
+
+	sid := ask(discordTestGuild, "700000000000000001", "over a reconnect")
+	frames <- ""
+	<-connected
+	answer(sid, "still here")
+	if got := fake.texts(); len(got) != 1 || got[0] != "still here" {
+		t.Fatalf("a reconnect lost the reply: %q", got)
+	}
+
+	sid = ask(discordTestGuild, "700000000000000002", "then the server goes")
+	e.mustCall(t, "bots.discord.disconnect", map[string]any{"botId": e.alpha, "guildId": discordTestGuild})
+	answer(sid, "for a server left")
+	if got := fake.texts(); len(got) != 1 {
+		t.Fatalf("posted to a server the bot left: %q", got)
+	}
+
+	sid = ask(otherGuild, "700000000000000003", "then everything goes")
+	e.mustCall(t, "bots.discord.unlink", map[string]any{"botId": e.alpha})
+	waitFor(t, "unlinking to end the wait", func() bool { return discordGoroutines("deliverDiscordAsk.func") <= waiting })
+	e.claude(sid, claudeInit, claudeResult("after unlink", "b1"))
+	if got := fake.texts(); len(got) != 1 {
+		t.Fatalf("posted after disconnecting: %q", got)
+	}
+}
+
+func TestDiscordStoredSecretIsNeverChangedInPlace(t *testing.T) {
+	newFakeDiscord(t)
+	e := newMailEnv(t)
+	t.Cleanup(func() { e.settle() })
+	e.mustCall(t, "bots.discord.connectToken", map[string]any{"botId": e.alpha, "token": discordTestToken})
+	note := func() {
+		e.srv.noteDiscordPerson(e.alpha, discordTestGuild, discordTestPerson, "Dana", "dana")
+		_ = e.srv.editDiscordSecret(e.alpha, func(sec *discordBotSecret, _ bool) bool {
+			if sec.Threads == nil {
+				sec.Threads = map[string]string{}
+			}
+			sec.Threads["k"] += "x"
+			return true
+		})
+	}
+	note()
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for range 20 {
+			note()
+		}
+	}()
+	for range 200 {
+		sec, _ := e.srv.discordSecretOf(e.alpha)
+		for _, people := range sec.People {
+			for _, p := range people {
+				_ = p.LastSeenAt
+			}
+		}
+		for range sec.Threads {
+		}
+	}
+	wg.Wait()
+
+	// A change that cannot be saved is not in memory either.
+	before, _ := e.srv.discordSecretOf(e.alpha)
+	path := e.srv.discordSecretsPath()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(path+"/x", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	note()
+	after, _ := e.srv.discordSecretOf(e.alpha)
+	if after.Threads["k"] != before.Threads["k"] || after.People[discordTestGuild][0] != before.People[discordTestGuild][0] {
+		t.Fatalf("an unsaved change went live: %+v", after)
+	}
+}
+
+func TestDiscordFirstMessagesOfAConversationShareOneChat(t *testing.T) {
+	newFakeDiscord(t)
+	e := newMailEnv(t)
+	t.Cleanup(func() { e.settle() })
+	e.mustCall(t, "bots.discord.connectToken", map[string]any{"botId": e.alpha, "token": discordTestToken})
+	b := e.botRecord(t, e.alpha)
+	open := e.srv.openBotChatCount(e.alpha)
+
+	// Both arrive before either chat can be made.
+	e.srv.botsMu.Lock()
+	sids := make(chan string, 2)
+	for range 2 {
+		go func() {
+			sid, err := e.srv.discordThreadChat(context.Background(), b, "discord:c:p", "#c")
+			if err != nil {
+				t.Error(err)
+			}
+			sids <- sid
+		}()
+	}
+	waitFor(t, "both to wait", func() bool { return discordGoroutines("discordThreadChat(", "sync.(*Mutex).Lock") == 2 })
+	e.srv.botsMu.Unlock()
+	if first, second := <-sids, <-sids; first != second {
+		t.Fatalf("two chats: %s, %s", first, second)
+	}
+	if n := e.srv.openBotChatCount(e.alpha) - open; n != 1 {
+		t.Fatalf("%d chats made", n)
+	}
+	if n := len(e.srv.discord().threads); n != 0 {
+		t.Fatalf("%d conversation locks left", n)
+	}
+}
+
+func TestDiscordReplayStartsOneRunWhenTwoRulesFit(t *testing.T) {
+	newFakeDiscord(t)
+	e := newMailEnv(t)
+	t.Cleanup(func() { e.settle() })
+	id := e.mustAuto(t, "automation.create", map[string]any{
+		"name": "Deploys", "prompt": "Note it.", "on": []string{"discord.mentioned", `discord.mentioned contains="deploy"`},
+		"bot": map[string]any{"botId": e.alpha, "runsIn": "chat", "resultsTo": "none"}, "callerToolToken": "tt_alpha",
+	})["automation"].(map[string]any)["id"].(string)
+	ev := discordRunEvent{Source: connDiscord, Event: "mentioned", Key: "discord:600000000000000001", GuildID: discordTestGuild, Text: "deploy"}
+	for range 3 {
+		e.srv.fireDiscordEvent(context.Background(), e.alpha, ev)
+	}
+	if n := len(runsOf(e, t, id)); n != 1 {
+		t.Fatalf("%d runs for one message", n)
+	}
+	if e.srv.claimDiscordEvent(context.Background(), id, "discord-editedrule", ev.Key) {
+		t.Fatal("an edited rule took an old message again")
+	}
+}
+
+func TestDiscordConnectionsStayWhenTheBotsCannotBeRead(t *testing.T) {
+	newFakeDiscord(t)
+	e := newMailEnv(t)
+	t.Cleanup(func() { e.settle() })
+	e.mustCall(t, "bots.discord.connectToken", map[string]any{"botId": e.alpha, "token": discordTestToken, "guilds": []map[string]any{{"guildId": discordTestGuild}}})
+	d := e.srv.discord()
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	d.root = context.Background()
+	d.loops[e.alpha] = &discordLoop{cancel: stop, token: discordTestToken}
+
+	unreadable, cancel := context.WithCancel(context.Background())
+	cancel()
+	e.srv.discordReconcile(unreadable)
+	if ctx.Err() != nil || d.loops[e.alpha] == nil {
+		t.Fatal("a failed read stopped the connection")
+	}
+	if _, err := e.srv.catalog.currentStore().MutateDomains(context.Background(), []string{"settings"}, func(map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+		return map[string]json.RawMessage{"settings": json.RawMessage(`{"` + botsEnabledSettingKey + `":false}`)}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.discordReconcile(context.Background())
+	if ctx.Err() == nil || d.loops[e.alpha] != nil {
+		t.Fatal("turning bots off kept the connection")
 	}
 }

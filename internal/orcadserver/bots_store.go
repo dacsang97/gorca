@@ -86,28 +86,34 @@ func (s *runtimeServer) botsRoot() (string, error) {
 }
 
 func (s *runtimeServer) botsEnabled(ctx context.Context) bool {
+	on, _ := s.readBotsEnabled(ctx)
+	return on
+}
+
+// readBotsEnabled is botsEnabled for a caller that must not take an unreadable setting for "off".
+func (s *runtimeServer) readBotsEnabled(ctx context.Context) (bool, error) {
 	store := s.catalog.currentStore()
 	if store == nil {
-		return false
+		return false, nil
 	}
 	raw, err := store.ReadRawDomain(ctx, "settings")
 	if err != nil {
-		return false
+		return false, err
 	}
 	if len(raw) == 0 {
-		return true
+		return true, nil
 	}
 	var settings map[string]json.RawMessage
 	if json.Unmarshal(raw, &settings) != nil {
-		return false
+		return false, nil
 	}
 	value, ok := settings[botsEnabledSettingKey]
 	if !ok {
-		return true
+		return true, nil
 	}
 	var on bool
 	_ = json.Unmarshal(value, &on)
-	return on
+	return on, nil
 }
 
 func (s *runtimeServer) readBots(ctx context.Context) ([]botRecord, error) {

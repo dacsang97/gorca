@@ -195,32 +195,35 @@ func (s *runtimeServer) discordAutomations(ctx context.Context, botID string) []
 	return out
 }
 
-// fireDiscordEvent starts a run for each rule of the bot's automations that fits the message. A
-// rule judges a message once: the claim is kept, so a replayed message starts nothing twice.
+// fireDiscordEvent starts one run for each of the bot's automations with a rule that fits the
+// message, under the first such rule. An automation judges a message once, whichever rule it was:
+// the claim is kept, so a replayed message starts nothing twice, even after the rules are edited.
 func (s *runtimeServer) fireDiscordEvent(ctx context.Context, botID string, ev discordRunEvent) int {
 	started := 0
 	for _, auto := range s.discordAutomations(ctx, botID) {
-		for _, trig := range auto.discordTriggers() {
-			if !discordRuleMatches(trig, ev) || !s.claimDiscordEvent(ctx, auto.ID, trig.ID, ev.Key) {
-				continue
-			}
-			run := ev
-			run.TriggerID = trig.ID
-			raw, _ := json.Marshal(run)
-			if s.startEventRun(ctx, auto, raw) != "" {
-				started++
-			}
-			break // one run per automation per message
+		rules := auto.discordTriggers()
+		i := slices.IndexFunc(rules, func(t discordTrigger) bool { return discordRuleMatches(t, ev) })
+		if i < 0 || !s.claimDiscordEvent(ctx, auto.ID, rules[i].ID, ev.Key) {
+			continue
+		}
+		run := ev
+		run.TriggerID = rules[i].ID
+		raw, _ := json.Marshal(run)
+		if s.startEventRun(ctx, auto, raw) != "" {
+			started++
 		}
 	}
 	return started
 }
 
+// claimDiscordEvent records that the automation took the message under ruleID; false when it
+// already had under any rule.
 func (s *runtimeServer) claimDiscordEvent(ctx context.Context, autoID, ruleID, key string) bool {
 	took := false
 	_ = s.itemTx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO bot_event_seen(automation_id, rule_id, event_key, seen_at) VALUES(?, ?, ?, ?)`,
-			autoID, ruleID, key, time.Now().UnixMilli())
+		res, err := tx.ExecContext(ctx, `INSERT INTO bot_event_seen(automation_id, rule_id, event_key, seen_at)
+			SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM bot_event_seen WHERE automation_id = ? AND event_key = ?)`,
+			autoID, ruleID, key, time.Now().UnixMilli(), autoID, key)
 		if err != nil {
 			return err
 		}
