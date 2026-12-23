@@ -48,3 +48,21 @@ func TestChatTabShowsItsWorkspaceMachineFolderAndBranch(t *testing.T) {
 		t.Fatalf("remote machine = %q, want the renamed one", got)
 	}
 }
+
+func TestChatTerminalResumeCommand(t *testing.T) {
+	for _, tc := range []struct {
+		agent, sid, want string
+	}{
+		{"claude", "abc-123", "claude --resume 'abc-123'"},
+		{"omp", "01a297eb-b235", "omp --resume '01a297eb-b235'"},
+		{"codex", "thr_9", "codex resume 'thr_9'"},
+		{"pi", "/tmp/s.jsonl", "pi --session '/tmp/s.jsonl'"},
+		{"claude", "a'b", `claude --resume 'a'\''b'`},
+		{"unknown", "x", ""},
+		{"claude", "", ""},
+	} {
+		if got := chatTerminalResumeCommand(tc.agent, tc.sid); got != tc.want {
+			t.Errorf("chatTerminalResumeCommand(%q, %q) = %q, want %q", tc.agent, tc.sid, got, tc.want)
+		}
+	}
+}

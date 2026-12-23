@@ -82,6 +82,7 @@ func TestRenderScenes(t *testing.T) {
 			savePNG(t, "chat-empty-"+pal.name, tester)
 
 			long := conversation(t, clock().Add(-12*time.Second).UnixMilli())
+			long.expanded["turn-1"] = true
 			long.expanded["t4"] = true
 			long.expanded["t5"] = true
 			long.expanded["r1"] = true

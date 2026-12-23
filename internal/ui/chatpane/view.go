@@ -64,6 +64,18 @@ type Callbacks struct {
 	// RenderBarStart makes the host's own control after Attach, in place of the agent's modes:
 	// a bot chat's permission, a group's reply mode.
 	RenderBarStart func(p theme.Palette, enabled func() bool)
+	// OnHandOff starts another agent chat seeded with this chat's context.
+	// Nil hides Hand off to agent in the context menu.
+	OnHandOff func(sessionID, context string)
+	// OnContinueInTerminal opens a terminal tab resuming the provider conversation.
+	// Nil hides Continue in terminal; it is also hidden until the host reports a provider session id.
+	OnContinueInTerminal func(sessionID, agent, providerSessionID string)
+	// OnSplitRight and OnSplitDown split the pane holding the chat.
+	// Nil hides the corresponding context menu item.
+	OnSplitRight func()
+	OnSplitDown  func()
+	// OnToast, when set, briefly confirms context menu actions such as copying IDs or context.
+	OnToast func(text string)
 	// Placeholder, when set, is what the empty composer says.
 	Placeholder string
 	// Mentions lists who "@" in the composer offers; nil, or a nil list, offers no one.
@@ -207,6 +219,7 @@ func Render(s *SessionState, cb Callbacks) {
 		v.renderTimeline()
 		v.renderComposer()
 		ui.Show(func() bool { return dropping.Get() && v.takesFiles.Get() }, func() { renderDropTarget(p) })
+		v.attachContextMenu()
 	})
 }
 

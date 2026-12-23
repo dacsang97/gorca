@@ -205,9 +205,10 @@ type ChatPage struct {
 	Fence     int    `json:"fence"`
 	// Agent is the agent the chat runs, and StagedTarget the one it
 	// switches to with its next message, when the host says.
-	Agent          string              `json:"agent,omitempty"`
-	StagedTarget   *ChatTarget         `json:"stagedTarget,omitempty"`
-	Items          []ChatItem          `json:"items"`
+	Agent             string              `json:"agent,omitempty"`
+	ProviderSessionID string              `json:"providerSessionId,omitempty"`
+	StagedTarget      *ChatTarget         `json:"stagedTarget,omitempty"`
+	Items             []ChatItem          `json:"items"`
 	HasOlder       bool                `json:"hasOlder"`
 	Working        *bool               `json:"working"`
 	QueuedMessages []ChatQueuedMessage `json:"queuedMessages"`
@@ -227,8 +228,9 @@ type chatFrame struct {
 	} `json:"batch"`
 	Working        *bool                `json:"working"`
 	QueuedMessages *[]ChatQueuedMessage `json:"queuedMessages"`
-	Agent          string               `json:"agent"`
-	StagedTarget   *ChatTarget          `json:"stagedTarget"`
+	Agent             string               `json:"agent"`
+	ProviderSessionID string               `json:"providerSessionId"`
+	StagedTarget      *ChatTarget          `json:"stagedTarget"`
 	// ContextUsage is absent (an older host), null (no reading for now) or a reading.
 	ContextUsage json.RawMessage `json:"contextUsage"`
 	// Error is set on an `end` frame of a stream the host refused or failed.
@@ -247,6 +249,8 @@ type ChatJournal struct {
 	Queued   []ChatQueuedMessage
 	// Agent is the agent the chat runs; empty when the host does not say.
 	Agent string
+	// ProviderSessionID is the provider's own conversation id, when the host reports it.
+	ProviderSessionID string
 	// StagedTarget is the agent the chat switches to with its next message.
 	StagedTarget *ChatTarget
 	// ContextUsage is the newest context reading for the current epoch and
@@ -308,6 +312,7 @@ func (j *ChatJournal) Apply(raw json.RawMessage) bool {
 		j.Epoch = page.Epoch
 		j.HasOlder = page.HasOlder
 		j.Agent, j.StagedTarget = page.Agent, page.StagedTarget
+		j.ProviderSessionID = page.ProviderSessionID
 		j.Ended, j.EndReason = false, ""
 		for i := range page.Items {
 			j.put(&page.Items[i])
@@ -341,6 +346,9 @@ func (j *ChatJournal) Apply(raw json.RawMessage) bool {
 		// A host that reports them does so in every batch.
 		if frame.Agent != "" {
 			j.Agent, j.StagedTarget = frame.Agent, frame.StagedTarget
+		}
+		if frame.ProviderSessionID != "" {
+			j.ProviderSessionID = frame.ProviderSessionID
 		}
 		for _, id := range batch.RemovedItemIDs {
 			j.remove(id)

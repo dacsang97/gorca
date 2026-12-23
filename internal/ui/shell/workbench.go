@@ -142,7 +142,7 @@ func (a *App) renderPaneContent(pane splittree.Pane, key paneContentKey, p theme
 	case contentStoppedTerminal:
 		a.renderStoppedTerminal(tab, p)
 	case contentChat:
-		a.renderChatTab(tab, p)
+		a.renderChatTab(pane.ID, tab, p)
 	case contentEditor:
 		a.renderEditorTab(key, p)
 	case contentDiff:

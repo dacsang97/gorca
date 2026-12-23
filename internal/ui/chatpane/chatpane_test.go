@@ -527,8 +527,8 @@ func TestTimelineNestsToolRowsAndEndsATurnWithItsLine(t *testing.T) {
 		row("orphan", 11, obj{"kind": "diff", "path": "b.go", "patch": obj{"head": "@@ -1,1 +1,1 @@\n-a\n+b\n", "byteLength": 20, "truncated": false}}, inTurn("turn-2"), under("gone")),
 	))
 	s.sync(false)
-	if got, want := rowIDs(s.tl.rows), []string{"u1", "t1", "a1", "turn-1", "u2", "task", "orphan", "turn-2"}; !slices.Equal(got, want) {
-		t.Fatalf("rows = %v, want %v", got, want)
+	if got, want := rowIDs(s.tl.rows), []string{"u1", "turn-1", "a1", "u2", "task", "orphan", "turn-2"}; !slices.Equal(got, want) {
+		t.Fatalf("collapsed rows = %v, want %v", got, want)
 	}
 	if got := rowIDs(s.tl.children["t1"]); !slices.Equal(got, []string{"d1"}) {
 		t.Fatalf("rows under the patch = %v", got)
@@ -549,6 +549,13 @@ func TestTimelineNestsToolRowsAndEndsATurnWithItsLine(t *testing.T) {
 	tester.Frame()
 	if !tester.HasText("Searched") {
 		t.Fatalf("opening the agent's row does not show its rows: %v", tester.Texts())
+	}
+	if err := tester.Click("Worked"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if got, want := rowIDs(s.tl.rows), []string{"u1", "turn-1", "t1", "a1", "u2", "task", "orphan", "turn-2"}; !slices.Equal(got, want) {
+		t.Fatalf("expanded rows = %v, want %v", got, want)
 	}
 	if err := tester.Click("Edited a.go"); err != nil {
 		t.Fatal(err)
