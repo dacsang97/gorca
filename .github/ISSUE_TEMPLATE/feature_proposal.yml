@@ -27,7 +27,7 @@ body:
   - type: textarea
     id: provenance
     attributes:
-      label: Upstream / reference provenance (optional)
+      label: Reference provenance (optional)
       description: Cite exact repo, commit SHA, PR URL, and source paths if informed by stablyai/orca, herdrdev/herdr-app, herdrdev/herdr-core, or stencil-hq/tern.
       placeholder: |
         - Repo: stablyai/orca | herdrdev/herdr-app | herdrdev/herdr-core | stencil-hq/tern

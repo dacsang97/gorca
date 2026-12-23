@@ -5,8 +5,8 @@
 <!-- Link the tracking issue created before opening this PR. -->
 Closes #
 
-## Upstream / Reference Provenance
-<!-- Cite exact commit SHA(s), PR link(s), and repo paths when porting or optimizing from stablyai/orca, herdrdev/herdr-app, herdrdev/herdr-core, or stencil-hq/tern (write N/A for standalone changes). -->
+## Reference Provenance
+<!-- Cite exact commit SHA(s), PR link(s), and repo paths when informed by stablyai/orca, herdrdev/herdr-app, herdrdev/herdr-core, or stencil-hq/tern (write N/A for standalone changes). -->
 
 ## Verification
 - [ ] `CGO_ENABLED=0 go test -count=1 -tags=mygo_nowebview ...` (list exact packages/tests run)
