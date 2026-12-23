@@ -70,13 +70,7 @@ func (v *view) settingsPage(page string) {
 				d.page = ""
 			})
 		}
-		v.picturePicker(func() string { return v.bot().Avatar }, func(avatar string) {
-			d.generator.stop()
-			if cb.OnPicture != nil {
-				cb.OnPicture(v.bot(), avatar)
-			}
-			d.page = ""
-		})
+		v.pictureLookPage()
 	case "Agent":
 		v.agentPage()
 	case "Permissions":
@@ -95,6 +89,8 @@ func (v *view) settingsPage(page string) {
 		v.openFile("MEMORY.md")
 		v.topics()
 		v.memoryHistory()
+	case "Bound project":
+		v.boundProjectPage()
 	case "Connectors":
 		v.connectors()
 	case "Tools":
@@ -354,7 +350,11 @@ func (v *view) skillsPage() {
 			v.panelRow("skill-"+name, rx.Const(name), rx.Const("SKILL.md"), icons.File, func() { v.cb.OnOpenFile(v.bot(), "skills/"+name+"/SKILL.md") })
 		})
 	})
-	v.action("refresh-skills", "Refresh skills", func() bool { busy, _ := state(); return busy }, func() { d.skills = nil })
+	v.action("refresh-skills", "Refresh skills", func() bool { busy, _ := state(); return busy }, func() {
+		d.skills = nil
+		v.ensureSkillScan(true)
+	})
+	v.skillProjects()
 }
 
 func (v *view) topics() {

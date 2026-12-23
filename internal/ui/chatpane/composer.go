@@ -103,7 +103,7 @@ func (v *view) renderComposerState() {
 
 // messageLine is a message in one line, for a chip.
 func messageLine(body *orcarpc.ChatBody) string {
-	_, words := splitReply(body.MessageText())
+	_, words := splitReply(body.ShownText())
 	if line := firstLine(words); line != "" {
 		return line
 	}
@@ -219,7 +219,7 @@ func (v *view) renderComposerCard() (bar ui.Reader[ui.Size]) {
 		v.renderAttachments()
 		v.renderMessageField()
 
-		actions := ui.Row().Style(style.Width(style.Fill), style.Gap(4))
+		actions := ui.Row().Style(style.Width(style.Fill), style.Gap(4), style.Align(style.Center))
 		// The bar's width is the pane's to give, whatever it holds; before
 		// its first layout it is taken to have room.
 		size := actions.Size()
@@ -229,15 +229,21 @@ func (v *view) renderComposerCard() (bar ui.Reader[ui.Size]) {
 			// Start: what the message carries and how freely the agent runs.
 			// End: the model, how full its context is, then Send or Stop.
 			v.renderAttachButton()
-			ui.DynamicOn(func() bool { return v.bot.Get() != "" }, func(bot bool) {
-				if !bot {
-					v.renderModeOptions()
-				} else if v.cb.RenderBotPermission != nil {
-					v.cb.RenderBotPermission(p, v.canSend.Get)
-				}
-			})
+			if v.cb.RenderBarStart != nil {
+				v.cb.RenderBarStart(p, v.canSend.Get)
+			} else {
+				ui.DynamicOn(func() bool { return v.bot.Get() != "" }, func(bot bool) {
+					if !bot {
+						v.renderModeOptions()
+					}
+				})
+			}
 			ui.Box().Style(style.Grow(1))
-			v.renderPicker()
+			if v.cb.Member != nil {
+				v.renderMemberPicker()
+			} else {
+				v.renderPicker()
+			}
 			v.renderContextRing()
 			// The filled circle is its own edge: it stands a little apart.
 			ui.Box().Style(style.Width(2))
@@ -256,18 +262,26 @@ func (v *view) renderMessageField() {
 		}
 		return s.agentLabel(s.f.agentID)
 	})
+	var picker *uikit.MentionPicker
 	field := ui.TextAreaBufferBase(s.composer).Placeholder(func() string {
 		bot := v.bot.Get()
 		switch {
+		case cb.Placeholder != "":
+			return cb.Placeholder
 		case v.working.Get():
 			return "Send a message to run after this turn…"
 		case bot != "":
-			return "Message " + bot
+			// Orca's bot placeholder also offers "@ or /"; this composer has neither menu.
+			return "Ask anything"
 		}
 		return "Ask " + name.Get() + " anything"
 	}).
 		Lines(2, 10).
 		OnTextKey(func(k ui.TextKey) bool {
+			if picker != nil && picker.Key(k.Key, k.Mods) {
+				return true
+			}
+			s.picks.Key(k.Key, k.Mods)
 			// Shift+Enter breaks the line; plain Enter sends.
 			if k.Key != ui.KeyEnter || k.Mods != 0 {
 				return false
@@ -286,6 +300,9 @@ func (v *view) renderMessageField() {
 	field.Label("Message").
 		Style(style.Width(style.Fill), style.Padding(2, 6, 2, 6), style.FontSize(theme.FontMD), style.LineHeight(1.45), style.TextColor(p.TextPrimary), style.PlaceholderColor(p.TextPlaceholder)).
 		FocusRing(false).Disabled(rx.Not(v.canSend.Get))
+	if cb.Mentions != nil {
+		picker = v.mentionPicker(field)
+	}
 	if s.focusComposer {
 		field.AutoFocus()
 	}
@@ -322,6 +339,32 @@ func (v *view) pasteFiles() bool {
 	return true
 }
 
+// renderMemberPicker is the model picker of the group member that would answer, in place of
+// the pane's own; it shows none while several or no member would.
+func (v *view) renderMemberPicker() {
+	ui.DynamicOn(func() *SessionState {
+		v.s.shown.Track()
+		return v.cb.Member()
+	}, func(chat *SessionState) {
+		if chat == nil {
+			return
+		}
+		member := &view{
+			s: chat, p: v.p, c: v.c, root: v.root,
+			cb:         Callbacks{Palette: v.p, Offline: v.cb.Offline, OnSetOption: v.cb.OnSetMemberOption, bareModel: true},
+			compactBar: ui.NewMemo(func() bool { return false }),
+		}
+		member.follow()
+		member.renderPicker()
+	})
+}
+
+// primarySize is the composer's round button across, both ways (Orca's size-8).
+const primarySize float32 = 32
+
+// Orca's neutral grey for a Send that cannot send, not a faded accent.
+var sendOff = theme.Colors.TextPrimary.Alpha(.12)
+
 // renderPrimaryAction is the composer's round button: Send, or Stop while
 // the agent works and there is nothing to send.
 func (v *view) renderPrimaryAction() {
@@ -329,10 +372,12 @@ func (v *view) renderPrimaryAction() {
 	drafting := follow(s, s.drafting)
 	sending := follow(s, func() bool { return s.f.sending != nil })
 	// round makes the button; click gets which press in a row it was.
-	round := func(props uikit.ButtonProps, click func(presses int)) ui.Element {
+	round := func(label, tip string, click func(presses int)) ui.Element {
 		// A press leaves the focus in the message being written.
-		return uikit.Button("", p, props).
-			Style(style.Width(theme.ControlMD), style.Padding(0), style.Radius(theme.RadiusPill), style.NoShrink(true)).KeepFocus().
+		return ui.ButtonBase().Label(label).Tooltip(tip).
+			Style(style.Width(primarySize), style.Height(primarySize), style.Radius(theme.RadiusPill), style.NoShrink(true),
+				style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer), theme.ButtonTransition).
+			KeepFocus().
 			ObserveInput(func(ev ui.InputEvent) {
 				if ev.Kind == ui.InputPointerDown {
 					s.primaryPresses = ev.Clicks
@@ -344,28 +389,36 @@ func (v *view) renderPrimaryAction() {
 				click(presses)
 			})
 	}
+	glyph := func(svg *ui.SVG, size float32) {
+		ui.Icon(svg).Style(style.Width(size), style.Height(size), style.NoShrink(true))
+	}
 	ui.DynamicOn(func() bool { return v.working.Get() && !drafting.Get() }, func(stops bool) {
 		if !stops {
-			round(uikit.ButtonProps{
-				Variant: uikit.BtnPrimary, Icon: icons.ArrowUp, Label: "Send", Tooltip: "Send (Enter)",
-				Disabled: func() bool { return !drafting.Get() || !v.canSend.Get() },
-				Loading:  sending.Get,
-			}, func(int) {
+			send := round("Send", "Send (Enter)", func(int) {
 				if s.submit(s.composer.String(), cb) {
 					s.composer.Set("")
 				}
 			})
+			send.Disabled(func() bool { return sending.Get() || !drafting.Get() || !v.canSend.Get() }).DimDisabled(false).
+				Style(style.Background(p.Solid), style.TextColor(p.SolidText),
+					style.Hover(style.Background(p.SolidHover)), style.Pressed(style.Background(p.SolidActive)),
+					style.Disabled(style.Background(sendOff), style.TextColor(p.TextMuted), style.Cursor(style.CursorNotAllowed))).
+				Children(func() {
+					ui.Show(sending.Get, func() { uikit.Spinner(16, p.TextMuted) }, func() { glyph(icons.ArrowUp, 16) })
+				})
 			return
 		}
 		// A step above the filled button's own fill, to read on the card.
 		lit := style.Background(p.Fill)
-		round(uikit.ButtonProps{Variant: uikit.BtnFilled, Icon: icons.ChatStop, Label: "Stop", Tooltip: "Stop the agent (Esc)"}, func(presses int) {
+		round("Stop", "Stop the agent (Esc)", func(presses int) {
 			// The second press of a double click on Send lands on Stop: it
 			// must not stop the turn the first one started.
 			if cb.OnStop != nil && presses < 2 {
 				cb.OnStop(s.SessionID)
 			}
-		}).KeyShortcuts(0, ui.KeyEscape).Style(style.Background(p.FillSecondary), style.Hover(lit), style.Focused(lit))
+		}).KeyShortcuts(0, ui.KeyEscape).
+			Style(style.Background(p.FillSecondary), style.TextColor(p.SecondaryText), style.Hover(lit), style.Focused(lit)).
+			Children(func() { glyph(icons.ChatStop, 14) })
 	})
 }
 

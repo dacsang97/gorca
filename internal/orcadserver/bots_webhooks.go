@@ -182,18 +182,22 @@ func checkWebhookTrigger(t *webhookTrigger) *orcarpc.RPCError {
 	return nil
 }
 
-// onRules is an automation's --on rules: GitHub's, and at most one webhook.
+// onRules is an automation's --on rules: GitHub's, Discord's, and at most one webhook.
 type onRules struct {
 	github  []githubTrigger
+	discord []discordTrigger
 	webhook *webhookTrigger
 }
 
-func (r onRules) empty() bool { return len(r.github) == 0 && r.webhook == nil }
+func (r onRules) empty() bool { return len(r.github) == 0 && len(r.discord) == 0 && r.webhook == nil }
 
 func (r onRules) marshal() json.RawMessage {
 	var all []any
 	for _, g := range r.github {
 		all = append(all, g)
+	}
+	for _, d := range r.discord {
+		all = append(all, d)
 	}
 	if r.webhook != nil {
 		all = append(all, *r.webhook)

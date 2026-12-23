@@ -49,15 +49,20 @@ func botActivity(b Bot, chats []Chat) (string, int64, bool) {
 			working = true
 			runningAt = max(runningAt, ch.UpdatedAt)
 		}
-		if ch.UpdatedAt > last.UpdatedAt && ch.LastAsk != "" {
+		if ch.GroupID == "" && ch.UpdatedAt > last.UpdatedAt && (ch.LastAnswer != "" || ch.LastAsk != "") {
 			last = ch
 		}
 	}
 	if working {
 		return "Working…", runningAt, true
 	}
-	if ask := strings.Join(strings.Fields(last.LastAsk), " "); ask != "" && (last.Home || chatLabel(b, last) != ask) {
-		return ask, last.UpdatedAt, false
+	// The bot's latest words say more than what it was asked.
+	said := last.LastAnswer
+	if said == "" {
+		said = last.LastAsk
+	}
+	if said = strings.Join(strings.Fields(said), " "); said != "" && (last.Home || chatLabel(b, last) != said) {
+		return said, last.UpdatedAt, false
 	}
 	if b.Specialty != "" {
 		return b.Specialty, last.UpdatedAt, false

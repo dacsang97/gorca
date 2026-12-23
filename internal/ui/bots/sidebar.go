@@ -30,6 +30,7 @@ func RenderSidebar(s *State, cb Callbacks, active func() bool) {
 				if s.Folded {
 					s.SearchOpen, s.Search = false, ""
 				}
+				s.saveLayout(cb)
 			})
 		},
 	}, func() { ui.Show(folded, func() { v.foldedPreview(active) }, v.collapseAll) },
@@ -166,6 +167,7 @@ func (v *view) collapseAll() {
 				for _, id := range s.foldableBots() {
 					setFlag(&s.Collapsed, id, fold)
 				}
+				s.saveLayout(v.cb)
 			})
 		})
 	})
@@ -175,40 +177,73 @@ func (v *view) collapseAll() {
 func (v *view) list(active func() bool) {
 	s, cb := v.s, v.cb
 	ago := newClock()
-	type group struct{ id, name string }
-	groups := rx.DeriveDeep(func() []group {
-		var shown []group
+	type listRow struct {
+		group bool
+		id    string
+		bot   botRow
+		room  groupRow
+	}
+	// Groups stand among the bots where the sort puts them; visible are the bots as listed, which
+	// moving one reorders.
+	type listing struct {
+		rows    []listRow
+		visible []string
+	}
+	listed := rx.DeriveDeep(func() listing {
+		ago.track()
+		on := active()
+		var groups []Group
 		for _, g := range s.Groups {
 			if strings.Contains(strings.ToLower(g.Name), s.query()) {
-				shown = append(shown, group{g.ID, g.Name})
+				groups = append(groups, g)
 			}
 		}
-		return shown
+		entries := s.sidebarEntries(v.cb, on)
+		slots := s.groupSlots(entries, groups)
+		bots := v.botRows(on)
+		var out listing
+		at := 0
+		groupsAt := func(i int) {
+			for _, g := range slots[i] {
+				out.rows = append(out.rows, listRow{group: true, id: g.ID, room: s.groupRow(g, on)})
+			}
+		}
+		for i, e := range entries {
+			groupsAt(i)
+			out.visible = append(out.visible, e.bot.ID)
+			if at < len(bots) && bots[at].id == e.bot.ID {
+				out.rows = append(out.rows, listRow{id: e.bot.ID, bot: bots[at]})
+				at++
+			}
+		}
+		groupsAt(len(entries))
+		return out
 	}, &s.Rev)
-	bots := rx.DeriveDeep(func() []botRow { ago.track(); return v.botRows(active()) }, &s.Rev)
+	rows := rx.DeriveDeep(func() []listRow { return listed.Get().rows })
+	visible := func() []string { return listed.Peek().visible }
 	ui.Column().Style(fill, style.Padding(4, 8, 8, 8), style.Gap(4)).Children(func() {
 		ui.Show(func() bool { s.Rev.Track(); return s.SearchOpen || !rx.On(cb.Embedded) }, func() {
 			v.input(func() string { return s.Search }, func(q string) { s.Search = q }, uikit.InputProps{Label: "Search bots and chats", Placeholder: "Search bots and chats", Clearable: true, Variant: uikit.FieldSidebarSearch}).Key("bot-search")
 		})
-		ui.For(groups, func(g group) string { return g.id }, func(g group) {
-			v.action("room-"+g.id, g.name+" · Group", nil, func() {
-				if cb.OnRoom == nil {
-					return
-				}
-				s.Page = ""
-				cb.OnRoom(g.id, "", 0)
-				if cb.OnOpen != nil {
-					cb.OnOpen()
-				}
-			})
+		type key struct {
+			group bool
+			id    string
+		}
+		ui.ForStore(rows, func(r listRow) key { return key{r.group, r.id} }, func(row *ui.Store[listRow]) {
+			if row.Peek().group {
+				v.groupRow(func() groupRow { return row.Get().room }, ago)
+				return
+			}
+			bot := func() botRow { return row.Get().bot }
+			v.botRow(bot, ago, visible)
+			ui.Show(func() bool { return bot().expanded }, func() { v.botChats(bot, ago) })
 		})
-		ui.ForStore(bots, func(b botRow) string { return b.id }, func(row *ui.Store[botRow]) {
-			v.botRow(row.Get, ago)
-			ui.Show(func() bool { return row.Get().expanded }, func() { v.botChats(row.Get, ago) })
-		})
-		ui.Show(func() bool { return len(groups.Get())+len(bots.Get()) == 0 }, func() {
+		ui.Show(func() bool { return len(rows.Get()) == 0 }, func() {
 			ui.Show(v.read(func() bool { return s.view.hidePaused || s.view.hideSleeping }), func() {
-				v.action("clear-bot-filters", "Clear bot filters", nil, func() { s.view.hidePaused, s.view.hideSleeping = false, false })
+				v.action("clear-bot-filters", "Clear bot filters", nil, func() {
+					s.view.hidePaused, s.view.hideSleeping = false, false
+					s.saveLayout(cb)
+				})
 			})
 			ui.Text("No matches").Style(v.small(v.p.TextMuted))
 		})

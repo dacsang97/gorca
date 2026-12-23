@@ -60,7 +60,7 @@ func (v *view) outlineMatches(query *ui.Memo[string]) *ui.Memo[[]string] {
 		}
 		var out []string
 		for _, id := range s.tl.prompts {
-			_, words := splitReply(s.tl.byID[id].Body.MessageText())
+			_, words := splitReply(s.tl.byID[id].Body.ShownText())
 			if strings.Contains(strings.ToLower(words), q) {
 				out = append(out, id)
 			}
@@ -173,7 +173,7 @@ func (v *view) renderOutlineRow(id string, query *ui.Memo[string], on func() boo
 		if q == "" || strings.Contains(strings.ToLower(line), q) {
 			return line
 		}
-		_, words := splitReply(r.body().MessageText())
+		_, words := splitReply(r.body().ShownText())
 		return strings.Join(strings.Fields(words), " ")
 	})
 	active, lit := style.Background(p.BgActive), style.Background(p.FillTertiary)

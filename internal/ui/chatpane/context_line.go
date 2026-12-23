@@ -12,9 +12,6 @@ import (
 type Context struct {
 	// Machine names the computer the workspace runs on.
 	Machine string
-	// Bot names the bot a bot chat talks to; its line shows the machine,
-	// then the bot under it, and no folder or branch.
-	Bot string
 	// Folder labels the workspace; FolderPath is where it is on Machine.
 	Folder     string
 	FolderPath string
@@ -48,11 +45,9 @@ func (v *view) renderContextLine(bar ui.Reader[ui.Size]) {
 	}
 	ui.DynamicOn(func() Context {
 		ctx := v.cb.Context()
-		if ctx.Bot != "" {
-			return ctx
-		}
 		w := bar.Get().Width
-		if w > 0 && w < compactBarWidth {
+		// A bot chat's line is its machine and folder alone, so a narrow pane keeps both.
+		if w > 0 && w < compactBarWidth && v.bot.Get() == "" {
 			ctx.Machine = ""
 		}
 		if w > 0 && w < contextBranchBarWidth {
@@ -60,10 +55,6 @@ func (v *view) renderContextLine(bar ui.Reader[ui.Size]) {
 		}
 		return ctx
 	}, func(ctx Context) {
-		if ctx.Bot != "" {
-			renderBotContextLine(ctx, v.p)
-			return
-		}
 		if ctx.Machine == "" && ctx.Folder == "" && ctx.Branch == "" {
 			return
 		}
@@ -81,22 +72,6 @@ func (v *view) renderContextLine(bar ui.Reader[ui.Size]) {
 				v.contextCopy(copiedBranch, icons.Branch, ctx.Branch, ctx.Branch, "Copy branch name", true)
 			}
 		})
-	})
-}
-
-// renderBotContextLine is a bot chat's caption: the machine the bot runs on, then the bot. A
-// narrow pane cuts the names, whose tooltips keep them whole.
-func renderBotContextLine(ctx Context, p theme.Palette) {
-	ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.NoShrink(true), style.Gap(0), style.Padding(0, 12, 0, 12)).Children(func() {
-		segment := func(glyph *ui.SVG, text string) {
-			if text == "" {
-				return
-			}
-			ui.Row().Style(style.Height(contextLineHeight), style.MinWidth(0), style.Shrink(1), style.Gap(4), style.Align(style.Center), style.TextColor(p.TextMuted)).
-				Tooltip(text).Label(text).Children(func() { contextSegmentBody(func() *ui.SVG { return glyph }, text, false) })
-		}
-		segment(icons.Server, ctx.Machine)
-		segment(icons.Bot, ctx.Bot)
 	})
 }
 

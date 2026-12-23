@@ -336,6 +336,7 @@ func (v *view) runOutput() {
 		switch kind {
 		case outputMarkdown:
 			markdown.View(content, &markdown.Options{
+				Theme:    theme.MarkdownTheme,
 				WrapCode: true,
 				OnLink:   func(link string) { v.cb.OnOpenRunLink(v.selected.Get().MachineID, runWorkspace(run()), link) },
 			}).Style(style.Width(style.Fill))

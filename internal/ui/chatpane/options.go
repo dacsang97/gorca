@@ -152,6 +152,9 @@ func (v *view) barChoice(b ui.Element, props choice) ui.Element {
 		}
 	}
 	b.Children(func() {
+		if props.glyph == nil {
+			return
+		}
 		ui.DynamicOn(props.glyph, func(g choiceGlyph) {
 			if g.colored {
 				ui.Image(g.svg).Style(mark)

@@ -137,6 +137,12 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 		out, rpcErr, _ := s.dispatchBotItems(ctx, m, req.Params)
 		return out, rpcErr, true
 	}
+	if botDiscordMethods[m] {
+		if !enabled {
+			return nil, errBotsDisabled(), true
+		}
+		return s.dispatchBotDiscord(ctx, req)
+	}
 	if botWorkMethods[m] {
 		if !enabled {
 			if m == "bots.work.list" {
@@ -992,6 +998,11 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 			if err := checkBotGithubSettings(k, v); err != nil {
 				return nil, err
 			}
+			if k == "members" {
+				if err := checkNewMemberSources(cur, v); err != nil {
+					return nil, err
+				}
+			}
 		case "lookAround":
 			set, err := checkLookAroundSetting(v, lookAroundSettingOf(cur))
 			if err != nil {
@@ -1094,8 +1105,11 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 		s.orchestration.kickDelivery() // mail held while the bot was paused goes now
 	}
 	if agent := botString(next, "agent"); agent != botString(cur, "agent") {
-		// The automations that follow the bot run on its new agent.
-		afterUnlock = func() { s.syncBotAutomationsAgent(context.WithoutCancel(ctx), id, agent) }
+		// Its chats and the automations that follow the bot run on its new agent.
+		afterUnlock = func() {
+			s.followBotChats(context.WithoutCancel(ctx), id)
+			s.syncBotAutomationsAgent(context.WithoutCancel(ctx), id, agent)
+		}
 	}
 	return map[string]any{"bot": redactSensitiveRPCValue(next)}, nil
 }
@@ -1157,6 +1171,7 @@ func (s *runtimeServer) botsDelete(ctx context.Context, raw json.RawMessage) (an
 		s.removeBotAutomations(context.WithoutCancel(ctx), id)
 		// Its tools and their sign-ins too.
 		s.dropBotTools(context.WithoutCancel(ctx), id)
+		_ = s.forgetBotDiscord(context.WithoutCancel(ctx), id)
 		s.botToolsState().cancelFlows(id, "")
 	}
 	// The record is gone first, so a failed removal leaves a stray folder, never a bot without one.

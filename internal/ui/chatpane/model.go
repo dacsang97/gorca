@@ -11,9 +11,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/rx"
+	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 )
@@ -53,8 +57,10 @@ const (
 type draft struct {
 	reply *replyTarget
 	// id is the id the host knows the message by, once it took it.
-	id          string
-	text        string
+	id   string
+	text string
+	// picks are the bots picked in text, which the send writes as links.
+	picks       []uikit.MentionPick
 	attachments []PendingAttachment
 	// unconfirmed says the send got no answer: the host may hold the message.
 	unconfirmed bool
@@ -68,6 +74,7 @@ type unconfirmedDraft struct {
 	// full is the composer's text with the message put back; rest is what
 	// it held besides the message.
 	full, rest string
+	restPicks  []uikit.MentionPick
 	// files of the total attachments, at the front, are the message's.
 	files, total int
 }
@@ -107,6 +114,12 @@ type SessionState struct {
 	// Fence is the host's token for writes to the chat. The stream keeps it
 	// current; goroutines read it with CurrentFence.
 	Fence int
+	// mentions are the members a group's messages may name; linked keeps each reply with
+	// those names made links.
+	mentions []orcarpc.MentionName
+	linked   map[string]string
+	// room is the group the pane shows, when it shows one (RenderGroup).
+	room GroupRoom
 	// MDOpts shows the Markdown of replies.
 	MDOpts markdown.Options
 
@@ -124,9 +137,12 @@ type SessionState struct {
 	topRow   string
 	topIndex int
 
-	outline     promptOutline
-	reply       *replyTarget
-	composer    *ui.TextBuffer
+	outline  promptOutline
+	reply    *replyTarget
+	composer *ui.TextBuffer
+	// picks are the bots picked in the composer's text; caret is its field's selection.
+	picks       uikit.MentionPicks
+	caret       func() (start, end int)
 	attachments []PendingAttachment
 	// expanded, drafts and derived keep what rows show by ItemID: the
 	// journal replaces a row's object every time the row changes.
@@ -236,6 +252,7 @@ func NewSessionState(sessionID, worktreeID, agentID string) *SessionState {
 		outline:    newPromptOutline(),
 		picker:     newPickerState(),
 		modeMenu:   ui.NewSignal(false),
+		MDOpts:     markdown.Options{Theme: theme.MarkdownTheme},
 		copied:     ui.NewSignal(""),
 		composer:   ui.NewTextBuffer(""),
 		expanded:   make(map[string]bool),
@@ -702,32 +719,47 @@ func (s *SessionState) sync(offline bool) {
 				s.reply = nil
 			}
 			s.composer.Set(p.rest)
+			s.picks.Set(p.rest, p.restPicks)
 			s.caretToEnd = true
 			s.attachments = s.attachments[p.files:]
 		}
 		s.pending = nil
 	}
 	if restore != nil {
-		text, rest := restore.text, ""
-		if restore.reply != nil {
-			if s.reply == nil {
-				s.reply = restore.reply
-			} else {
-				text = restore.reply.message(text)
-			}
+		s.putBack(restore)
+	}
+}
+
+// putBack returns a message the host did not take to the composer, ahead of what was typed
+// since. s.mu is held.
+func (s *SessionState) putBack(restore *draft) {
+	text, rest := restore.text, ""
+	picks := restore.picks
+	var restPicks []uikit.MentionPick
+	if restore.reply != nil {
+		if s.reply == nil {
+			s.reply = restore.reply
+		} else {
+			quoted := restore.reply.message(text)
+			picks = uikit.ShiftMentions(picks, utf8.RuneCountInString(quoted)-utf8.RuneCountInString(text))
+			text = quoted
 		}
-		if typed := s.composer.String(); strings.TrimSpace(typed) != "" {
-			text, rest = text+"\n"+typed, typed
-		}
-		s.composer.Set(text)
-		s.caretToEnd = true
-		s.attachments = append(restore.attachments, s.attachments...)
-		s.pending = nil
-		if restore.unconfirmed {
-			s.pending = &unconfirmedDraft{
-				reply: restore.reply, id: restore.id, full: text, rest: rest,
-				files: len(restore.attachments), total: len(s.attachments),
-			}
+	}
+	if typed := s.composer.String(); strings.TrimSpace(typed) != "" {
+		s.syncPicks()
+		restPicks = slices.Clone(s.picks.List())
+		picks = append(slices.Clone(picks), uikit.ShiftMentions(restPicks, utf8.RuneCountInString(text)+1)...)
+		text, rest = text+"\n"+typed, typed
+	}
+	s.composer.Set(text)
+	s.picks.Set(text, picks)
+	s.caretToEnd = true
+	s.attachments = append(restore.attachments, s.attachments...)
+	s.pending = nil
+	if restore.unconfirmed {
+		s.pending = &unconfirmedDraft{
+			reply: restore.reply, id: restore.id, full: text, rest: rest, restPicks: restPicks,
+			files: len(restore.attachments), total: len(s.attachments),
 		}
 	}
 }
@@ -778,6 +810,7 @@ func (s *SessionState) drafting() bool {
 // submit hands the composer's message to OnSend and reports whether it
 // did; the caller then clears the composer.
 func (s *SessionState) submit(text string, cb Callbacks) bool {
+	typed := text
 	text = strings.TrimSpace(text)
 	if (text == "" && len(s.attachments) == 0) || !s.f.canSend || s.f.sending != nil || cb.OnSend == nil {
 		return false
@@ -786,12 +819,21 @@ func (s *SessionState) submit(text string, cb Callbacks) bool {
 	if !slashCommand.MatchString(text) || len(s.attachments) > 0 {
 		d.reply, s.reply = s.reply, nil
 	}
+	s.syncPicks()
+	if len(s.picks.List()) > 0 && !slashCommand.MatchString(text) {
+		lead := utf8.RuneCountInString(typed) - utf8.RuneCountInString(strings.TrimLeftFunc(typed, unicode.IsSpace))
+		for _, p := range uikit.ReadingMentions(typed, s.picks.List()) {
+			d.picks = append(d.picks, p.MentionPick)
+		}
+		d.picks = uikit.ShiftMentions(d.picks, -lead)
+	}
+	s.picks.Reset()
 	s.attachments, s.pending = nil, nil
 	s.mu.Lock()
 	s.sending, s.notice = d, ""
 	s.mu.Unlock()
 	s.f.sending, s.f.notice = d, ""
-	cb.OnSend(s.SessionID, d.id, d.reply.message(d.text), d.attachments)
+	cb.OnSend(s.SessionID, d.id, d.reply.message(uikit.LinkMentions(d.text, d.picks)), d.attachments)
 	s.Rev.Touch()
 	return true
 }

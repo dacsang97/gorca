@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/botavatar"
-	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/ui/apprail"
 	"github.com/dacsang97/gorca/internal/ui/bots"
 )
@@ -37,6 +36,11 @@ func (a *App) localBotActions() bots.LocalActions {
 		OnItemChange: func(b bots.Bot, it bots.Item, key, text string) {
 			params := map[string]any{"botId": b.ID, "item": it.Number}
 			method := "bots.items.owner.comment"
+			// The draft the comment was made from, which a posted comment clears.
+			var draft string
+			if text != "" {
+				draft = s.Drafts[key]
+			}
 			if text == "" {
 				method = "bots.items.owner.status"
 				params["status"] = "done"
@@ -44,7 +48,7 @@ func (a *App) localBotActions() bots.LocalActions {
 				params["text"] = text
 			}
 			run(key, method, params, func(_ map[string]any) {
-				if s.Drafts[key] == text {
+				if s.Drafts[key] == draft {
 					delete(s.Drafts, key)
 				}
 			})
@@ -194,8 +198,16 @@ func (a *App) localBotActions() bots.LocalActions {
 			}
 			run("restore", method, map[string]any{"botId": b.ID}, nil)
 		},
-		OnPicture: func(b bots.Bot, avatar string) {
-			run("picture", "bots.update", map[string]any{"botId": b.ID, "updates": map[string]string{"avatar": avatar}}, nil)
+		OnLook: func(b bots.Bot, avatar, color, outfit string) {
+			// "" clears a color or an outfit: orcad drops a field set to null.
+			var c, o any
+			if color != "" {
+				c = color
+			}
+			if outfit != "" {
+				o = outfit
+			}
+			run("picture", "bots.update", map[string]any{"botId": b.ID, "updates": map[string]any{"avatar": avatar, "avatarColor": c, "avatarOutfit": o}}, nil)
 		},
 		OnUndo: func(b bots.Bot, id string) {
 			run(id, "bots.memory.undo", map[string]any{"botId": b.ID, "rowId": id}, nil)
@@ -222,6 +234,9 @@ func (a *App) localBotActions() bots.LocalActions {
 				}
 			})
 		},
+		OnStopWorker: func(b bots.Bot, w bots.Work) {
+			run("stop-"+w.DispatchID, "orchestration.workerStop", map[string]any{"dispatch": w.DispatchID}, nil)
+		},
 		OnGroupCreate: func(name string, ids []string) {
 			params := map[string]any{"name": name, "botIds": ids}
 			method := "bots.groups.create"
@@ -238,21 +253,17 @@ func (a *App) localBotActions() bots.LocalActions {
 			})
 		},
 		OnRoom: a.openBotRoom,
-		OnGroupSend: func(g bots.Group, thread, text string) {
-			id, err := orcad.NewUUIDv4()
-			if err != nil {
-				s.ActionError = err.Error()
-				return
+		OnGroupReplyMode: func(g bots.Group, kind, botID string) {
+			mode := map[string]any{"kind": kind}
+			if botID != "" {
+				mode["botId"] = botID
 			}
-			run("send", "bots.groups.send", map[string]any{"groupId": g.ID, "threadId": thread, "revision": g.Revision, "messageId": id, "text": strings.TrimSpace(text)}, func(_ map[string]any) {
-				delete(s.Drafts, g.ID+"/"+thread)
-				if s.GroupID == g.ID && s.ThreadID == thread {
-					a.openBotRoom(g.ID, thread, 0)
+			run("replies", "bots.groups.update", map[string]any{"groupId": g.ID, "revision": g.Revision, "replyMode": mode}, func(map[string]any) {
+				if s.GroupID == g.ID {
+					a.openBotRoom(g.ID, s.ThreadID, 0)
 				}
+				a.refreshBotsList()
 			})
-		},
-		OnGroupStop: func(id, thread string) {
-			run("stop", "bots.groups.stop", map[string]any{"groupId": id, "threadId": thread}, nil)
 		},
 		OnThread: func(g bots.Group) {
 			run("thread", "bots.groups.newThread", map[string]any{"groupId": g.ID, "revision": g.Revision}, func(out map[string]any) {
@@ -269,10 +280,7 @@ func (a *App) localBotActions() bots.LocalActions {
 func (a *App) openBotRoom(id, thread string, before int) {
 	s := a.Bots
 	s.ClearKeys()
-	if s.GroupID != id || s.ThreadID != thread {
-		s.Room = bots.Room{}
-	}
-	s.GroupID, s.ThreadID = id, thread
+	s.EnterRoom(id, thread)
 	a.botsMeta.roomSeq++
 	seq := a.botsMeta.roomSeq
 	go func() {

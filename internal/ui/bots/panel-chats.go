@@ -35,7 +35,7 @@ func (v *view) chatList(q string) chatList {
 		}
 	}
 	chats := slices.DeleteFunc(slices.Clone(liveChats(data.Chats, v.cb)), func(ch Chat) bool {
-		return ch.Closed || q != "" && !history[ch.ID] && len(workers[ch.ID]) == 0 && !chatMatches(b, ch, q) && !strings.Contains(strings.ToLower(ch.LastAnswer), q)
+		return !ch.listed() || q != "" && !history[ch.ID] && len(workers[ch.ID]) == 0 && !chatMatches(b, ch, q) && !strings.Contains(strings.ToLower(ch.LastAnswer), q)
 	})
 	rank := func(ch Chat) int {
 		switch {
@@ -102,7 +102,7 @@ func (v *view) panelChats() {
 	})
 }
 
-func workKey(w Work) string { return w.DispatchID }
+func workKey(w Work) string { return w.DispatchID + "\x00" + w.WorkerStatus }
 
 func workerMatches(w Work, q string) bool {
 	return q == "" || strings.Contains(strings.ToLower(w.Title+" "+w.TaskID+" "+w.DispatchID+" "+w.PR+" "+w.WorkerStatus), q)
@@ -116,11 +116,21 @@ func (v *view) worker(w Work) {
 	if title == "" {
 		title = w.DispatchID
 	}
-	if w.ChatID == "" {
-		v.panelNote(title + " · " + w.WorkerStatus)
-		return
-	}
-	v.panelRow("worker-"+w.DispatchID, rx.Const(title), rx.Const(w.WorkerStatus+" "+w.PR), icons.Layers, func() {
-		v.openChat(v.botID, w.ChatID, w.ChatID == v.bot().ChatSessionID)
+	// Only a worker still running can be stopped; the stop is its own click, never the row's.
+	ui.Row().Key("worker-box-"+w.DispatchID).Style(fill, style.Gap(2), style.Align(style.Center)).Children(func() {
+		ui.Column().Style(grow).Children(func() {
+			if w.ChatID == "" {
+				v.panelNote(title + " · " + w.WorkerStatus)
+				return
+			}
+			v.panelRow("worker-"+w.DispatchID, rx.Const(title), rx.Const(w.WorkerStatus+" "+w.PR), icons.Layers, func() {
+				v.openChat(v.botID, w.ChatID, w.ChatID == v.bot().ChatSessionID)
+			})
+		})
+		if w.WorkerStatus == "running" && w.DispatchID != "" && v.cb.OnStopWorker != nil {
+			uikit.Button("Stop", v.p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, Label: "Stop worker " + title, Disabled: v.busy("stop-" + w.DispatchID)}).
+				Key("worker-stop-" + w.DispatchID).Style(style.NoShrink(true)).
+				OnClick(func() { v.change(func() { v.cb.OnStopWorker(v.bot(), w) }) })
+		}
 	})
 }

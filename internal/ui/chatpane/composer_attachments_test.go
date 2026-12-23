@@ -8,7 +8,6 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
-	"github.com/egoist/mygo/ui"
 )
 
 // Choosing 25 files keeps the first 20 in order and says 5 were left out; a chat that can no
@@ -38,6 +37,24 @@ func TestAttachPickedKeepsTwentyInOrder(t *testing.T) {
 	s.AttachPicked([]PendingAttachment{{Name: "late.txt", Path: "/tmp/late.txt"}})
 	if len(s.attachments) != attachmentLimit-1 {
 		t.Fatal("a file picked for a chat that cannot take files was attached")
+	}
+}
+
+// The round button is a circle of Orca's size in every state and width, on the bar's middle line.
+func TestPrimaryButtonIsACircle(t *testing.T) {
+	for _, width := range []float32{900, 340} {
+		s := idleChat(t)
+		tester := pane(t, s, &Callbacks{Palette: theme.Light, BotName: rx.Const("Ana"), OnPickFiles: func(string) {}}, width, 640)
+		for _, draft := range []string{"", "one\ntwo\nthree"} {
+			s.composer.Set(draft)
+			tester.Frame()
+			tester.Frame()
+			send, ok := tester.Find("Send")
+			attach, _ := tester.Find("Attach file")
+			if !ok || send.W != primarySize || send.H != primarySize || send.Y+send.H/2 != attach.Y+attach.H/2 {
+				t.Errorf("width %v draft %q: Send %+v, Attach %+v", width, draft, send, attach)
+			}
+		}
 	}
 }
 
@@ -110,21 +127,17 @@ func TestContextRingShowsTheReading(t *testing.T) {
 	}
 }
 
-// A bot chat's caption is its machine, then the bot, with no folder or branch.
-func TestBotContextLineShowsMachineThenBot(t *testing.T) {
-	tester := pane(t, idleChat(t), &Callbacks{Palette: theme.Dark, BotName: rx.Const("Ana"), Context: rx.Const(Context{Machine: "This computer", Bot: "Ana", Branch: "main"})}, 900, 640)
+// A bot chat's caption is its machine then its folder, on one line that a narrow pane keeps.
+func TestBotContextLineIsOneLineOfMachineAndFolder(t *testing.T) {
+	tester := pane(t, idleChat(t), &Callbacks{Palette: theme.Dark, BotName: rx.Const("Ana"), Context: rx.Const(Context{Machine: "Ana's Mac", Folder: "Ana home", FolderPath: "/bots/ana"})}, 360, 640)
 	tester.Frame()
 	tester.Frame()
-	machine, ok1 := tester.Find("This computer")
-	bot, ok2 := tester.Find("Ana")
+	machine, ok1 := tester.Find("Ana's Mac")
+	folder, ok2 := tester.Find("Ana home")
 	if !ok1 || !ok2 {
 		t.Fatalf("caption: %v", tester.Texts())
 	}
-	if bot.Y <= machine.Y {
-		t.Fatalf("bot at %v is not under the machine at %v", bot.Y, machine.Y)
+	if folder.X <= machine.X || folder.Y >= machine.Y+machine.H {
+		t.Fatalf("folder at %v is not beside the machine at %v", folder, machine)
 	}
-	if _, ok := tester.Find("main"); ok {
-		t.Fatal("a bot chat's caption shows a branch")
-	}
-	var _ ui.Rect = machine
 }

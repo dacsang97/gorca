@@ -24,6 +24,17 @@ func (v *view) settingsRoot() {
 		}
 	}
 	homed := func() bool { return v.bot().WorkspaceID != "" }
+	d := v.prefs()
+	// What the rows' counts and labels are made of is read once per open Settings.
+	v.loadSkillScan()
+	v.ensureConnectors()
+	ui.Show(homed, func() {
+		v.homeList(&d.skills, cb.LoadSkills)
+		v.homeList(&d.topics, cb.LoadTopics)
+	})
+	if cb.SettingsAgents != nil {
+		cb.SettingsAgents() // starts the agent list the Picture page's Generate section waits for
+	}
 
 	v.inset("", func() {
 		ui.Row().Style(fill, style.Padding(12), style.Gap(10), style.Align(style.Center)).Children(func() {
@@ -39,6 +50,7 @@ func (v *view) settingsRoot() {
 			row(icons.Bot, "Agent", func(b Bot) string { return agentNames[indexOf(agents, b.Agent)] }),
 			row(icons.Shield, "Permissions", func(b Bot) string { return PermissionName(b.PermissionMode) }),
 			row(icons.Desktop, "Computer", func(Bot) string { return "This computer" }),
+			row(icons.Folder, "Bound project", func(b Bot) string { s.Rev.Track(); return boundProjectLabel(b, d.scan) }),
 			func() {
 				v.prefRow(pref{icon: icons.Activity, title: "Active", control: v.prefSwitch("Active", func(b Bot) bool { return !b.Paused }, func(on bool) { cb.OnPause(v.bot(), !on) })})
 			},
@@ -60,16 +72,18 @@ func (v *view) settingsRoot() {
 		}})
 	})
 	ui.Show(homed, func() {
-		v.inset("Soul and memory", func() { v.divided(row(icons.Sparkles, "Soul", nil), row(icons.Layers, "Memory", nil)) })
+		v.inset("Soul and memory", func() {
+			v.divided(row(icons.Sparkles, "Soul", nil), row(icons.Layers, "Memory", func(Bot) string { s.Rev.Track(); return topicsCountLabel(d.topics) }))
+		})
 	})
 	v.inset("Access", func() {
 		v.divided(
-			row(icons.Plug, "Connectors", func(Bot) string { return "GitHub, Webhooks" }),
+			row(icons.Plug, "Connectors", func(Bot) string { s.Rev.Track(); return connectorsCountLabel(d.connectors) }),
 			row(icons.Hammer, "Tools", func(Bot) string { return strconv.Itoa(len(v.detail().Tools) + len(v.detail().Inherited)) }),
 		)
 		ui.Show(homed, func() {
 			theme.HDivider(p.BorderSubtle)
-			row(icons.File, "Skills", nil)()
+			row(icons.File, "Skills", func(Bot) string { s.Rev.Track(); return skillsCountLabel(d.skills, d.scan) })()
 		})
 	})
 	v.inset("Notifications", func() {
@@ -85,7 +99,6 @@ func (v *view) settingsRoot() {
 		)
 	})
 
-	d := v.prefs()
 	ui.Show(v.read(func() bool { return d.remove }), func() {
 		v.panelNote(func() string { return "Delete " + v.bot().Name + "? Its home folder will stay on disk." })
 		ui.Row().Style(style.Gap(8)).Children(func() {

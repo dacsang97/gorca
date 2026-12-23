@@ -38,12 +38,16 @@ func (v *view) renderPicker() {
 			return tip
 		})
 		// A long name gives way before Send leaves the bar.
+		glyph := func() choiceGlyph {
+			svg, colored := icons.AgentSpec(chosen.Get().agent)
+			return choiceGlyph{svg, colored}
+		}
+		if v.cb.bareModel {
+			glyph = nil
+		}
 		trigger := v.barChoice(ui.ButtonBase(), choice{
-			glyph: func() choiceGlyph {
-				svg, colored := icons.AgentSpec(chosen.Get().agent)
-				return choiceGlyph{svg, colored}
-			},
-			text: func() string { return chosen.Get().model },
+			glyph: glyph,
+			text:  func() string { return chosen.Get().model },
 			detail: func() string {
 				if ch := chosen.Get(); ch.fast {
 					return strings.TrimSpace(ch.effort + " Fast")
@@ -162,8 +166,10 @@ func (v *view) renderPickerPanel() {
 		theme.HDivider(p.BorderSubtle)
 		notice := follow(s, func() bool { return s.f.targetErr != "" || s.f.staged != nil })
 		ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Height(pickerBodyH), style.When(notice, style.Height(pickerBodyH-uikit.ModelRowFlushH))).Children(func() {
-			b.renderRail()
-			theme.VDivider(p.BorderSubtle)
+			if !v.cb.bareModel {
+				b.renderRail()
+				theme.VDivider(p.BorderSubtle)
+			}
 			b.renderList()
 		})
 		theme.HDivider(p.BorderSubtle)

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -572,7 +573,7 @@ func TestBotConnectorSidebar(t *testing.T) {
 		tester := newAppTester(app, func() {
 			app.followThemeMode()
 			ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { bots.Render(app.Bots, cb) })
-		}, float32(width), 680)
+		}, float32(width), 760)
 		tester.SetDark(width == 880)
 		tester.Frame()
 		click := func(label string) {
@@ -715,5 +716,80 @@ func TestBotToolsForOMP(t *testing.T) {
 	}
 	if app.Bots.Tab != bots.TabChat || tt.HasText("Tool command or URL") {
 		t.Fatal(tt.Texts())
+	}
+}
+
+// Sidebar layouts changed while a write is stuck or fails are written one at a time, the latest
+// last, each to the client it was made on.
+func TestSidebarLayoutSavesOneAtATimeAndKeepsTheLatest(t *testing.T) {
+	var mu sync.Mutex
+	var writes []string
+	flying := 0
+	release := make(chan struct{})
+	arrived := make(chan string, 16)
+	host := func(name string) *orcarpc.Client {
+		return newTestLocalClient(t, func(_ context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
+			var params map[string]bots.SidebarLayout
+			if req.Method != "ui.set" || json.Unmarshal(req.Params, &params) != nil {
+				t.Errorf("unexpected call %s %s", req.Method, req.Params)
+				return nil, nil
+			}
+			write := name + " " + params[bots.SidebarUIKey].Sort
+			mu.Lock()
+			writes = append(writes, write)
+			first := len(writes) == 1
+			flying++
+			if flying > 1 {
+				t.Errorf("%s began while another write was in flight", write)
+			}
+			mu.Unlock()
+			arrived <- write
+			if first {
+				<-release
+			}
+			mu.Lock()
+			flying--
+			mu.Unlock()
+			if first {
+				return nil, &orcarpc.RPCError{Code: "runtime_error", Message: "disk full"}
+			}
+			return nil, nil
+		})
+	}
+	wait := func(want string) {
+		t.Helper()
+		for {
+			select {
+			case got := <-arrived:
+				if got == want {
+					return
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("%q was never written", want)
+			}
+		}
+	}
+	app := sampleBotsApp(t)
+	app.client = host("old")
+	save := app.botsCallbacks(theme.Dark).OnSidebarLayout
+	change := func(sort string) { save(bots.SidebarLayout{Sort: sort}) }
+
+	change("1")
+	wait("old 1")
+	for _, sort := range []string{"2", "3", "4"} {
+		change(sort)
+	}
+	app.client = host("new")
+	change("5")
+	change("6")
+	close(release)
+	wait("new 6")
+	change("7") // the writer has drained, or is about to: either way this one is written
+	wait("new 7")
+
+	mu.Lock()
+	defer mu.Unlock()
+	if got, want := strings.Join(writes, ", "), "old 1, old 4, new 6, new 7"; got != want {
+		t.Fatalf("writes = %s, want %s", got, want)
 	}
 }

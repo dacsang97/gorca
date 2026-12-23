@@ -13,7 +13,7 @@ import (
 	"golang.org/x/image/webp"
 )
 
-//go:embed mascots/*.webp
+//go:embed mascots/*.webp mascots/rim/*.webp mascots/outfits/*.json mascots/outfits/large/*.json mascots/outfits/*/*.webp
 var pictures embed.FS
 
 // S2 is retired from the picker, but still appears on imported bots.

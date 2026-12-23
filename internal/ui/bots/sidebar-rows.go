@@ -65,7 +65,7 @@ func (v *view) botRows(active bool) []botRow {
 		row.expanded = row.foldable && (row.searching || !s.Collapsed[b.ID])
 		if row.expanded {
 			for _, ch := range homeFirst(chats) {
-				if ch.Closed || !match && !chatMatches(b, ch, query) {
+				if !ch.listed() || !match && !chatMatches(b, ch, query) {
 					continue
 				}
 				shown := row.current && s.showsChat(ch)
@@ -81,12 +81,27 @@ func (v *view) botRows(active bool) []botRow {
 	return rows
 }
 
-func (v *view) botRow(row func() botRow, ago clock) {
+func (v *view) botRow(row func() botRow, ago clock, visible func() []string) {
 	p, id := v.p, ui.Untrack(row).id
 	name := func() string { return row().name }
 	active := style.Background(p.BgActive)
-	ui.Row().Key("bot-card-"+id).Style(fill, style.Align(style.Center), style.Radius(theme.RadiusMD), style.Padding(0, 4, 0, 0), v.hoverFill(),
-		style.When(func() bool { return row().current }, active, style.Hover(active))).Children(func() {
+	card := ui.Row().Key("bot-card-"+id).Style(fill, style.Align(style.Center), style.Radius(theme.RadiusMD), style.Padding(0, 4, 0, 0), v.hoverFill(),
+		style.When(func() bool { return row().current }, active, style.Hover(active)))
+	// A bot moves by its menu, or by dragging its row onto another to land just before that one.
+	over := ui.NewSignal(false)
+	card.ContextMenu(func(m *ui.Menu) { v.botRowMenu(m, id, visible()) }).
+		Drag(botRowDrag{ID: id}).
+		OnDragOver(func(drag botRowDrag, in bool) { over.Set(in && drag.ID != id) }).
+		OnDrop(func(drag botRowDrag, _ ui.Point) {
+			over.Set(false)
+			v.change(func() {
+				if v.s.query() == "" && v.s.moveBotBefore(drag.ID, id, visible()) {
+					v.s.saveLayout(v.cb)
+				}
+			})
+		}).
+		Style(style.When(over, style.BorderWidth(1), style.BorderColor(p.Accent)))
+	card.Children(func() {
 		ui.ButtonBase().Key("bot-row-"+id).Label(name).Style(grow, style.Padding(6, 4, 6, 8), style.Cursor(style.CursorPointer)).
 			OnClick(func() { v.change(func() { v.openBot(id) }) }).
 			Children(func() {
@@ -114,7 +129,10 @@ func (v *view) botRow(row func() botRow, ago clock) {
 				TitleFunc: func() string { return choose(expanded(), "Collapse ", "Expand ") + name() },
 				BoxSize:   22, GlyphSize: 14,
 			}).Key("fold-" + id).OnClick(func() {
-				v.change(func() { setFlag(&v.s.Collapsed, id, ui.Untrack(expanded)) })
+				v.change(func() {
+					setFlag(&v.s.Collapsed, id, ui.Untrack(expanded))
+					v.s.saveLayout(v.cb)
+				})
 			})
 		})
 	})

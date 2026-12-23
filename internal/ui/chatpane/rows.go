@@ -60,7 +60,13 @@ func (v *view) renderRows(viewport ui.Element) {
 			}
 		})
 		row.Children(func() {
-			ui.Column().Style(style.Width(style.Fill), style.MaxWidth(contentWidth)).Children(func() { v.renderItem(id, false) })
+			ui.Column().Style(style.Width(style.Fill), style.MaxWidth(contentWidth)).Children(func() {
+				if v.post != nil {
+					v.post(id)
+					return
+				}
+				v.renderItem(id, false)
+			})
 		})
 	}).FollowEnd().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(listPadY, 0, listPadY, 0))
 
@@ -98,10 +104,14 @@ func (v *view) renderRows(viewport ui.Element) {
 		at, _ := list.Visible()
 		return at
 	})
-	v.renderOlder(func() bool {
+	atTop := func() bool {
 		ids := v.ids.Get()
 		return len(ids) > 0 && top.Get() == ids[0]
-	})
+	}
+	v.renderOlder(atTop)
+	if v.older != nil {
+		v.older(list, atTop)
+	}
 	v.renderJump(func() bool { return !list.AtEnd() && place.MaxY()-place.Y() > jumpAfter })
 	v.renderRail(first, viewport.Size())
 	v.renderOutline()

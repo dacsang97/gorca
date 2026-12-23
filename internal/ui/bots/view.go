@@ -18,8 +18,9 @@ type Callbacks struct {
 	LoadItemEvents     func(Bot, Item, func([]ItemEvent, bool, error))
 	SearchChats        func(Bot, string, func([]string, int, error))
 	RenderCloudWebhook func(string)
-	OnCloudSettings    func()
-	CloudEmail         func() string
+	// Mentions is who "@" offers in an item's comment box: every bot but botID; nil when bots
+	// are off.
+	Mentions func(botID string) []uikit.MentionCandidate
 	LocalActions
 	Palette                  theme.Palette
 	RailVisible              func() bool
@@ -57,14 +58,29 @@ type Callbacks struct {
 	LoadConnectors func(Bot, bool, func(ConnectorStatus, error))
 	OnAddConnector func(Bot, string, string, string, func())
 	LoadSkills     func(Bot, func([]string, error))
-	LoadTopics     func(Bot, func([]string, error))
-	RevealFolder   func(string)
-	FileDirty      func(Bot, string) bool
-	OnHostMcp      func(bot Bot, on bool)
-	OnPause        func(bot Bot, paused bool)
-	OnItemsStale   func(bot Bot, days string)
-	OnOpenFile     func(bot Bot, file string)
-	OnCloseFile    func()
+	LoadSkillScan  func(Bot, func(SkillScan, error))
+	OnBindProject  func(Bot, string)
+	// OnSidebarLayout keeps the Bots sidebar's folds, sort and order for the next run.
+	OnSidebarLayout func(SidebarLayout)
+	// OnDiscord calls bots.discord.<method> for the bot; OnMembers replaces who can ask it; OpenURL
+	// opens a page in the system browser.
+	OnDiscord func(Bot, string, map[string]any, func(map[string]any, error))
+	OnMembers func(Bot, []Member)
+	OpenURL   func(string)
+	// OnReviewSkillProject reads what a project's skills say; OnChangeSkillProject links the
+	// project with the digest the owner approved, or unlinks it when the digest is empty.
+	OnReviewSkillProject func(Bot, string, func(*SkillProjectReview, error))
+	OnChangeSkillProject func(Bot, string, string, func(error))
+	LoadTopics           func(Bot, func([]string, error))
+	RevealFolder         func(string)
+	FileDirty            func(Bot, string) bool
+	OnHostMcp            func(bot Bot, on bool)
+	OnPause              func(bot Bot, paused bool)
+	OnItemsStale         func(bot Bot, days string)
+	// RenderRoom makes the open group's chat; it is made anew for another group.
+	RenderRoom  func(group Group)
+	OnOpenFile  func(bot Bot, file string)
+	OnCloseFile func()
 }
 
 const listWidth = float32(248)
@@ -76,7 +92,6 @@ const (
 	showGroupForm
 	showLoading
 	showNone
-	showRoom
 	showBotMissing
 	showBotImported
 )
@@ -88,7 +103,7 @@ type overviewPage struct {
 }
 
 // browsing pages sit beside the list of bots.
-func (o overviewPage) browsing() bool { return o.kind == showNothing || o.kind >= showRoom }
+func (o overviewPage) browsing() bool { return o.kind == showNothing || o.kind >= showBotMissing }
 
 func (s *State) overviewPage() overviewPage {
 	switch {
@@ -100,8 +115,6 @@ func (s *State) overviewPage() overviewPage {
 		return overviewPage{kind: showLoading}
 	case len(s.Bots) == 0:
 		return overviewPage{kind: showNone}
-	case s.GroupID != "":
-		return overviewPage{showRoom, s.GroupID}
 	}
 	if b := s.Selected(); b != nil {
 		switch b.Status {
@@ -117,19 +130,29 @@ func (s *State) overviewPage() overviewPage {
 // Render draws the Bots area: the list on the left, the selected bot's page on the right.
 func Render(s *State, cb Callbacks) {
 	v := newView(s, cb)
-	open := rx.Derive(func() string {
-		if s.HasDetail() {
-			return s.SelectedID
+	type target struct {
+		id    string
+		group bool
+	}
+	open := rx.Derive(func() target {
+		switch {
+		case !s.HasDetail():
+			return target{}
+		case s.GroupID != "":
+			return target{s.GroupID, true}
 		}
-		return ""
+		return target{id: s.SelectedID}
 	}, &s.Rev)
 	ui.Column().Style(style.Grow(1), style.Height(style.Fill), style.MinWidth(0), style.Background(v.p.BgChrome)).Children(func() {
-		ui.DynamicOn(open.Get, func(id string) {
-			if id == "" {
+		ui.DynamicOn(open.Get, func(at target) {
+			switch {
+			case at.group:
+				v.groupDetail()
+			case at.id == "":
 				v.overview()
-				return
+			default:
+				v.aboutID(at.id).page()
 			}
-			v.aboutID(id).page()
 		})
 	})
 }
@@ -177,8 +200,6 @@ func (v *view) overviewBody(at overviewPage) {
 		uikit.EmptyState(icons.LoaderCircle, "Loading bots…", "", "", p, nil)
 	case showNone:
 		uikit.EmptyState(icons.Bot, "Create your first bot", "Start a chat with a local agent that remembers its work and can run tasks on a schedule.", "New bot", p, func() { v.change(s.StartNewBot) })
-	case showRoom:
-		v.room()
 	case showBotMissing:
 		uikit.EmptyState(icons.Bot, "Home folder missing", "Restore the local folder before continuing.", "Restore home", p, restore)
 	case showBotImported:

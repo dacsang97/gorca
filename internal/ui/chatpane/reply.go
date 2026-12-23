@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
@@ -63,7 +64,7 @@ func splitReply(text string) (*replyTarget, string) {
 		lines = append(lines, strings.TrimSuffix(strings.TrimPrefix(line, " "), "\r"))
 		rest = tail
 	}
-	r.excerpt = strings.TrimSpace(strings.Join(lines, "\n"))
+	r.excerpt = strings.TrimSpace(orcarpc.PlainBotMentions(strings.Join(lines, "\n")))
 	if r.excerpt == "" {
 		return nil, text
 	}
@@ -75,7 +76,7 @@ var slashCommand = regexp.MustCompile(`^/[a-zA-Z0-9_:-]+(\s|$)`)
 var markdownLead = regexp.MustCompile("^ {0,3}(#{1,6}\\s+|> ?|[-*+]\\s+)")
 
 func replyExcerpt(text string) string {
-	_, text = splitReply(text)
+	_, text = splitReply(orcarpc.PlainBotMentions(text))
 	var lines []string
 	for _, line := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
 		trimmed := strings.TrimSpace(line)

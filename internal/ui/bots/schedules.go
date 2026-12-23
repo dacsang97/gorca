@@ -59,7 +59,7 @@ func (v *view) schedules() {
 		})
 		ui.Show(func() bool { return len(automations.Get()) > 0 }, func() {
 			ui.Show(v.read(func() bool { return !s.IsDesktop }), func() { v.panelNote(NoDesktopNote) })
-			uikit.SectionGroup("Prechecks", "A precheck is a shell command that runs as you before an automation starts, outside any agent's permission mode. Orca asks you to confirm it.", v.p, func() {
+			uikit.SectionGroup("Prechecks", "A precheck is a shell command that runs as you before an automation starts, outside any agent's permission mode. GOrca asks you to confirm it.", v.p, func() {
 				type row struct{ id, name string }
 				rows := rx.DeriveDeep(func() []row {
 					var rows []row

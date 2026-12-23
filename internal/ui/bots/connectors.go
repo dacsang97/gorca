@@ -26,6 +26,7 @@ type connectorSummary struct{ Kind, Instance, Place, State string }
 
 type connectorPage struct {
 	listener, github, webhooks bool
+	discord                    discordPage
 	expanded                   map[string]bool
 	status                     ConnectorStatus
 	loading                    bool
@@ -88,30 +89,34 @@ func (v *view) loadConnectors(d *connectorPage, refresh bool) {
 	})
 }
 
-func (v *view) connectors() {
-	cb, prefs := v.cb, v.prefs()
-	if cb.OnCloudSettings != nil {
-		email := func() string {
-			if cb.CloudEmail == nil {
-				return ""
-			}
-			return cb.CloudEmail()
-		}
-		v.inset("", func() {
-			v.connectorRow(icons.Cloud, "Orca Cloud", func() string { return choose(email() == "", "Sign in", email()) }, func() bool { return email() != "" }, nil, cb.OnCloudSettings)
-		})
-	}
-	if cb.LoadConnectors == nil {
-		v.note("Connectors require a local daemon.")
-		return
-	}
+// ensureConnectors reads the bot's connectors the first time the view wants them.
+func (v *view) ensureConnectors() {
+	prefs := v.prefs()
 	ui.Watch(v.read(func() bool { return prefs.connectors == nil }), func(missing, _ bool) {
-		if missing {
+		if missing && v.cb.LoadConnectors != nil {
 			d := &connectorPage{webhooks: true}
 			prefs.connectors = d
 			v.loadConnectors(d, false)
 		}
 	})
+}
+
+// connectorsCountLabel counts the bot's connectors; blank until the read lands, so a slow or
+// failed one never claims there are none.
+func connectorsCountLabel(d *connectorPage) string {
+	if d == nil || d.loading || d.err != nil {
+		return ""
+	}
+	return countLabel(len(d.status.Connectors), "None")
+}
+
+func (v *view) connectors() {
+	prefs := v.prefs()
+	if v.cb.LoadConnectors == nil {
+		v.note("Connectors require a local daemon.")
+		return
+	}
+	v.ensureConnectors()
 	type shown struct {
 		page    *connectorPage
 		loading bool
@@ -144,6 +149,7 @@ func (v *view) connectorPage(d *connectorPage) {
 	busy := v.busy("connector-" + v.botID)
 	hooks := rx.DeriveDeep(d.hooks, &s.Rev)
 	v.inset("", func() {
+		v.discordConnector(d)
 		ui.Show(v.read(func() bool { return d.githubStatus().known }), func() { v.githubConnector(d) })
 		open := v.read(func() bool { return d.webhooks })
 		v.connectorRow(icons.Webhook, "Webhooks", func() string {

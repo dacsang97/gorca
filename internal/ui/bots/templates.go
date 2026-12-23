@@ -10,7 +10,9 @@ import (
 type templateBrowser struct {
 	query, category, selected string
 	detail                    bool
-	reveal                    int // counts the times the list was asked to show its selected row
+	reveal                    int  // counts the times the list was asked to show its selected row
+	link                      bool // the From a link panel is open
+	linkText, linkErr         string
 }
 
 // choose selects a template and has the list show it. "" is the first one that matches.

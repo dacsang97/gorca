@@ -61,8 +61,21 @@ type Callbacks struct {
 	// RenderFork makes the Fork action under a bot's finished reply, when the host offers it.
 	// it is followed: it returns the reply as the journal holds it now.
 	RenderFork func(sessionID string, it func() *orcarpc.ChatItem, p theme.Palette)
-	// RenderBotPermission makes a bot chat's permission control in the composer's bar.
-	RenderBotPermission func(p theme.Palette, enabled func() bool)
+	// RenderBarStart makes the host's own control after Attach, in place of the agent's modes:
+	// a bot chat's permission, a group's reply mode.
+	RenderBarStart func(p theme.Palette, enabled func() bool)
+	// Placeholder, when set, is what the empty composer says.
+	Placeholder string
+	// Mentions lists who "@" in the composer offers; nil, or a nil list, offers no one.
+	Mentions func() []uikit.MentionCandidate
+	// Member, when set, gives whose model the composer shows and changes in place of the
+	// pane's own: a group's, for the one member that would answer, nil while none does.
+	// It is followed with the draft. OnSetMemberOption changes that member's chat.
+	Member            func() *SessionState
+	OnSetMemberOption func(sessionID, key, value string)
+
+	// bareModel makes the picker for one agent: no agent mark and no rail of agents.
+	bareModel bool
 }
 
 // view is one pane showing a chat: what its parts share. Its memos follow
@@ -80,6 +93,31 @@ type view struct {
 	ids, prompts *ui.Memo[[]string]
 	// day changes at midnight, when the times of messages read otherwise.
 	day *ui.Signal[int]
+
+	// post, when set, makes a row in place of a journal's item: a group's post.
+	post func(id string)
+	// older, when set, makes the host's offer of earlier rows over the list.
+	older func(list *ui.ListElement[string, string], atTop func() bool)
+	// actionsShown keeps every reply's actions shown, rather than on hover.
+	actionsShown bool
+}
+
+// follow copies the chat into what the views read, now and after every change of it.
+func (v *view) follow() {
+	s := v.s
+	type cause struct {
+		n       int
+		offline bool
+	}
+	n := 0
+	ui.Watch(func() cause {
+		s.Rev.Track()
+		n++
+		return cause{n, rx.On(v.cb.Offline)}
+	}, func(now, _ cause) {
+		s.sync(now.offline)
+		s.shown.Touch()
+	})
 }
 
 // follow is a memo of what fn reads from the chat as last synced.
@@ -147,28 +185,11 @@ func Render(s *SessionState, cb Callbacks) {
 	}
 	v := &view{s: s, cb: cb, p: p, c: ui.Current(), day: ui.NewSignal(0)}
 	// Everything below reads the copies made here, so this comes first.
-	type cause struct {
-		n       int
-		offline bool
-	}
-	n := 0
-	ui.Watch(func() cause {
-		s.Rev.Track()
-		n++
-		return cause{n, rx.On(cb.Offline)}
-	}, func(now, _ cause) {
-		s.sync(now.offline)
-		s.shown.Touch()
-	})
+	v.follow()
 	v.tickAtMidnight()
 	v.expireCopied()
 
-	v.bot = ui.NewMemo(func() string { return textOf(cb.BotName) })
-	v.working = follow(s, func() bool { return s.f.working })
-	v.canSend = follow(s, func() bool { return s.f.canSend })
-	v.takesFiles = follow(s, func() bool { return s.f.takesFiles })
-	v.ids = v.rowIDs(func() []string { return s.tl.ids })
-	v.prompts = v.rowIDs(func() []string { return s.tl.prompts })
+	v.memos()
 
 	v.root = ui.Column().Style(fill)
 	v.root.OnKey(v.paneKey)
@@ -187,6 +208,17 @@ func Render(s *SessionState, cb Callbacks) {
 		v.renderComposer()
 		ui.Show(func() bool { return dropping.Get() && v.takesFiles.Get() }, func() { renderDropTarget(p) })
 	})
+}
+
+// memos makes what the parts of the pane share.
+func (v *view) memos() {
+	s := v.s
+	v.bot = ui.NewMemo(func() string { return textOf(v.cb.BotName) })
+	v.working = follow(s, func() bool { return s.f.working })
+	v.canSend = follow(s, func() bool { return s.f.canSend })
+	v.takesFiles = follow(s, func() bool { return s.f.takesFiles })
+	v.ids = v.rowIDs(func() []string { return s.tl.ids })
+	v.prompts = v.rowIDs(func() []string { return s.tl.prompts })
 }
 
 // rowIDs is a memo of ids that the timeline replaces whole.

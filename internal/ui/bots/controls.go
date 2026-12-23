@@ -73,6 +73,11 @@ func (v *view) toggle(get func() bool, set func(bool), props uikit.SwitchProps) 
 	return uikit.Switch(on, v.p, props)
 }
 
+// remade makes body anew whenever what key says changes. What body reads, it reads once.
+func (v *view) remade(key func() string, body func()) {
+	ui.DynamicOn(v.read(key), func(string) { body() })
+}
+
 // action is a small ghost button. disabled may be nil.
 func (v *view) action[S ui.StringValue](key string, label S, disabled func() bool, run func()) ui.Element {
 	return uikit.Button(label, v.p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, Disabled: disabled}).
@@ -197,24 +202,31 @@ func (v *view) panelRow(id string, title, detail func() string, icon *ui.SVG, ru
 }
 
 // face is what a bot's avatar is drawn from.
-type face struct{ avatar, tint, agent string }
+type face struct{ avatar, tint, outfit, agent string }
 
-func faceOf(b Bot) face { return face{b.Avatar, b.AvatarColor, b.Agent} }
+func faceOf(b Bot) face { return face{b.Avatar, b.AvatarColor, b.AvatarOutfit, b.Agent} }
 
-// picture shows the bot's avatar, or its agent's mark without one.
+// picture shows the bot's avatar, or its agent's mark without one. A mascot with a color or an
+// outfit of its own shows that look.
 func (v *view) picture(get func() face, size, mark float32, ink style.Color) {
 	type shown struct {
-		pic   *ui.Bitmap
-		agent string
+		pic                 *ui.Bitmap
+		agent               string
+		look, color, outfit string
 	}
 	ui.DynamicOn(v.read(func() shown {
 		f := get()
+		if id, ok := botLookOf(Bot{Avatar: f.avatar, AvatarColor: f.tint, AvatarOutfit: f.outfit}); ok {
+			return shown{look: id, color: f.tint, outfit: f.outfit}
+		}
 		if pic := Picture(f.avatar); pic != nil {
 			return shown{pic: pic}
 		}
 		return shown{agent: f.agent}
 	}), func(at shown) {
-		if at.pic != nil {
+		if at.look != "" {
+			RenderMascotLook(at.look, at.color, at.outfit, size, 0)
+		} else if at.pic != nil {
 			ui.Image(at.pic).Style(style.Width(size), style.Height(size))
 		} else {
 			icons.RenderAgent(at.agent, mark, ink)

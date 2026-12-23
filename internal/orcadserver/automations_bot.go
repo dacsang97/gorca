@@ -983,10 +983,11 @@ var automationSlashCommand = regexp.MustCompile(`^/[^\s/]+(?:\s|$)`)
 func botRunPrompt(auto Automation, run AutomationRun, now time.Time, cli string) string {
 	ev := run.githubEvent()
 	hook := run.webhookEvent()
+	chat := run.discordEvent()
 	o := auto.onceWait()
-	hasEventTrigger := len(auto.githubTriggers()) > 0 || auto.webhookTrigger() != nil
+	hasEventTrigger := len(auto.githubTriggers()) > 0 || auto.webhookTrigger() != nil || len(auto.discordTriggers()) > 0
 	// A timing notice would become part of the slash command's arguments.
-	if run.Trigger != "manual" && o != nil && o.By != nil && ev == nil && hook == nil &&
+	if run.Trigger != "manual" && o != nil && o.By != nil && ev == nil && hook == nil && chat == nil &&
 		!hasEventTrigger && automationSlashCommand.MatchString(auto.Prompt) {
 		return auto.Prompt
 	}
@@ -1001,7 +1002,7 @@ func botRunPrompt(auto Automation, run AutomationRun, now time.Time, cli string)
 	switch {
 	case run.Trigger == "manual":
 		b.WriteString(", started by hand")
-	case ev != nil || hook != nil:
+	case ev != nil || hook != nil || chat != nil:
 		b.WriteString(", started by the event below")
 		if o != nil {
 			b.WriteString(". This is the wait's only run")
@@ -1023,6 +1024,10 @@ func botRunPrompt(auto Automation, run AutomationRun, now time.Time, cli string)
 	if ev != nil {
 		b.WriteString("\n\n")
 		b.WriteString(githubEventSection(*ev))
+	}
+	if chat != nil {
+		b.WriteString("\n\n")
+		b.WriteString(discordEventSection(*chat))
 	}
 	if hook != nil {
 		at, _ := hook["occurredAt"].(float64)

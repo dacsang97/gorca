@@ -394,8 +394,8 @@ func TestStopShowsOnlyWhileWorking(t *testing.T) {
 	}
 	tester := pane(t, s, cb, 720, 520)
 	tester.Frame()
-	if _, ok := tester.Find("Stop"); !ok {
-		t.Fatalf("no Stop while the agent works: %v", tester.Texts())
+	if stop, ok := tester.Find("Stop"); !ok || stop.W != primarySize || stop.H != primarySize {
+		t.Fatalf("no round Stop while the agent works: %+v %v", stop, tester.Texts())
 	}
 	if _, ok := tester.Find("Send"); ok {
 		t.Fatal("Send shows beside Stop on an empty composer")

@@ -3115,12 +3115,12 @@ func (s *runtimeServer) dispatchAgentSessionRemaining(ctx context.Context, princ
 					continue
 				}
 				for _, it := range rec.Items {
-					if strings.Contains(strings.ToLower(it.Text), needle) {
+					if text := orcarpc.PlainBotMentions(it.Text); strings.Contains(strings.ToLower(text), needle) {
 						matches = append(matches, map[string]any{
 							"sessionId": sid,
 							"itemId":    it.ID,
 							"kind":      it.Kind,
-							"text":      it.Text,
+							"text":      text,
 						})
 					}
 				}
@@ -3148,8 +3148,10 @@ func (s *runtimeServer) dispatchAgentSessionRemaining(ctx context.Context, princ
 			return nil, rpcError("not_found", "Session not found"), true
 		}
 		var texts []string
+		owner := true
 		for _, qm := range rec.QueuedMessages {
 			if strings.TrimSpace(qm.Text) != "" {
+				owner = owner && qm.Owner
 				texts = append(texts, qm.Text)
 			}
 		}
@@ -3163,6 +3165,9 @@ func (s *runtimeServer) dispatchAgentSessionRemaining(ctx context.Context, princ
 		s.agentSessions.mu.Unlock()
 		if len(texts) > 0 {
 			combinedRaw, _ := json.Marshal(strings.Join(texts, "\n\n"))
+			if owner {
+				ctx = withOwnerMessage(ctx)
+			}
 			_, _ = s.agentSessions.submitTurn(ctx, sid, combinedRaw, "")
 		}
 		return mutationSuccess(false, fence, cur, map[string]any{

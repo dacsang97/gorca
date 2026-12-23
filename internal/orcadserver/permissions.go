@@ -40,6 +40,10 @@ var extensionPermissionTable = map[string]methodPermission{
 	"rpc.readStagedReply":   permPublic,
 	"files.renameNoClobber": permWorkspace,
 
+	// The Discord bot token is given by the owner's desktop only: the other bots.discord.* methods
+	// are in the pinned catalog as accounts-admin.
+	"bots.discord.connectToken": permAccountsAdmin,
+
 	// `orca debug` reads logs and runtime state of this computer. Paired
 	// desktops may call it while Developer Mode is on; phones never may.
 	"gorca.debug.status":   permHostAdmin,

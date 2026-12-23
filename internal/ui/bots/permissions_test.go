@@ -49,11 +49,12 @@ func TestPermissionPickerInTheComposer(t *testing.T) {
 		RenderPermissionPicker(s, b, rx.Const(true), theme.Light, func(m string) { picked = m })
 	}, 480, 420)
 	tt.Frame()
-	if err := tt.Click("Permissions: Ask for approval"); err != nil {
+	if err := tt.Click("Permissions for Scout: Ask for approval"); err != nil {
 		t.Fatal(err, tt.Texts())
 	}
 	settle(tt)
-	if !tt.HasText("Permissions for Scout") || !tt.HasText("Full access") || tt.HasText("Accept edits") {
+	// One line per mode: the description waits for a hover.
+	if !tt.HasText("Full access") || tt.HasText("Accept edits") || tt.HasText("Oh My Pi asks before each tool call, including reads and file edits.") {
 		t.Fatal(tt.Texts())
 	}
 	if err := tt.Click("Full access"); err != nil {
@@ -66,7 +67,7 @@ func TestPermissionPickerInTheComposer(t *testing.T) {
 	s.PermPending = map[string]string{b.ID: FullAccess}
 	s.Rev.Touch()
 	tt.Frame()
-	if _, ok := tt.Find("Permissions: Ask for approval (asking for Full access)"); !ok {
+	if _, ok := tt.Find("Permissions for Scout: Ask for approval (asking for Full access)"); !ok {
 		t.Fatal("no waiting state", tt.Texts())
 	}
 	checkReactive(t, tt)

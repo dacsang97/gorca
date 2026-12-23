@@ -59,6 +59,7 @@ func NewDocState(worktreeID, filePath, content, hash string, mtimeMs int64, isBi
 		SizeBytes:    sizeBytes,
 		// As in Orca, Markdown opens rendered; the toolbar switches to source.
 		MarkdownPreview: ui.NewSignal(IsMarkdownPath(filePath)),
+		MD:              markdown.Options{Theme: theme.MarkdownTheme},
 	}
 	if !doc.IsBinary {
 		content, doc.hasUTF8BOM = strings.CutPrefix(content, "\ufeff")

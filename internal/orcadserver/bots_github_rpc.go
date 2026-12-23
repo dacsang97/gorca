@@ -127,9 +127,13 @@ func (svc *AutomationService) handleTriggerOptions(ctx context.Context, raw json
 	}
 	const webhookHelp = "  webhook.call  Start a run when a signed request reaches the webhook URL. Use X-Orca-Signature, or X-Orca-Key when allowed on loopback.\n" +
 		"  where=\"<field path = value>\"  Match a JSON field. Use contains= for text and pick= to select fields for the run.\n"
+	const discordHelp = "  discord.mentioned  Start a run when someone on your Who can ask list mentions you, or replies to you, in a server you answer in. in=<server id,...> narrows it; contains=\"<text>\" matches text (any case).\n" +
+		"  discord.dm  Start a run when someone on your Who can ask list sends you a direct message. Nothing is posted back to Discord for the run; the same message also reaches your Discord chat.\n"
 	switch {
 	case p.Source == "webhook" || p.Source == "webhooks":
 		b.WriteString(webhookHelp)
+	case p.Source == "discord":
+		b.WriteString(discordHelp)
 	case p.Source != "" && p.Source != "github":
 		fmt.Fprintf(&b, "%s: none of these start automations in GOrca yet: it has no %s connector.\n", p.Source, p.Source)
 	case login == "":
@@ -163,6 +167,7 @@ func (svc *AutomationService) handleTriggerOptions(ctx context.Context, raw json
 	}
 	if p.Source == "" {
 		b.WriteString(webhookHelp)
+		b.WriteString(discordHelp)
 		b.WriteString("Where it runs: --runs-in new (a new chat each run), chat (the Home Chat) or chat:<id>. Results: --results-to chat (the bot's Chat) or none.")
 	}
 	return map[string]any{"content": strings.TrimRight(b.String(), "\n"), "github": map[string]any{"signedIn": login != "", "login": login}}, nil
@@ -226,9 +231,12 @@ func (s *runtimeServer) botsConnectors(ctx context.Context, raw json.RawMessage)
 		})
 	}
 	text += fmt.Sprintf("\nwebhooks: %d configured for this bot.", len(hooks))
+	discordService, discordEntries := s.discordConnectors(b)
+	entries = append(entries, discordEntries...)
+	text += "\ndiscord: " + discordSummary(discordService) + "."
 	return map[string]any{
-		"bot": botString(b, "name"), "services": []any{gh}, "connectors": entries,
-		"available":  []map[string]string{{"kind": "github", "title": "GitHub"}, {"kind": "webhooks", "title": "Webhooks"}},
+		"bot": botString(b, "name"), "services": []any{gh, discordService}, "connectors": entries,
+		"available":  []map[string]string{{"kind": "github", "title": "GitHub"}, {"kind": "webhooks", "title": "Webhooks"}, {"kind": "discord", "title": "Discord"}},
 		"workspaces": []any{}, "content": text,
 	}, nil
 }
@@ -252,8 +260,12 @@ func checkBotGithubSettings(key string, v any) error {
 			if m == nil || strings.TrimSpace(id) == "" || len(id) > 200 {
 				return botErr("invalid_argument", "Each member has an id")
 			}
-			if src, _ := m["source"].(string); src == "github" && !githubNumericID.MatchString(id) {
+			src, _ := m["source"].(string)
+			if src == "github" && !githubNumericID.MatchString(id) {
 				return botErr("invalid_argument", "A GitHub member's id is their numeric GitHub user id")
+			}
+			if src == connDiscord && !discordSnowflake(strings.TrimPrefix(id, "&")) {
+				return botErr("invalid_argument", "A Discord member's id is their user id, or & and a role id")
 			}
 		}
 	}
@@ -304,4 +316,30 @@ func (s *runtimeServer) resolveGithubMembers(ctx context.Context, raw json.RawMe
 		m["name"] = u.Login
 	}
 	return json.Marshal(list)
+}
+
+// memberConnectors are the connectors a person can be added from; people already on a bot's list
+// from a connector GOrca does not have stay on it until removed.
+var memberConnectors = map[string]bool{connDiscord: true, "github": true}
+
+// checkNewMemberSources refuses a person added from a connector GOrca does not have. A member the
+// bot already lists is kept as is, whatever its source.
+func checkNewMemberSources(cur botRecord, v any) error {
+	list, _ := v.([]any)
+	have := map[string]bool{}
+	old, _ := cur["members"].([]any)
+	for _, raw := range old {
+		if m, ok := raw.(map[string]any); ok {
+			have[mapStringOf(m, "source")+"\x00"+mapStringOf(m, "id")] = true
+		}
+	}
+	for _, raw := range list {
+		m, _ := raw.(map[string]any)
+		src := strings.ToLower(strings.TrimSpace(mapStringOf(m, "source")))
+		if have[mapStringOf(m, "source")+"\x00"+mapStringOf(m, "id")] || memberConnectors[src] {
+			continue
+		}
+		return botErr("invalid_argument", "People can be added from Discord or GitHub")
+	}
+	return nil
 }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -188,12 +189,10 @@ func (v *view) renderAttachButton() {
 	if v.cb.OnPickFiles == nil {
 		return
 	}
-	v.barChoice(ui.ButtonBase(), choice{
-		glyph:    func() choiceGlyph { return choiceGlyph{svg: icons.Plus} },
-		text:     func() string { return "Attach file" },
-		label:    func() string { return "Attach file" },
-		tooltip:  func() string { return "Attach file" },
-		disabled: follow(s, func() bool { return !s.f.takesFiles || len(s.attachments) >= attachmentLimit }).Get,
+	// An icon alone, as the bar's other controls crowd its one line.
+	uikit.Button("", v.p, uikit.ButtonProps{
+		Variant: uikit.BtnGhost, Size: theme.SizeSM, Icon: icons.Plus, Label: "Attach file", Tooltip: "Attach file",
+		Disabled: follow(s, func() bool { return !s.f.takesFiles || len(s.attachments) >= attachmentLimit }).Get,
 	}).Style(style.NoShrink(true)).KeepFocus().OnClick(func() { v.cb.OnPickFiles(s.SessionID) })
 }
 

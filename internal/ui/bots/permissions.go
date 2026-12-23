@@ -92,19 +92,25 @@ func agentName(agent string) string {
 	return agent
 }
 
-// permissionIcon is the composer glyph of a mode: an alert shield for Full access.
+// permissionIcon is a mode's glyph, Orca's: a hand to ask, an alert shield for Full access.
 func permissionIcon(mode string) *ui.SVG {
-	if mode == FullAccess {
+	switch mode {
+	case "acceptEdits":
+		return icons.FilePenLine
+	case "plan":
+		return icons.PencilRuler
+	case FullAccess:
 		return icons.ShieldAlert
 	}
-	return icons.Shield
+	return icons.Hand
 }
 
 // modeOf is the bot's permission mode, which PermissionChoices offers too.
 func modeOf(b Bot) string { return choose(b.PermissionMode == "", "default", b.PermissionMode) }
 
-// RenderPermissionPicker is the composer's permission control of a bot chat: a shield icon whose
-// tooltip and accessible name say the mode in force, opening a menu of the modes. A mode asked for
+// RenderPermissionPicker is the composer's permission control of a bot chat: the mode's icon,
+// whose tooltip and accessible name say whose permission it is and the mode in force, opening
+// Orca's menu of one-line modes (a mode's description shows on hover). A mode asked for
 // and not yet saved (State.PermPending) shows apart from the mode in force; onPick gets the chosen
 // mode. enabled may be nil, for never.
 func RenderPermissionPicker(s *State, b Bot, enabled func() bool, p theme.Palette, onPick func(mode string)) {
@@ -116,7 +122,7 @@ func RenderPermissionPicker(s *State, b Bot, enabled func() bool, p theme.Palett
 	})
 	pending := v.read(func() string { return s.PermPending[b.ID] })
 	label := func() string {
-		text := "Permissions: " + PermissionName(v.bot().PermissionMode)
+		text := "Permissions for " + v.bot().Name + ": " + PermissionName(v.bot().PermissionMode)
 		if mode := pending(); mode != "" {
 			text += " (asking for " + PermissionName(mode) + ")"
 		}
@@ -130,9 +136,7 @@ func RenderPermissionPicker(s *State, b Bot, enabled func() bool, p theme.Palett
 		disabled: func() bool { return !rx.On(enabled) || pending() != "" },
 	}).Label(label).Tooltip(label).Key("bot-perm-" + b.ID).Style(style.NoShrink(true))
 	m.Popup(func(panel ui.Element) {
-		uikit.StyleMenuPopup(panel, 280, p)
-		ui.Text(func() string { return "Permissions for " + v.bot().Name }).
-			Style(style.FontSize(theme.FontXS), semibold, style.TextColor(p.TextMuted), style.SingleLine(true), style.Padding(4, 9))
+		uikit.StyleMenuPopup(panel, 288, p)
 		chosen := rx.Mirror(func() string { return modeOf(v.bot()) })
 		choices := rx.DeriveDeep(func() []PermissionChoice { return PermissionChoices(v.bot().Agent, v.bot().PermissionMode) })
 		ui.For(choices, func(ch PermissionChoice) string { return ch.ID }, func(ch PermissionChoice) {
@@ -147,17 +151,23 @@ func RenderPermissionPicker(s *State, b Bot, enabled func() bool, p theme.Palett
 
 func permissionMenuRow(m *ui.MenuParts, ch PermissionChoice, chosen *ui.Signal[string], p theme.Palette) ui.Element {
 	lit := style.Background(p.FillTertiary)
-	return m.RadioItem(chosen, ch.ID).Label(ch.Name).
-		Style(style.MinHeight(30), style.Padding(5, 9), style.Radius(theme.RadiusXS), style.Gap(8), style.Align(style.Center), style.AlignSelf(style.Stretch),
+	ink, iconInk := p.TextPrimary, p.TextSecondary
+	if ch.ID == FullAccess {
+		ink, iconInk = p.Warning, p.Warning
+	}
+	return m.RadioItem(chosen, ch.ID).Label(ch.Name).Tooltip(ch.Detail).
+		Style(style.MinHeight(26), style.Padding(5, 10), style.Radius(theme.RadiusSM), style.Gap(8), style.Align(style.Center), style.AlignSelf(style.Stretch),
 			theme.MenuItemTransition, style.Hover(lit), style.Focused(lit), style.Pressed(style.Background(p.FillSecondary))).
 		Children(func() {
-			ui.Icon(permissionIcon(ch.ID)).Style(square(14), style.TextColor(p.TextSecondary))
-			ui.Column().Style(style.Gap(2), grow).Children(func() {
-				ui.Text(ch.Name).Style(style.FontSize(theme.FontSM+0.5), style.TextColor(p.TextPrimary), style.SingleLine(true))
-				ui.Text(ch.Detail).Style(style.FontSize(theme.FontXS), style.TextColor(p.TextMuted))
+			// The dot's room stays when empty, so every row's icon and name line up.
+			ui.Row().Style(style.Width(14), style.NoShrink(true), style.Justify(style.Center)).Children(func() {
+				ui.Show(func() bool { return chosen.Get() == ch.ID }, func() {
+					ui.Box().Style(square(8), style.Radius(theme.RadiusPill), style.Background(p.TextPrimary))
+				})
 			})
-			ui.Show(func() bool { return chosen.Get() == ch.ID }, func() {
-				ui.Icon(icons.Check).Style(square(12), style.TextColor(p.TextSecondary))
+			ui.Row().Style(style.Gap(6), grow, style.Align(style.Center)).Children(func() {
+				ui.Icon(permissionIcon(ch.ID)).Style(square(14), style.TextColor(iconInk))
+				ui.Text(ch.Name).Style(style.FontSize(theme.FontBase), style.TextColor(ink), style.SingleLine(true))
 			})
 		})
 }

@@ -45,7 +45,8 @@ func botFirstKickoff(b botRecord) string {
 	return botCreatedKickoff
 }
 
-// botLastAsk is the last thing asked in a bot chat, with Orca's kickoff relabeled.
+// botLastAsk is the last thing asked in a bot chat, with Orca's kickoff relabeled; "" when the
+// last user row is a note Orca wrote (a group turn, mail), which previews nothing.
 func botLastAsk(rec *persistedAgentSession) string {
 	for i := len(rec.Items) - 1; i >= 0; i-- {
 		if it := rec.Items[i]; it != nil && it.Kind == rowUser && strings.TrimSpace(it.Text) != "" {
@@ -55,7 +56,13 @@ func botLastAsk(rec *persistedAgentSession) string {
 			break
 		}
 	}
-	return lastItemText(rec, rowUser)
+	ask := lastItemText(rec, rowUser)
+	for _, envelope := range []string{"[Orca", "Orca:", "──── From:"} {
+		if strings.HasPrefix(ask, envelope) {
+			return ""
+		}
+	}
+	return ask
 }
 
 // botKickoffOnCreate is off only in tests that script a bot's first turn themselves.

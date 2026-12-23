@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcad"
+	"github.com/dacsang97/gorca/internal/orcarpc"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -29,6 +30,9 @@ type botSessionState struct {
 	BotID string `json:"botId"`
 	// Only explicit picks in the composer seed later interactive chats.
 	ModelPickedAt int64 `json:"modelPickedAt,omitempty"`
+	// AgentFollowed is the bot's agent when this chat last took it, or its owner picked the
+	// chat's own; the chat moves again only once the bot's agent differs from it.
+	AgentFollowed string `json:"agentFollowed,omitempty"`
 	// Home: the bot's ongoing Home Chat. Retired: a Home Chat bot new-chat replaced; history only.
 	Home    bool `json:"home,omitempty"`
 	Retired bool `json:"retired,omitempty"`
@@ -226,6 +230,7 @@ type botTurnPreface struct {
 	botGone        bool
 	unavailable    bool
 	permissionMode string
+	botAgent       string
 	// mailTurn: the turn's text is Orca's mail block, already quoted; it goes as it is.
 	mailTurn bool
 	// automationTurn: an automation's run, Orca's own text with the prompt fenced; it goes as it is.
@@ -340,7 +345,7 @@ func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessio
 		return botTurnPreface{isBot: true, botGone: true}
 	}
 	name := botString(b, "name")
-	p := botTurnPreface{isBot: true, permissionMode: botLaunchPermissionMode(b), mailTurn: len(botTurnMail(ctx)) > 0, automationTurn: botTurnAutomation(ctx), groupTurn: botTurnGroup(ctx), groupHandoff: botTurnGroupHandoff(ctx), lookAroundTurn: botTurnLookAround(ctx), kickoffTurn: botTurnKickoff(ctx)}
+	p := botTurnPreface{isBot: true, botAgent: botString(b, "agent"), permissionMode: botLaunchPermissionMode(b), mailTurn: len(botTurnMail(ctx)) > 0, automationTurn: botTurnAutomation(ctx), groupTurn: botTurnGroup(ctx), groupHandoff: botTurnGroupHandoff(ctx), lookAroundTurn: botTurnLookAround(ctx), kickoffTurn: botTurnKickoff(ctx)}
 	directOnDevice := onDevice && !p.mailTurn && !p.automationTurn && !p.groupTurn && !p.lookAroundTurn && !p.kickoffTurn
 	rules := botRulesBody(name, st.BotID, agent, s.cliCommandName(), directOnDevice)
 	p.rulesHash = botRulesHash(rules)
@@ -755,7 +760,7 @@ func (s *runtimeServer) createBotSessionLocked(ctx context.Context, b botRecord,
 		Items:          []*agentRenderItem{},
 		DetailByItemID: map[string]string{}, PendingPrompts: map[string]*pendingPromptState{},
 		Receipts: map[string]operationReceipt{}, CreatedAt: now, UpdatedAt: now,
-		Bot: &botSessionState{BotID: id, Home: home},
+		Bot: &botSessionState{BotID: id, Home: home, AgentFollowed: botString(b, "agent")},
 	}
 	m.mu.Lock()
 	if interactive && agent == "omp" {
@@ -1291,12 +1296,41 @@ func (s *runtimeServer) botsSessionStart(ctx context.Context, raw json.RawMessag
 func lastItemText(rec *persistedAgentSession, kind string) string {
 	for i := len(rec.Items) - 1; i >= 0; i-- {
 		if it := rec.Items[i]; it != nil && it.Kind == kind && strings.TrimSpace(it.Text) != "" {
-			text := strings.TrimSpace(it.Text)
+			text := strings.TrimSpace(orcarpc.PlainBotMentions(it.Text))
 			if r := []rune(text); len(r) > 280 {
 				text = string(r[:280]) + "…"
 			}
 			return text
 		}
+	}
+	return ""
+}
+
+// botLastAnswer is the newest thing the bot said in a chat, as one line of plain words; quiet
+// answers said nothing. Table rows and the marks of Markdown drop (Orca's botChatPreviewText).
+func botLastAnswer(rec *persistedAgentSession) string {
+	for i := len(rec.Items) - 1; i >= 0; i-- {
+		it := rec.Items[i]
+		if it == nil || it.Kind != "assistant" || isQuietBotReply(it.Text) {
+			continue
+		}
+		var words []string
+		for line := range strings.Lines(orcarpc.PlainBotMentions(it.Text)) {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "|") || strings.HasPrefix(line, "```") {
+				continue
+			}
+			line = strings.TrimLeft(line, "#>-*+ \t")
+			words = append(words, strings.Fields(strings.NewReplacer("`", "", "**", "").Replace(line))...)
+		}
+		if len(words) == 0 {
+			continue
+		}
+		text := strings.Join(words, " ")
+		if r := []rune(text); len(r) > 280 {
+			text = string(r[:280]) + "…"
+		}
+		return text
 	}
 	return ""
 }
@@ -1318,16 +1352,17 @@ func (s *runtimeServer) botsChats(ctx context.Context, raw json.RawMessage) (any
 			if rec.Bot == nil || rec.Bot.BotID != id || (rec.Bot.Retired && !p.All) {
 				continue
 			}
-			answer := lastItemText(rec, "assistant")
-			if isQuietBotReply(answer) {
-				answer = ""
-			}
-			chats = append(chats, map[string]any{
+			row := map[string]any{
 				"id": sid, "title": rec.Title, "agent": rec.Agent, "home": rec.Bot.Home,
 				"closed": rec.Bot.Retired, "status": rec.Status, "asking": sid == callerSession,
-				"lastAsk": botLastAsk(rec), "lastAnswer": answer,
+				"lastAsk": botLastAsk(rec), "lastAnswer": botLastAnswer(rec),
 				"createdAt": rec.CreatedAt, "updatedAt": rec.UpdatedAt,
-			})
+			}
+			// A group member chat is the room's, not one of the bot's own conversations.
+			if rec.Bot.GroupID != "" {
+				row["groupId"] = rec.Bot.GroupID
+			}
+			chats = append(chats, row)
 		}
 		m.mu.Unlock()
 	}

@@ -391,7 +391,9 @@ func TestGithubOwnerWakesTheirWatchedPullRequest(t *testing.T) {
 	if n := len(eventRuns(e, t, plain)); n != 0 {
 		t.Fatalf("the owner's comment started a repository rule: %d", n)
 	}
-	// While that run is under way, the owner's (the bot's) comment wakes no new watch.
+	// While that run is under way, the owner's (the bot's) comment wakes no new watch. Under way
+	// means its turn reached the chat: a run is recorded before its lane starts it.
+	e.waitTurnIn(t, e.alphaHome, "[Orca event: GitHub")
 	w2 := watch()
 	mu.Lock()
 	state.comments = []map[string]any{comment(41, "owner1", "On it, fixing.", time.Now())}
@@ -710,7 +712,7 @@ func TestTriggerOptionsAndConnectorsSayWhatGitHubCanDo(t *testing.T) {
 	_, hook := e.webhookHook(t, "webhook.call")
 	c := e.mustCall(t, "bots.connectors", map[string]any{"callerToolToken": "tt_alpha"})
 	available := c["available"].([]any)
-	if len(available) != 2 || available[0].(map[string]any)["kind"] != "github" || available[1].(map[string]any)["kind"] != "webhooks" {
+	if len(available) != 3 || available[0].(map[string]any)["kind"] != "github" || available[1].(map[string]any)["kind"] != "webhooks" || available[2].(map[string]any)["kind"] != "discord" {
 		t.Fatalf("available: %v", available)
 	}
 	entries := c["connectors"].([]any)

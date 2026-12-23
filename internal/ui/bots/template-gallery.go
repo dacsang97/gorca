@@ -36,10 +36,25 @@ func (n *newBotDialog) gallery() {
 			ui.Text("Bot templates").Style(style.FontSize(theme.FontLG), style.TextColor(p.TextPrimary), semibold)
 		})
 		ui.Box().Style(style.Grow(1))
+		linking := n.read(func() bool { return b.link })
+		uikit.Button("From a link", p, uikit.ButtonProps{Icon: icons.ExternalLink, Size: theme.SizeSM, Variant: uikit.BtnGhost, Active: linking}).
+			Key("templates-from-link").OnClick(func() { n.change(func() { b.link, b.linkErr = !b.link, "" }) })
 		uikit.Button("Blank bot", p, uikit.ButtonProps{Icon: icons.Plus, Size: theme.SizeSM}).Key("blank-bot").OnClick(back)
 		uikit.ActionIcon(icons.Close, p, uikit.ActionIconProps{Title: "Close templates"}).Key("close-gallery").OnClick(back)
 	})
 	theme.HDivider(p.BorderSubtle)
+	ui.DynamicOn(n.read(func() bool { return b.link }), func(linking bool) {
+		if linking {
+			n.fromLink()
+			return
+		}
+		n.galleryBody(rows, current, compact, detail)
+	})
+}
+
+// galleryBody is the list of templates beside the selected one's page.
+func (n *newBotDialog) galleryBody(rows func() []*bottemplates.Template, current func() *bottemplates.Template, compact, detail func() bool) {
+	p := n.p
 	ui.Row().Style(fill, style.Grow(1), style.MinHeight(0)).Children(func() {
 		ui.Show(func() bool { return !compact() || !detail() }, func() {
 			ui.Column().Style(style.Height(style.Fill), style.MinWidth(0), style.Width(style.Percent(48)), style.When(compact, fill)).Children(func() {
@@ -150,6 +165,9 @@ func (n *newBotDialog) templateRow(t *bottemplates.Template, current func() *bot
 				summary, _, _ := strings.Cut(t.Line, ". ")
 				ui.Text(summary).Style(n.small(p.TextSecondary))
 			})
+			if t.Needs().Setup != "" {
+				uikit.Tag("Needs setup", p, uikit.TagProps{Tone: uikit.ToneNeutral, Outlined: true})
+			}
 			ui.Icon(icons.ChevronRight).Style(style.Width(14), style.Height(14), style.TextColor(p.TextMuted))
 		})
 	ui.Watch(n.read(func() int { return choose(selected(), b.reveal, 0) }), func(reveal, _ int) {
@@ -183,7 +201,16 @@ func (n *newBotDialog) templateDetail(t *bottemplates.Template) {
 				})
 				ui.Text("What it does first").Style(head)
 				ui.Text(t.First).Style(second)
-				if t.Skill == "" && len(t.Schedules) == 0 {
+				needs := t.Needs()
+				if needs.Setup != "" {
+					defer func() {
+						ui.Column().Style(fill, style.Padding(12), style.Gap(4), style.Radius(theme.RadiusMD), style.Background(p.FillTertiary)).Children(func() {
+							ui.Text("Needs setup").Style(style.FontSize(theme.FontXS), medium, style.TextColor(p.TextMuted))
+							ui.Text(needs.Setup).Style(n.small(p.TextPrimary))
+						})
+					}()
+				}
+				if t.Skill == "" && len(t.Schedules) == 0 && len(needs.Sources()) == 0 {
 					return
 				}
 				theme.HDivider(p.BorderSubtle)
@@ -193,6 +220,17 @@ func (n *newBotDialog) templateDetail(t *bottemplates.Template) {
 				}
 				for _, a := range t.Schedules {
 					ui.Text(a.What + " · " + a.When + " · Paused").Style(second)
+				}
+				// A suggestion, not a status: whether the connector is set up is the bot's to find out
+				// once it exists (its Connectors page).
+				for _, source := range needs.Sources() {
+					ui.Row().Style(fill, style.Gap(8), style.Align(style.Start)).Children(func() {
+						ui.Icon(templateConnectorIcon(source)).Style(square(14), style.TextColor(p.TextMuted))
+						ui.Text(templateConnectorName(source) + " · Set up after creation").Style(second)
+					})
+				}
+				for _, e := range needs.Events {
+					ui.Text("Can react: "+e.Name).Style(n.small(p.TextMuted), style.PaddingLeft(22))
 				}
 			})
 		})

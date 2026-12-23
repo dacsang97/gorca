@@ -1117,5 +1117,5 @@ func (s *runtimeServer) confirmCommandTool(ctx context.Context, who string, b bo
 	if len(names) > 0 {
 		detail += "\n\nwith env: " + strings.Join(names, ", ")
 	}
-	return s.confirmOwnerAction(ctx, rpcPrincipalOf(ctx), "Orca: run a tool", "run tool "+t.Name+": "+filepath.Base(t.Command[0]), detail)
+	return s.confirmOwnerAction(ctx, rpcPrincipalOf(ctx), "GOrca: run a tool", "run tool "+t.Name+": "+filepath.Base(t.Command[0]), detail)
 }

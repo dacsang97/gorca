@@ -17,6 +17,9 @@ import (
 
 // DetailPanel belongs to Bots. Changing its split or tab leaves Projects alone.
 type DetailPanel struct {
+	// member is the bot whose details a group's panel shows, "" for the group's own.
+	member                 string
+	people                 peopleDraft
 	activity               *itemActivity
 	history                *historySearch
 	prefs                  botPreferences
@@ -36,8 +39,14 @@ func newDetailPanel() DetailPanel {
 }
 
 func (s *State) HasDetail() bool {
+	if s.Page != "" || s.Unavailable != "" {
+		return false
+	}
+	if s.GroupID != "" {
+		return true
+	}
 	b := s.Selected()
-	return b != nil && s.GroupID == "" && s.Page == "" && s.Unavailable == "" && b.Status != "imported" && b.Status != "home_missing"
+	return b != nil && b.Status != "imported" && b.Status != "home_missing"
 }
 
 // page is one bot's page: its tabs, what the open one shows, and the bot's panel.
@@ -47,19 +56,26 @@ func (v *view) page() {
 		d.prefs.generator.stop()
 		*d = DetailPanel{owner: v.botID, Hidden: d.Hidden, split: d.split, strip: tabstrip.NewState()}
 	}
-	hidden := v.read(func() bool { return d.Hidden })
 	problem := v.read(func() string { return strings.TrimSpace(s.ActionError + " " + s.Err) })
+	v.split(v.tabs, func() {
+		ui.Show(func() bool { return problem() != "" }, func() { uikit.Alert(problem, p, uikit.AlertProps{Tone: uikit.ToneDanger}) })
+		v.tabBody()
+	}, v.rightPanel)
+}
+
+// split is a bot's or a group's place in the window: its tabs over its page, and its right panel
+// beside them.
+func (v *view) split(tabs, page, panel func()) {
+	d, p := &v.s.Panel, v.p
+	hidden := v.read(func() bool { return d.Hidden })
 	p.PaneSplit(ui.SplitPercent, d.split, func() {
 		ui.Column().Style(fill, style.Height(style.Fill), style.MinWidth(0), style.Background(p.BgBase)).Children(func() {
-			v.tabs()
-			ui.Column().Style(fill, style.Height(style.Fill), style.MinHeight(0), style.MinWidth(0), style.Background(p.BgPanel), style.Overflow(style.Clip), style.Radius(theme.RadiusSheet, 0, 0, 0)).Children(func() {
-				ui.Show(func() bool { return problem() != "" }, func() { uikit.Alert(problem, p, uikit.AlertProps{Tone: uikit.ToneDanger}) })
-				v.tabBody()
-			})
+			tabs()
+			ui.Column().Style(fill, style.Height(style.Fill), style.MinHeight(0), style.MinWidth(0), style.Background(p.BgPanel), style.Overflow(style.Clip), style.Radius(theme.RadiusSheet, 0, 0, 0)).Children(page)
 		})
 	}, func() {
 		// A hidden panel follows nothing and takes no keys.
-		ui.Show(rx.Not(hidden), v.rightPanel)
+		ui.Show(rx.Not(hidden), panel)
 	}).Second().Collapsed(hidden).Limits(ui.SplitLimits{FirstMin: 280, SecondMin: 280, SecondMax: 520}).Style(style.MinWidth(0))
 }
 

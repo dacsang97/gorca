@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -110,6 +111,7 @@ type runtimeServer struct {
 	runtimeMeta     orcad.RuntimeMetadata
 	github          *githubState     // GitHub through gh (bots P7), under metaMu
 	webhookState    *webhookState    // local webhooks (bots P8), under metaMu
+	discordRT       *discordRuntime  // Discord connections, under metaMu
 	groupRuntime    *botGroupRuntime // bot group rooms (bots P10), under metaMu
 	memoryState     *botMemoryState  // bots' memory locks (P11), under metaMu
 	tidyUpRuns      *tidyUpRunning   // tidy-ups under way (P11), under metaMu
@@ -434,7 +436,9 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		s.startBotItemsSweep(ctx)
 		s.startGithubPoller(ctx)
 		s.startWebhookListenerKeeper(ctx)
+		s.startDiscordKeeper(ctx)
 		go s.reconcileBotGroupTurns(ctx)
+		go s.followBotChats(ctx, "")
 		go s.reconcileLookArounds(ctx)
 		go s.cleanBotToolRuns()
 	}
@@ -1167,6 +1171,21 @@ func (s *runtimeServer) dispatchCatalogRegistration(ctx context.Context, req loc
 	}
 	return out, rpcErr
 }
+
+// computerName is the name this computer's owner gave it (Orca's runtime-machine-name): macOS's
+// ComputerName; the hostname elsewhere, or when that lookup fails.
+var computerName = sync.OnceValue(func() string {
+	if runtime.GOOS == "darwin" {
+		ctx, cancel := context.WithTimeout(context.Background(), 750*time.Millisecond)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, "/usr/sbin/scutil", "--get", "ComputerName").Output()
+		if name := strings.TrimSpace(string(out)); err == nil && name != "" {
+			return name
+		}
+	}
+	host, _ := os.Hostname()
+	return host
+})
 
 func statusPlatformName() string {
 	if runtime.GOOS == "windows" {

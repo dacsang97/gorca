@@ -20,6 +20,11 @@ type botPreferences struct {
 	signInTool, address   string
 	inheritedOpen         bool
 	editor                *ToolEditor
+	scan                  *skillScan
+	look                  *pictureLook
+	bindTo                string // the project waiting for confirmation; "" is None
+	confirmBind           bool   // the owner must confirm that binding bindTo clears the secret grants
+	binding               bool
 }
 
 // homeListing is what a folder of the bot's home holds.
@@ -32,7 +37,11 @@ type homeListing struct {
 func (d *DetailPanel) openPreferences(b Bot, page string) {
 	d.prefs.generator.stop()
 	d.settings = true
-	d.prefs = botPreferences{page: page, focus: b.LookFocus, at: b.TidyAt}
+	old := d.prefs
+	d.prefs = botPreferences{page: page, focus: b.LookFocus, at: b.TidyAt, scan: old.scan, skills: old.skills, topics: old.topics}
+	if page != "Connectors" {
+		d.prefs.connectors = old.connectors // the Connectors page itself always reads them afresh
+	}
 }
 
 func (v *view) prefs() *botPreferences { return &v.s.Panel.prefs }

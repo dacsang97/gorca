@@ -46,13 +46,11 @@ func TestScheduleATaskAndItsPrecheck(t *testing.T) {
 	checkReactive(t, tt)
 }
 
-func TestGroupIsMadeAndTalkedTo(t *testing.T) {
+func TestGroupIsMade(t *testing.T) {
 	s := areaState()
-	var made, sent string
+	var made string
 	cb := Callbacks{Palette: theme.Light, LocalActions: LocalActions{
 		OnGroupCreate: func(name string, members []string) { made = name + " " + strings.Join(members, ",") },
-		OnGroupSend:   func(g Group, thread, text string) { sent = g.ID + "/" + thread + " " + text },
-		OnRoom:        func(_, thread string, _ int) { s.ThreadID = thread },
 	}}
 	tt := ui.NewTester(func() { Render(s, cb) }, 1000, 700)
 	settle(tt)
@@ -70,25 +68,6 @@ func TestGroupIsMadeAndTalkedTo(t *testing.T) {
 	click("Create group")
 	if made != "Crew a,b" {
 		t.Fatalf("made %q", made)
-	}
-	s.openPage("")
-	s.GroupID = "g"
-	s.Room.Group = Group{ID: "g", Name: "Crew"}
-	s.Rev.Touch()
-	settle(tt)
-	click("Message group")
-	tt.Type("hello")
-	tt.Key(0, ui.KeyEnter)
-	settle(tt)
-	if sent != "g/ hello" {
-		t.Fatalf("sent %q", sent)
-	}
-	s.Drafts["g/"] = ""
-	s.Room.Messages = append(s.Room.Messages, Message{Sequence: 1, Text: "hello"})
-	s.Rev.Touch()
-	settle(tt)
-	if !tt.HasText("You") || tt.HasText("Mention a bot") {
-		t.Fatal(tt.Texts())
 	}
 	checkReactive(t, tt)
 }

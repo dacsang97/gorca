@@ -14,6 +14,7 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/sidebar"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -327,6 +328,9 @@ func (a *App) chatContext(snap state.Snapshot, worktreeID string) chatpane.Conte
 	for _, m := range a.machineCatalogsForSidebar(snap) {
 		if m.Active {
 			ctx.Machine = m.Name
+			if m.ID == "" {
+				ctx.Machine = a.localMachineName()
+			}
 			break
 		}
 	}
@@ -346,12 +350,25 @@ func (a *App) renderChatTab(tab splittree.Tab, p theme.Palette) {
 	})
 }
 
+// setChatOption changes a chat's model, effort or mode; done hears how the host took it.
+func (a *App) setChatOption(sessionID, key, value string, done func(*chatpane.SessionState, error)) {
+	a.chatChange(sessionID, func(ctx context.Context, cl *orcarpc.Client, sess *chatpane.SessionState, fence int) error {
+		err := cl.AgentSessionSetOption(ctx, sessionID, fence, key, value)
+		// The host's answer replaces the pick the pane showed ahead of it.
+		if options, readErr := cl.AgentSessionOptions(ctx, sessionID); readErr == nil {
+			sess.SetOptions(options)
+		}
+		return err
+	}, done)
+}
+
 // chatCallbacks is what the pane of a chat in worktreeID asks of its host.
 func (a *App) chatCallbacks(worktreeID string, p theme.Palette) chatpane.Callbacks {
 	return chatpane.Callbacks{
-		Palette: p,
-		Offline: a.offline,
-		Context: rx.Derive(func() chatpane.Context { return a.chatContext(a.snapshot(), worktreeID) }).Get,
+		Palette:  p,
+		Offline:  a.offline,
+		Context:  rx.Derive(func() chatpane.Context { return a.chatContext(a.snapshot(), worktreeID) }).Get,
+		Mentions: func() []uikit.MentionCandidate { return a.chatMentions(worktreeID, p) },
 		OnSend: func(sessionID, messageID, text string, attachments []chatpane.PendingAttachment) {
 			// asked says the send request went out: from there on only the
 			// host knows whether it holds the message.
@@ -386,14 +403,7 @@ func (a *App) chatCallbacks(worktreeID string, p theme.Palette) chatpane.Callbac
 			}, chatFailure("Could not remove the queued message"))
 		},
 		OnSetOption: func(sessionID, key, value string) {
-			a.chatChange(sessionID, func(ctx context.Context, cl *orcarpc.Client, sess *chatpane.SessionState, fence int) error {
-				err := cl.AgentSessionSetOption(ctx, sessionID, fence, key, value)
-				// The host's answer replaces the pick the pane showed ahead of it.
-				if options, readErr := cl.AgentSessionOptions(ctx, sessionID); readErr == nil {
-					sess.SetOptions(options)
-				}
-				return err
-			}, chatFailure("Could not change the setting"))
+			a.setChatOption(sessionID, key, value, chatFailure("Could not change the setting"))
 		},
 		// Open tabs are the connected machine's: its agents and their models
 		// are the ones a chat can switch to.

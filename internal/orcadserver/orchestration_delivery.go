@@ -259,7 +259,7 @@ func (h *orchestrationHub) pendingMailLocked(now time.Time) map[string][]*orchMe
 	for _, m := range h.state.Messages {
 		// Bot mail never expires (a paused bot keeps it); other session mailboxes wait for check.
 		toBot := strings.HasPrefix(m.To, botMailboxPrefix) && m.BotID != ""
-		if m.Read || m.Woken || !(strings.HasPrefix(m.To, "term_") || toBot) || (!toBot && m.CreatedAt < cutoff) {
+		if m.Read || m.Woken || (!toBot && m.CreatedAt < cutoff) || !(strings.HasPrefix(m.To, "term_") || toBot || h.botReplyLocked(m)) {
 			continue
 		}
 		out[m.To] = append(out[m.To], m)

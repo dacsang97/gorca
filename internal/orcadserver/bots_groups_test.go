@@ -2,6 +2,7 @@ package orcadserver
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -144,12 +145,12 @@ func TestGroupHandoffsStopAtTheirCap(t *testing.T) {
 	// Each names the other back; each member takes at most 2 turns for one post.
 	e.answer(t, alpha, "@Alpha start", "@Beta your turn")
 	e.answer(t, beta, "your turn", "@Alpha back to you")
-	e.answer(t, alpha, "back to you", "@Beta again")
-	e.answer(t, beta, "again", "@Alpha and again")
-	time.Sleep(300 * time.Millisecond)
+	e.answer(t, alpha, "back to you", "@Beta zulu-relay")
+	e.answer(t, beta, "zulu-relay", "@Alpha and once more")
+	waitFor(t, "the post served", func() bool { return e.groupMessages(t, g["id"].(string), "")[0].ServeState == "done" })
 	m := e.groupMessages(t, g["id"].(string), "")[0]
-	if len(m.Turns) != 2*botGroupTurnsPerMember {
-		t.Fatalf("the loop ran %d turns", len(m.Turns))
+	if len(m.Turns) != 2*botGroupTurnsPerMember || m.PausedAfter != 3 || len(m.Turns[3].HandedOff) != 0 {
+		t.Fatalf("the loop ran %d turns, paused after %d: %+v", len(m.Turns), m.PausedAfter, m.Turns)
 	}
 }
 
@@ -327,4 +328,105 @@ func TestGroupStopTouchesOnlyThisRoomsTurns(t *testing.T) {
 		msgs := e.groupMessages(t, g["id"].(string), "")
 		return len(msgs) == 2 && msgs[1].ServeState == "done"
 	})
+}
+
+// A record saved before turns had an answer loads, and the next member sees an imported turn's
+// answer with its reply.
+func TestGroupTurnAnswerReachesContextAndOldRecordsLoad(t *testing.T) {
+	var msg botGroupMessage
+	if err := json.Unmarshal([]byte(`{"id":"m","turns":[{"botId":"a","botName":"A","reply":"Sent it.","state":"done"}]}`), &msg); err != nil || msg.Turns[0].Answer != "" {
+		t.Fatalf("old record: %+v %v", msg, err)
+	}
+	msg.Turns[0].Answer = "The build is green."
+	got := groupContextFor([]botGroupMessage{msg}, botGroupMember{BotID: "b", SessionID: "s"})
+	if !strings.Contains(got, `Sent it.\n\nThe build is green.`) {
+		t.Fatalf("context: %s", got)
+	}
+}
+
+// The sidebar previews what was last said, not the hand-off caption after it.
+func TestGroupPreviewSkipsCaptionsForTheNewestWords(t *testing.T) {
+	reply := "Shipped."
+	got := latestGroupWords([]botGroupMessage{
+		{Author: botGroupAuthor{Kind: "owner"}, Text: "ship it", CreatedAt: 1, Turns: []botGroupTurn{{BotName: "Ada", Reply: &reply}}},
+		{Author: botGroupAuthor{Kind: "bot", Name: "Ada"}, Text: "Ada read an update to its items", CreatedAt: 2},
+	})
+	if got == nil || got.Text != "Shipped." || got.AuthorName == nil || *got.AuthorName != "Ada" || got.At != 1 {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// A name with spaces is one mention: exactly one hand-off, recorded with who handed it.
+func TestGroupHandoffToASpacedName(t *testing.T) {
+	e := newMailEnv(t)
+	t.Cleanup(func() { e.settle() })
+	pe := e.mustCall(t, "bots.create", map[string]any{"name": "Release Notes Writer"})["bot"].(map[string]any)["id"].(string)
+	g := e.group(t, "Crew", e.alpha, pe)
+	alpha, engineer := memberSession(g, e.alpha), memberSession(g, pe)
+	e.post(t, g, "ask the engineer")
+	e.answer(t, alpha, "ask the engineer", "@Release Notes Writer what is in the draft?")
+	e.answer(t, engineer, "don't @ members you don't need", "Reviewing.")
+	waitFor(t, "the post served", func() bool { return e.groupMessages(t, g["id"].(string), "")[0].ServeState == "done" })
+	m := e.groupMessages(t, g["id"].(string), "")[0]
+	if len(m.Turns) != 2 || !slices.Equal(m.Turns[0].HandedOff, []string{pe}) || m.Turns[1].HandedBy != e.alpha || m.PausedAfter != 0 {
+		t.Fatalf("post: %+v", m)
+	}
+}
+
+// Previews never show Orca's own notes: a quiet answer falls back to the last real one, a note
+// previews nothing, and a group member chat says which room it serves.
+func TestBotChatPreviewsSkipOrcasNotes(t *testing.T) {
+	e := newMailEnv(t)
+	t.Cleanup(func() { e.settle() })
+	g := e.group(t, "Room", e.alpha)
+	e.m.mu.Lock()
+	rec := e.m.sessions[e.alphaHome]
+	rec.Items = []*agentRenderItem{
+		{Kind: "assistant", Text: "## Done\n\n| a | b |\nTests `pass`"},
+		{Kind: rowUser, Text: "──── From: ORCA:ITEMS (orca:items) (status) ────"},
+		{Kind: "assistant", Text: "NO_REPLY"},
+	}
+	e.m.mu.Unlock()
+	chats := e.mustCall(t, "bots.chats", map[string]any{"botId": e.alpha})["chats"].([]any)
+	seen := 0
+	for _, raw := range chats {
+		ch := raw.(map[string]any)
+		switch ch["id"] {
+		case e.alphaHome:
+			seen++
+			if ch["lastAnswer"] != "Done Tests pass" || ch["lastAsk"] != "" || ch["groupId"] != nil {
+				t.Errorf("home: %+v", ch)
+			}
+		case memberSession(g, e.alpha):
+			seen++
+			if ch["groupId"] != g["id"] {
+				t.Errorf("member chat: %+v", ch)
+			}
+		}
+	}
+	if seen != 2 {
+		t.Fatalf("chats: %+v", chats)
+	}
+}
+
+// Only the owner's "@everyone" wakes the whole room: a member's reply saying it hands nothing on,
+// and a member named "Everyone" makes the address ambiguous.
+func TestGroupEveryoneIsTheOwnersAlone(t *testing.T) {
+	e := newMailEnv(t)
+	t.Cleanup(func() { e.settle() })
+	g := e.group(t, "Crew", e.alpha, e.beta)
+	alpha, beta := memberSession(g, e.alpha), memberSession(g, e.beta)
+	e.post(t, g, "@everyone report in")
+	e.answer(t, alpha, "report in", "Here. @everyone should know.")
+	e.answer(t, beta, "report in", "Here too. @everyone")
+	waitFor(t, "the post served", func() bool { return e.groupMessages(t, g["id"].(string), "")[0].ServeState == "done" })
+	if m := e.groupMessages(t, g["id"].(string), "")[0]; len(m.Turns) != 2 || len(m.Turns[0].HandedOff)+len(m.Turns[1].HandedOff) != 0 || m.PausedAfter != 0 {
+		t.Fatalf("post: %+v", m)
+	}
+	named := e.mustCall(t, "bots.create", map[string]any{"name": "Everyone"})["bot"].(map[string]any)["id"].(string)
+	clash := e.group(t, "Clash", e.alpha, named)
+	_, err := e.call(t, "bots.groups.send", map[string]any{"groupId": clash["id"], "revision": clash["revision"], "messageId": newMsgID(), "text": "@everyone go"})
+	if err == nil || err.Code != "group_mention_ambiguous" || len(e.groupMessages(t, clash["id"].(string), "")) != 0 {
+		t.Fatalf("an ambiguous @everyone: %v", err)
+	}
 }

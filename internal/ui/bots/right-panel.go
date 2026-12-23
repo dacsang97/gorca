@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
@@ -18,6 +19,8 @@ const (
 	panelHome = iota
 	panelChats
 	panelFiles
+	panelConnectors
+	panelPeople
 )
 
 // panelPage is what the bot's panel shows: another page is made anew.
@@ -52,18 +55,27 @@ func (v *view) rightPanel() {
 	ui.Column().Style(fill, style.Height(style.Fill), style.MinWidth(0), style.Background(p.BgSidebar), style.Overflow(style.Clip)).Children(func() {
 		ui.Row().Style(fill, style.Height(theme.HeaderH), style.PaddingLeft(6), style.PaddingRight(func() float32 { return 6 + titleBar.Get().Right }), style.Gap(2), style.NoShrink(true), style.Align(style.Center)).DragWindow().Children(func() {
 			v.panelTab(panelHome, "Home", icons.House)
+			v.panelTab(panelConnectors, "Connectors", icons.Plug)
 			v.panelTab(panelChats, "Chats", icons.MessageSquare)
+			v.panelTab(panelPeople, "People", icons.Users)
 			v.panelTab(panelFiles, "Files", icons.Folder)
 			ui.Box().Style(style.Grow(1))
 			v.panelToggle()
 		})
 		theme.HDivider(p.BorderSubtle)
+		if d.member != "" {
+			v.memberCrumb(v.botID)
+		}
 		ui.Column().Key("panel-"+v.botID).Style(fill, style.Grow(1), style.MinHeight(0), style.Overflow(style.Clip)).Children(func() {
 			page := ui.NewMemo(v.panelPage)
 			ui.DynamicOn(page.Get, func(at panelPage) {
 				switch {
 				case at.tab == panelChats:
 					v.panelChats()
+				case at.tab == panelConnectors:
+					v.panelConnectors()
+				case at.tab == panelPeople:
+					v.panelPeople()
 				case at.tab == panelFiles:
 					if v.cb.RenderFiles != nil {
 						v.cb.RenderFiles(ui.Untrack(v.bot))
@@ -290,9 +302,9 @@ func (v *view) panelItems(status string) {
 			if it.Status != status {
 				continue
 			}
-			r := row{number: it.Number, title: it.Title}
+			r := row{number: it.Number, title: orcarpc.PlainBotMentions(it.Title)}
 			if status == "needs_you" && len(it.Questions) > 0 {
-				r.detail = it.Questions[0].Text
+				r.detail = orcarpc.PlainBotMentions(it.Questions[0].Text)
 			}
 			rows = append(rows, r)
 		}

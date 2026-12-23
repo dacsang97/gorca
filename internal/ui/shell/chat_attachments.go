@@ -138,9 +138,12 @@ func (a *App) chatHostKey() string {
 	return "machine:" + a.activeMachineID
 }
 
-// botMachineName is the computer bots run on (this one, through the local connection), as the
-// sidebar names it; never a paired machine's name.
-func (a *App) botMachineName() string {
+// localMachineName is this computer's name, as its runtime reports it (else as the sidebar
+// names it); never a paired machine's name.
+func (a *App) localMachineName() string {
+	if name := a.botsMeta.machineName.Load(); name != nil {
+		return *name
+	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	if m, ok := a.machineCatalogs[""]; ok && m.Name != "" {

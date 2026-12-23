@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -47,12 +48,31 @@ type botsMeta struct {
 	lastPoll    atomic.Int64
 	polling     atomic.Bool
 	opening     atomic.Bool
+	layoutRead  atomic.Bool   // the saved sidebar layout was taken in
 	seq         atomic.Uint64 // numbers each reload in the order started
 	memOrig     string        // MEMORY.md as loaded, to tell what the owner changed
 	editorDoc   *editorpane.DocState
-	drafts      map[botFileKey]botFileDraft
-	permCancel  map[string]context.CancelFunc // bot id -> its permission request still waiting
-	forks       map[string]*botForkIntent     // "source session|reply id" -> its fork, until it is settled
+	// machineName is this computer's name as its own runtime reports it.
+	machineName atomic.Pointer[string]
+	// rooms are the group chats opened, by group and thread: each keeps its draft and place.
+	// room is the one last shown; responder is the bot its composer shows model and permission for.
+	rooms      map[string]*chatpane.SessionState
+	room       string
+	responder  string
+	drafts     map[botFileKey]botFileDraft
+	permCancel map[string]context.CancelFunc // bot id -> its permission request still waiting
+	forks      map[string]*botForkIntent     // "source session|reply id" -> its fork, until it is settled
+	// layoutSaves are the sidebar layouts still to write, oldest first, one per client;
+	// layoutSaving is set while their writer runs. layoutMu guards both.
+	layoutMu     sync.Mutex
+	layoutSaves  []sidebarLayoutSave
+	layoutSaving bool
+}
+
+// sidebarLayoutSave is a layout and the client it was made on.
+type sidebarLayoutSave struct {
+	local  *orcarpc.LocalClient
+	layout bots.SidebarLayout
 }
 
 func (a *App) botsLocal() (*orcarpc.LocalClient, error) {
@@ -71,6 +91,52 @@ func (a *App) botsCall(timeout time.Duration, method string, params any, out any
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	return local.Call(ctx, method, params, out)
+}
+
+// saveSidebarLayout keeps the layout in the profile's ui settings, so the next run starts with it.
+// It writes off the UI thread, one at a time: a change made during a write replaces the one
+// waiting, so the latest layout is always written last. Each goes to the client it was made on.
+func (a *App) saveSidebarLayout(layout bots.SidebarLayout) {
+	local, err := a.botsLocal()
+	if err != nil {
+		log.Printf("gorca: bots: saving the sidebar layout: %v", err)
+		return
+	}
+	m := &a.botsMeta
+	m.layoutMu.Lock()
+	defer m.layoutMu.Unlock()
+	save := sidebarLayoutSave{local, layout}
+	if n := len(m.layoutSaves); n > 0 && m.layoutSaves[n-1].local == local {
+		m.layoutSaves[n-1] = save
+	} else {
+		m.layoutSaves = append(m.layoutSaves, save)
+	}
+	if !m.layoutSaving {
+		m.layoutSaving = true
+		go a.writeSidebarLayouts()
+	}
+}
+
+// writeSidebarLayouts writes the waiting layouts and returns once there are none.
+func (a *App) writeSidebarLayouts() {
+	m := &a.botsMeta
+	for {
+		m.layoutMu.Lock()
+		if len(m.layoutSaves) == 0 {
+			m.layoutSaving = false
+			m.layoutMu.Unlock()
+			return
+		}
+		save := m.layoutSaves[0]
+		m.layoutSaves = slices.Delete(m.layoutSaves, 0, 1)
+		m.layoutMu.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), botsCallTimeout)
+		var out map[string]any
+		if err := save.local.Call(ctx, "ui.set", map[string]any{bots.SidebarUIKey: save.layout}, &out); err != nil {
+			log.Printf("gorca: bots: saving the sidebar layout: %v", err)
+		}
+		cancel()
+	}
 }
 
 // pollBotsMeta keeps the rail's Bots entry current (shown when bots are on; a dot when one needs
@@ -101,6 +167,18 @@ func (a *App) pollBotsMeta(onScreen bool) {
 			a.refreshBotsList()
 		}
 	}()
+}
+
+// loadBotsSidebarLayout reads the saved sidebar layout: the layout (nil when none was saved) and
+// whether the read worked at all, so a failed read is tried again.
+func (a *App) loadBotsSidebarLayout() (*bots.SidebarLayout, bool) {
+	var out struct {
+		UI map[string]any `json:"ui"`
+	}
+	if a.botsCall(botsCallTimeout, "ui.get", map[string]any{}, &out) != nil {
+		return nil, false
+	}
+	return bots.ParseSidebarLayout(out.UI[bots.SidebarUIKey]), true
 }
 
 // refreshBots reloads the bots and the bots' page data: every bot's, or only bot only's.
@@ -138,6 +216,13 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		})
 		return
 	}
+	// Read again with the pages: the runtime may have restarted or been renamed.
+	if pages || a.botsMeta.machineName.Load() == nil {
+		var status orcarpc.StatusResult
+		if a.botsCall(botsCallTimeout, "status.get", map[string]any{}, &status) == nil && status.MachineName != "" {
+			a.botsMeta.machineName.Store(&status.MachineName)
+		}
+	}
 	var rooms struct{ Groups []bots.Group }
 	if list.BotsEnabled {
 		if err := a.botsCall(botsCallTimeout, "bots.groups.list", map[string]any{}, &rooms); err != nil {
@@ -145,6 +230,9 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		}
 	}
 	r := bots.Refresh{Seq: seq, IsDesktop: list.IsDesktop == nil || *list.IsDesktop}
+	if !a.botsMeta.layoutRead.Load() {
+		r.Layout, r.LayoutRead = a.loadBotsSidebarLayout()
+	}
 	var sidebarIDs []string
 	for _, rec := range list.Bots {
 		b := bots.BotFromRecord(rec)
@@ -181,7 +269,9 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		if !list.BotsEnabled {
 			a.Bots.Unavailable = "Bots are disabled for this profile."
 		}
-		a.Bots.Apply(r)
+		if a.Bots.Apply(r) && r.LayoutRead {
+			a.botsMeta.layoutRead.Store(true)
+		}
 		a.InvalidateViews()
 	})
 	// Publish the bot list first so a slow chat read never holds up the sidebar.
@@ -391,8 +481,7 @@ func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 		RenderCloudWebhook: a.renderCloudWebhook,
 		SearchChats:        a.searchBotChats,
 		LoadItemEvents:     a.loadItemEvents,
-		OnCloudSettings:    a.openCloudSettings,
-		CloudEmail:         func() string { a.rev.Track(); return a.cloudEmail() },
+		Mentions:           a.itemMentions(pal),
 		LocalActions:       a.localBotActions(),
 		Palette:            pal,
 		RailVisible:        a.railVisible,
@@ -414,17 +503,10 @@ func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 			}
 			return ch
 		},
-		OnSelect: func(id string) {
-			a.botsMeta.stashEditor()
-			a.botsMeta.editorSeq++
-			a.Bots.ClearKeys()
-			a.Bots.OpenFailure = ""
-			a.Bots.GroupID, a.Bots.ChatID, a.Bots.Confirm, a.Bots.ActionError = "", "", "", ""
-			a.Bots.SelectedID, a.Bots.Editing, a.Bots.Tab = id, "", bots.TabChat
-			a.InvalidateViews()
-		},
+		OnSelect:    a.selectBot,
 		OnTab:       func(tab int) { a.botsMeta.editorSeq++; a.Bots.ClearKeys(); a.Bots.Tab = tab; a.InvalidateViews() },
 		RenderFiles: func(b bots.Bot) { a.renderBotFiles(b, pal) },
+		RenderRoom:  func(g bots.Group) { a.renderBotRoom(g, pal) },
 		RenderChat: func(b bots.Bot) {
 			a.renderBotChat(b, pal)
 		},
@@ -542,6 +624,77 @@ func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 			}, func(_ map[string]any) { done() })
 		},
 		LoadSkills: listHome("skills"), LoadTopics: listHome("memory"),
+		LoadSkillScan: func(b bots.Bot, finish func(bots.SkillScan, error)) {
+			cl := a.Client()
+			local, err := a.botsLocal()
+			if err != nil {
+				finish(bots.SkillScan{}, err)
+				return
+			}
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), botsCallTimeout)
+				defer cancel()
+				var scan bots.SkillScan
+				err := local.Call(ctx, "bots.skillProjects.scan", map[string]any{"botId": b.ID}, &scan)
+				a.postUI(func() {
+					if cl == a.Client() {
+						finish(scan, err)
+						a.InvalidateViews()
+					}
+				})
+			}()
+		},
+		OnReviewSkillProject: func(b bots.Bot, repoID string, finish func(*bots.SkillProjectReview, error)) {
+			go func() {
+				var out struct{ Review *bots.SkillProjectReview }
+				err := a.botsCall(botsCallTimeout, "bots.skillProjects.scan", map[string]any{"botId": b.ID, "reviewRepoId": repoID}, &out)
+				a.postUI(func() { finish(out.Review, err); a.InvalidateViews() })
+			}()
+		},
+		OnChangeSkillProject: func(b bots.Bot, repoID, digest string, finish func(error)) {
+			updates := map[string]any{"skillProjectUnlink": repoID}
+			if digest != "" {
+				updates = map[string]any{"skillProjectReview": map[string]any{"repoId": repoID, "digest": digest}}
+			}
+			go func() {
+				var out map[string]any
+				err := a.botsCall(botsCallTimeout, "bots.update", map[string]any{"botId": b.ID, "updates": updates}, &out)
+				a.postUI(func() { finish(err); a.InvalidateViews() })
+				if err == nil {
+					a.refreshBots(false, b.ID)
+				}
+			}()
+		},
+		OnDiscord: func(b bots.Bot, method string, params map[string]any, finish func(map[string]any, error)) {
+			p := map[string]any{"botId": b.ID}
+			for k, v := range params {
+				p[k] = v
+			}
+			go func() {
+				var out map[string]any
+				err := a.botsCall(botsCallTimeout, "bots.discord."+method, p, &out)
+				a.postUI(func() { finish(out, err); a.InvalidateViews() })
+				if err == nil && method != "guilds" && method != "people" && method != "install" {
+					a.refreshBots(false, b.ID)
+				}
+			}()
+		},
+		OnMembers: func(b bots.Bot, members []bots.Member) {
+			list := make([]map[string]string, len(members))
+			for i, m := range members {
+				list[i] = map[string]string{"id": m.ID, "name": m.Name, "source": m.Source}
+			}
+			upd(b, map[string]any{"members": list})
+		},
+		OpenURL:         a.openSystemURL,
+		OnSidebarLayout: a.saveSidebarLayout,
+		OnBindProject: func(b bots.Bot, projectID string) {
+			var v any
+			if projectID != "" {
+				v = projectID
+			}
+			upd(b, map[string]any{"projectId": v})
+		},
 		RevealFolder: mygo.Shell.ShowItemInFolder,
 		FileDirty: func(b bots.Bot, file string) bool {
 			a.rev.Track()
@@ -561,6 +714,17 @@ func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 			a.InvalidateViews()
 		},
 	}
+}
+
+// selectBot shows the bot's own chat in the centre, leaving a group.
+func (a *App) selectBot(id string) {
+	a.botsMeta.stashEditor()
+	a.botsMeta.editorSeq++
+	a.Bots.ClearKeys()
+	a.Bots.OpenFailure = ""
+	a.Bots.GroupID, a.Bots.ChatID, a.Bots.Confirm, a.Bots.ActionError = "", "", "", ""
+	a.Bots.SelectedID, a.Bots.Editing, a.Bots.Tab = id, "", bots.TabChat
+	a.InvalidateViews()
 }
 
 // Bot homes still back file and chat operations, but have their own sidebar rows.
@@ -678,14 +842,15 @@ func (a *App) renderBotSession(b bots.Bot, sess *chatpane.SessionState, pal them
 	cb.BotPicture = func() *ui.Bitmap { return bots.Picture(bot().Avatar) }
 	inventory := cb.Agents
 	cb.Agents = func() []orcarpc.RegisteredAgent { return bots.ChatAgents(inventory()) }
-	// The bot's own machine and name, never the folder or branch of a workspace open elsewhere.
+	// The bot's own machine and home folder, never a branch or another machine's name.
+	home := cb.Context
 	cb.Context = func() chatpane.Context {
 		a.rev.Track()
-		return chatpane.Context{Machine: a.botMachineName(), Bot: bot().Name}
+		return chatpane.Context{Machine: a.localMachineName(), Folder: bot().Name, FolderPath: home().FolderPath}
 	}
 	cb.OnPickFiles = a.pickChatFiles
 	cb.RenderFork = a.renderBotFork(b)
-	cb.RenderBotPermission = func(p theme.Palette, enabled func() bool) {
+	cb.RenderBarStart = func(p theme.Palette, enabled func() bool) {
 		bots.RenderPermissionPicker(a.Bots, b, enabled, p, func(mode string) { a.setBotPermission(bot(), mode) })
 	}
 	cb.OnRetryKickoff = func(string) {
@@ -751,6 +916,9 @@ func (a *App) openBotFileAt(b bots.Bot, file string, line, col int) {
 	if cl == nil || b.WorkspaceID == "" {
 		a.PostToast("This bot's home is not reachable from here")
 		return
+	}
+	if a.Bots.GroupID != "" {
+		a.selectBot(b.ID) // a group has no editor: its member's files open beside its own chat
 	}
 	a.botsMeta.editorSeq++
 	seq := a.botsMeta.editorSeq

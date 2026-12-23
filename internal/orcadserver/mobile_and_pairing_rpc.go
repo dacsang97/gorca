@@ -1144,7 +1144,7 @@ func (s *runtimeServer) buildRuntimeStatus(principal *paired.Principal, rawParam
 	}
 
 	platform := statusPlatformName()
-	machine, _ := os.Hostname()
+	machine := computerName()
 	var configured string
 	if json.Unmarshal(s.readSettingsMap(context.Background())["machineName"], &configured) == nil && strings.TrimSpace(configured) != "" {
 		machine = strings.TrimSpace(configured)

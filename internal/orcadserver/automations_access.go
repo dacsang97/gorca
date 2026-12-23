@@ -175,7 +175,7 @@ func (svc *AutomationService) authorizeAutomationCall(ctx context.Context, princ
 					what = "a bot's automation"
 				}
 				detail := "Set this precheck on " + what + ". It runs as you, outside any agent's permission mode:\n\n" + pre.Command
-				if err := svc.s.confirmOwnerAction(ctx, appPrincipal(ctx, principal), "Orca: set a precheck", "set a precheck: "+pre.Command, detail); err != nil {
+				if err := svc.s.confirmOwnerAction(ctx, appPrincipal(ctx, principal), "GOrca: set a precheck", "set a precheck: "+pre.Command, detail); err != nil {
 					return botsRPCError(err)
 				}
 			}

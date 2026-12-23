@@ -37,15 +37,16 @@ func (v *view) options() {
 			uikit.MenuRow(menu, glyph, label, "", false, nil, p).OnClick(func() { v.change(run) })
 		}
 		ui.Text("Sort by").Style(style.Padding(theme.Space2), style.FontSize(theme.FontXS), style.TextColor(p.TextMuted))
-		for _, order := range []string{"", "Agent Activity", "Recent"} {
-			option(choose(order == "", "Name", order), o.order == order, func() { o.order = order })
+		save := func() { v.s.saveLayout(v.cb) }
+		for _, order := range []string{"", "Agent Activity", "Recent", sortCustom} {
+			option(choose(order == "", "Name", order), o.order == order, func() { o.order = order; save() })
 		}
 		theme.HDivider(p.BorderSubtle)
-		option("Hide paused bots", o.hidePaused, func() { o.hidePaused = !o.hidePaused })
-		option("Hide sleeping bots", o.hideSleeping, func() { o.hideSleeping = !o.hideSleeping })
+		option("Hide paused bots", o.hidePaused, func() { o.hidePaused = !o.hidePaused; save() })
+		option("Hide sleeping bots", o.hideSleeping, func() { o.hideSleeping = !o.hideSleeping; save() })
 		if o.changed() {
 			theme.HDivider(p.BorderSubtle)
-			option("Reset bot options", false, func() { *o = sidebarView{} })
+			option("Reset bot options", false, func() { *o = sidebarView{}; save() })
 		}
 	})
 }
@@ -88,7 +89,9 @@ func (s *State) sidebarEntries(cb Callbacks, active bool) []sidebarEntry {
 		}
 		entries = append(entries, entry)
 	}
-	if v.order != "" {
+	if v.order == sortCustom {
+		slices.SortStableFunc(entries, func(a, b sidebarEntry) int { return s.orderIndex(a.bot.ID) - s.orderIndex(b.bot.ID) })
+	} else if v.order != "" {
 		slices.SortStableFunc(entries, func(a, b sidebarEntry) int {
 			if v.order == "Agent Activity" {
 				if a.attention != b.attention {
@@ -108,4 +111,25 @@ func (s *State) sidebarEntries(cb Callbacks, active bool) []sidebarEntry {
 		})
 	}
 	return entries
+}
+
+// botRowMenu is a bot row's right-click menu: where it sits in the list. Moving one makes the
+// owner's own order the sort.
+func (v *view) botRowMenu(m *ui.Menu, id string, visible []string) {
+	i := slices.Index(visible, id)
+	move := func(delta int) func() {
+		return func() {
+			v.change(func() {
+				if v.s.moveBotBy(id, visible, delta) {
+					v.s.saveLayout(v.cb)
+				}
+			})
+		}
+	}
+	if i > 0 {
+		m.Item("Move up").OnClick(move(-1))
+	}
+	if i >= 0 && i < len(visible)-1 {
+		m.Item("Move down").OnClick(move(1))
+	}
 }

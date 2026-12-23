@@ -109,9 +109,13 @@ func TestTheDesktopIsFoundWhereOrcadRuns(t *testing.T) {
 	if got := desktopCandidates(dev); !contains(got, devDesk) {
 		t.Fatalf("dev: %q", got)
 	}
-	ns := mk(filepath.Join(root, ".ns-dev", "bin", "gorcad-dev"), "daemon")
-	app := mk(filepath.Join(root, ".mygo", "dev", "darwin-"+runtime.GOARCH, "GOrca Dev.app", "Contents", "MacOS", "GOrca Dev"), "desktop")
-	if runtime.GOOS == "darwin" && !contains(desktopCandidates(ns), app) {
+	nsDaemon, nsApp := "gorcad-dev", filepath.Join("GOrca Dev.app", "Contents", "MacOS", "GOrca Dev")
+	if runtime.GOOS == "windows" {
+		nsDaemon, nsApp = "gorcad-dev.exe", "GOrca Dev.exe"
+	}
+	ns := mk(filepath.Join(root, ".ns-dev", "bin", nsDaemon), "daemon")
+	app := mk(filepath.Join(root, ".mygo", "dev", runtime.GOOS+"-"+runtime.GOARCH, nsApp), "desktop")
+	if runtime.GOOS != "linux" && !contains(desktopCandidates(ns), app) {
 		t.Fatal("ns dev app not found")
 	}
 	devBuild = false
