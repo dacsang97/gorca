@@ -26,6 +26,54 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
+func TestWriteBase64ChunkPreservesExecutableMode(t *testing.T) {
+	dir := t.TempDir()
+	cat := catalog{repos: []orcarpc.RepoInfo{{ID: "folder", Kind: "folder", Path: dir}}}
+	send := func(path, content string, appendChunk bool, mode *int) *orcarpc.RPCError {
+		t.Helper()
+		params := mustJSON(map[string]any{
+			"worktree": "id:folder::" + dir, "relativePath": path,
+			"contentBase64": base64.StdEncoding.EncodeToString([]byte(content)),
+			"append":        appendChunk, "createMode": mode,
+		})
+		_, err, handled := cat.dispatchFilesExtra(t.Context(), nil, localrpc.Request{
+			Method: "files.writeBase64Chunk", Params: params,
+		})
+		if !handled {
+			t.Fatal("files.writeBase64Chunk not handled")
+		}
+		return err
+	}
+	mode := 0o500
+	if err := send("script", "a", false, &mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := send("script", "b", true, nil); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "script")
+	if got, err := os.ReadFile(script); err != nil || string(got) != "ab" {
+		t.Fatalf("script content = %q, err = %v", got, err)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(script)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != 0o700 {
+			t.Fatalf("script mode = %o, want 700", got)
+		}
+	}
+	for _, invalid := range []int{-1, 0o1000} {
+		if err := send("invalid", "", false, &invalid); err == nil || err.Code != "invalid_argument" {
+			t.Fatalf("mode %d: expected invalid_argument, got %v", invalid, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "invalid")); !os.IsNotExist(err) {
+		t.Fatalf("invalid upload should not create a file: %v", err)
+	}
+}
+
 func findLiveTestPtyHost(t *testing.T) string {
 	t.Helper()
 	ext := ""
