@@ -382,6 +382,8 @@ type queuedUserMessage struct {
 	LookAround bool `json:"lookAround,omitempty"`
 	// Kickoff: Orca's first turn to a bot it just created.
 	Kickoff bool `json:"kickoff,omitempty"`
+	// Owner: a person's own message, whose picked bots its turn describes.
+	Owner bool `json:"owner,omitempty"`
 	// Options are the picks the message was sent with, applied when its turn starts.
 	Options map[string]string `json:"options,omitempty"`
 	session *persistedAgentSession
@@ -416,13 +418,17 @@ type persistedAgentSession struct {
 	Title            string `json:"title"`
 	// TitleFrom says who named the chat: "" (the agent's label), "prompt",
 	// "provider", "terminal" (the tab it continued from) or "user".
-	TitleFrom string            `json:"titleFrom,omitempty"`
-	Status    string            `json:"status"` // "idle" | "running"
-	Fence     int               `json:"fence"`
-	Epoch     string            `json:"epoch"`
-	Sequence  int               `json:"sequence"`
-	Options   map[string]string `json:"options,omitempty"`
-	AddDirs   []string          `json:"addDirs,omitempty"`
+	TitleFrom string `json:"titleFrom,omitempty"`
+	// MailTurnTimes: when recent bot replies woke this chat, cleared by its user's message (loop
+	// cap; a bot's chat keeps its own in Bot). MailCapNotedAt: when a full cap was last told.
+	MailTurnTimes  []int64           `json:"mailTurnTimes,omitempty"`
+	MailCapNotedAt int64             `json:"mailCapNotedAt,omitempty"`
+	Status         string            `json:"status"` // "idle" | "running"
+	Fence          int               `json:"fence"`
+	Epoch          string            `json:"epoch"`
+	Sequence       int               `json:"sequence"`
+	Options        map[string]string `json:"options,omitempty"`
+	AddDirs        []string          `json:"addDirs,omitempty"`
 	// ProviderSessionID is the agent's own conversation, which a new
 	// process resumes.
 	ProviderSessionID string `json:"providerSessionId,omitempty"`
@@ -1846,6 +1852,7 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 				Paths:     paths,
 				State:     "waiting",
 				Options:   picks,
+				Owner:     true,
 			})
 			rec.Sequence++
 			rec.UpdatedAt = now
@@ -1870,7 +1877,7 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 		}
 		m.mu.Unlock()
 
-		val, rpcErr := m.submitTurn(ctx, p.Envelope.SessionID, bodyRaw, msgID)
+		val, rpcErr := m.submitTurn(withOwnerMessage(ctx), p.Envelope.SessionID, bodyRaw, msgID)
 		if rpcErr != nil {
 			return nil, rpcErr, true
 		}
@@ -2198,7 +2205,7 @@ func (m *agentSessionManager) structuredAlertRequest(worktreeID, sessionID, stat
 		req.AgentType = rec.Agent
 		for i := len(rec.Items) - 1; i >= 0; i-- {
 			if it := rec.Items[i]; it != nil && it.Kind == "assistant" && strings.TrimSpace(it.Text) != "" {
-				req.AgentLastAssistant = it.Text
+				req.AgentLastAssistant = orcarpc.PlainBotMentions(it.Text)
 				break
 			}
 		}

@@ -402,6 +402,7 @@ func (s *runtimeServer) orchestrationSend(ctx context.Context, method string, ra
 	if sid := s.sessionOfToolToken(p.CallerToolToken); sid != "" {
 		callerMailbox = sessionMailbox(sid)
 		p.From = callerMailbox
+		p.SenderVerified = true
 	}
 	p.VerifiedTerminal = s.verifiedTerminal(ctx, p.CallerTerminal, p.CallerTerminalToken)
 	if to := strings.TrimSpace(p.To); callerMailbox != "" && (strings.HasPrefix(to, "dispatch:") || strings.HasPrefix(to, "term_")) {

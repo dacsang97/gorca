@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcad"
+	"github.com/dacsang97/gorca/internal/orcarpc"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -1295,7 +1296,7 @@ func (s *runtimeServer) botsSessionStart(ctx context.Context, raw json.RawMessag
 func lastItemText(rec *persistedAgentSession, kind string) string {
 	for i := len(rec.Items) - 1; i >= 0; i-- {
 		if it := rec.Items[i]; it != nil && it.Kind == kind && strings.TrimSpace(it.Text) != "" {
-			text := strings.TrimSpace(it.Text)
+			text := strings.TrimSpace(orcarpc.PlainBotMentions(it.Text))
 			if r := []rune(text); len(r) > 280 {
 				text = string(r[:280]) + "…"
 			}
@@ -1314,7 +1315,7 @@ func botLastAnswer(rec *persistedAgentSession) string {
 			continue
 		}
 		var words []string
-		for line := range strings.Lines(it.Text) {
+		for line := range strings.Lines(orcarpc.PlainBotMentions(it.Text)) {
 			line = strings.TrimSpace(line)
 			if strings.HasPrefix(line, "|") || strings.HasPrefix(line, "```") {
 				continue

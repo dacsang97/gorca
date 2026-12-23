@@ -89,7 +89,7 @@ func (m *agentSessionManager) chatConversation(req localrpc.Request) (any, *orca
 		}
 		switch item.Kind {
 		case rowUser, rowAssistant:
-			entries = append(entries, map[string]any{"kind": "message", "role": item.Kind, "text": item.Text})
+			entries = append(entries, map[string]any{"kind": "message", "role": item.Kind, "text": orcarpc.PlainBotMentions(item.Text)})
 		case rowTool:
 			entries = append(entries, map[string]any{"kind": "tool", "name": item.ToolName, "state": item.ToolStatus})
 		case rowApproval, rowQuestion:

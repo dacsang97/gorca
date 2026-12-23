@@ -76,3 +76,24 @@ func TestGroupComposerMentionsTheThreadsMembers(t *testing.T) {
 		t.Fatalf("draft %q", draft)
 	}
 }
+
+// A chat offers every bot but its own folder's; bots sharing a name say which is which.
+func TestChatMentionsLeaveOutTheChatsOwnBot(t *testing.T) {
+	app := sampleBotsApp(t)
+	app.Bots.Bots = []bots.Bot{
+		{ID: "bot-111111", Name: "Ada", Specialty: "Reviews", WorkspaceID: "folder:a"},
+		{ID: "bot-222222", Name: "ada", Agent: "codex", Paused: true, WorkspaceID: "folder:b"},
+		{ID: "o", Name: "Own", WorkspaceID: "folder:own"},
+	}
+	var got []string
+	for _, c := range app.chatMentions("folder:own", theme.Dark) {
+		got = append(got, c.ID+": "+c.Detail)
+	}
+	if want := "bot-111111: Reviews · 111111|bot-222222: Paused · codex · 222222"; strings.Join(got, "|") != want {
+		t.Errorf("rows %q", got)
+	}
+	app.botsMeta.enabled.Store(false)
+	if got := app.chatMentions("folder:own", theme.Dark); got != nil {
+		t.Errorf("bots off: %v", got)
+	}
+}

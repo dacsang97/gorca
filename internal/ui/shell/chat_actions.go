@@ -14,6 +14,7 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/sidebar"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -364,9 +365,10 @@ func (a *App) setChatOption(sessionID, key, value string, done func(*chatpane.Se
 // chatCallbacks is what the pane of a chat in worktreeID asks of its host.
 func (a *App) chatCallbacks(worktreeID string, p theme.Palette) chatpane.Callbacks {
 	return chatpane.Callbacks{
-		Palette: p,
-		Offline: a.offline,
-		Context: rx.Derive(func() chatpane.Context { return a.chatContext(a.snapshot(), worktreeID) }).Get,
+		Palette:  p,
+		Offline:  a.offline,
+		Context:  rx.Derive(func() chatpane.Context { return a.chatContext(a.snapshot(), worktreeID) }).Get,
+		Mentions: func() []uikit.MentionCandidate { return a.chatMentions(worktreeID, p) },
 		OnSend: func(sessionID, messageID, text string, attachments []chatpane.PendingAttachment) {
 			// asked says the send request went out: from there on only the
 			// host knows whether it holds the message.

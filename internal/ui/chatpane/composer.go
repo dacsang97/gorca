@@ -103,7 +103,7 @@ func (v *view) renderComposerState() {
 
 // messageLine is a message in one line, for a chip.
 func messageLine(body *orcarpc.ChatBody) string {
-	_, words := splitReply(body.MessageText())
+	_, words := splitReply(body.ShownText())
 	if line := firstLine(words); line != "" {
 		return line
 	}
@@ -280,6 +280,9 @@ func (v *view) renderMessageField() {
 		OnTextKey(func(k ui.TextKey) bool {
 			if picker != nil && picker.Key(k.Key, k.Mods) {
 				return true
+			}
+			if k.Mods&(ui.Cmd|ui.Ctrl) != 0 && (k.Key == ui.KeyZ || k.Key == ui.KeyY) {
+				s.picks.undoing = true
 			}
 			// Shift+Enter breaks the line; plain Enter sends.
 			if k.Key != ui.KeyEnter || k.Mods != 0 {

@@ -100,6 +100,8 @@ func (r item) renderUserText(text *ui.Memo[string]) {
 				s.shown.Track()
 				return s.mentionSpans(text.Get(), p.Accent)
 			})
+		} else if len(orcarpc.BotMentions(ui.Untrack(text.Get))) > 0 {
+			t = ui.Spans(func() []ui.Span { return linkSpans(text.Get(), p.Accent) })
 		} else {
 			t = ui.Text(text)
 		}
@@ -155,7 +157,9 @@ func (r item) renderAssistant() {
 		return !r.nested && ok && s.tl.closes[at] && (at != s.tl.latest || !s.f.working)
 	})
 	ui.Column().Style(style.Width(style.Fill), style.Padding(6, 0, 6, 0), style.Gap(8)).Group().Children(func() {
-		text := r.textMemo(func(it *orcarpc.ChatItem) string { return it.Body.MessageText() })
+		text := r.textMemo(func(it *orcarpc.ChatItem) string {
+			return orcarpc.ReplaceBotMentions(it.Body.MessageText(), boldMention)
+		})
 		markdown.Stream(text, r.settled(), &s.MDOpts).Style(style.Width(style.Fill))
 		ui.Show(acts, func() {
 			ui.DynamicOn(func() bool { return r.bot.Get() != "" }, func(bot bool) { r.renderMessageActions(false, bot) })
@@ -209,9 +213,9 @@ func (r item) renderMessageActions(mine, bot bool) {
 	// lines mean nothing outside the chat: copy and quote leave them out.
 	text := r.textMemo(func(it *orcarpc.ChatItem) string {
 		if mine {
-			return it.Body.MessageText()
+			return it.Body.ShownText()
 		}
-		return withoutVisualDirectiveLines(it.Body.MessageText())
+		return withoutVisualDirectiveLines(it.Body.ShownText())
 	})
 	latest := follow(s, func() bool {
 		at, ok := s.tl.at[r.id]

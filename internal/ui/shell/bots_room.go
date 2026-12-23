@@ -208,6 +208,36 @@ func (a *App) roomMentions(members []bots.GroupMember, p theme.Palette) []uikit.
 	return out
 }
 
+// chatMentions is who "@" offers in a chat of worktreeID: every bot but the one whose own
+// folder it is. Bots sharing a name say which is which.
+func (a *App) chatMentions(worktreeID string, p theme.Palette) []uikit.MentionCandidate {
+	a.rev.Track()
+	a.Bots.Rev.Track()
+	if !a.botsMeta.enabled.Load() {
+		return nil
+	}
+	named := map[string]int{}
+	for _, b := range a.Bots.Bots {
+		named[uikit.FoldMentionName(b.Name)]++
+	}
+	out := make([]uikit.MentionCandidate, 0, len(a.Bots.Bots))
+	for _, b := range a.Bots.Bots {
+		if b.WorkspaceID != "" && b.WorkspaceID == worktreeID {
+			continue
+		}
+		c := a.mentionCandidate(b, p)
+		if named[uikit.FoldMentionName(b.Name)] > 1 {
+			about := b.Specialty
+			if about == "" {
+				about = b.Agent
+			}
+			c.Detail = strings.Join(slices.DeleteFunc([]string{c.Detail, about, b.ID[max(0, len(b.ID)-6):]}, func(s string) bool { return s == "" }), " · ")
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
 // mentionCandidate is a bot as the @ picker lists it.
 func (a *App) mentionCandidate(b bots.Bot, p theme.Palette) uikit.MentionCandidate {
 	c := uikit.MentionCandidate{ID: b.ID, Name: b.Name, Face: func(size float32) { a.Bots.Face(b.ID, size, p) }}

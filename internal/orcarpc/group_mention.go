@@ -96,6 +96,9 @@ func mentionMayStart(text string, at, lastEnd int) bool {
 	return !isWordRune(before)
 }
 
+// MentionMayEnd reports whether a mention's name may end before rest.
+func MentionMayEnd(rest string) bool { return mentionMayEnd(rest) }
+
 // mentionMayEnd reports whether a name may end before rest: punctuation may follow it, more of a
 // word or handle ("Bob_x", "Bob.com", "Bob-2") may not.
 func mentionMayEnd(rest string) bool {

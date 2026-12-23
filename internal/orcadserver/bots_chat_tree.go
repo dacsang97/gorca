@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"sort"
 	"strings"
+
+	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
 // ---------- Chats tree, own chats, search, unseen/seen ----------
@@ -323,7 +325,7 @@ func (s *runtimeServer) botsChatsSearch(ctx context.Context, raw json.RawMessage
 				continue
 			}
 			for _, it := range rec.Items {
-				if it != nil && (it.Kind == "user" || it.Kind == "assistant") && hit(it.Text) {
+				if it != nil && (it.Kind == "user" || it.Kind == "assistant") && hit(orcarpc.PlainBotMentions(it.Text)) {
 					contentHit[sid] = true
 					break
 				}

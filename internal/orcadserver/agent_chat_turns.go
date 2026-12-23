@@ -229,7 +229,7 @@ func readUploadedAttachment(root *os.Root, uploads, path string) []byte {
 
 // chatTitleFromPrompt names a chat after the message that opened it.
 func chatTitleFromPrompt(text string) string {
-	line := strings.TrimSpace(text)
+	line := strings.TrimSpace(orcarpc.PlainBotMentions(text))
 	if i := strings.IndexAny(line, "\r\n"); i >= 0 {
 		line = strings.TrimSpace(line[:i])
 	}
@@ -311,6 +311,10 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 		binPath  string
 		switched bool
 	)
+	var mentionContext string
+	if ownerMessage(ctx) && m.server != nil {
+		mentionContext = m.server.botMentionContext(ctx, sessionID, text)
+	}
 	// A bot chat left on an agent its bot no longer uses moves before anything is built for the turn.
 	if rpcErr := m.followBotAgentHeld(ctx, sessionID); rpcErr != nil {
 		return nil, rpcErr
@@ -375,7 +379,7 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 		}
 		rec.QueuedMessages = append(rec.QueuedMessages, queuedUserMessage{
 			MessageID: msgID, Text: text, Paths: paths, State: "waiting",
-			Unattended: botTurnUnattended(ctx), MailIDs: botTurnMail(ctx), Automation: botTurnAutomation(ctx), Group: botTurnGroup(ctx), GroupHandoff: botTurnGroupHandoff(ctx), LookAround: botTurnLookAround(ctx), Kickoff: botTurnKickoff(ctx),
+			Unattended: botTurnUnattended(ctx), MailIDs: botTurnMail(ctx), Automation: botTurnAutomation(ctx), Group: botTurnGroup(ctx), GroupHandoff: botTurnGroupHandoff(ctx), LookAround: botTurnLookAround(ctx), Kickoff: botTurnKickoff(ctx), Owner: ownerMessage(ctx),
 		})
 		rec.Sequence++
 		m.saveSessionLocked(rec)
@@ -423,6 +427,14 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 			setBotTurnMailLocked(rec.Bot, turnID, ids)
 		}
 	}
+	if rec.Bot == nil {
+		switch {
+		case ownerMessage(ctx):
+			rec.MailTurnTimes = nil // the user is here: the loop cap starts over
+		case len(botTurnMail(ctx)) > 0:
+			rec.MailTurnTimes = append(recentBotMailTurns(rec.MailTurnTimes, time.Now()), now)
+		}
+	}
 	opts := chatOptions(rec)
 	opts.Fork = fork
 	if rec.Bot != nil {
@@ -457,6 +469,10 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 
 	images, files := m.turnAttachments(paths)
 	prompt := botPreface.wrap(text)
+	if mentionContext != "" {
+		// After the words, so that a provider's transcript still opens with them.
+		prompt += "\n\n" + mentionContext
+	}
 	for _, file := range files {
 		prompt += "\n\n[Attached file: " + file + "]"
 	}
@@ -1523,6 +1539,9 @@ func (m *agentSessionManager) dispatchNextQueuedTurnAsync(sessionID string, q qu
 		}
 		if q.Kickoff {
 			ctx = withBotTurnKickoff(ctx)
+		}
+		if q.Owner {
+			ctx = withOwnerMessage(ctx)
 		}
 		_, rpcErr := m.submitTurn(ctx, sessionID, body, q.MessageID)
 		if rpcErr != nil && len(q.MailIDs) > 0 && m.server != nil {

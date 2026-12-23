@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/rx"
@@ -54,8 +56,10 @@ const (
 type draft struct {
 	reply *replyTarget
 	// id is the id the host knows the message by, once it took it.
-	id          string
-	text        string
+	id   string
+	text string
+	// picks are the bots picked in text, which the send writes as links.
+	picks       []mentionPick
 	attachments []PendingAttachment
 	// unconfirmed says the send got no answer: the host may hold the message.
 	unconfirmed bool
@@ -69,6 +73,7 @@ type unconfirmedDraft struct {
 	// full is the composer's text with the message put back; rest is what
 	// it held besides the message.
 	full, rest string
+	restPicks  []mentionPick
 	// files of the total attachments, at the front, are the message's.
 	files, total int
 }
@@ -131,9 +136,12 @@ type SessionState struct {
 	topRow   string
 	topIndex int
 
-	outline     promptOutline
-	reply       *replyTarget
-	composer    *ui.TextBuffer
+	outline  promptOutline
+	reply    *replyTarget
+	composer *ui.TextBuffer
+	// picks are the bots picked in the composer's text; caret is its field's selection.
+	picks       draftPicks
+	caret       func() (start, end int)
 	attachments []PendingAttachment
 	// expanded, drafts and derived keep what rows show by ItemID: the
 	// journal replaces a row's object every time the row changes.
@@ -710,6 +718,7 @@ func (s *SessionState) sync(offline bool) {
 				s.reply = nil
 			}
 			s.composer.Set(p.rest)
+			s.picks.set(p.rest, p.restPicks)
 			s.caretToEnd = true
 			s.attachments = s.attachments[p.files:]
 		}
@@ -724,23 +733,31 @@ func (s *SessionState) sync(offline bool) {
 // since. s.mu is held.
 func (s *SessionState) putBack(restore *draft) {
 	text, rest := restore.text, ""
+	picks := restore.picks
+	var restPicks []mentionPick
 	if restore.reply != nil {
 		if s.reply == nil {
 			s.reply = restore.reply
 		} else {
-			text = restore.reply.message(text)
+			quoted := restore.reply.message(text)
+			picks = shiftPicks(picks, utf8.RuneCountInString(quoted)-utf8.RuneCountInString(text))
+			text = quoted
 		}
 	}
 	if typed := s.composer.String(); strings.TrimSpace(typed) != "" {
+		s.syncPicks()
+		restPicks = slices.Clone(s.picks.picks)
+		picks = append(slices.Clone(picks), shiftPicks(restPicks, utf8.RuneCountInString(text)+1)...)
 		text, rest = text+"\n"+typed, typed
 	}
 	s.composer.Set(text)
+	s.picks.set(text, picks)
 	s.caretToEnd = true
 	s.attachments = append(restore.attachments, s.attachments...)
 	s.pending = nil
 	if restore.unconfirmed {
 		s.pending = &unconfirmedDraft{
-			reply: restore.reply, id: restore.id, full: text, rest: rest,
+			reply: restore.reply, id: restore.id, full: text, rest: rest, restPicks: restPicks,
 			files: len(restore.attachments), total: len(s.attachments),
 		}
 	}
@@ -792,6 +809,7 @@ func (s *SessionState) drafting() bool {
 // submit hands the composer's message to OnSend and reports whether it
 // did; the caller then clears the composer.
 func (s *SessionState) submit(text string, cb Callbacks) bool {
+	typed := text
 	text = strings.TrimSpace(text)
 	if (text == "" && len(s.attachments) == 0) || !s.f.canSend || s.f.sending != nil || cb.OnSend == nil {
 		return false
@@ -800,12 +818,21 @@ func (s *SessionState) submit(text string, cb Callbacks) bool {
 	if !slashCommand.MatchString(text) || len(s.attachments) > 0 {
 		d.reply, s.reply = s.reply, nil
 	}
+	s.syncPicks()
+	if len(s.picks.picks) > 0 && !slashCommand.MatchString(text) {
+		lead := utf8.RuneCountInString(typed) - utf8.RuneCountInString(strings.TrimLeftFunc(typed, unicode.IsSpace))
+		for _, p := range readingPicks(typed, s.picks.picks) {
+			d.picks = append(d.picks, p.mentionPick)
+		}
+		d.picks = shiftPicks(d.picks, -lead)
+	}
+	s.picks.reset()
 	s.attachments, s.pending = nil, nil
 	s.mu.Lock()
 	s.sending, s.notice = d, ""
 	s.mu.Unlock()
 	s.f.sending, s.f.notice = d, ""
-	cb.OnSend(s.SessionID, d.id, d.reply.message(d.text), d.attachments)
+	cb.OnSend(s.SessionID, d.id, d.reply.message(linkPicks(d.text, d.picks)), d.attachments)
 	s.Rev.Touch()
 	return true
 }
