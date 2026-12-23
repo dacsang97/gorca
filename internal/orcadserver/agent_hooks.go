@@ -1054,9 +1054,9 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		if newPiVisit {
 			b.RetiredSessionIDs = slices.DeleteFunc(slices.Clone(b.RetiredSessionIDs), func(id string) bool { return id == sessID })
 		}
+		b.FirstDerivedTitle = ""
 		if providerSwitched {
 			b.AgentPID, b.AgentPIDStartMS = 0, 0
-			b.FirstDerivedTitle = ""
 		}
 		b.PiSessionEpoch, b.PiSessionPID = 0, 0
 		b.ActiveSessionID = sessID
@@ -1256,6 +1256,7 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		b.Active = false
 		b.State = ""
 		b.ToolName = ""
+		b.FirstDerivedTitle = ""
 		b.CurrentTurnEnded = true
 		b.BlockedByApproval = false
 		b.AgentPID = 0

@@ -1428,9 +1428,13 @@ func TestSessionTabsActivatePersistsSplitTerminalLeaf(t *testing.T) {
 	}
 	wt := listed.Worktrees[0].ID
 
-	var first struct{ Tab orcarpc.SessionTabItem `json:"tab"` }
+	var first struct {
+		Tab orcarpc.SessionTabItem `json:"tab"`
+	}
 	call("session.tabs.createTerminal", map[string]string{"worktree": "id:" + wt}, &first)
-	var second, third struct{ Tab orcarpc.SessionTabItem `json:"tab"` }
+	var second, third struct {
+		Tab orcarpc.SessionTabItem `json:"tab"`
+	}
 	call("session.tabs.createTerminal", map[string]string{
 		"worktree": "id:" + wt, "afterTabId": first.Tab.ID, "afterLeafId": first.Tab.LeafID, "splitDirection": "horizontal",
 	}, &second)
@@ -1438,7 +1442,9 @@ func TestSessionTabsActivatePersistsSplitTerminalLeaf(t *testing.T) {
 		"worktree": "id:" + wt, "afterTabId": first.Tab.ID, "afterLeafId": second.Tab.LeafID, "splitDirection": "vertical",
 	}, &third)
 
-	var other struct{ Tab orcarpc.SessionTabItem `json:"tab"` }
+	var other struct {
+		Tab orcarpc.SessionTabItem `json:"tab"`
+	}
 	call("session.tabs.createTerminal", map[string]string{"worktree": "id:" + wt}, &other)
 
 	// Focus the first panel in the split tab, switch to the other tab, then switch back.

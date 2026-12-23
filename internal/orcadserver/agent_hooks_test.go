@@ -1043,3 +1043,47 @@ func TestAgentHookMobileNotifications(t *testing.T) {
 		send(agenthooks.KindTurnEnd, 13, 3, http.StatusOK, "")
 	})
 }
+
+func TestAgentHookSessionSwitchSameProviderClearsFirstDerivedTitle(t *testing.T) {
+	s, ptys, _, wtID := newTestAgentHookEnv(t)
+	ctx := context.Background()
+	_, _ = s.agentHooks.SetEnabled(ctx, true)
+
+	const handle = "term_same_provider_switch"
+	auth := registerSimulatedPTY(t, s, ptys, handle, "inc_switch", "tab_switch", wtID, t.TempDir(), 2201)
+	send := func(kind, session, turn, title string) {
+		t.Helper()
+		ev := agenthooks.EventRequest{
+			Version:     1,
+			Provider:    agenthooks.ProviderClaude,
+			Kind:        kind,
+			SessionID:   session,
+			TurnID:      turn,
+			TitleSource: title,
+		}
+		if code := s.agentHooks.IngestEvent(ctx, auth, ev); code != http.StatusOK {
+			t.Fatalf("%s (%s) hook: HTTP %d", kind, session, code)
+		}
+	}
+
+	send(agenthooks.KindPromptStart, "sess_1", "turn_1", "Old Claude task")
+	if got := s.agentHooks.LocalTitles(ctx)[handle]; got != "Old Claude task" {
+		t.Fatalf("initial title = %q, want %q", got, "Old Claude task")
+	}
+
+	// Same provider starts a new session (e.g. /clear or /new): old derived title must clear.
+	send(agenthooks.KindSessionStart, "sess_2", "", "")
+	if got := s.agentHooks.LocalTitles(ctx)[handle]; got != "" {
+		t.Fatalf("title after same-provider session switch = %q, want empty", got)
+	}
+
+	send(agenthooks.KindPromptStart, "sess_2", "turn_2", "New Claude task")
+	if got := s.agentHooks.LocalTitles(ctx)[handle]; got != "New Claude task" {
+		t.Fatalf("title after new session prompt = %q, want %q", got, "New Claude task")
+	}
+
+	send(agenthooks.KindSessionEnd, "sess_2", "", "")
+	if got := s.agentHooks.LocalTitles(ctx)[handle]; got != "" {
+		t.Fatalf("title after session end = %q, want empty", got)
+	}
+}

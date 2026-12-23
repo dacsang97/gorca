@@ -32,9 +32,9 @@ func (a *App) currentSessionTabTitles() map[string]sessionTabTitleEntry {
 }
 
 // Convert every host row once, including terminal leaves hidden by the active split.
-func convertSessionTabs(wtID string, snap *orcarpc.SessionTabsSnapshot, terms []orcarpc.TerminalInfo, localTitles map[string]string) (map[string]splittree.Tab, map[string]sessionTabTitleEntry) {
+func convertSessionTabs(wtID string, snap *orcarpc.SessionTabsSnapshot, terms []orcarpc.TerminalInfo, localTitles map[string]string) (map[string]splittree.Tab, map[string]sessionTabTitleEntry, map[string]bool) {
 	if len(snap.Tabs) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	byLeafID := make(map[string]orcarpc.TerminalInfo, len(terms))
 	byPtyID := make(map[string]orcarpc.TerminalInfo, len(terms))
@@ -57,9 +57,13 @@ func convertSessionTabs(wtID string, snap *orcarpc.SessionTabsSnapshot, terms []
 	}
 	converted := make(map[string]splittree.Tab, len(snap.Tabs))
 	entries := make(map[string]sessionTabTitleEntry, len(snap.Tabs))
+	liveAgents := make(map[string]bool)
 	for _, st := range snap.Tabs {
-		ct := convertSessionTab(wtID, st, byLeafID, byPtyID, byTabID, localTitles)
+		ct, liveAgent := convertSessionTabState(wtID, st, byLeafID, byPtyID, byTabID, localTitles)
 		converted[st.ID] = ct
+		if liveAgent {
+			liveAgents[ct.ID] = true
+		}
 		if ct.TerminalHandle == "" {
 			continue
 		}
@@ -70,7 +74,7 @@ func convertSessionTabs(wtID string, snap *orcarpc.SessionTabsSnapshot, terms []
 			title:     ct.Title,
 		}
 	}
-	return converted, entries
+	return converted, entries, liveAgents
 }
 
 func (a *App) recordWorktreeSessionTabTitles(wtID string, entries map[string]sessionTabTitleEntry) {
@@ -88,6 +92,10 @@ func (a *App) recordWorktreeSessionTabTitles(wtID string, entries map[string]ses
 }
 
 func (a *App) setLocalHookTitles(titles map[string]string) {
+	a.applyLocalHookTitles(titles, false)
+}
+
+func (a *App) applyLocalHookTitles(titles map[string]string, clearMissing bool) {
 	copied := make(map[string]string, len(titles))
 	for k, v := range titles {
 		if k != "" && v != "" {
@@ -96,8 +104,9 @@ func (a *App) setLocalHookTitles(titles map[string]string) {
 	}
 	a.mu.Lock()
 	a.localHookTitles = copied
+	oscTitles := maps.Clone(a.terminalOSCTitles)
 	a.mu.Unlock()
-	if a.Layout == nil || len(copied) == 0 {
+	if a.Layout == nil || (len(copied) == 0 && !clearMissing) {
 		return
 	}
 	changed := false
@@ -109,7 +118,19 @@ func (a *App) setLocalHookTitles(titles map[string]string) {
 				continue
 			}
 			localTitle := copied[tab.TerminalHandle]
-			if localTitle == "" || localTitle == tab.GeneratedTitle {
+			if localTitle == "" {
+				if clearMissing && tab.GeneratedTitle != "" {
+					tab.GeneratedTitle = ""
+					if osc := oscTitles[tab.TerminalHandle]; osc != "" {
+						tab.Title = osc
+					} else {
+						tab.Title = "Terminal"
+					}
+					changed = true
+				}
+				continue
+			}
+			if localTitle == tab.GeneratedTitle {
 				continue
 			}
 			tab.GeneratedTitle = localTitle
@@ -126,7 +147,10 @@ func (a *App) setLocalHookTitles(titles map[string]string) {
 // refreshLocalHookProjection pulls the owner-local hook titles and last assistant texts.
 func (a *App) refreshLocalHookProjection(ctx context.Context, cl *orcarpc.Client) {
 	if proj, err := cl.LocalAgentHookProjection(ctx); err == nil && proj != nil && a.Client() == cl {
-		a.setLocalHookTitles(proj.Titles)
+		a.mu.RLock()
+		hooksEnabled := a.settings.AgentHooks == nil || a.settings.AgentHooks.Enabled
+		a.mu.RUnlock()
+		a.applyLocalHookTitles(proj.Titles, hooksEnabled)
 		a.setLocalHookMessages(proj.LastAssistantMessages)
 	}
 }
@@ -407,7 +431,7 @@ func (a *App) showHostTabLocally(tab splittree.Tab) bool {
 // be locked; it is unlocked on return.
 func (a *App) applySessionTabsLocked(wtID, storeKey string, snap *orcarpc.SessionTabsSnapshot, terms []orcarpc.TerminalInfo, hostFocusChanged bool) {
 	localTitles := a.currentLocalHookTitles()
-	converted, titles := convertSessionTabs(wtID, snap, terms, localTitles)
+	converted, titles, liveAgents := convertSessionTabs(wtID, snap, terms, localTitles)
 	a.recordWorktreeSessionTabTitles(wtID, titles)
 	var root *splittree.Node
 	var focusedPaneID string
@@ -452,7 +476,7 @@ func (a *App) applySessionTabsLocked(wtID, storeKey string, snap *orcarpc.Sessio
 		previous.ZoomedPaneID = a.Layout.ZoomedPaneID
 	}
 	retainLocalOnlyTabs(root, previous.Root, previous.FocusedPaneID)
-	restoreCustomTabTitles(root, oldTabs, localTitles)
+	restoreCustomTabTitles(root, oldTabs, localTitles, liveAgents)
 	root = splittree.RestorePaneOrder(root, previous.Root)
 	next.Root = root
 	// A newly added group can take focus; a refresh of existing groups
@@ -808,7 +832,7 @@ func (a *App) refreshAgentsFromTabEvents() {
 // buildSplitTreeFromSessionTabs converts Orca's TabGroupLayoutNode + TabGroups + Tabs
 // into Gorca's recursive splittree.Node tree while resolving terminal handles.
 func buildSplitTreeFromSessionTabs(wtID string, snap *orcarpc.SessionTabsSnapshot, terms []orcarpc.TerminalInfo) (*splittree.Node, string) {
-	converted, _ := convertSessionTabs(wtID, snap, terms, nil)
+	converted, _, _ := convertSessionTabs(wtID, snap, terms, nil)
 	return buildSessionTabTree(snap, converted)
 }
 
@@ -949,6 +973,16 @@ func convertSessionTab(
 	byLeafID, byPtyID, byTabID map[string]orcarpc.TerminalInfo,
 	localTitles map[string]string,
 ) splittree.Tab {
+	tab, _ := convertSessionTabState(wtID, st, byLeafID, byPtyID, byTabID, localTitles)
+	return tab
+}
+
+func convertSessionTabState(
+	wtID string,
+	st orcarpc.SessionTabItem,
+	byLeafID, byPtyID, byTabID map[string]orcarpc.TerminalInfo,
+	localTitles map[string]string,
+) (splittree.Tab, bool) {
 	title := theme.CleanDisplayText(st.DisplayTitle())
 	tab := splittree.Tab{
 		ID:          "orca-" + st.ID,
@@ -958,14 +992,19 @@ func convertSessionTab(
 		Title:       title,
 		Dirty:       st.IsDirty,
 	}
+	liveAgent := false
 	switch st.Type {
 	case "terminal":
 		rawOscTitle := theme.CleanDisplayText(st.Title)
+		if st.AgentStatus != nil {
+			liveAgent = true
+		}
 		hasLiveStatusAgent := st.AgentStatus != nil && strings.TrimSpace(st.AgentStatus.AgentType) != ""
 		if hasLiveStatusAgent {
 			tab.Agent = strings.TrimSpace(st.AgentStatus.AgentType)
 		} else if inferred := icons.InferAgentFromTitle(rawOscTitle); inferred != "" {
 			tab.Agent = inferred
+			liveAgent = true
 		} else if strings.TrimSpace(st.LaunchAgent) != "" {
 			tab.Agent = strings.TrimSpace(st.LaunchAgent)
 		} else if strings.TrimSpace(st.Agent) != "" {
@@ -984,7 +1023,7 @@ func convertSessionTab(
 			}
 			tab.SavedOnly = true
 			tab.RemoteTabID, tab.LeafID = "", ""
-			return tab
+			return tab, liveAgent
 		}
 		switch st.Status {
 		case "pending-handle":
@@ -1024,6 +1063,7 @@ func convertSessionTab(
 					tab.Agent = strings.TrimSpace(ti.AgentIdentity)
 				} else if inferred := icons.InferAgentFromTitle(theme.CleanDisplayText(ti.Title)); inferred != "" {
 					tab.Agent = inferred
+					liveAgent = true
 				} else if tab.Agent == "" && strings.TrimSpace(ti.LaunchAgent) != "" {
 					tab.Agent = strings.TrimSpace(ti.LaunchAgent)
 				}
@@ -1112,7 +1152,7 @@ func convertSessionTab(
 			tab.Title = st.Type
 		}
 	}
-	return tab
+	return tab, liveAgent
 }
 
 func matchSessionTabTerminal(
