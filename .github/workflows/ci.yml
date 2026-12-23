@@ -89,7 +89,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        # ubuntu-22.04 holds gorcad and the gorca CLI to Ubuntu 22.04 (git 2.34, glibc 2.35) too; the
+        # desktop itself needs GTK 4.14, which 22.04 does not have, so only 24.04 packages it.
+        os: [windows-latest, macos-latest, ubuntu-latest, ubuntu-22.04]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -103,6 +105,13 @@ jobs:
       - uses: ./.github/actions/go-cache
         with:
           job: test
+
+      # The desktop's text engine loads GTK's libraries, and the tests that draw text need it and a font.
+      - name: Install the desktop's system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libgtk-4-1 fonts-dejavu-core
 
       - name: Run unit, migration, E2EE, cutover journal & contract suites
         env:
