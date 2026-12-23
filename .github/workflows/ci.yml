@@ -56,10 +56,8 @@ jobs:
       - name: Build
         run: |
           set -eu
-          if [ "$GOOS" != linux ]; then
-            go build -tags=mygo_noinspector -o /dev/null ./cmd/gorca-desktop
-            go build -tags=mygo_nowebview -o /dev/null ./cmd/gorca-desktop
-          fi
+          go build -tags=mygo_noinspector -o /dev/null ./cmd/gorca-desktop
+          go build -tags=mygo_nowebview -o /dev/null ./cmd/gorca-desktop
           go build -tags="$ORCAD_DIET_TAGS" -ldflags="-s -w" -o /dev/null ./cmd/gorcad
           # The release orcad (what ships) differs from the development one: its desktop rules too.
           go build -tags="gorcarelease,$ORCAD_DIET_TAGS" -ldflags="-s -w -X github.com/dacsang97/gorca/internal/orcadserver.expectedDesktopDigest=$(printf '0%.0s' $(seq 64))" -o /dev/null ./cmd/gorcad
