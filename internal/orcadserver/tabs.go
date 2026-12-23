@@ -1454,11 +1454,17 @@ func (c catalog) mutateActivateTab(ctx context.Context, rawParams json.RawMessag
 		return curSnap, nil
 	}
 	tabExists := false
+	targetParentTabID := ""
+	targetLeafID := ""
 	for _, it := range curSnap.Tabs {
 		chatAlias := it.Type == "agent-session" && it.SessionID != "" && p.TabID == "agent-session:"+it.SessionID
 		if (chatAlias || it.ID == p.TabID || it.ParentTabID == p.TabID || it.Terminal == p.TabID || it.PtyID == p.TabID || it.LeafID == p.TabID) &&
 			(p.LeafID == "" || p.LeafID == it.LeafID) {
 			tabExists = true
+			if it.ParentLayout != nil && it.ParentTabID != "" && it.LeafID != "" && (p.LeafID != "" || p.TabID != it.ParentTabID) {
+				targetParentTabID = it.ParentTabID
+				targetLeafID = it.LeafID
+			}
 			p.TabID = sessionTabGroupMember(it)
 			break
 		}
@@ -1500,6 +1506,44 @@ func (c catalog) mutateActivateTab(ctx context.Context, rawParams json.RawMessag
 				setNestedStringMapEntry(sess, "activeGroupIdByWorktree", wt, groups[wt][saved].ID)
 			}
 			sess["tabGroups"], _ = json.Marshal(groups)
+		}
+		if targetParentTabID != "" && targetLeafID != "" {
+			layouts := decodeTerminalPaneLayouts(sess)
+			entityID := ""
+			var unified map[string][]profile.SessionUnifiedTab
+			_ = json.Unmarshal(sess["unifiedTabs"], &unified)
+			for _, tab := range lookupSliceByWorktree(unified, wt) {
+				if tab.ID == targetParentTabID && tab.EntityID != "" {
+					entityID = tab.EntityID
+					break
+				}
+			}
+			layoutKey := targetParentTabID
+			raw := layouts[layoutKey]
+			if raw == nil && entityID != "" && layouts[entityID] != nil {
+				layoutKey = entityID
+				raw = layouts[layoutKey]
+			}
+			if raw == nil {
+				var byHost map[string]json.RawMessage
+				_ = json.Unmarshal(cur["workspaceSessionsByHostId"], &byHost)
+				local := decodeTerminalPaneLayouts(parseRawSessionMap(byHost["local"]))
+				if local[targetParentTabID] != nil {
+					layoutKey = targetParentTabID
+					raw = local[layoutKey]
+				} else if entityID != "" && local[entityID] != nil {
+					layoutKey = entityID
+					raw = local[layoutKey]
+				}
+			}
+			if raw != nil {
+				var layout profile.SessionTerminalLayout
+				if json.Unmarshal(raw, &layout) == nil && layout.ActiveLeafID != targetLeafID && slices.Contains(terminalPaneLeaves(layout.Root), targetLeafID) {
+					layout.ActiveLeafID = targetLeafID
+					layouts[layoutKey] = encodeTerminalPaneLayout(raw, layout)
+					sess[terminalLayoutsField], _ = json.Marshal(layouts)
+				}
+			}
 		}
 		encoded, mErr := json.Marshal(sess)
 		if mErr == nil && bytes.Equal(encoded, cur["workspaceSession"]) {

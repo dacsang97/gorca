@@ -1401,3 +1401,66 @@ func TestOpenFileTabPersistsInHostSnapshots(t *testing.T) {
 		t.Fatalf("closing the file tab did not remove it from the host session: %+v", got)
 	}
 }
+
+func TestSessionTabsActivatePersistsSplitTerminalLeaf(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	s, _ := newTestParityServer(t)
+	s.catalog.server = s
+	dir := t.TempDir()
+	call := func(method string, params any, out any) {
+		t.Helper()
+		raw, rErr := s.dispatchLocal(ctx, localrpc.Request{ID: method, Method: method, Params: mustJSON(params)})
+		if rErr != nil {
+			t.Fatalf("%s: %v", method, rErr)
+		}
+		if out != nil {
+			if err := json.Unmarshal(mustJSON(raw), out); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	call("repo.add", map[string]string{"path": dir, "kind": "folder"}, nil)
+	var listed worktreeList
+	call("worktree.list", nil, &listed)
+	if len(listed.Worktrees) != 1 {
+		t.Fatalf("expected one worktree, got %+v", listed)
+	}
+	wt := listed.Worktrees[0].ID
+
+	var first struct{ Tab orcarpc.SessionTabItem `json:"tab"` }
+	call("session.tabs.createTerminal", map[string]string{"worktree": "id:" + wt}, &first)
+	var second, third struct{ Tab orcarpc.SessionTabItem `json:"tab"` }
+	call("session.tabs.createTerminal", map[string]string{
+		"worktree": "id:" + wt, "afterTabId": first.Tab.ID, "afterLeafId": first.Tab.LeafID, "splitDirection": "horizontal",
+	}, &second)
+	call("session.tabs.createTerminal", map[string]string{
+		"worktree": "id:" + wt, "afterTabId": first.Tab.ID, "afterLeafId": second.Tab.LeafID, "splitDirection": "vertical",
+	}, &third)
+
+	var other struct{ Tab orcarpc.SessionTabItem `json:"tab"` }
+	call("session.tabs.createTerminal", map[string]string{"worktree": "id:" + wt}, &other)
+
+	// Focus the first panel in the split tab, switch to the other tab, then switch back.
+	var snap orcarpc.SessionTabsSnapshot
+	call("session.tabs.activate", map[string]any{
+		"worktree": "id:" + wt, "tabId": first.Tab.ID, "leafId": first.Tab.LeafID,
+	}, &snap)
+	call("session.tabs.activate", map[string]any{
+		"worktree": "id:" + wt, "tabId": other.Tab.ID,
+	}, &snap)
+	call("session.tabs.activate", map[string]any{
+		"worktree": "id:" + wt, "tabId": first.Tab.ID,
+	}, &snap)
+
+	for _, row := range snap.Tabs {
+		if row.ParentTabID == first.Tab.ID {
+			if row.ParentLayout == nil || row.ParentLayout.ActiveLeafID != first.Tab.LeafID {
+				t.Fatalf("expected active leaf %q after switching back, got %+v", first.Tab.LeafID, row.ParentLayout)
+			}
+			if row.IsActive != (row.LeafID == first.Tab.LeafID) {
+				t.Fatalf("unexpected IsActive for leaf %q: %v", row.LeafID, row.IsActive)
+			}
+		}
+	}
+}

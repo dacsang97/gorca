@@ -356,6 +356,29 @@ func hostEditorPath(row orcarpc.SessionTabItem) string {
 	return ""
 }
 
+// updateCachedHostLeafFocusLocked updates the cached host snapshot's active leaf
+// when the user focuses another split pane locally, so switching away and back
+// before the host republishes preserves the selected panel. a.Layout must be locked.
+func (a *App) updateCachedHostLeafFocusLocked(tab splittree.Tab) {
+	if tab.Kind != splittree.TabTerminal || tab.LeafID == "" || tab.WorktreeID == "" {
+		return
+	}
+	storeKey := a.sessionTabsStoreKeyLocked(tab.WorktreeID)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	cached, ok := a.hostTabSnapshots[storeKey]
+	if !ok || cached.snap == nil {
+		return
+	}
+	for i, row := range cached.snap.Tabs {
+		if selectionMatchesRow(tab, row) {
+			cached.snap = projectSelectedTab(cached.snap, i)
+			a.hostTabSnapshots[storeKey] = cached
+			return
+		}
+	}
+}
+
 // showHostTabLocally lays out a picked host tab from the workspace's last host
 // publication in the click's own frame. Waiting for the host's round trip first
 // drew a split tab's leaf alone (or a single tab inside a split's leaf), then
