@@ -689,6 +689,20 @@ func writeCLIResult(stdout io.Writer, method, runtimeID string, result json.RawM
 		}
 	}
 	if !jsonOut {
+		if method == "browser.eval" {
+			var reply struct {
+				Result json.RawMessage `json:"result"`
+			}
+			if json.Unmarshal(result, &reply) == nil && len(reply.Result) != 0 {
+				var text string
+				if reply.Result[0] == '"' && json.Unmarshal(reply.Result, &text) == nil {
+					fmt.Fprintln(stdout, text)
+				} else {
+					fmt.Fprintln(stdout, string(reply.Result))
+				}
+				return code
+			}
+		}
 		if formatted, ok := formatRepoProjectWorkspaceResult(method, result); ok {
 			fmt.Fprintln(stdout, formatted)
 			return code

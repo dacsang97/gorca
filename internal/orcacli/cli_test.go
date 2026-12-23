@@ -113,6 +113,35 @@ func TestWorktreeHelpExplainsCreateAndRemovalOptions(t *testing.T) {
 	}
 }
 
+func TestBrowserEvalResult(t *testing.T) {
+	for _, tc := range []struct {
+		name, value, want string
+	}{
+		{"object", `{"count":9007199254740993}`, `{"count":9007199254740993}`},
+		{"array", `[false,{"a":1}]`, `[false,{"a":1}]`},
+		{"string", `"hello"`, "hello"},
+		{"boolean", `false`, "false"},
+		{"null", `null`, "null"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			raw := json.RawMessage(`{"result":` + tc.value + `}`)
+			if code := writeCLIResult(&out, "browser.eval", "rt", raw, false); code != 0 || out.String() != tc.want+"\n" {
+				t.Fatalf("text: exit %d, output %q; want %q", code, out.String(), tc.want+"\n")
+			}
+			out.Reset()
+			code := writeCLIResult(&out, "browser.eval", "rt", raw, true)
+			var envelope struct {
+				OK     bool
+				Result struct{ Result json.RawMessage }
+			}
+			if err := json.Unmarshal(out.Bytes(), &envelope); err != nil || code != 0 || !envelope.OK || !json.Valid(envelope.Result.Result) {
+				t.Fatalf("JSON envelope: exit %d, output %q, error %v", code, out.String(), err)
+			}
+		})
+	}
+}
+
 func TestBrowserTabCloseResult(t *testing.T) {
 	for _, tc := range []struct {
 		body string
