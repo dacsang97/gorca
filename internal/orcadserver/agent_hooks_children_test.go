@@ -86,3 +86,57 @@ func TestAgentHookNamedTeammateIdleSettlesPane(t *testing.T) {
 		t.Fatalf("last idle teammate should stay listed and release the pane: %+v, alert %q", b.Children, alert)
 	}
 }
+
+// Claude's built-in web-fetch helper runs tool hooks under its own agent_id but never
+// sends SubagentStart or SubagentStop.
+func TestAgentHookClaudeHelperWithoutLifecycleLeavesNoRow(t *testing.T) {
+	m := &agentHookManager{}
+	b := &paneHookBinding{}
+	apply := func(kind, id, state string, tool bool) (bool, string) {
+		t.Helper()
+		_, publish, alert := m.applyEventLocked(b, agenthooks.EventRequest{
+			Version: agenthooks.ProtocolVersion, Provider: agenthooks.ProviderClaude, Kind: kind,
+			SessionID: "root", ChildID: id, ChildState: state, ChildLabel: "web-fetch", ChildToolActivity: tool,
+		})
+		return publish, alert
+	}
+	child := agenthooks.KindChildUpdate
+
+	apply(agenthooks.KindPromptStart, "", "", false)
+	apply(child, "fetch", "working", true)
+	if len(b.Children) != 0 {
+		t.Fatalf("tool activity alone created a row: %+v", b.Children)
+	}
+
+	// A helper that needs the user must stay visible until it is answered.
+	apply(child, "fetch", "waiting", true)
+	if len(b.Children) != 1 || b.Children[0].State != "waiting" {
+		t.Fatalf("permission request is hidden: %+v", b.Children)
+	}
+	if publish, _ := apply(child, "fetch", "working", true); !publish || len(b.Children) != 0 {
+		t.Fatalf("answered helper stayed listed: %+v", b.Children)
+	}
+
+	// A denied request may send nothing more; the finished turn clears it and still alerts.
+	apply(child, "fetch", "waiting", true)
+	if _, alert := apply(agenthooks.KindTurnEnd, "", "", false); alert != "done" || len(b.Children) != 0 {
+		t.Fatalf("finished turn kept the helper: %+v, alert %q", b.Children, alert)
+	}
+
+	// Rows left by builds that listed every helper have no start evidence.
+	b.Children = []paneHookChild{{ID: "stale", State: "working", Label: "web-fetch"}}
+	if publish, _ := apply(agenthooks.KindPromptStart, "", "", false); !publish || len(b.Children) != 0 {
+		t.Fatalf("stale row survived the next prompt: %+v", b.Children)
+	}
+
+	// Subagents with a real start keep their row through tool calls and the lead's turn end.
+	apply(child, "worker", "working", false)
+	apply(child, "worker", "waiting", true)
+	apply(child, "worker", "working", true)
+	if _, alert := apply(agenthooks.KindTurnEnd, "", "", false); alert != "" || len(b.Children) != 1 || b.Children[0].State != "working" {
+		t.Fatalf("started subagent was lost: %+v, alert %q", b.Children, alert)
+	}
+	if _, alert := apply(child, "worker", "done", false); alert != "done" || len(b.Children) != 0 {
+		t.Fatalf("stopped subagent should settle the pane: %+v, alert %q", b.Children, alert)
+	}
+}
