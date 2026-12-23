@@ -165,10 +165,9 @@ func (v *view) renderContextMenu(open *ui.Signal[bool], at *ui.Signal[ui.Point])
 		}
 
 		// Group 1: chat actions (Find in chat, Hand off, Copy Context, Continue in terminal).
+		// Copy Context is always shown, so subsequent groups always need a leading divider.
 		provID := s.ProviderSessionID()
-		hasChat := false
 		if v.post == nil {
-			hasChat = true
 			hasRows := func() bool {
 				s.shown.Track()
 				return len(s.tl.rows) > 0
@@ -178,7 +177,6 @@ func (v *view) renderContextMenu(open *ui.Signal[bool], at *ui.Signal[ui.Point])
 			})
 		}
 		if cb.OnHandOff != nil {
-			hasChat = true
 			uikit.MenuRow(menu, icons.MessageSquare, "Hand off to agent", "", false, nil, p).OnClick(func() {
 				ctx := s.FormatContext()
 				if ctx == "" {
@@ -188,7 +186,6 @@ func (v *view) renderContextMenu(open *ui.Signal[bool], at *ui.Signal[ui.Point])
 				cb.OnHandOff(s.SessionID, ctx)
 			})
 		}
-		hasChat = true
 		uikit.MenuRow(menu, icons.Copy, "Copy Context", "", false, nil, p).OnClick(func() {
 			ctx := s.FormatContext()
 			if ctx == "" {
@@ -198,18 +195,14 @@ func (v *view) renderContextMenu(open *ui.Signal[bool], at *ui.Signal[ui.Point])
 			v.copyWithToast(ctx, "Context copied")
 		})
 		if cb.OnContinueInTerminal != nil && provID != "" {
-			hasChat = true
 			uikit.MenuRow(menu, icons.Terminal, "Continue in terminal", "", false, nil, p).OnClick(func() {
 				cb.OnContinueInTerminal(s.SessionID, s.Agent(), provID)
 			})
 		}
 
 		// Group 2: split pane actions.
-		hasSplit := cb.OnSplitRight != nil || cb.OnSplitDown != nil
-		if hasSplit {
-			if hasChat {
-				divider()
-			}
+		if cb.OnSplitRight != nil || cb.OnSplitDown != nil {
+			divider()
 			if cb.OnSplitRight != nil {
 				uikit.MenuRow(menu, icons.SplitRight, "Split Right", "mod+d", false, nil, p).OnClick(cb.OnSplitRight)
 			}
@@ -221,9 +214,7 @@ func (v *view) renderContextMenu(open *ui.Signal[bool], at *ui.Signal[ui.Point])
 		// Group 3: session IDs.
 		showOrcaID := v.post == nil && s.SessionID != ""
 		if provID != "" || showOrcaID {
-			if hasChat || hasSplit {
-				divider()
-			}
+			divider()
 			if provID != "" {
 				uikit.MenuRow(menu, icons.Copy, "Copy Session ID", "", false, nil, p).OnClick(func() {
 					v.copyWithToast(provID, "Session ID copied")

@@ -209,9 +209,9 @@ type ChatPage struct {
 	ProviderSessionID string              `json:"providerSessionId,omitempty"`
 	StagedTarget      *ChatTarget         `json:"stagedTarget,omitempty"`
 	Items             []ChatItem          `json:"items"`
-	HasOlder       bool                `json:"hasOlder"`
-	Working        *bool               `json:"working"`
-	QueuedMessages []ChatQueuedMessage `json:"queuedMessages"`
+	HasOlder          bool                `json:"hasOlder"`
+	Working           *bool               `json:"working"`
+	QueuedMessages    []ChatQueuedMessage `json:"queuedMessages"`
 	// ContextUsage is absent from a host that does not measure it.
 	ContextUsage *ChatContextUsage `json:"contextUsage,omitempty"`
 }
@@ -226,8 +226,8 @@ type chatFrame struct {
 		Items          []ChatItem `json:"items"`
 		RemovedItemIDs []string   `json:"removedItemIds"`
 	} `json:"batch"`
-	Working        *bool                `json:"working"`
-	QueuedMessages *[]ChatQueuedMessage `json:"queuedMessages"`
+	Working           *bool                `json:"working"`
+	QueuedMessages    *[]ChatQueuedMessage `json:"queuedMessages"`
 	Agent             string               `json:"agent"`
 	ProviderSessionID string               `json:"providerSessionId"`
 	StagedTarget      *ChatTarget          `json:"stagedTarget"`
