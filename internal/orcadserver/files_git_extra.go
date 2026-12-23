@@ -2004,12 +2004,38 @@ func (c catalog) dispatchGitExtra(ctx context.Context, principal *paired.Princip
 			case "new":
 				gitArgs = []string{"checkout", "-b", branchName}
 			case "remote":
-				localName := branchName
-				if _, after, ok := strings.Cut(branchName, "/"); ok {
-					localName = after
+				remoteName := strings.TrimPrefix(branchName, "refs/remotes/")
+				remoteRef := "refs/remotes/" + remoteName
+				_, localName, _ := strings.Cut(remoteName, "/")
+				if localName == "" || strings.HasPrefix(localName, "-") {
+					return nil, rpcError("invalid_argument", "Valid remote branch name is required"), true
 				}
-				gitArgs = []string{"checkout", "-B", localName, "--track", branchName}
+				out, stderr, err := runGitCommand(ctx, w.Path, 5*time.Second, "for-each-ref",
+					"--format=%(refname)%09%(upstream)%09%(upstream:remoteref)", "refs/heads/")
+				if err != nil {
+					return nil, rpcError("runtime_error", firstNonempty(strings.TrimSpace(string(stderr)), err.Error())), true
+				}
+				var tracker string
+				for line := range strings.SplitSeq(string(out), "\n") {
+					ref, fields, _ := strings.Cut(line, "\t")
+					upstream, remoteHead, _ := strings.Cut(fields, "\t")
+					if upstream != remoteRef {
+						continue
+					}
+					if tracker == "" || ref == remoteHead {
+						tracker = strings.TrimPrefix(ref, "refs/heads/")
+					}
+					if ref == remoteHead {
+						break
+					}
+				}
 				branchName = localName
+				if tracker == "" {
+					gitArgs = []string{"checkout", "-b", localName, "--track", remoteRef}
+				} else {
+					branchName = tracker
+					gitArgs = []string{"checkout", tracker}
+				}
 			default:
 				gitArgs = []string{"checkout", branchName}
 			}
