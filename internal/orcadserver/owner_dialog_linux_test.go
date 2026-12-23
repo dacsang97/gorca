@@ -149,4 +149,15 @@ func TestOwnerDialogProgramsMustBeOwnedByRoot(t *testing.T) {
 	if os.Getuid() != 0 && trustedDialogProgram(program) {
 		t.Fatal("a program of an unprivileged user is trusted to answer a confirmation")
 	}
+	// Nor is a link of the user's to a program that root owns: the folder it is looked up in counts.
+	link := filepath.Join(dir, "kdialog")
+	if err := os.Symlink("/etc/passwd", link); err != nil {
+		t.Fatal(err)
+	}
+	if os.Getuid() != 0 && trustedDialogProgram(link) {
+		t.Fatal("a link in a folder of an unprivileged user is trusted to answer a confirmation")
+	}
+	if trustedDialogProgram(filepath.Join(dir, "missing")) {
+		t.Fatal("a program that does not exist is trusted")
+	}
 }

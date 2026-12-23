@@ -19,8 +19,15 @@ import (
 // Tests replace both.
 var (
 	linuxDialogPrograms  = []string{"/usr/bin/zenity", "/usr/bin/kdialog"}
-	trustedDialogProgram = ownedByRoot
+	trustedDialogProgram = rootsDialogProgram
 )
+
+// rootsDialogProgram: the program is in a folder only root can change, and is itself (once any
+// link to it, as /etc/alternatives makes, is followed) a file only root can change.
+func rootsDialogProgram(program string) bool {
+	real, err := filepath.EvalSymlinks(program)
+	return err == nil && ownedByRoot(filepath.Dir(program)) && ownedByRoot(real)
+}
 
 // ownerDialogTimeoutSeconds is how long the box waits for an answer. orcad's own ctx ends the box too.
 const ownerDialogTimeoutSeconds = "120"
