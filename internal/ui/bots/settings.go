@@ -22,7 +22,8 @@ type botPreferences struct {
 	editor                *ToolEditor
 	scan                  *skillScan
 	look                  *pictureLook
-	bindTo                string // a project waiting for the owner to confirm clearing the secret grants
+	bindTo                string // the project waiting for confirmation; "" is None
+	confirmBind           bool   // the owner must confirm that binding bindTo clears the secret grants
 	binding               bool
 }
 

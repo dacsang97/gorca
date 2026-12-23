@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -61,6 +62,17 @@ type botsMeta struct {
 	drafts     map[botFileKey]botFileDraft
 	permCancel map[string]context.CancelFunc // bot id -> its permission request still waiting
 	forks      map[string]*botForkIntent     // "source session|reply id" -> its fork, until it is settled
+	// layoutSaves are the sidebar layouts still to write, oldest first, one per client;
+	// layoutSaving is set while their writer runs. layoutMu guards both.
+	layoutMu     sync.Mutex
+	layoutSaves  []sidebarLayoutSave
+	layoutSaving bool
+}
+
+// sidebarLayoutSave is a layout and the client it was made on.
+type sidebarLayoutSave struct {
+	local  *orcarpc.LocalClient
+	layout bots.SidebarLayout
 }
 
 func (a *App) botsLocal() (*orcarpc.LocalClient, error) {
@@ -79,6 +91,52 @@ func (a *App) botsCall(timeout time.Duration, method string, params any, out any
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	return local.Call(ctx, method, params, out)
+}
+
+// saveSidebarLayout keeps the layout in the profile's ui settings, so the next run starts with it.
+// It writes off the UI thread, one at a time: a change made during a write replaces the one
+// waiting, so the latest layout is always written last. Each goes to the client it was made on.
+func (a *App) saveSidebarLayout(layout bots.SidebarLayout) {
+	local, err := a.botsLocal()
+	if err != nil {
+		log.Printf("gorca: bots: saving the sidebar layout: %v", err)
+		return
+	}
+	m := &a.botsMeta
+	m.layoutMu.Lock()
+	defer m.layoutMu.Unlock()
+	save := sidebarLayoutSave{local, layout}
+	if n := len(m.layoutSaves); n > 0 && m.layoutSaves[n-1].local == local {
+		m.layoutSaves[n-1] = save
+	} else {
+		m.layoutSaves = append(m.layoutSaves, save)
+	}
+	if !m.layoutSaving {
+		m.layoutSaving = true
+		go a.writeSidebarLayouts()
+	}
+}
+
+// writeSidebarLayouts writes the waiting layouts and returns once there are none.
+func (a *App) writeSidebarLayouts() {
+	m := &a.botsMeta
+	for {
+		m.layoutMu.Lock()
+		if len(m.layoutSaves) == 0 {
+			m.layoutSaving = false
+			m.layoutMu.Unlock()
+			return
+		}
+		save := m.layoutSaves[0]
+		m.layoutSaves = slices.Delete(m.layoutSaves, 0, 1)
+		m.layoutMu.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), botsCallTimeout)
+		var out map[string]any
+		if err := save.local.Call(ctx, "ui.set", map[string]any{bots.SidebarUIKey: save.layout}, &out); err != nil {
+			log.Printf("gorca: bots: saving the sidebar layout: %v", err)
+		}
+		cancel()
+	}
 }
 
 // pollBotsMeta keeps the rail's Bots entry current (shown when bots are on; a dot when one needs
@@ -628,16 +686,8 @@ func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 			}
 			upd(b, map[string]any{"members": list})
 		},
-		OpenURL: a.openSystemURL,
-		OnSidebarLayout: func(layout bots.SidebarLayout) {
-			// Off the UI thread: the profile's ui settings keep it, so the next run starts with it.
-			go func() {
-				var out map[string]any
-				if err := a.botsCall(botsCallTimeout, "ui.set", map[string]any{bots.SidebarUIKey: layout}, &out); err != nil {
-					log.Printf("gorca: bots: saving the sidebar layout: %v", err)
-				}
-			}()
-		},
+		OpenURL:         a.openSystemURL,
+		OnSidebarLayout: a.saveSidebarLayout,
 		OnBindProject: func(b bots.Bot, projectID string) {
 			var v any
 			if projectID != "" {

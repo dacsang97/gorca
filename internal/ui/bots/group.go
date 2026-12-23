@@ -484,11 +484,14 @@ func (s *State) ReplyLabel(g Group) string {
 			return b.Name
 		}
 	}
-	return "Only when mentioned"
+	return replyMentions
 }
 
+// replyMentions names the "mentions" mode: a post that names no one asks the room's first member.
+const replyMentions = "Mentions, else first bot"
+
 // RenderReplyPicker is the group composer's "Replies:" control, laid out as Orca's: each member
-// with its face, then All bots and Only when mentioned, the choice checked at the end. group is
+// with its face, then All bots and the mentions mode, the choice checked at the end. group is
 // followed.
 func (s *State) RenderReplyPicker(group func() Group, p theme.Palette, disabled func() bool, onPick func(kind, botID string)) {
 	open := ui.NewSignal(false)
@@ -535,7 +538,7 @@ func (s *State) RenderReplyPicker(group func() Group, p theme.Palette, disabled 
 			}
 		}
 		row("All bots", "all", "", func() { onPick("all", "") })
-		row("Only when mentioned", "mentions", "", func() { onPick("mentions", "") })
+		row(replyMentions, "mentions", "", func() { onPick("mentions", "") })
 	})
 }
 

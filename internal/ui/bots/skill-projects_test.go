@@ -94,6 +94,31 @@ func TestChangingTheBoundProjectAsksFirstWhenItClearsSecretGrants(t *testing.T) 
 	}
 }
 
+func TestUnbindingAsksFirstWhenItClearsSecretGrants(t *testing.T) {
+	scan := SkillScan{Available: []SkillProjectView{{RepoID: "r1", Name: "Backend"}}}
+	var bound []string
+	cb := Callbacks{
+		LoadSkillScan: func(_ Bot, done func(SkillScan, error)) { done(scan, nil) },
+		OnBindProject: func(_ Bot, id string) { bound = append(bound, id) },
+	}
+	b := Bot{ID: "b", Name: "Alpha", Agent: "claude", ProjectID: "r1", ProjectGrantCount: 2}
+	_, tt, click := projectsTester(t, b, cb)
+	click("Open Bound project")
+	click("Use None")
+	if len(bound) != 0 || !tt.HasText("Change project") {
+		t.Fatalf("None did not ask: %v %v", bound, tt.Texts())
+	}
+	click("Cancel")
+	if len(bound) != 0 || tt.HasText("Change project") {
+		t.Fatalf("cancel: %v %v", bound, tt.Texts())
+	}
+	click("Use None")
+	click("Change project")
+	if !slices.Equal(bound, []string{""}) {
+		t.Fatalf("bound = %q", bound)
+	}
+}
+
 func TestBindingWithoutGrantsAndUnbindingNeedNoConfirmation(t *testing.T) {
 	scan := SkillScan{Available: []SkillProjectView{{RepoID: "r1", Name: "Backend"}}}
 	var bound []string

@@ -131,7 +131,7 @@ func (v *view) boundProjectPage() {
 	v.loadSkillScan()
 	v.remade(func() string {
 		b := ui.Untrack(v.bot)
-		state := fmt.Sprint(prefs.bindTo, prefs.binding, b.ProjectID, b.ProjectGrantCount)
+		state := fmt.Sprint(prefs.confirmBind, prefs.bindTo, prefs.binding, b.ProjectID, b.ProjectGrantCount)
 		if scan := prefs.scan; scan != nil {
 			state += fmt.Sprint(scan.loading, scan.err, scan.data.Available)
 		}
@@ -155,7 +155,7 @@ func (v *view) boundProject() {
 		return
 	}
 	binding := prefs.binding
-	if prefs.bindTo != "" {
+	if prefs.confirmBind {
 		name := "no project"
 		for _, pr := range scan.data.Available {
 			if pr.RepoID == prefs.bindTo {
@@ -170,9 +170,9 @@ func (v *view) boundProject() {
 				}
 				prefs.binding = true
 				cb.OnBindProject(b, prefs.bindTo)
-				prefs.bindTo, prefs.binding = "", false
+				prefs.confirmBind, prefs.binding = false, false
 			})
-			v.action("cancel-bind", "Cancel", func() bool { return binding }, func() { prefs.bindTo = "" })
+			v.action("cancel-bind", "Cancel", func() bool { return binding }, func() { prefs.confirmBind = false })
 		})
 		return
 	}
@@ -189,7 +189,7 @@ func (v *view) boundProject() {
 					switch {
 					case on || cb.OnBindProject == nil:
 					case b.ProjectGrantCount > 0:
-						prefs.bindTo = id
+						prefs.bindTo, prefs.confirmBind = id, true
 					default:
 						cb.OnBindProject(b, id)
 					}

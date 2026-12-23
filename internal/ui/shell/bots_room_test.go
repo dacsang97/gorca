@@ -114,7 +114,7 @@ func TestGroupChatAndSidebarFollowTheRoom(t *testing.T) {
 			}
 		}
 	}
-	has("status?", "Working…", "Stop", "Still looking.", "Replies: Only when mentioned", "Permissions for Alpha: Ask for approval")
+	has("status?", "Working…", "Stop", "Still looking.", "Replies: Mentions, else first bot", "Permissions for Alpha: Ask for approval")
 
 	// The turn answers, the bot says more and the group gets a newer post.
 	post.Turns[0] = bots.Turn{BotID: "b1", BotName: "Alpha", State: "done", Reply: "All green."}

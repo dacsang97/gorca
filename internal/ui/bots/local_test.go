@@ -94,7 +94,7 @@ func TestReplyPickerSetsWhoAnswers(t *testing.T) {
 	if kind != "bot" || bot != "z" {
 		t.Fatalf("picked %q %q", kind, bot)
 	}
-	for row, want := range map[string]string{"All bots": "all", "Only when mentioned": "mentions"} {
+	for row, want := range map[string]string{"All bots": "all", "Mentions, else first bot": "mentions"} {
 		if err := tt.Click("Replies: Ada"); err != nil {
 			t.Fatal(err, tt.Texts())
 		}
@@ -108,6 +108,32 @@ func TestReplyPickerSetsWhoAnswers(t *testing.T) {
 		if kind != want || bot != "" {
 			t.Errorf("%s picked %q %q", row, kind, bot)
 		}
+	}
+}
+
+// The mentions mode still asks the first member when a post names no one, and says so both in the
+// menu and on the trigger, whole.
+func TestReplyMentionsModeNamesItsFallback(t *testing.T) {
+	const label = "Mentions, else first bot"
+	s := groupState()
+	g := s.Groups[0]
+	tt := ui.NewTester(func() {
+		s.RenderReplyPicker(func() Group { s.Rev.Track(); return g }, theme.Dark, rx.Const(false), func(string, string) {})
+	}, 500, 500)
+	t.Cleanup(func() { checkReactive(t, tt) })
+	tt.Frame()
+	if err := tt.Click("Replies: " + label); err != nil {
+		t.Fatal(err, tt.Texts())
+	}
+	tt.Frame()
+	n := 0
+	for _, text := range tt.Texts() {
+		if text == label {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatalf("want the trigger and the menu row to read %q: %q", label, tt.Texts())
 	}
 }
 
