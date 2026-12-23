@@ -8,6 +8,7 @@ package orcadserver
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 )
@@ -19,7 +20,9 @@ func (h *orchestrationHub) botReplyLocked(msg *orchMessage) bool {
 		return false
 	}
 	orig := h.messageLocked(msg.ReplyTo)
-	return orig != nil && orig.BotID != "" && orig.From == msg.To && orig.To == msg.From
+	// The request's sender counts too: an unproven --from would have the answer wake a chat that
+	// asked nothing.
+	return orig != nil && orig.SenderVerified && orig.BotID != "" && orig.From == msg.To && orig.To == msg.From
 }
 
 // deliverChatReplies hands a chat the bot replies ids name as one turn. A chat at work keeps
@@ -44,7 +47,8 @@ func (s *runtimeServer) deliverChatReplies(ctx context.Context, sid string, ids 
 		h.saveLocked()
 		return msgs
 	}
-	finish := func(msgs []orchMessage, delivered bool) {
+	// settle marks the claimed replies delivered, or gives them back to a later pass.
+	settle := func(msgs []orchMessage, delivered bool) {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		for _, sent := range msgs {
@@ -56,14 +60,25 @@ func (s *runtimeServer) deliverChatReplies(ctx context.Context, sid string, ids 
 	}
 
 	m.mu.Lock()
+	var path, wtID string
+	var addDirs []string
+	if rec := m.sessions[sid]; rec != nil {
+		path, wtID, addDirs = rec.WorktreePath, rec.WorktreeID, slices.Clone(rec.AddDirs)
+	}
+	m.mu.Unlock()
+	// Off the lock: it reads the disk and the catalog.
+	orcas := s.sessionFolderIsOrcas(path, wtID, addDirs)
+
+	m.mu.Lock()
 	rec := m.sessions[sid]
 	switch {
-	case rec == nil || rec.TabClosed || rec.WorkspaceRemoved ||
-		s.sessionFolderIsOrcas(rec.WorktreePath, rec.WorktreeID, rec.AddDirs):
+	case rec == nil || rec.TabClosed || rec.WorkspaceRemoved || orcas:
 		m.mu.Unlock()
 		claim()
 		return "queued"
-	case sessionWorking(rec) || len(rec.QueuedMessages) > 0 || m.forkCopyPendingLocked(sid):
+	// What passes by itself is waited out, unclaimed. A staged switch is the user's to send.
+	case sessionWorking(rec) || len(rec.QueuedMessages) > 0 || m.forkCopyPendingLocked(sid) ||
+		rec.StagedTarget != nil || promptOpenLocked(rec):
 		m.mu.Unlock()
 		return "queued"
 	case len(recentBotMailTurns(rec.MailTurnTimes, time.Now())) >= botMailTurnsPerHour:
@@ -83,12 +98,32 @@ func (s *runtimeServer) deliverChatReplies(ctx context.Context, sid string, ids 
 	}
 	body, _ := json.Marshal(chatReplyTurnText(msgs, m.server.cliCommandName()))
 	if _, rpcErr := m.submitTurnHeld(withBotTurnMail(ctx, taken), sid, body, "mail_"+taken[0]); rpcErr != nil {
-		finish(msgs, false)
+		if rpcErr.Code == "conflict" {
+			// The chat changed since it was looked at: a later pass tries again.
+			settle(msgs, false)
+			return "queued"
+		}
+		// It stays claimed and unread: check returns it, and no pass tries it again.
 		s.logDiag("bot_reply_delivery_failed", map[string]any{"sessionId": sid, "error": rpcErr.Message})
+		m.mu.Lock()
+		if rec := m.sessions[sid]; rec != nil {
+			m.noteChatLocked(rec, "error", "A bot replied, but this chat could not start a turn for it: "+rpcErr.Message)
+		}
+		m.mu.Unlock()
 		return "queued"
 	}
-	finish(msgs, true)
+	settle(msgs, true)
 	return "woke"
+}
+
+// promptOpenLocked reports an approval or question of the chat still waiting for an answer.
+func promptOpenLocked(rec *persistedAgentSession) bool {
+	for _, prompt := range rec.PendingPrompts {
+		if !prompt.Resolved {
+			return true
+		}
+	}
+	return false
 }
 
 // chatReplyTurnText is the turn a bot's replies open in a person's chat.

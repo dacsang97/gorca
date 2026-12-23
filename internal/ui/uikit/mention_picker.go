@@ -32,6 +32,11 @@ type MentionSource struct {
 	Replace   func(start, end int, s string)
 	// Picked hears a pick after it was written: where its "@" is, in runes. It may be nil.
 	Picked func(start int, c MentionCandidate)
+	// Done says the mention from the "@" at start to the caret is a pick already made, so the
+	// list stays down and Enter sends. It may be nil.
+	Done func(start, caret int) bool
+	// Typed says a name typed in full counts as picked here. It may be nil.
+	Typed func() bool
 }
 
 // MentionPicker completes "@Name" in a message field. Its owner tells it of changes (Refresh),
@@ -74,8 +79,13 @@ func (m *MentionPicker) Refresh() {
 		if !ok || start != m.dismissed {
 			m.dismissed = -1
 		}
-		if ok && start != m.dismissed {
-			if items := matchMentions(m.source.Candidates(), query); len(items) > 0 {
+		if ok && start != m.dismissed && (m.source.Done == nil || !m.source.Done(start, to)) {
+			all := m.source.Candidates()
+			items := matchMentions(all, query)
+			if m.source.Typed != nil && m.source.Typed() && namesOne(all, query) {
+				items = nil
+			}
+			if len(items) > 0 {
 				next = mentionMenu{start: start, end: to, items: items}
 				next.at = slices.IndexFunc(items, func(c MentionCandidate) bool { return !c.Disabled })
 				if old := m.menu.Peek(); old.at >= 0 && old.at < len(old.items) {
@@ -264,6 +274,20 @@ func mentionQuery(text string, caret int) (start int, query string, ok bool) {
 		}
 	}
 	return 0, "", false
+}
+
+// namesOne says query is one candidate's whole name and no longer name starts with it.
+func namesOne(all []MentionCandidate, query string) bool {
+	q, whole := FoldMentionName(query), 0
+	for _, c := range all {
+		switch name := FoldMentionName(c.Name); {
+		case name == q:
+			whole++
+		case strings.HasPrefix(name, q):
+			return false
+		}
+	}
+	return whole == 1
 }
 
 // matchMentions is what a query offers: the names it starts, then those one of whose later

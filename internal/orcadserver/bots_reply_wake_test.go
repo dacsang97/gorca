@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcadserver/agentwire"
+	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
+	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
 // askBeta sends a question from the plain chat and returns its message id once Beta's turn runs.
@@ -175,5 +177,232 @@ func TestAWakeTurnKeepsTheChatsPermissionMode(t *testing.T) {
 				t.Fatalf("stored mode became %q", got)
 			}
 		})
+	}
+}
+
+// pass runs the delivery loop's work for one chat as it is now.
+func (e *mailEnv) pass() { e.srv.orchestrationPass(context.Background()) }
+
+// answered leaves Beta's answer pending for the plain chat, which is still at work: nothing
+// delivers it until ended settles that turn.
+func (e *mailEnv) answered(t *testing.T) (sid, reply string) {
+	t.Helper()
+	sid = e.plainChat(t)
+	e.ownerSends(t, sid, "ask Beta")
+	e.askBeta(t)
+	e.claude(e.betaHome, claudeInit, claudeResult("Green.", "b1"))
+	waitFor(t, "the answer", func() bool { return e.pending(sid) == 1 })
+	h := e.srv.orchestration
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return sid, h.pendingMailLocked(time.Now())[sessionMailbox(sid)][0].ID
+}
+
+// ended settles the plain chat's turn and applies then before any delivery can look at the
+// chat: a delivery takes the turn mutex first.
+func (e *mailEnv) ended(t *testing.T, sid string, then func(rec *persistedAgentSession)) {
+	t.Helper()
+	mu := e.m.sessionTurnMutex(sid)
+	mu.Lock()
+	defer mu.Unlock()
+	e.claude(sid, claudeInit, claudeResult("asked", "p1"))
+	e.idle(t, sid)
+	e.m.mu.Lock()
+	defer e.m.mu.Unlock()
+	then(e.m.sessions[sid])
+}
+
+// A request whose sender Orca did not prove gets no wake, however the bot's turn ends.
+func TestAForgedRequestWakesNoChat(t *testing.T) {
+	for name, end := range map[string]func(e *mailEnv, id string){
+		"answered": func(e *mailEnv, id string) {
+			e.srv.settleBotMail(e.betaHome, []string{id}, "answered", "Green.", false)
+		},
+		"could not finish": func(e *mailEnv, id string) {
+			e.srv.settleBotMail(e.betaHome, []string{id}, "could_not_finish", "", false)
+		},
+		"reply": func(e *mailEnv, id string) {
+			if _, rpcErr := e.srv.orchestrationSend(context.Background(), "orchestration.reply", mustJSON(map[string]any{"id": id, "body": "Green.", "callerToolToken": "tt_beta"})); rpcErr != nil {
+				panic(rpcErr)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newMailEnv(t)
+			e.m.mu.Lock()
+			e.m.sessions[e.betaHome].ToolToken = "tt_beta"
+			e.m.toolTokens["tt_beta"] = map[string]string{"ORCA_AGENT_SESSION_ID": e.betaHome}
+			e.m.mu.Unlock()
+			victim := e.plainChat(t)
+			// Beta's chat has had bot mail, so a question to its mailbox is taken as Beta's.
+			if _, rpcErr := e.sendMail(t, map[string]any{"to": "bot:Beta", "body": "hello", "callerToolToken": "tt_alpha"}); rpcErr != nil {
+				t.Fatalf("send: %+v", rpcErr)
+			}
+			out, rpcErr := e.srv.orchestrationSend(context.Background(), "orchestration.ask", mustJSON(map[string]any{"to": sessionMailbox(e.betaHome), "from": sessionMailbox(victim), "question": "Green?"}))
+			if rpcErr != nil {
+				t.Fatalf("ask: %+v", rpcErr)
+			}
+			var asked struct{ MessageID string }
+			_ = json.Unmarshal(mustJSON(out), &asked)
+			if asked.MessageID == "" {
+				t.Fatalf("receipt: %s", mustJSON(out))
+			}
+			end(e, asked.MessageID)
+			e.pass()
+			if n, p := len(e.sendsTo(victim)), e.pending(victim); n != 0 || p != 0 {
+				t.Fatalf("victim: %d turns, %d pending", n, p)
+			}
+		})
+	}
+}
+
+// A chat's own ask, proven by its tool token, gets the bot's words and is woken by them.
+func TestAChatsAskIsAnsweredAndWakesIt(t *testing.T) {
+	e := newMailEnv(t)
+	sid := e.plainChat(t)
+	if _, rpcErr := e.sendMail(t, map[string]any{"to": "bot:Beta", "body": "hello", "callerToolToken": "tt_alpha"}); rpcErr != nil {
+		t.Fatalf("send: %+v", rpcErr)
+	}
+	if _, rpcErr := e.srv.orchestrationSend(context.Background(), "orchestration.ask", mustJSON(map[string]any{"to": sessionMailbox(e.betaHome), "question": "Green?", "callerToolToken": "tt_plain"})); rpcErr != nil {
+		t.Fatalf("ask: %+v", rpcErr)
+	}
+	h := e.srv.orchestration
+	h.mu.Lock()
+	id := h.state.Messages[len(h.state.Messages)-1].ID
+	h.mu.Unlock()
+	e.srv.settleBotMail(e.betaHome, []string{id}, "answered", "Green since 10.", false)
+	e.pass()
+	waitFor(t, "the wake", func() bool { return len(e.sendsTo(sid)) == 1 })
+	if got := e.sendsTo(sid)[0].text; !strings.Contains(got, "Green since 10.") {
+		t.Fatalf("wake:\n%s", got)
+	}
+}
+
+// A wake that cannot start is tried once, said once, and left for check.
+func TestAWakeThatCannotStartIsNotTriedAgain(t *testing.T) {
+	e := newMailEnv(t)
+	sid, id := e.answered(t)
+	e.ended(t, sid, func(rec *persistedAgentSession) { rec.Agent = "gone" })
+	for range 3 {
+		e.pass()
+	}
+	notes := 0
+	for _, item := range e.rec(sid).Items {
+		if strings.Contains(item.Text, "could not start a turn") {
+			notes++
+		}
+	}
+	if m := e.msg(id); notes != 1 || !m.Woken || m.Read || len(e.sendsTo(sid)) != 1 {
+		t.Fatalf("notes %d, message %+v", notes, m)
+	}
+}
+
+// What passes by itself is waited out without claiming; a staged switch stays the user's.
+func TestAWakeWaitsOutAPromptAndAStagedSwitch(t *testing.T) {
+	for name, hold := range map[string]struct {
+		set, clear func(rec *persistedAgentSession)
+	}{
+		"open prompt": {
+			func(r *persistedAgentSession) { r.PendingPrompts = map[string]*pendingPromptState{"p": {}} },
+			func(r *persistedAgentSession) { r.PendingPrompts = nil },
+		},
+		"staged switch": {
+			func(r *persistedAgentSession) { r.StagedTarget = &stagedChatTarget{Agent: "codex"} },
+			func(r *persistedAgentSession) { r.StagedTarget = nil },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newMailEnv(t)
+			sid, id := e.answered(t)
+			e.ended(t, sid, hold.set)
+			e.pass()
+			rec := e.rec(sid)
+			if m := e.msg(id); m.Woken || len(e.sendsTo(sid)) != 1 || rec.Agent != "claude" {
+				t.Fatalf("woke: %+v, agent %s", m, rec.Agent)
+			}
+			// A switch staged once the pass has looked is not committed either.
+			if name == "staged switch" {
+				if _, rpcErr := e.m.submitTurn(withBotTurnMail(context.Background(), []string{id}), sid, mustJSON("x"), "m1"); rpcErr == nil || e.rec(sid).Agent != "claude" || e.rec(sid).StagedTarget == nil {
+					t.Fatalf("committed: %+v", rpcErr)
+				}
+			}
+			e.m.mu.Lock()
+			hold.clear(e.m.sessions[sid])
+			e.m.mu.Unlock()
+			e.pass()
+			waitFor(t, "the wake", func() bool { return len(e.sendsTo(sid)) == 2 })
+		})
+	}
+}
+
+// The user's send racing a wake waits its turn in the queue.
+func TestAnOwnersSendRacingAWakeIsQueued(t *testing.T) {
+	e := newMailEnv(t)
+	sid, id := e.answered(t)
+	h := e.srv.orchestration
+	e.ended(t, sid, func(*persistedAgentSession) {
+		h.mu.Lock() // stalls the wake at its claim, the turn mutex held
+	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.srv.deliverChatReplies(context.Background(), sid, []string{id})
+	}()
+	mu := e.m.sessionTurnMutex(sid)
+	waitFor(t, "the wake", func() bool {
+		if mu.TryLock() {
+			mu.Unlock()
+			return false
+		}
+		return true
+	})
+	sent := make(chan *orcarpc.RPCError, 1)
+	go func() {
+		rec := e.rec(sid)
+		_, rpcErr, _ := e.m.dispatch(context.Background(), nil, localrpc.Request{ID: "1", Method: "agentSession.send", Params: mustJSON(map[string]any{
+			"envelope":  orcarpc.AgentSessionMutationEnvelope{SessionID: sid, ClientOperationID: "race", ExpectedRuntimeFence: &rec.Fence},
+			"sessionId": sid, "text": "mine",
+		})})
+		sent <- rpcErr
+	}()
+	time.Sleep(100 * time.Millisecond) // the send reaches the turn mutex
+	h.mu.Unlock()
+	if rpcErr := <-sent; rpcErr != nil {
+		t.Fatalf("send: %+v", rpcErr)
+	}
+	<-done
+	if q := e.rec(sid).QueuedMessages; len(q) != 1 || q[0].Text != "mine" {
+		t.Fatalf("queued: %+v", q)
+	}
+}
+
+// Looking at a chat's folder waits on the catalog without holding every chat.
+func TestAWakeReadsTheFolderOffTheSessionsLock(t *testing.T) {
+	e := newMailEnv(t)
+	sid, id := e.answered(t)
+	st := e.srv.catalog.state
+	e.ended(t, sid, func(rec *persistedAgentSession) {
+		rec.WorktreeID = "folder:slow"
+		st.mu.Lock() // a slow catalog
+	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.srv.deliverChatReplies(context.Background(), sid, []string{id})
+	}()
+	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-done:
+		t.Error("the wake never waited on the catalog")
+	default:
+	}
+	free := e.m.mu.TryLock()
+	if free {
+		e.m.mu.Unlock()
+	}
+	st.mu.Unlock()
+	<-done
+	if !free {
+		t.Fatal("every chat stalled behind the folder check")
 	}
 }

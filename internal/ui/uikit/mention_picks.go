@@ -123,10 +123,11 @@ func (d *MentionPicks) remember() {
 	d.history[d.text] = slices.Clone(d.picks)
 }
 
-// Add records a pick just written into text.
+// Add records a pick just written into text, in place of any it was written over.
 func (d *MentionPicks) Add(text string, pick MentionPick, caret int) {
 	d.Sync(text, caret)
 	d.text = text
+	d.picks = slices.DeleteFunc(d.picks, func(p MentionPick) bool { return p.Start < pick.End && pick.Start < p.End })
 	d.picks = append(d.picks, pick)
 	slices.SortFunc(d.picks, func(a, b MentionPick) int { return a.Start - b.Start })
 	d.remember()
@@ -145,6 +146,11 @@ func (d *MentionPicks) Reset() {
 	d.picks, d.text, d.history, d.order = nil, "", nil, nil
 }
 
+// Ends reports whether a pick that still reads as a mention takes the runes [start, end) of text.
+func (d *MentionPicks) Ends(text string, start, end int) bool {
+	return slices.ContainsFunc(ReadingMentions(text, d.picks), func(p MentionSpan) bool { return p.Start == start && p.End == end })
+}
+
 // MentionSpan is a pick that still reads as a mention, with its bytes in the draft.
 type MentionSpan struct {
 	MentionPick
@@ -155,24 +161,27 @@ type MentionSpan struct {
 func ReadingMentions(text string, picks []MentionPick) []MentionSpan {
 	var out []MentionSpan
 	at, runes := 0, 0
-	seek := func(to int) bool {
-		for runes < to && at < len(text) {
-			_, size := utf8.DecodeRuneInString(text[at:])
-			at += size
-			runes++
-		}
-		return runes == to
-	}
 	for _, p := range picks {
-		if !seek(p.Start) {
-			break
+		// A pick that does not fit the text is passed over, never read past: the ones after
+		// it are found from the last that did.
+		if p.Start < runes || p.End <= p.Start {
+			continue
 		}
-		from := at
-		if !seek(p.End) {
-			break
+		from, n := at, runes
+		for n < p.Start && from < len(text) {
+			_, size := utf8.DecodeRuneInString(text[from:])
+			from += size
+			n++
 		}
-		if text[from:at] == "@"+p.Name && orcarpc.MentionMayStart(text, from) && orcarpc.MentionMayEnd(text[at:]) {
-			out = append(out, MentionSpan{p, from, at})
+		to := from
+		for n < p.End && to < len(text) {
+			_, size := utf8.DecodeRuneInString(text[to:])
+			to += size
+			n++
+		}
+		if n == p.End && text[from:to] == "@"+p.Name && orcarpc.MentionMayStart(text, from) && orcarpc.MentionMayEnd(text[to:]) {
+			out = append(out, MentionSpan{p, from, to})
+			at, runes = to, p.End
 		}
 	}
 	return out

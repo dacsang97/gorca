@@ -64,3 +64,29 @@ func TestPicksFollowTheDraftsEdits(t *testing.T) {
 		t.Errorf("undo of one letter: %q", got)
 	}
 }
+
+// A pick written over another replaces it, and a pick that does not fit hides no other.
+func TestAPickOverAPickReplacesIt(t *testing.T) {
+	d := &MentionPicks{}
+	d.Add("@Ada", MentionPick{Start: 0, End: 4, ID: "a1", Name: "Ada"}, 4)
+	d.Add("@Ada ", MentionPick{Start: 0, End: 4, ID: "a2", Name: "Ada"}, 5)
+	d.Sync("@Ada and @Bo", 12)
+	d.Add("@Ada and @Bob ", MentionPick{Start: 9, End: 13, ID: "b", Name: "Bob"}, 14)
+	if got, want := wire(d), "[Bot: Ada](bot:a2) and [Bot: Bob](bot:b) "; got != want {
+		t.Errorf("%q, want %q", got, want)
+	}
+
+	// The draft typed back to "@Ad" and picked again must not bring the earlier bot back.
+	d = &MentionPicks{}
+	d.Add("@Ada ", MentionPick{Start: 0, End: 4, ID: "a1", Name: "Ada"}, 5)
+	d.Sync("@Ad", 3)
+	d.Add("@Ada ", MentionPick{Start: 0, End: 4, ID: "a2", Name: "Ada"}, 5)
+	if got, want := wire(d), "[Bot: Ada](bot:a2) "; got != want {
+		t.Errorf("after typing back: %q, want %q", got, want)
+	}
+
+	bad := []MentionPick{{Start: 0, End: 4, ID: "a1", Name: "Ada"}, {Start: 2, End: 40, ID: "x", Name: "X"}, {Start: 5, End: 40, ID: "x", Name: "X"}, {Start: 5, End: 8, ID: "b", Name: "Bo"}}
+	if got, want := LinkMentions("@Ada @Bo", bad), "[Bot: Ada](bot:a1) [Bot: Bo](bot:b)"; got != want {
+		t.Errorf("past a bad pick: %q, want %q", got, want)
+	}
+}

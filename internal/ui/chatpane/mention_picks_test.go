@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
 )
@@ -139,5 +140,60 @@ func TestShownCopiedAndQuotedTextsHideTheLink(t *testing.T) {
 	}
 	if s.reply == nil || s.reply.excerpt != "ask @Ada please" {
 		t.Errorf("quote %+v", s.reply)
+	}
+}
+
+// Enter right after a finished mention sends: after a pick, and in a group, which reads typed
+// names, after a name only one member has.
+func TestEnterSendsAfterAFinishedMention(t *testing.T) {
+	ada := []uikit.MentionCandidate{{ID: "a1", Name: "Ada"}}
+	for name, tc := range map[string]struct {
+		members []uikit.MentionCandidate
+		group   bool
+		// typed is what is typed, "\n" an Enter and "\b" a Backspace.
+		typed, want string
+	}{
+		"picked":                 {ada, false, "@Ad\n\b\n", "[Bot: Ada](bot:a1)"},
+		"typed in a chat picks":  {ada, false, "@Ada\n", ""},
+		"typed in a group sends": {ada, true, "hi @Ada\n", "hi @Ada"},
+		"longer name in a group": {append(ada, uikit.MentionCandidate{ID: "l", Name: "Ada Lovelace"}), true, "hi @Ada\n", ""},
+		"two of a name":          {append(ada, uikit.MentionCandidate{ID: "a2", Name: "Ada"}), true, "hi @Ada\n", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var sent string
+			cb := Callbacks{
+				OnSend:   func(_, _, text string, _ []PendingAttachment) { sent = text },
+				Mentions: func() []uikit.MentionCandidate { return tc.members },
+			}
+			var tt *ui.Tester
+			if tc.group {
+				room := GroupRoom{Name: "Crew"}
+				for _, c := range tc.members {
+					room.Names = append(room.Names, orcarpc.MentionName{ID: c.ID, Name: c.Name})
+				}
+				tt = newGroupView(t, NewSessionState("group:g/", "", ""), room, cb).Tester
+			} else {
+				tt = pane(t, newChat(t, snapshot(t, false, nil)), &cb, 800, 700)
+			}
+			frames := func() { tt.Frame(); tt.Frame() }
+			frames()
+			if err := tt.Click("Message"); err != nil {
+				t.Fatal(err, tt.Texts())
+			}
+			for _, r := range tc.typed {
+				switch r {
+				case '\n':
+					tt.Key(0, ui.KeyEnter)
+				case '\b':
+					tt.Key(0, ui.KeyBackspace)
+				default:
+					tt.Type(string(r))
+				}
+				frames()
+			}
+			if strings.TrimSpace(sent) != tc.want {
+				t.Fatalf("sent %q, want %q", sent, tc.want)
+			}
+		})
 	}
 }

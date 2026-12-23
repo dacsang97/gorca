@@ -288,7 +288,7 @@ func (m *agentSessionManager) dropStagedTarget(sessionID string, staged *stagedC
 // turnAgent finds the agent the chat's next turn runs on and its program:
 // the chat's own, or the one a staged switch names. staged is that switch,
 // which the caller commits before it records the turn.
-func (m *agentSessionManager) turnAgent(sessionID, text string) (spec *chatAgent, binPath string, staged *stagedChatTarget, rpcErr *orcarpc.RPCError) {
+func (m *agentSessionManager) turnAgent(sessionID, text string, replyWake bool) (spec *chatAgent, binPath string, staged *stagedChatTarget, rpcErr *orcarpc.RPCError) {
 	m.mu.Lock()
 	rec := m.sessions[sessionID]
 	if rec == nil {
@@ -296,6 +296,11 @@ func (m *agentSessionManager) turnAgent(sessionID, text string) (spec *chatAgent
 		return nil, "", nil, rpcError("not_found", "Session not found")
 	}
 	staged = rec.StagedTarget
+	if staged != nil && replyWake && rec.Bot == nil {
+		// A switch the user picked is committed by their own message, never by a turn nobody sent.
+		m.mu.Unlock()
+		return nil, "", nil, rpcError("conflict", "This chat has an agent switch waiting for your next message")
+	}
 	agent, current := nextTurnAgent(rec), rec.Agent
 	if staged != nil {
 		// The mode may have been tightened after the switch was staged.

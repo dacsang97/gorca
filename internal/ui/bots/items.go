@@ -195,6 +195,10 @@ func (v *view) itemReply(key string, draft func() string, post func()) {
 		Text:       value.Peek,
 		Selection:  field.TextSelection,
 		Composing:  field.Composing,
+		Done: func(start, caret int) bool {
+			sync()
+			return picks.Ends(value.Peek(), start, caret)
+		},
 		Replace: func(start, end int, text string) {
 			field.ReplaceText(start, end, text)
 			changed(value.Peek())

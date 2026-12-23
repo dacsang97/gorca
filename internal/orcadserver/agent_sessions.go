@@ -1804,6 +1804,11 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 		if len(bodyRaw) == 0 && firstNonempty(p.Text, p.Prompt) != "" {
 			bodyRaw, _ = json.Marshal(firstNonempty(p.Text, p.Prompt))
 		}
+		// Held from the busy check to the admission: a turn another sender is starting, a bot
+		// reply's wake among them, queues this message instead of refusing it.
+		turnMu := m.sessionTurnMutex(p.Envelope.SessionID)
+		turnMu.Lock()
+		defer turnMu.Unlock()
 		m.mu.Lock()
 		rec := m.sessions[p.Envelope.SessionID]
 		if rec == nil {
@@ -1877,7 +1882,7 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 		}
 		m.mu.Unlock()
 
-		val, rpcErr := m.submitTurn(withOwnerMessage(ctx), p.Envelope.SessionID, bodyRaw, msgID)
+		val, rpcErr := m.submitTurnHeld(withOwnerMessage(ctx), p.Envelope.SessionID, bodyRaw, msgID)
 		if rpcErr != nil {
 			return nil, rpcErr, true
 		}

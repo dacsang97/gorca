@@ -322,7 +322,7 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 	for {
 		var staged *stagedChatTarget
 		var rpcErr *orcarpc.RPCError
-		if spec, binPath, staged, rpcErr = m.turnAgent(sessionID, text); rpcErr != nil {
+		if spec, binPath, staged, rpcErr = m.turnAgent(sessionID, text, len(botTurnMail(ctx)) > 0); rpcErr != nil {
 			return nil, rpcErr
 		}
 		// Build the bot instructions for the staged agent, including on a retry

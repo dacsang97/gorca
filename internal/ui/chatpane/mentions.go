@@ -21,6 +21,12 @@ func (v *view) mentionPicker(field *ui.TextAreaElement) *uikit.MentionPicker {
 		Selection:  field.TextSelection,
 		Composing:  field.Composing,
 		Replace:    func(start, end int, text string) { field.ReplaceText(start, end, text) },
+		// A group reads typed names; another chat only what was picked.
+		Typed: func() bool { return s.mentions != nil },
+		Done: func(start, caret int) bool {
+			s.syncPicks()
+			return s.picks.Ends(s.composer.String(), start, caret)
+		},
 		Picked: func(start int, c uikit.MentionCandidate) {
 			if s.mentions != nil {
 				return
