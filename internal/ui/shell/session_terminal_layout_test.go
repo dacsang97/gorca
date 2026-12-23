@@ -380,3 +380,60 @@ func TestSplitTerminalHeaderKeepsOneEntryPerTab(t *testing.T) {
 		t.Fatalf("clicking the projected header switched back to the old pane: %s", handle)
 	}
 }
+
+func TestSwitchingTabsPreservesFocusedSplitPanel(t *testing.T) {
+	leaf := func(id string) *orcarpc.TerminalLayoutNode {
+		return &orcarpc.TerminalLayoutNode{Type: "leaf", LeafID: id}
+	}
+	parent := &orcarpc.TerminalParentLayout{ActiveLeafID: "bottom", Root: &orcarpc.TerminalLayoutNode{
+		Type: "split", Direction: "vertical", First: leaf("left"),
+		Second: &orcarpc.TerminalLayoutNode{Type: "split", Direction: "horizontal", First: leaf("right"), Second: leaf("bottom")},
+	}}
+	snap := &orcarpc.SessionTabsSnapshot{
+		Worktree: "wt", ActiveTabID: "terminal::bottom", ActiveGroupID: "main",
+		TabGroups: []orcarpc.SessionTabGroup{{ID: "main", ActiveTabID: "terminal", TabOrder: []string{"terminal", "editor"}}},
+		Tabs: []orcarpc.SessionTabItem{
+			{ID: "terminal", Type: "terminal", Title: "Left", ParentTabID: "terminal", LeafID: "left", PtyID: "pty-left", Terminal: "pty-left", ParentLayout: parent},
+			{ID: "terminal::right", Type: "terminal", Title: "Right", ParentTabID: "terminal", LeafID: "right", PtyID: "pty-right", Terminal: "pty-right", ParentLayout: parent},
+			{ID: "terminal::bottom", Type: "terminal", Title: "Bottom", ParentTabID: "terminal", LeafID: "bottom", PtyID: "pty-bottom", Terminal: "pty-bottom", ParentLayout: parent, IsActive: true},
+			{ID: "editor", Type: "file", Title: "notes.go", RelativePath: "notes.go", Mode: "edit"},
+		},
+	}
+	app := NewApp(state.NewStore(nil), nil, "")
+	app.Layout.SwitchWorkspace("wt")
+	app.applySessionTabsSnapshot("wt", snap, nil)
+	if handle, _ := app.activeTabIdentity(); handle != "pty-bottom" {
+		t.Fatalf("expected initial focus on pty-bottom, got %q", handle)
+	}
+
+	// Focus the first panel locally, then switch away to the editor tab and back.
+	app.focusWorkspacePane("pane-main-left")
+	if handle, _ := app.activeTabIdentity(); handle != "pty-left" {
+		t.Fatalf("expected focus on pty-left, got %q", handle)
+	}
+
+	h, ok := app.tabHeader()
+	if !ok {
+		t.Fatal("missing tab header")
+	}
+	app.selectWorkspaceTab(h.leaf.PaneID, "orca-editor")
+	if _, id := app.activeTabIdentity(); id != "" || app.Layout.FindPane(app.Layout.FocusedPaneID).Tabs[app.Layout.FindPane(app.Layout.FocusedPaneID).ActiveTab].ID != "orca-editor" {
+		t.Fatalf("did not switch to editor tab")
+	}
+
+	pane := app.Layout.FindPane(app.Layout.FocusedPaneID)
+	var termTabID string
+	for _, tab := range pane.Tabs {
+		if tab.Kind == splittree.TabTerminal {
+			termTabID = tab.ID
+			break
+		}
+	}
+	if termTabID == "" {
+		t.Fatal("missing terminal tab in pane after switching to editor")
+	}
+	app.selectWorkspaceTab(pane.PaneID, termTabID)
+	if handle, _ := app.activeTabIdentity(); handle != "pty-left" {
+		t.Fatalf("switching back jumped to %q instead of preserving pty-left", handle)
+	}
+}

@@ -523,6 +523,7 @@ func (a *App) focusWorkspacePane(paneID string) {
 	a.persistLayoutAsync()
 	if pane.ActiveTab >= 0 && pane.ActiveTab < len(pane.Tabs) {
 		tab := pane.Tabs[pane.ActiveTab]
+		a.updateCachedHostLeafFocusLocked(tab)
 		if tab.Kind != splittree.TabTerminal || tab.TerminalHandle != "" {
 			a.queueHostTabSelection(tab, "")
 		}

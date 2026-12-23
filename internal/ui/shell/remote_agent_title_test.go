@@ -255,3 +255,55 @@ func TestTerminalSnapshotReplacesPreviousAgentTitle(t *testing.T) {
 	apply("claude", "Claude Code")
 	check("claude", "Check the migration plan")
 }
+
+func TestTerminalTitleClearsWhenAgentExitsOrSessionChanges(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	app.Layout.SwitchWorkspace("wt")
+	const handle = "term_switch_work"
+	apply := func(oscTitle string, status *orcarpc.SessionTabAgentStatus) {
+		t.Helper()
+		app.applySessionTabsSnapshot("wt", &orcarpc.SessionTabsSnapshot{
+			Worktree: "wt",
+			Tabs: []orcarpc.SessionTabItem{{
+				ID:          "tab",
+				Type:        "terminal",
+				Status:      "ready",
+				Terminal:    handle,
+				Title:       oscTitle,
+				LaunchAgent: "claude",
+				AgentStatus: status,
+			}},
+		}, nil)
+	}
+
+	app.setLocalHookTitles(map[string]string{handle: "Old Claude task"})
+	apply("Claude Code", &orcarpc.SessionTabAgentStatus{AgentType: "claude", State: "working"})
+	if tab := app.Layout.Root.Tabs[0]; tab.Title != "Old Claude task" || tab.GeneratedTitle != "Old Claude task" {
+		t.Fatalf("initial tab = %+v", tab)
+	}
+
+	// Exiting the agent back to the shell must drop the old task title even when LaunchAgent is set.
+	app.applyLocalHookTitles(map[string]string{}, true)
+	apply("zsh", nil)
+	if tab := app.Layout.Root.Tabs[0]; tab.Title != "zsh" || tab.GeneratedTitle != "" {
+		t.Fatalf("stale task title survived agent exit: %+v", tab)
+	}
+
+	// Live OSC updates from new non-agent work must apply once GeneratedTitle is cleared.
+	app.UpdateTerminalTitle(handle, "vim main.go")
+	if tab := app.Layout.Root.Tabs[0]; tab.Title != "vim main.go" {
+		t.Fatalf("live OSC title blocked after exit: %+v", tab)
+	}
+
+	// Starting a new session with the same provider clears the old hook title before the next prompt.
+	app.applyLocalHookTitles(map[string]string{handle: "New task"}, true)
+	apply("Claude Code", &orcarpc.SessionTabAgentStatus{AgentType: "claude", State: "working"})
+	if tab := app.Layout.Root.Tabs[0]; tab.Title != "New task" || tab.GeneratedTitle != "New task" {
+		t.Fatalf("expected new task title, got %+v", tab)
+	}
+	app.applyLocalHookTitles(map[string]string{}, true)
+	apply("Claude Code", &orcarpc.SessionTabAgentStatus{AgentType: "claude", State: "working"})
+	if tab := app.Layout.Root.Tabs[0]; tab.Title != "Claude Code" || tab.GeneratedTitle != "" {
+		t.Fatalf("old task title leaked across session reset: %+v", tab)
+	}
+}

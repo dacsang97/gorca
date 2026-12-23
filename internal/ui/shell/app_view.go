@@ -113,6 +113,7 @@ type App struct {
 	sleepingWorkspaces map[string]bool
 	localHookTitles    map[string]string
 	localHookMessages  map[string]string
+	terminalOSCTitles  map[string]string
 	sessionTabTitles   map[string]sessionTabTitleEntry
 	inactiveTabTitles  map[string]map[string]string
 	launcher           launcherHost
@@ -302,6 +303,7 @@ func (a *App) replaceClient(c *orcarpc.Client) {
 	a.shellInventory = nil
 	a.localHookTitles = nil
 	a.localHookMessages = nil
+	a.terminalOSCTitles = nil
 	a.sessionTabTitles = nil
 	a.sleepingWorkspaces = nil
 	a.tabSelection, a.tabSelectionQueued, a.tabSnapshotRevisions = nil, nil, nil
@@ -474,6 +476,12 @@ func (a *App) UpdateTerminalTitle(handle, title string) {
 	if handle == "" || cleaned == "" {
 		return
 	}
+	a.mu.Lock()
+	if a.terminalOSCTitles == nil {
+		a.terminalOSCTitles = make(map[string]string)
+	}
+	a.terminalOSCTitles[handle] = cleaned
+	a.mu.Unlock()
 	changed := false
 	a.Layout.Lock()
 	for _, pane := range a.Layout.AllWorkspacePanes() {
