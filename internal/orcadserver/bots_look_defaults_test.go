@@ -481,3 +481,66 @@ func TestARestartDuringALookEndsItsTurnAndChat(t *testing.T) {
 	}
 	finishLook(t, e, e.alpha)
 }
+
+// A consent mark that cannot be written is an error to the owner, never "on" in the UI while the
+// bot is off.
+func TestTurningLookAroundOnFailsLoudlyWhenConsentCannotBeSaved(t *testing.T) {
+	e := newMailEnv(t)
+	blocked := filepath.Join(t.TempDir(), "not-a-folder")
+	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := lookAroundConsentDir
+	lookAroundConsentDir = func() string { return filepath.Join(blocked, "marks") }
+	t.Cleanup(func() { lookAroundConsentDir = old })
+
+	if _, err := e.call(t, "bots.lookAround.set", map[string]any{"botId": e.alpha, "on": true}); err == nil || err.Code != "consent_not_saved" {
+		t.Fatalf("set on without a place for the mark: %+v", err)
+	}
+	if _, err := e.call(t, "bots.update", map[string]any{"botId": e.alpha, "updates": map[string]any{"lookAround": map[string]any{"on": true}}}); err == nil || err.Code != "consent_not_saved" {
+		t.Fatalf("update on without a place for the mark: %+v", err)
+	}
+	if la := listedLookAround(t, e.botsTestEnv, e.alpha); la["on"] != false {
+		t.Fatalf("listed as on though the bot would not look: %v", la)
+	}
+	// Turning it off needs no mark and works.
+	e.mustCall(t, "bots.lookAround.set", map[string]any{"botId": e.alpha, "off": true})
+}
+
+// A look skipped by the daily limit is a notice, not "Last look failed" (the bot's error).
+func TestALookSkippedByTheDailyLimitIsANoticeNotAnError(t *testing.T) {
+	e := newMailEnv(t)
+	ctx := context.Background()
+	e.mustCall(t, "bots.lookAround.set", map[string]any{"botId": e.alpha, "on": true, "everyDay": true, "every": "mornings"})
+	db, _ := e.srv.botItemsDB()
+	for range lookAroundScheduledPerDay {
+		if _, err := db.Exec(`INSERT INTO bot_look_runs(bot_id, started_at, kind, failed) VALUES(?, ?, 'slot', 0)`, e.beta, time.Now().UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := time.Now()
+	slot := time.Date(at.Year(), at.Month(), at.Day()+1, 8, 0, 0, 0, at.Location())
+	e.srv.tickLookArounds(ctx, slot.Add(30*time.Second))
+	st := e.srv.lookStateOf(ctx, e.alpha)
+	if !strings.Contains(st.Notice.String, "Skipped this look") || st.Error.Valid || st.RunningSession.Valid {
+		t.Fatalf("state after a skipped look: %+v", st)
+	}
+	state := e.mustCall(t, "bots.activity", map[string]any{"botId": e.alpha})["upNext"].(map[string]any)["state"].(map[string]any)
+	if state["error"] != nil || !strings.Contains(fmt.Sprint(state["notice"]), "Skipped this look") {
+		t.Fatalf("activity state: %v", state)
+	}
+	if la := e.mustCall(t, "bots.activity", map[string]any{"botId": e.alpha})["lookAround"].(map[string]any); la["error"] != nil || la["notice"] == nil {
+		t.Fatalf("activity lookAround: %v", la)
+	}
+	// The next look that starts clears the notice.
+	if _, err := db.Exec(`DELETE FROM bot_look_runs`); err != nil {
+		t.Fatal(err)
+	}
+	if out := e.mustCall(t, "bots.lookAround.lookNow", map[string]any{"botId": e.alpha}); out["started"] != true {
+		t.Fatalf("look now: %+v", out)
+	}
+	if st := e.srv.lookStateOf(ctx, e.alpha); st.Notice.Valid {
+		t.Fatalf("the notice outlived the next look: %+v", st)
+	}
+	finishLook(t, e, e.alpha)
+}

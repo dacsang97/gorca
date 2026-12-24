@@ -454,4 +454,6 @@ type LookState struct {
 	LastLookedAt, TookMs, NextAt int64
 	// Error is what went wrong on the last look, or why Look around turned itself off.
 	Error string
+	// Notice is why a look was skipped (a daily limit): not a failure.
+	Notice string
 }

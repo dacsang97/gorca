@@ -21,8 +21,11 @@ type ghSpec struct {
 	positional int               // how many selectors (a number, branch, URL or run id) it takes
 }
 
+// No --jq/-q: gh's jq reads the environment (`env`, `$ENV`), which holds tokens. Flags are an
+// allow-list, so every spelling of it (--jq x, --jq=x, -qx, -q x) is refused as an unknown flag.
+// --template stays: gh's templates have no env function.
 var ghCommonFlags = map[string]ghFlag{
-	"repo": {"R", true}, "json": {"", true}, "jq": {"q", true}, "template": {"t", true},
+	"repo": {"R", true}, "json": {"", true}, "template": {"t", true},
 }
 
 func ghFlags(extra map[string]ghFlag) map[string]ghFlag {
@@ -43,8 +46,8 @@ var lookGhSpecs = map[string]ghSpec{
 	"pr diff":    {ghFlags(map[string]ghFlag{"color": {"", true}, "name-only": {"", false}, "patch": {"", false}, "exclude": {"e", true}}), 1},
 	"issue view": {ghFlags(map[string]ghFlag{"comments": {"c", false}}), 1},
 	"issue list": {ghFlags(map[string]ghFlag{"assignee": {"a", true}, "author": {"A", true}, "label": {"l", true}, "limit": {"L", true}, "milestone": {"m", true}, "mention": {"", true}, "state": {"s", true}, "app": {"", true}}), 0},
-	"run view":   {ghFlags(map[string]ghFlag{"job": {"j", true}, "log": {"", false}, "log-failed": {"", false}, "verbose": {"v", false}, "exit-status": {"", false}, "attempt": {"", true}}), 1},
-	"run list":   {ghFlags(map[string]ghFlag{"all": {"a", false}, "branch": {"b", true}, "commit": {"c", true}, "created": {"", true}, "event": {"e", true}, "limit": {"L", true}, "status": {"s", true}, "user": {"u", true}, "workflow": {"", true}}), 0},
+	"run view":   {ghFlags(map[string]ghFlag{"job": {"j", true}, "log": {"", false}, "log-failed": {"", false}, "verbose": {"v", false}, "exit-status": {"", false}, "attempt": {"a", true}}), 1},
+	"run list":   {ghFlags(map[string]ghFlag{"all": {"a", false}, "branch": {"b", true}, "commit": {"c", true}, "created": {"", true}, "event": {"e", true}, "limit": {"L", true}, "status": {"s", true}, "user": {"u", true}, "workflow": {"w", true}}), 0},
 }
 
 var ghRepoName = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
@@ -125,7 +128,7 @@ func lookGhArgsOK(sub string, args []string) bool {
 				return false
 			}
 			if !f.value {
-				if has {
+				if has && val != "true" && val != "false" {
 					return false
 				}
 				continue

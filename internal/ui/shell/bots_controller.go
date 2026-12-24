@@ -834,7 +834,7 @@ func (a *App) loadLookAround(b bots.Bot) (bots.LookState, []bots.Suggestion) {
 			State struct {
 				Running                      bool
 				LastLookedAt, TookMs, NextAt int64
-				Error                        string
+				Error, Notice                string
 			}
 		}
 		LookAround struct{ Error string }
@@ -845,7 +845,7 @@ func (a *App) loadLookAround(b bots.Bot) (bots.LookState, []bots.Suggestion) {
 	l := bots.LookState{Read: true, Error: activity.LookAround.Error}
 	if up := activity.UpNext; up != nil {
 		st := up.State
-		l.Running, l.LastLookedAt, l.TookMs, l.NextAt, l.Error = st.Running, st.LastLookedAt, st.TookMs, st.NextAt, st.Error
+		l.Running, l.LastLookedAt, l.TookMs, l.NextAt, l.Error, l.Notice = st.Running, st.LastLookedAt, st.TookMs, st.NextAt, st.Error, st.Notice
 		return l, up.Items
 	}
 	return l, nil

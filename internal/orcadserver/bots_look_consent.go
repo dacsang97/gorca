@@ -7,6 +7,10 @@ package orcadserver
 // secret, and kept in the user's config folder, outside the profile folder. A bot record that
 // arrives from anywhere else (an import, a copied profile folder, a backup, a bot saved before this
 // existed) carries `lookAround.on` without it, so it is off until its owner turns it on here.
+//
+// The mark is not tamper-proof: its secret sits in the same file, so a process of the same user can
+// write a valid mark. It keeps a copied or imported record from acting as on; it is not a defence
+// against code running as the owner.
 
 import (
 	"crypto/hmac"

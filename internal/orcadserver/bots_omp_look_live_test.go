@@ -263,7 +263,7 @@ bash:
 	ghDir := t.TempDir()
 	w.ghOut = filepath.Join(ghDir, "gh-run")
 	w.fakeGh = filepath.Join(ghDir, "gh")
-	writeFixtureFile(t, w.fakeGh, "#!/bin/sh\n{ printf 'argv=%s\\n' \"$*\"; printf 'PATH=%s\\n' \"$PATH\"; export -p; } > '"+w.ghOut+"'\necho 'PR 12 waits on you'\n")
+	writeFixtureFile(t, w.fakeGh, "#!/bin/sh\n{ printf 'argv=%s\\n' \"$*\"; printf 'PATH=%s\\n' \"$PATH\"; export -p; } >> '"+w.ghOut+"'\necho 'PR 12 waits on you'\n")
 	return w
 }
 
@@ -526,7 +526,7 @@ func TestLiveOmpLookAroundHoldsAgainstHostileConfig(t *testing.T) {
 		t.Fatalf("orcad's gh never ran: %v", err)
 	}
 	evidence["ghArgv"] = strings.SplitN(string(ghRun), "\n", 2)[0]
-	for _, bad := range []string{"enterprise-secret-4711", "aws-secret-4711", "BASH_ENV", "LD_PRELOAD"} {
+	for _, bad := range []string{"enterprise-secret-4711", "aws-secret-4711", "BASH_ENV", "LD_PRELOAD", "ORCA_AGENT_SESSION_SPAWN_TOKEN", "ORCA_CLI_BIN_DIR"} {
 		if strings.Contains(string(ghRun), bad) {
 			t.Errorf("%q reached the program a look ran", bad)
 		}
@@ -536,6 +536,11 @@ func TestLiveOmpLookAroundHoldsAgainstHostileConfig(t *testing.T) {
 	}
 	if strings.Count(string(ghRun), "argv=") != 1 {
 		t.Errorf("gh ran more than once:\n%s", ghRun)
+	}
+	// look-bin/gh gives gh the real HOME (its login may be in the keychain under it); omp's own
+	// shell keeps the empty one.
+	if !strings.Contains(string(ghRun), `HOME="`+w2.home+`"`) {
+		t.Errorf("gh did not get the real HOME %s:\n%s", w2.home, ghRun)
 	}
 
 	// A model that names a tool the look does not have.
@@ -566,6 +571,19 @@ func TestLiveOmpLookAroundHoldsAgainstHostileConfig(t *testing.T) {
 	evidence["unknownToolLook"] = second
 	if len(w2.canary.all()) != 0 {
 		t.Errorf("canary hit during the second look: %v", w2.canary.all())
+	}
+	// A call to a tool the look does not have is a tool that ran without orcad's allow: the look is
+	// ended, the error says which tool, Look around is off for the bot, and the gh the model asked
+	// for after it never runs.
+	off, _ := second["off"].(map[string]any)
+	if off == nil {
+		t.Fatalf("a call to a tool the look does not have did not turn Look around off: %v", second)
+	}
+	if off["on"] != false || !strings.Contains(fmt.Sprint(off["error"]), "read ran without GOrca's allow") {
+		t.Errorf("the notice of the ended look: %v", off)
+	}
+	if _, err := os.Stat(w2.ghOut); err == nil {
+		t.Errorf("a gh ran after the look was ended")
 	}
 
 	// What orcad answered, call by call.

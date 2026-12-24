@@ -81,11 +81,11 @@ func lookViewOf(b Bot, l LookState, suggestions int, now time.Time) lookView {
 	case l.Error != "":
 		return lookView{lookFailed, "Last look failed", l.Error}
 	}
-	v := lookView{Kind: lookIdle}
+	v := lookView{Kind: lookIdle, Note: l.Notice}
 	if l.NextAt > 0 {
 		v.Detail = "Next look " + lookWhen(l.NextAt, now)
 	}
-	if suggestions == 0 {
+	if suggestions == 0 && l.Notice == "" {
 		if l.LastLookedAt == 0 {
 			v.Note = "First look: " + choose(l.NextAt > 0, lookWhen(l.NextAt, now), "when its next slot comes") + "."
 		} else {
@@ -187,6 +187,9 @@ func lookInfoLines(b Bot, l LookState, suggestions int, now time.Time) []string 
 	}
 	if l.NextAt > 0 && !l.Running {
 		lines = append(lines, "Next look "+lookWhen(l.NextAt, now)+".")
+	}
+	if l.Notice != "" && !l.Running {
+		lines = append(lines, l.Notice)
 	}
 	return lines
 }

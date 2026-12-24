@@ -142,7 +142,16 @@ func (m *agentSessionManager) lookAroundMakeBinDir(relayDir string) (string, err
 		if runtime.GOOS == "windows" {
 			link += ".exe"
 		}
-		_ = os.Remove(link)
+		_ = os.Remove(link) // never write through an old link
+		if name == "gh" {
+			if err := orcad.WritePrivateFileAtomic(link, []byte(lookGhWrapper(target, ownerHomeDir()))); err != nil {
+				return "", err
+			}
+			if err := os.Chmod(link, 0o700); err != nil {
+				return "", err
+			}
+			continue
+		}
 		if err := os.Symlink(target, link); err != nil {
 			if err := copyExecutable(target, link); err != nil {
 				return "", err
@@ -150,6 +159,14 @@ func (m *agentSessionManager) lookAroundMakeBinDir(relayDir string) (string, err
 		}
 	}
 	return dir, nil
+}
+
+// lookGhWrapper is the look-bin/gh of an agent whose shell runs from an empty HOME: gh keeps its
+// login in the macOS keychain, which it finds through the real HOME, so the wrapper puts the real
+// HOME back for gh alone and runs gh by its absolute path. omp's shell keeps the empty HOME. No
+// token is read or passed: gh finds its own login.
+func lookGhWrapper(gh, realHome string) string {
+	return "#!/bin/sh\nHOME=" + shellQuote(realHome) + " exec " + shellQuote(gh) + " \"$@\"\n"
 }
 
 func copyExecutable(src, dst string) error {
@@ -160,9 +177,9 @@ func copyExecutable(src, dst string) error {
 	return os.WriteFile(dst, data, 0o700)
 }
 
-// lookOmpEnvAllowed is the whole environment omp's look gets (besides ORCA_* and GORCA_*, which
-// are orcad's own): where it lives, how to reach its model and github.com, nothing else. Not the
-// shell's, not a token for another host, not an enterprise gh login.
+// lookOmpEnvAllowed is the whole environment omp's look gets (besides lookOmpOrcaEnv): where it
+// lives, how to reach its model and github.com, nothing else. Not the shell's, not a token for
+// another host, not an enterprise gh login.
 var lookOmpEnvAllowed = map[string]bool{
 	"USER": true, "LOGNAME": true, "LANG": true, "LANGUAGE": true, "LC_ALL": true, "LC_CTYPE": true,
 	"LC_MESSAGES": true, "TZ": true, "TMPDIR": true, "TMP": true, "TEMP": true, "SYSTEMROOT": true, "SYSTEMDRIVE": true,
@@ -176,17 +193,19 @@ var lookOmpEnvAllowed = map[string]bool{
 	"DEEPSEEK_API_KEY": true,
 }
 
+// lookOmpOrcaEnv are the only ORCA_*/GORCA_* values a look keeps: what the profile's CLI reads
+// to find this runtime and to speak as this session (profile, runtime fence, session id and its
+// read-only tool token). Not the spawn token, pairing values, CLI folders or the workspace id.
+var lookOmpOrcaEnv = map[string]bool{
+	"GORCA_PROFILE": true, "GORCA_DEV_PROFILE": true, "GORCA_CLI_COMMAND": true,
+	"ORCA_RUNTIME_SOURCE_PROFILE_PATH": true, "ORCA_RUNTIME_SOURCE_ID": true, "ORCA_RUNTIME_SOURCE_INCARNATION": true,
+	"ORCA_STRUCTURED_SESSION": true, "ORCA_AGENT_SESSION_ID": true, "ORCA_AGENT_SESSION_TOOL_TOKEN": true,
+	readOnlyRunEnv: true,
+}
+
 func lookOmpEnvKept(name string) bool {
 	up := strings.ToUpper(name)
-	if lookOmpEnvAllowed[up] {
-		return true
-	}
-	for _, prefix := range []string{"ORCA_", "GORCA_"} {
-		if strings.HasPrefix(up, prefix) {
-			return true
-		}
-	}
-	return false
+	return lookOmpEnvAllowed[up] || lookOmpOrcaEnv[up]
 }
 
 // lookAroundIsolatedEnv is the environment of an omp look: childEnv (what orcad built) and
@@ -194,8 +213,9 @@ func lookOmpEnvKept(name string) bool {
 //
 // HOME is another folder orcad made, and empty: omp's shell starts from the user's own startup
 // files under HOME (it captures their functions and PATH), which would put a gh of the user's, or
-// of anything that wrote there, in front of orcad's. omp finds its own folder (models, login) and
-// gh its login through the variables that name them, taken from the real HOME.
+// of anything that wrote there, in front of orcad's. omp finds its own folder (models, login)
+// through the variable that names it, taken from the real HOME; gh gets the real HOME back from
+// look-bin/gh (lookGhWrapper), for itself only.
 func lookAroundIsolatedEnv(childEnv map[string]string, pathDir, fakeHome string) map[string]string {
 	pick := func(name string) string {
 		if v := childEnv[name]; v != "" {
@@ -291,9 +311,11 @@ var lookOmpVersionOf = func(bin string) string {
 	defer cancel()
 	out, _ := exec.CommandContext(ctx, bin, "--version").Output()
 	v := ompVersionPattern.FindString(string(out))
-	lookVersionMu.Lock()
-	lookVersionCache[key] = v
-	lookVersionMu.Unlock()
+	if v != "" { // a failed read is not kept: it may be a one-time failure
+		lookVersionMu.Lock()
+		lookVersionCache[key] = v
+		lookVersionMu.Unlock()
+	}
 	return v
 }
 

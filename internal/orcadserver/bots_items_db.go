@@ -213,11 +213,22 @@ var botItemsMigrations = []string{
 		failed INTEGER
 	);
 	CREATE INDEX IF NOT EXISTS idx_bot_look_runs_bot ON bot_look_runs(bot_id, started_at DESC);`,
+	// 11: why a look was skipped, apart from the error of a look that ran (its column is added by
+	// the Go step of the same index, only when missing).
+	`CREATE TABLE IF NOT EXISTS bot_look_state (bot_id TEXT PRIMARY KEY);`,
 }
 
 // botItemsGoSteps run with the migration of the same index, in its transaction, for what SQLite
 // can't say conditionally (ADD COLUMN only when missing).
 var botItemsGoSteps = map[int]func(ctx context.Context, tx *sql.Tx) error{
+	10: func(ctx context.Context, tx *sql.Tx) error {
+		has, err := sqliteHasColumn(ctx, tx, "bot_look_state", "notice")
+		if err != nil || has {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `ALTER TABLE bot_look_state ADD COLUMN notice TEXT`)
+		return err
+	},
 	3: func(ctx context.Context, tx *sql.Tx) error {
 		has, err := sqliteHasColumn(ctx, tx, "bot_work", "pr_checked_at")
 		if err != nil || has {

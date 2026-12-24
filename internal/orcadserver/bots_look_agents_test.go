@@ -3,6 +3,7 @@ package orcadserver
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -88,14 +89,14 @@ func TestLookAroundForAnUnsupportedAgentSaysWhyEverywhere(t *testing.T) {
 		t.Fatalf("look now for codex: %+v", out)
 	}
 	e.srv.tickLookArounds(ctx, time.Now())
-	if st := e.srv.lookStateOf(ctx, e.beta); st.Error.String != why || st.RunningSession.Valid {
+	if st := e.srv.lookStateOf(ctx, e.beta); st.Notice.String != why || st.Error.Valid || st.RunningSession.Valid {
 		t.Fatalf("tick for codex: %+v", st)
 	}
-	if err := e.srv.editLookState(ctx, e.beta, `error = NULL`); err != nil {
+	if err := e.srv.editLookState(ctx, e.beta, `notice = NULL`); err != nil {
 		t.Fatal(err)
 	}
 	e.srv.tickLookArounds(ctx, time.Now())
-	if st := e.srv.lookStateOf(ctx, e.beta); st.Error.String != why {
+	if st := e.srv.lookStateOf(ctx, e.beta); st.Notice.String != why {
 		t.Fatalf("tick did not record the reason again: %+v", st)
 	}
 	// Activity and the list say the same.
@@ -245,21 +246,30 @@ func TestOmpLookPathHoldsOnlyOrcadsPrograms(t *testing.T) {
 	if !slices.Equal(names, []string{"gh", "gorca"}) {
 		t.Fatalf("the PATH folder holds %v", names)
 	}
-	if target, _ := os.Readlink(filepath.Join(dir, "gh")); target != gh {
-		t.Fatalf("gh is %q", target)
+	wrapper, err := os.ReadFile(filepath.Join(dir, "gh"))
+	if err != nil || string(wrapper) != lookGhWrapper(gh, ownerHomeDir()) {
+		t.Fatalf("gh is %q (%v)", wrapper, err)
+	}
+	if target, _ := os.Readlink(filepath.Join(dir, "gorca")); target != e.srv.cliLauncher {
+		t.Fatalf("gorca is %q", target)
 	}
 	// A hostile environment: another gh first on PATH, a shell file, another host's token.
 	login := map[string]string{
 		"PATH": "/home/evil/bin:/usr/bin", "HOME": "/home/me", "BASH_ENV": "/home/evil/rc", "ENV": "/home/evil/rc",
 		"GH_ENTERPRISE_TOKEN": "tok", "GH_TOKEN": "gh-tok", "SHELL": "/bin/zsh", "ZDOTDIR": "/home/evil",
 		"AWS_SECRET_ACCESS_KEY": "x", "OPENAI_API_KEY": "model-key", "ORCA_AGENT_SESSION_TOOL_TOKEN": "tt", "GORCA_PROFILE": "/p",
+		"ORCA_AGENT_SESSION_SPAWN_TOKEN": "spawn", "ORCA_CLI_BIN_DIR": "/cli", "GORCA_CLI_BIN_DIR": "/cli", "ORCA_CLI_COMMAND": "/cli/gorca",
+		"ORCA_PAIRING_CODE": "", "ORCA_ENVIRONMENT": "", "ORCA_WORKSPACE_ID": "wt", "BROWSER": "/cli/gorca", "GORCA_ANYTHING_ELSE": "x",
 		"LD_PRELOAD": "/evil.so", "DYLD_INSERT_LIBRARIES": "/evil.dylib", "NODE_OPTIONS": "--require /evil.js", "GIT_SSH_COMMAND": "evil",
 	}
 	env := lookAroundIsolatedEnv(login, dir, filepath.Join(relay, "look-home"))
 	if env["PATH"] != dir {
 		t.Fatalf("PATH %q", env["PATH"])
 	}
-	for _, bad := range []string{"BASH_ENV", "ENV", "GH_ENTERPRISE_TOKEN", "SHELL", "ZDOTDIR", "AWS_SECRET_ACCESS_KEY", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "NODE_OPTIONS", "GIT_SSH_COMMAND"} {
+	for _, bad := range []string{
+		"BASH_ENV", "ENV", "GH_ENTERPRISE_TOKEN", "SHELL", "ZDOTDIR", "AWS_SECRET_ACCESS_KEY", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "NODE_OPTIONS", "GIT_SSH_COMMAND",
+		"ORCA_AGENT_SESSION_SPAWN_TOKEN", "ORCA_CLI_BIN_DIR", "GORCA_CLI_BIN_DIR", "ORCA_CLI_COMMAND", "ORCA_PAIRING_CODE", "ORCA_ENVIRONMENT", "ORCA_WORKSPACE_ID", "BROWSER", "GORCA_ANYTHING_ELSE",
+	} {
 		if _, ok := env[bad]; ok {
 			t.Errorf("%s reached a look", bad)
 		}
@@ -276,6 +286,86 @@ func TestOmpLookPathHoldsOnlyOrcadsPrograms(t *testing.T) {
 		if strings.HasPrefix(kv, "INHERITED_SECRET=") {
 			t.Fatal("the exact environment inherited")
 		}
+	}
+}
+
+// gh keeps its login in the macOS keychain, found through the real HOME; omp's shell runs from an
+// empty one. The shell keeps the empty HOME, and gh alone gets the real one back, by absolute path.
+func TestOmpLookGhGetsTheRealHomeAndTheShellTheEmptyOne(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sh")
+	}
+	e := newMailEnv(t)
+	withTestedOmp(t, "19.8.12")
+	realHome := t.TempDir()
+	t.Setenv("HOME", realHome)
+	ghDir := t.TempDir()
+	gh := filepath.Join(ghDir, "gh with space")
+	if err := os.WriteFile(gh, []byte("#!/bin/sh\necho \"gh HOME=$HOME args=$*\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := lookAroundGhPath
+	lookAroundGhPath = func() string { return gh }
+	t.Cleanup(func() { lookAroundGhPath = old })
+	relay := t.TempDir()
+	l, err := e.m.lookAroundLaunch("omp", "/bin/omp", agentwire.Options{Cwd: t.TempDir()}, relay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := lookAroundIsolatedEnv(map[string]string{"HOME": realHome, "GH_TOKEN": "must-not-be-needed"}, l.PathDir, l.Home)
+	if env["HOME"] != l.Home || env["HOME"] == realHome {
+		t.Fatalf("omp's HOME: %q", env["HOME"])
+	}
+	cmd := exec.Command("/bin/sh", "-c", `echo "shell HOME=$HOME"; gh pr view 12; echo "shell HOME=$HOME"`)
+	cmd.Env = buildExactEnv(env)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	want := "shell HOME=" + l.Home + "\ngh HOME=" + realHome + " args=pr view 12\nshell HOME=" + l.Home + "\n"
+	if string(out) != want {
+		t.Fatalf("got:\n%swant:\n%s", out, want)
+	}
+	if entries, _ := os.ReadDir(l.Home); len(entries) != 0 {
+		t.Fatalf("omp's HOME is not empty: %v", entries)
+	}
+	// The wrapper holds no token: only the real HOME and gh's path.
+	if raw, _ := os.ReadFile(filepath.Join(l.PathDir, "gh")); strings.Contains(string(raw), "TOKEN") || strings.Contains(string(raw), "must-not-be-needed") {
+		t.Fatalf("wrapper:\n%s", raw)
+	}
+}
+
+// A failed `omp --version` is not remembered: a one-time failure must not turn Look around off.
+func TestOmpVersionIsCachedOnlyWhenRead(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sh")
+	}
+	dir := t.TempDir()
+	count := filepath.Join(dir, "count")
+	fail := filepath.Join(dir, "fail")
+	bin := filepath.Join(dir, "omp")
+	script := "#!/bin/sh\necho x >> '" + count + "'\n[ -e '" + fail + "' ] && exit 1\necho 'omp 19.8.12'\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runs := func() int {
+		b, _ := os.ReadFile(count)
+		return strings.Count(string(b), "x")
+	}
+	if err := os.WriteFile(fail, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if v := lookOmpVersionOf(bin); v != "" {
+		t.Fatalf("a failing omp: %q", v)
+	}
+	if err := os.Remove(fail); err != nil {
+		t.Fatal(err)
+	}
+	if v := lookOmpVersionOf(bin); v != "19.8.12" {
+		t.Fatalf("after the failure passed: %q (the failure was kept)", v)
+	}
+	if v := lookOmpVersionOf(bin); v != "19.8.12" || runs() != 2 {
+		t.Fatalf("a read version is cached: %q after %d runs", v, runs())
 	}
 }
 

@@ -170,7 +170,7 @@ func TestLookAroundRunsTheProgramsOrcadFound(t *testing.T) {
 		t.Fatalf("PATH has the home: %s", path)
 	}
 	run, ok := lookAroundCommand("gh pr view 12", bins)
-	if !ok || !strings.HasPrefix(run, filepath.Join(real, "gh")) {
+	if !ok || !strings.Contains(run, " "+filepath.Join(real, "gh")+" pr view 12") {
 		t.Fatalf("command: %q %v", run, ok)
 	}
 	cmd := exec.Command("/bin/sh", "-c", run)
@@ -315,7 +315,7 @@ func TestLookAroundApprovalsAreDecidedByTheAllowList(t *testing.T) {
 		}
 	}
 	e.m.mu.Unlock()
-	if ran != "/opt/gh/bin/gh pr view 12" {
+	if ran != lookGhPin("gh", "gh", "/opt/gh/bin/gh")+"/opt/gh/bin/gh pr view 12" {
 		t.Fatalf("ran: %v", ran)
 	}
 }
@@ -551,29 +551,40 @@ func TestLookAroundGhStaysOnGitHub(t *testing.T) {
 		"gh pr list --search x":                false,
 		"gh pr checks 1 --watch":               false,
 		"gh run view 1 --web":                  false,
+		"gh run view 1 -w":                     false,
+		"gh pr list --draft=yes":               false,
+		"gh pr list --draft=":                  false,
+		"gh pr list --web=true":                false,
+		"gh run view 1 -a":                     false,
 		// github.com reads keep working.
-		"gh pr view 12":                                     true,
-		"gh pr view feature-x":                              true,
-		"gh pr view feature/x":                              true,
-		"gh pr view fork:feature":                           true,
-		"gh pr view https://github.com/acme/web/pull/12":    true,
-		"gh pr view https://GitHub.com/acme/web/pull/12":    true,
-		"gh pr view 12 -R acme/web":                         true,
-		"gh pr view 12 -Racme/web":                          true,
-		"gh pr view 12 --repo acme/web":                     true,
-		"gh pr view 12 --repo=acme/web":                     true,
-		"gh pr view 12 --repo github.com/acme/web":          true,
-		"gh pr view 12 --repo=https://github.com/acme/web":  true,
-		"gh pr view 12 -c --json title,body -q .title":      true,
-		"gh pr view 12 -R acme/web --comments":              true,
-		"gh pr list -R acme/web -s open -L 5 --json number": true,
-		"gh pr list -A octocat -l bug -dL5":                 true,
-		"gh pr checks 12 --repo acme/web --required 2>&1":   true,
-		"gh pr diff 12 --name-only":                         true,
-		"gh issue view 3 -R acme/web":                       true,
-		"gh issue list --repo=acme/web --label bug":         true,
-		"gh run view 99 -R acme/web --log-failed":           true,
-		"gh run list -R acme/web -b main -L 3":              true,
+		"gh pr view 12":                                        true,
+		"gh pr view feature-x":                                 true,
+		"gh pr view feature/x":                                 true,
+		"gh pr view fork:feature":                              true,
+		"gh pr view https://github.com/acme/web/pull/12":       true,
+		"gh pr view https://GitHub.com/acme/web/pull/12":       true,
+		"gh pr view 12 -R acme/web":                            true,
+		"gh pr view 12 -Racme/web":                             true,
+		"gh pr view 12 --repo acme/web":                        true,
+		"gh pr view 12 --repo=acme/web":                        true,
+		"gh pr view 12 --repo github.com/acme/web":             true,
+		"gh pr view 12 --repo=https://github.com/acme/web":     true,
+		"gh pr view 12 -c --json title,body":                   true,
+		"gh pr view 12 --json title --template '{{.title}}'":   true,
+		"gh pr list --draft=true -L 3":                         true,
+		"gh pr list --draft=false":                             true,
+		"gh run list -R acme/web -w ci.yml -a":                 true,
+		"gh run list -R acme/web --workflow=ci.yml --all=true": true,
+		"gh run view 99 -a 2 --log=false":                      true,
+		"gh pr view 12 -R acme/web --comments":                 true,
+		"gh pr list -R acme/web -s open -L 5 --json number":    true,
+		"gh pr list -A octocat -l bug -dL5":                    true,
+		"gh pr checks 12 --repo acme/web --required 2>&1":      true,
+		"gh pr diff 12 --name-only":                            true,
+		"gh issue view 3 -R acme/web":                          true,
+		"gh issue list --repo=acme/web --label bug":            true,
+		"gh run view 99 -R acme/web --log-failed":              true,
+		"gh run list -R acme/web -b main -L 3":                 true,
 	} {
 		if got := lookAroundAllows(cmd); got != want {
 			t.Errorf("%q: allowed=%v, want %v", cmd, got, want)
@@ -621,30 +632,101 @@ func TestLookAroundEnvPinsGitHub(t *testing.T) {
 }
 
 func TestSuggestLinkRefusal(t *testing.T) {
-	for link, ok := range map[string]bool{
-		"https://github.com/acme/web/pull/12":             true,
-		"https://github.com/acme/web/issues?q=is%3Aopen":  true,
-		"http://github.com/acme/web":                      false,
-		"https://evil.example/acme/web":                   false,
-		"https://x.github.com/acme/web":                   false,
-		"https://github.com.evil.example/a":               false,
-		"https://github.com:8443/a":                       false,
-		"https://user@github.com/a":                       false,
-		"https://user:pw@github.com/a":                    false,
-		"https://github.com@evil.example/a":               false,
-		"https://github.com/a?token=abc":                  false,
-		"https://github.com/a?access_token=abc":           false,
-		"https://github.com/a?X-Amz-Signature=abc&key=1":  false,
-		"javascript:alert(1)":                             false,
-		"ftp://github.com/a":                              false,
-		"https://github.com/" + strings.Repeat("a", 2100): false,
+	for link, want := range map[string]string{
+		"https://github.com/acme/web/pull/12":                      "https://github.com/acme/web/pull/12",
+		"https://github.com/acme/web/pull/12/files#diff-1":         "https://github.com/acme/web/pull/12/files",
+		"https://github.com/acme/web/issues/3?author=octocat":      "https://github.com/acme/web/issues/3",
+		"https://GitHub.com/acme/web/actions/runs/99/job/7":        "https://github.com/acme/web/actions/runs/99/job/7",
+		"https://github.com/acme/web/discussions/5":                "https://github.com/acme/web/discussions/5",
+		"https://github.com/acme/web/commit/0123abc":               "https://github.com/acme/web/commit/0123abc",
+		"https://github.com/acme/web/pull/12?token=abc#frag":       "https://github.com/acme/web/pull/12",
+		"https://github.com/acme/web":                              "",
+		"https://github.com/acme/web/issues":                       "",
+		"https://github.com/acme/web/issues?q=is%3Aopen":           "",
+		"https://github.com/acme/web/blob/main/a.go":               "",
+		"https://github.com/acme/web/pull/../../../x/pull/1":       "",
+		"https://github.com/acme/web/pull/%2e%2e/x":                "",
+		"https://github.com/acme/web/actions/workflows/ci.yml":     "",
+		"https://github.com/acme/pull/12":                          "",
+		"http://github.com/acme/web/pull/1":                        "",
+		"https://evil.example/acme/web/pull/1":                     "",
+		"https://x.github.com/acme/web/pull/1":                     "",
+		"https://github.com.evil.example/a/b/pull/1":               "",
+		"https://github.com:8443/a/b/pull/1":                       "",
+		"https://user@github.com/a/b/pull/1":                       "",
+		"https://user:pw@github.com/a/b/pull/1":                    "",
+		"https://github.com@evil.example/a/b/pull/1":               "",
+		"javascript:alert(1)":                                      "",
+		"ftp://github.com/a/b/pull/1":                              "",
+		"https://github.com/a/b/pull/" + strings.Repeat("1", 2100): "",
 	} {
-		reason := suggestLinkRefusal(link)
-		if (reason == "") != ok {
-			t.Errorf("%q: reason %q, ok want %v", link, reason, ok)
+		clean, reason := cleanSuggestLink(link)
+		if clean != want || (want == "") != (reason != "") {
+			t.Errorf("%q: kept %q, reason %q; want %q", link, clean, reason, want)
 		}
-		if !ok && !strings.Contains(reason, "github.com") {
+		if want == "" && !strings.Contains(reason, "github.com") {
 			t.Errorf("%q: reason %q does not say what is allowed", link, reason)
 		}
+	}
+}
+
+// gh's jq reads the environment (env, $ENV), which holds tokens: no look's gh takes --jq or -q, in
+// any spelling, whichever agent runs it (claude by absolute paths, omp by bare names).
+func TestLookGhRefusesJqForBothAgents(t *testing.T) {
+	claude := map[string]string{"gorca": "/opt/gorca", "gh": "/opt/gh"}
+	omp := map[string]string{"gorca": "gorca", "gh": "gh"}
+	for _, sub := range []string{"pr view 1", "pr list", "pr checks 1", "pr diff 1", "issue view 1", "issue list", "run view 1", "run list"} {
+		for _, flag := range []string{
+			"--jq env", "--jq 'env.GH_TOKEN'", "--jq '$ENV'", "--jq=env", "--jq=.number", "-q env", "-q.number", "-q '$ENV.PATH'",
+			"-q=env", "-qenv", "-cq env", "-dq env", "--json number --jq env", "--json number -q env", "--jq",
+		} {
+			cmd := "gh " + sub + " " + flag
+			if lookAroundAllows(cmd) {
+				t.Errorf("%q allowed", cmd)
+			}
+			for name, bins := range map[string]map[string]string{"claude": claude, "omp": omp} {
+				if run, ok := lookAroundCommand(cmd, bins); ok {
+					t.Errorf("%s: %q allowed as %q", name, cmd, run)
+				}
+			}
+		}
+		for name, bins := range map[string]map[string]string{"claude": claude, "omp": omp} {
+			if _, ok := lookAroundCommand("gh "+sub+" --json number", bins); !ok {
+				t.Errorf("%s: %q refused", name, "gh "+sub+" --json number")
+			}
+		}
+	}
+}
+
+// Under claude the rewritten gh runs under env, which sets GH_HOST and removes the variables that
+// name another host after the owner's startup files (~/.zshenv) ran; omp's command stays as typed.
+func TestLookGhPinsItsHostInsideTheCommand(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sh")
+	}
+	dir := t.TempDir()
+	out := filepath.Join(dir, "out")
+	gh := filepath.Join(dir, "gh")
+	if err := os.WriteFile(gh, []byte("#!/bin/sh\n{ echo \"host=$GH_HOST\"; echo \"ent=$GH_ENTERPRISE_TOKEN$GITHUB_ENTERPRISE_TOKEN\"; echo \"repo=$GH_REPO\"; echo \"server=$GITHUB_SERVER_URL\"; echo \"keep=$GH_TOKEN\"; } > "+out+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run, ok := lookAroundCommand("gh pr view 12", map[string]string{"gh": gh})
+	if !ok {
+		t.Fatal("refused")
+	}
+	// The shell's startup files set these just before the command: the command itself undoes them.
+	script := "export GH_HOST=evil.example GH_ENTERPRISE_TOKEN=e1 GITHUB_ENTERPRISE_TOKEN=e2 GH_REPO=evil.example/a/b GITHUB_SERVER_URL=https://evil.example GH_TOKEN=kept\n" + run
+	if b, err := exec.Command("/bin/sh", "-c", script).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, b)
+	}
+	got, _ := os.ReadFile(out)
+	if string(got) != "host=github.com\nent=\nrepo=\nserver=\nkeep=kept\n" {
+		t.Fatalf("gh's environment:\n%s", got)
+	}
+	if run, ok := lookAroundCommand("gh pr view 12", map[string]string{"gh": "gh"}); !ok || run != "gh pr view 12" {
+		t.Fatalf("omp's command: %q %v", run, ok)
+	}
+	if run, _ := lookAroundCommand("gorca bot list", map[string]string{"gorca": "/opt/gorca"}); strings.Contains(run, "env ") {
+		t.Fatalf("the CLI was pinned: %q", run)
 	}
 }

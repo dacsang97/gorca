@@ -347,9 +347,24 @@ func lookAroundCommand(command string, bins map[string]string) (string, bool) {
 		if n > 0 {
 			out.WriteString(seps[n-1])
 		}
-		out.WriteString(shellQuote(bin) + strings.TrimPrefix(part, prog) + tail)
+		out.WriteString(lookGhPin(group, prog, bin) + shellQuote(bin) + strings.TrimPrefix(part, prog) + tail)
 	}
 	return out.String(), true
+}
+
+// lookGhPin is what gh runs under when orcad rewrites its command to an absolute path (claude's
+// shell, which starts from the owner's startup files such as ~/.zshenv): env sets GH_HOST and
+// removes the variables that name another host after those files ran, so they cannot override
+// them. A program typed by its bare name (omp's, on a PATH of orcad's own) is left as typed.
+func lookGhPin(group, prog, bin string) string {
+	if group != "gh" || bin == prog {
+		return ""
+	}
+	env := "/usr/bin/env"
+	if runtime.GOOS == "windows" {
+		env = "env"
+	}
+	return env + " -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN -u GH_REPO -u GITHUB_SERVER_URL GH_HOST=github.com "
 }
 
 func shellQuote(v string) string {
@@ -614,13 +629,16 @@ type lookState struct {
 	SeenAt         int64
 	LastSlot       int64
 	Error          sql.NullString
+	// Notice is why a look was skipped (a limit, an agent that cannot look): not a failure, and
+	// cleared when the next look starts.
+	Notice sql.NullString
 }
 
 func (s *runtimeServer) lookStateOf(ctx context.Context, botID string) lookState {
 	var st lookState
 	if db, err := s.botItemsDB(); err == nil {
-		_ = db.QueryRowContext(ctx, `SELECT last_looked_at, took_ms, running_session, last_session, seen_at, last_slot, error FROM bot_look_state WHERE bot_id = ?`, botID).
-			Scan(&st.LastLookedAt, &st.TookMs, &st.RunningSession, &st.LastSession, &st.SeenAt, &st.LastSlot, &st.Error)
+		_ = db.QueryRowContext(ctx, `SELECT last_looked_at, took_ms, running_session, last_session, seen_at, last_slot, error, notice FROM bot_look_state WHERE bot_id = ?`, botID).
+			Scan(&st.LastLookedAt, &st.TookMs, &st.RunningSession, &st.LastSession, &st.SeenAt, &st.LastSlot, &st.Error, &st.Notice)
 	}
 	return st
 }
@@ -671,7 +689,7 @@ func (s *runtimeServer) startLookAround(ctx context.Context, botID string, slot 
 		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO bot_look_state(bot_id) VALUES(?)`, botID); err != nil {
 			return err
 		}
-		res, err := tx.ExecContext(ctx, `UPDATE bot_look_state SET running_session = 'starting', last_slot = MAX(last_slot, ?) WHERE bot_id = ? AND running_session IS NULL AND (? = 0 OR last_slot < ?)`, slot, botID, slot, slot)
+		res, err := tx.ExecContext(ctx, `UPDATE bot_look_state SET running_session = 'starting', notice = NULL, last_slot = MAX(last_slot, ?) WHERE bot_id = ? AND running_session IS NULL AND (? = 0 OR last_slot < ?)`, slot, botID, slot, slot)
 		if err == nil {
 			n, _ := res.RowsAffected()
 			claimed = n == 1
@@ -972,12 +990,12 @@ func (s *runtimeServer) noteLookRun(ctx context.Context, botID string, failed bo
 	}
 }
 
-// noteLookSkip records, once, why a bot's look was skipped.
+// noteLookSkip records, once, why a bot's look was skipped: a notice, not the error of a look.
 func (s *runtimeServer) noteLookSkip(ctx context.Context, botID, why string) {
-	if st := s.lookStateOf(ctx, botID); st.Error.Valid && st.Error.String == why {
+	if st := s.lookStateOf(ctx, botID); st.Notice.Valid && st.Notice.String == why {
 		return
 	}
-	_ = s.editLookState(ctx, botID, `error = ?`, why)
+	_ = s.editLookState(ctx, botID, `notice = ?`, why)
 }
 
 // turnLookAroundOff turns a bot's Look around off, takes back the owner's consent for it and
@@ -1046,32 +1064,38 @@ type suggestion struct {
 	CreatedAt int64  `json:"createdAt"`
 }
 
-// suggestLinkRefusal says why a suggestion's link is refused, or "" when it is fine: only
-// https://github.com/... with no userinfo and no token-like query key.
-func suggestLinkRefusal(link string) string {
-	const only = "The link must be an https://github.com/ URL"
+// suggestLinkPath: a pull request, issue, workflow run, discussion or commit of a repository.
+var suggestLinkPath = regexp.MustCompile(`^/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(pull|issues|actions/runs|discussions|commit)/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*/?$`)
+
+// cleanSuggestLink returns a suggestion's link as it is kept, or why it is refused. Only
+// https://github.com/OWNER/REPO/(pull|issues|actions/runs|discussions|commit)/... is accepted, with
+// no userinfo or port; the query and the fragment are dropped, not judged, so nothing in them is
+// stored (a ?author= filter is no longer a reason to refuse).
+func cleanSuggestLink(link string) (clean, refusal string) {
+	const only = "The link must be an https://github.com/OWNER/REPO/(pull|issues|actions/runs|discussions|commit)/... URL"
 	if len(link) > 2048 {
-		return only + " of at most 2048 characters"
+		return "", only + " of at most 2048 characters"
 	}
 	u, err := url.Parse(link)
 	if err != nil || u.Scheme != "https" || u.Opaque != "" || strings.ContainsAny(link, "\\ \t") {
-		return only
+		return "", only
 	}
 	if u.User != nil {
-		return only + " without a username or password in it"
+		return "", only + " without a username or password in it"
 	}
 	if !strings.EqualFold(u.Host, "github.com") {
-		return only + " (no other host or port)"
+		return "", only + " (no other host or port)"
 	}
-	for key := range u.Query() {
-		k := strings.ToLower(key)
-		for _, bad := range []string{"token", "secret", "key", "password", "passwd", "auth", "sig", "credential", "session", "code"} {
-			if strings.Contains(k, bad) {
-				return only + " without a token-like query parameter (" + key + ")"
-			}
+	path := u.EscapedPath()
+	if !suggestLinkPath.MatchString(path) {
+		return "", only
+	}
+	for _, seg := range strings.Split(path, "/") {
+		if seg == "." || seg == ".." {
+			return "", only
 		}
 	}
-	return ""
+	return "https://github.com" + path, ""
 }
 
 func suggestionSource(link string) string {
@@ -1143,9 +1167,11 @@ func (s *runtimeServer) botsSuggest(ctx context.Context, raw json.RawMessage) (a
 	}
 	link := strings.TrimSpace(p.Link)
 	if link != "" {
-		if reason := suggestLinkRefusal(link); reason != "" {
+		clean, reason := cleanSuggestLink(link)
+		if reason != "" {
 			return nil, botErr("invalid_argument", reason)
 		}
+		link = clean
 	}
 	var out suggestion
 	err := s.itemTx(ctx, func(tx *sql.Tx) error {
@@ -1213,8 +1239,12 @@ func (s *runtimeServer) lookAroundInfo(ctx context.Context, b botRecord) map[str
 	if stored := lookAroundSettingOf(b); stored.On && !set.On {
 		info["needsTurningOn"] = true // saved as on elsewhere; its owner turns it on here
 	}
-	if st := s.lookStateOf(ctx, botString(b, "id")); st.Error.Valid {
+	st := s.lookStateOf(ctx, botString(b, "id"))
+	if st.Error.Valid {
 		info["error"] = st.Error.String
+	}
+	if st.Notice.Valid {
+		info["notice"] = st.Notice.String
 	}
 	return info
 }
@@ -1245,6 +1275,9 @@ func (s *runtimeServer) upNextOf(ctx context.Context, b botRecord) map[string]an
 	}
 	if st.Error.Valid {
 		state["error"] = st.Error.String
+	}
+	if st.Notice.Valid {
+		state["notice"] = st.Notice.String
 	}
 	return map[string]any{"state": state, "items": s.openSuggestions(ctx, botID)}
 }
@@ -1469,18 +1502,24 @@ func (s *runtimeServer) botsLookAroundSet(ctx context.Context, raw json.RawMessa
 	if err != nil {
 		return nil, err
 	}
-	s.recordLookConsent(botID, saved.On)
+	if err := s.recordLookConsent(botID, saved.On); err != nil {
+		return nil, err
+	}
 	return map[string]any{"lookAround": saved}, nil
 }
 
 // recordLookConsent keeps the owner's consent as the setting says: given when Look around is
-// turned on, taken back when it is turned off.
-func (s *runtimeServer) recordLookConsent(botID string, on bool) {
+// turned on, taken back when it is turned off. A mark that could not be written is an error: the
+// bot would not look, and the owner must not be told it is on.
+func (s *runtimeServer) recordLookConsent(botID string, on bool) error {
 	if on {
-		_ = s.lookConsentGrant(botID)
-	} else {
-		s.lookConsentRevoke(botID)
+		if err := s.lookConsentGrant(botID); err != nil {
+			return botErr("consent_not_saved", "Look around couldn't be turned on: GOrca couldn't save your consent ("+err.Error()+").")
+		}
+		return nil
 	}
+	s.lookConsentRevoke(botID)
+	return nil
 }
 
 // mutateBotDomainsLocked edits the bot records under botsMu.

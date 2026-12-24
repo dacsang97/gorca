@@ -38,15 +38,16 @@ func TestLookAroundInThePanel(t *testing.T) {
 		want []string
 		not  []string
 	}{
-		"off":                      {base, LookState{Read: true}, []string{"Look around", "Off", "Turn on"}, []string{"Looking around", "Last look failed", "Nothing to suggest"}},
-		"turned off by itself":     {base, LookState{Read: true, Error: "Look around turned itself off after 10 looks in a row failed."}, []string{"Off", "turned itself off after 10 looks"}, nil},
-		"unavailable":              {codex, LookState{Read: true}, []string{"Not available for Codex", "MCP servers"}, []string{"Turn on", "Look around now"}},
-		"unavailable but saved on": {codexOn, LookState{Read: true}, []string{"Not available for Codex", "Turn off"}, nil},
-		"running":                  {on, LookState{Read: true, Running: true, NextAt: next}, []string{"Looking around…"}, []string{"Turn on", "Last look failed"}},
-		"failed":                   {on, LookState{Read: true, Error: "the look took longer than 10 minutes and was ended", LastLookedAt: last}, []string{"Last look failed", "took longer than 10 minutes", "Look now"}, []string{"Nothing to suggest"}},
-		"never looked":             {on, LookState{Read: true, NextAt: next}, []string{"First look: 12:00", "Next look 12:00"}, []string{"Nothing to suggest"}},
-		"looked, nothing":          {on, LookState{Read: true, LastLookedAt: last, NextAt: next}, []string{"Nothing to suggest. Last looked 07:00."}, []string{"No suggestions yet"}},
-		"not read":                 {on, LookState{Failed: true}, []string{"Couldn’t load"}, []string{"Nothing to suggest", "First look"}},
+		"off":                        {base, LookState{Read: true}, []string{"Look around", "Off", "Turn on"}, []string{"Looking around", "Last look failed", "Nothing to suggest"}},
+		"turned off by itself":       {base, LookState{Read: true, Error: "Look around turned itself off after 10 looks in a row failed."}, []string{"Off", "turned itself off after 10 looks"}, nil},
+		"unavailable":                {codex, LookState{Read: true}, []string{"Not available for Codex", "MCP servers"}, []string{"Turn on", "Look around now"}},
+		"unavailable but saved on":   {codexOn, LookState{Read: true}, []string{"Not available for Codex", "Turn off"}, nil},
+		"running":                    {on, LookState{Read: true, Running: true, NextAt: next}, []string{"Looking around…"}, []string{"Turn on", "Last look failed"}},
+		"failed":                     {on, LookState{Read: true, Error: "the look took longer than 10 minutes and was ended", LastLookedAt: last}, []string{"Last look failed", "took longer than 10 minutes", "Look now"}, []string{"Nothing to suggest"}},
+		"skipped by the daily limit": {on, LookState{Read: true, Notice: "Skipped this look: a profile runs at most 12 scheduled looks a day.", NextAt: next}, []string{"Skipped this look", "Next look 12:00"}, []string{"Last look failed"}},
+		"never looked":               {on, LookState{Read: true, NextAt: next}, []string{"First look: 12:00", "Next look 12:00"}, []string{"Nothing to suggest"}},
+		"looked, nothing":            {on, LookState{Read: true, LastLookedAt: last, NextAt: next}, []string{"Nothing to suggest. Last looked 07:00."}, []string{"No suggestions yet"}},
+		"not read":                   {on, LookState{Failed: true}, []string{"Couldn’t load"}, []string{"Nothing to suggest", "First look"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			// The clock the page reads is real: write the same day as now.
@@ -127,6 +128,7 @@ func TestLookViewOfSaysWhenAndWhy(t *testing.T) {
 		"found something":        {bot, LookState{Read: true, LastLookedAt: at(7), NextAt: at(12)}, 2, lookIdle, "Next look 12:00", ""},
 		"running":                {bot, LookState{Read: true, Running: true}, 0, lookRunning, "Looking around…", ""},
 		"failed":                 {bot, LookState{Read: true, Error: "boom"}, 3, lookFailed, "Last look failed", "boom"},
+		"skipped, not failed":    {bot, LookState{Read: true, Notice: "Skipped this look: limit.", NextAt: at(12)}, 0, lookIdle, "Next look 12:00", "Skipped this look"},
 		"off":                    {Bot{Agent: "claude"}, LookState{Read: true}, 0, lookOff, "Off", ""},
 		"unread":                 {bot, LookState{Failed: true}, 0, lookUnread, "Couldn’t load", "could not be read"},
 		"unavailable":            {Bot{Agent: "omp", LookUnavailable: true, LookWhy: "untested"}, LookState{Read: true}, 0, lookUnavailable, "Not available for Oh My Pi", "untested"},

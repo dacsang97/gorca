@@ -1111,10 +1111,11 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 	if err != nil {
 		return nil, err
 	}
+	var consentErr error // told to the owner once the rest of the update is done
 	if lookGiven || turnedOffWhy != "" {
 		// Consent follows what the owner asked for here, never a setting that was already saved.
 		on := lookGiven && lookAroundSettingOf(next).On
-		s.recordLookConsent(id, on)
+		consentErr = s.recordLookConsent(id, on)
 		if turnedOffWhy != "" {
 			why := turnedOffWhy
 			prev := afterUnlock
@@ -1153,6 +1154,9 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 				s.syncBotAutomationsAgent(ctx, id, agent)
 			}
 		}
+	}
+	if consentErr != nil {
+		return nil, consentErr
 	}
 	return map[string]any{"bot": redactSensitiveRPCValue(next)}, nil
 }
