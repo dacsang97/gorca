@@ -399,6 +399,15 @@ func sessionWorking(rec *persistedAgentSession) bool {
 	return rec.Status == "running" || rec.AwaitingTurnEnd || rec.queuedDispatches > 0
 }
 
+// turnPermissionMode is the bot mode the running turn started with; empty between turns and for
+// a chat that is not a bot's.
+func turnPermissionMode(rec *persistedAgentSession) string {
+	if rec.Bot == nil || rec.Status != "running" && !rec.AwaitingTurnEnd {
+		return ""
+	}
+	return rec.Bot.TurnPermissionMode
+}
+
 // journalQueuedMessagesWire lists the messages waiting for the running turn
 // to end, as Orca AgentSessionQueuedMessage wire forms.
 func journalQueuedMessagesWire(rec *persistedAgentSession) []any {
@@ -526,6 +535,9 @@ func agentSessionHistoryPageLocked(rec *persistedAgentSession, direction string,
 	}
 	if rec.ProviderSessionID != "" {
 		page["providerSessionId"] = rec.ProviderSessionID
+	}
+	if mode := turnPermissionMode(rec); mode != "" {
+		page["turnPermissionMode"] = mode
 	}
 	return page
 }
@@ -766,6 +778,9 @@ func (m *agentSessionManager) publishLocked(sessionID string) {
 	}
 	if rec.ProviderSessionID != "" {
 		frame["providerSessionId"] = rec.ProviderSessionID
+	}
+	if mode := turnPermissionMode(rec); mode != "" {
+		frame["turnPermissionMode"] = mode
 	}
 	if b.queueChanged {
 		frame["queuedMessages"] = journalQueuedMessagesWire(rec)

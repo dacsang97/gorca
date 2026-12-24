@@ -167,7 +167,7 @@ func (d *driver) permission(o *out, m message) {
 		return
 	}
 
-	if d.st.Want.Permission == agentwire.PermissionFullAccess && d.fullAccessCovers(tc.Kind) {
+	if d.st.Want.Permission == agentwire.PermissionFullAccess && d.fullAccessCovers(t, tc.ToolCallID, tc.Name, tc.Kind) {
 		for _, opt := range p.Options {
 			if opt.Kind == string(agentwire.AllowOnce) {
 				o.frame(resultReply(m.ID, permissionSelected(opt.OptionID)))
@@ -199,7 +199,18 @@ func (d *driver) permission(o *out, m message) {
 	}
 	ask.ToolName = label(ask.ToolName, tc.Kind)
 	ask.Detail = permissionDetail(input, tc.Content)
+	// GOrca's prompt rules make omp ask about every bot shell call and drop an "always" answer to
+	// one, so such a choice is not offered where a "once" one stands in for it. pr.Options keeps
+	// every id: an answer to a prompt that listed it still goes through.
+	forgets := d.dialect.kind == kindOMP && d.st.Launch.BotMode != "" && tc.Kind == "execute"
+	offers := func(kind agentwire.Intent) bool {
+		return slices.ContainsFunc(p.Options, func(opt permissionOption) bool { return opt.Kind == string(kind) })
+	}
 	for _, opt := range p.Options {
+		if forgets && (opt.Kind == string(agentwire.AllowAlways) && offers(agentwire.AllowOnce) ||
+			opt.Kind == string(agentwire.RejectAlways) && offers(agentwire.RejectOnce)) {
+			continue
+		}
 		choice := agentwire.PromptOption{ID: opt.OptionID, Label: label(opt.Name, opt.OptionID)}
 		switch intent := agentwire.Intent(opt.Kind); intent {
 		case agentwire.AllowOnce, agentwire.AllowAlways, agentwire.RejectOnce, agentwire.RejectAlways:
@@ -505,11 +516,20 @@ func (d *driver) withdraw(o *out, params json.RawMessage) {
 // tools a bot is launched with. Anything else (a mode switch, an unknown kind) still asks.
 var botApprovedKinds = map[string]bool{"read": true, "search": true, "edit": true, "delete": true, "move": true, "execute": true, "fetch": true}
 
-// fullAccessCovers says Full access answers a request of this kind without asking: any kind in an
-// owner's own chat, only the bot's tools in a bot chat.
-func (d *driver) fullAccessCovers(kind string) bool {
+// ompBotTools are the tools an omp bot is launched with (ompBotArgs). omp's general approval
+// request for one names no kind, only the call.
+var ompBotTools = map[string]bool{"read": true, "grep": true, "glob": true, "edit": true, "write": true, "bash": true}
+
+// fullAccessCovers says Full access answers a request without asking: any in an owner's own chat,
+// only the bot's tools in a bot chat. An omp request without a kind is known by the tool name its
+// call's row was given, never by a title; a missing row or two names for one call still ask.
+func (d *driver) fullAccessCovers(t *turn, callID, name, kind string) bool {
 	if d.st.Launch.BotMode == "" {
 		return true
 	}
-	return botApprovedKinds[kind]
+	if kind != "" || d.dialect.kind != kindOMP {
+		return botApprovedKinds[kind]
+	}
+	row := t.tool(callID)
+	return row != nil && ompBotTools[row.Named] && (name == "" || name == row.Named)
 }

@@ -172,7 +172,13 @@ func (a *App) renderBotThread(groupID, thread string, p theme.Palette) {
 			ui.DynamicOn(responder.Get, func(id string) {
 				if b := a.botByID(id); b != nil {
 					bot := *b
-					bots.RenderPermissionPicker(s, bot, enabled, p, func(mode string) { a.setBotPermission(*a.botByID(id), mode) })
+					running := func() string {
+						if chat := picked.Get(); chat != nil {
+							return chat.TurnPermissionMode()
+						}
+						return ""
+					}
+					bots.RenderPermissionPicker(s, bot, enabled, running, p, func(mode string) { a.setBotPermission(*a.botByID(id), mode) })
 				}
 			})
 		},

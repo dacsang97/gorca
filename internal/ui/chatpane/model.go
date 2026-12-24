@@ -207,11 +207,13 @@ type SessionState struct {
 // frame is the shared state one build of the pane draws, copied out under
 // the lock.
 type frame struct {
-	version   uint64
-	built     bool
-	offline   bool
-	link      linkState
-	working   bool
+	version uint64
+	built   bool
+	offline bool
+	link    linkState
+	working bool
+	// turnMode is the bot mode the running turn started with; empty between turns.
+	turnMode  string
 	hasOlder  bool
 	ended     bool
 	endReason string
@@ -489,6 +491,13 @@ func (s *SessionState) ApplyAvailabilityEvent(raw json.RawMessage) {
 	}
 }
 
+// TurnPermissionMode is the bot mode the running turn started with, empty between turns. Views
+// follow it; it reads the chat as last synced.
+func (s *SessionState) TurnPermissionMode() string {
+	s.shown.Track()
+	return s.f.turnMode
+}
+
 // Agent is the agent the chat runs now: the one it was opened with, until
 // the host tells of a switch.
 func (s *SessionState) Agent() string {
@@ -667,6 +676,10 @@ func (s *SessionState) sync(offline bool) {
 	f.link = s.link
 	// A stream that broke may have missed the end of the turn.
 	f.working = j.Working && s.link == linkLive && !offline
+	f.turnMode = ""
+	if f.working {
+		f.turnMode = j.TurnPermissionMode
+	}
 	f.hasOlder = j.HasOlder
 	f.ended = j.Ended
 	f.endReason = j.EndReason

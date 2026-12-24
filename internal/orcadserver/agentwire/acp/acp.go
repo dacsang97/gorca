@@ -214,6 +214,9 @@ type textRow struct {
 type toolRow struct {
 	ID   string
 	Tool agentwire.Tool
+	// Named is the tool name the agent's updates gave the call, "?" once they differ; Tool.Name
+	// may instead come from a kind or a title.
+	Named string `json:",omitempty"`
 }
 
 type driver struct {

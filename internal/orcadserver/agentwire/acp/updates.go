@@ -294,6 +294,13 @@ func (d *driver) tool(o *out, t *turn, u update) {
 		t.Tools = append(t.Tools, row)
 	}
 	tool := &row.Tool
+	switch {
+	case u.Name == "":
+	case row.Named == "":
+		row.Named = u.Name
+	case row.Named != u.Name:
+		row.Named = "?"
+	}
 	antigravity := d.dialect.kind == kindAntigravity
 
 	switch {

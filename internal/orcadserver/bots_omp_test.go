@@ -197,7 +197,8 @@ done
 	if approval["title"] != "Approve tool: bash" {
 		t.Fatalf("the approval does not name the tool: %v", approval)
 	}
-	if opts, _ := approval["choices"].([]any); len(opts) != 3 {
+	// omp forgets an "always" answer to a bot's shell call, so none is offered.
+	if opts, _ := approval["choices"].([]any); len(opts) != 2 {
 		t.Fatalf("options: %v", approval["choices"])
 	}
 	if _, err := os.Stat(out + ".resp"); err == nil {

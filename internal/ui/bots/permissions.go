@@ -112,8 +112,10 @@ func modeOf(b Bot) string { return choose(b.PermissionMode == "", "default", b.P
 // whose tooltip and accessible name say whose permission it is and the mode in force, opening
 // Orca's menu of one-line modes (a mode's description shows on hover). A mode asked for
 // and not yet saved (State.PermPending) shows apart from the mode in force; onPick gets the chosen
-// mode. enabled may be nil, for never.
-func RenderPermissionPicker(s *State, b Bot, enabled func() bool, p theme.Palette, onPick func(mode string)) {
+// mode. enabled may be nil, for never. running is the mode the chat's running turn started with,
+// "" between turns; while the bot's differs, the control says it applies from the next turn. It
+// may be nil.
+func RenderPermissionPicker(s *State, b Bot, enabled func() bool, running func() string, p theme.Palette, onPick func(mode string)) {
 	v := newView(s, Callbacks{Palette: p}).about(func() Bot {
 		if now := s.byID(b.ID); now != nil {
 			return *now
@@ -121,8 +123,21 @@ func RenderPermissionPicker(s *State, b Bot, enabled func() bool, p theme.Palett
 		return b
 	})
 	pending := v.read(func() string { return s.PermPending[b.ID] })
+	// The running turn's mode while the bot's differs from it, else "".
+	held := ui.NewMemo(func() string {
+		if running == nil {
+			return ""
+		}
+		if mode := running(); mode != "" && mode != modeOf(v.bot()) {
+			return mode
+		}
+		return ""
+	})
 	label := func() string {
 		text := "Permissions for " + v.bot().Name + ": " + PermissionName(v.bot().PermissionMode)
+		if mode := held.Get(); mode != "" {
+			text += " from next turn (this turn: " + PermissionName(mode) + ")"
+		}
 		if mode := pending(); mode != "" {
 			text += " (asking for " + PermissionName(mode) + ")"
 		}
@@ -135,6 +150,16 @@ func RenderPermissionPicker(s *State, b Bot, enabled func() bool, p theme.Palett
 		active:   func() bool { return open.Get() || pending() != "" },
 		disabled: func() bool { return !rx.On(enabled) || pending() != "" },
 	}).Label(label).Tooltip(label).Key("bot-perm-" + b.ID).Style(style.NoShrink(true))
+	ui.Show(func() bool { return held.Get() != "" }, func() {
+		ui.Text(func() string { return PermissionName(v.bot().PermissionMode) + " from next turn" }).
+			// A turn that still runs unasked is the one to notice.
+			Style(style.FontSize(theme.FontSM), style.SingleLine(true), style.AlignSelf(style.Center), style.TextColor(func() style.Color {
+				if held.Get() == FullAccess {
+					return p.Warning
+				}
+				return p.TextSecondary
+			}))
+	})
 	m.Popup(func(panel ui.Element) {
 		uikit.StyleMenuPopup(panel, 288, p)
 		chosen := rx.Mirror(func() string { return modeOf(v.bot()) })
