@@ -44,6 +44,13 @@ func (d *DetailPanel) openPreferences(b Bot, page string) {
 	}
 }
 
+// RefreshConnectors marks the connectors view to reload in place without losing open folds.
+func (d *DetailPanel) RefreshConnectors() {
+	if d.prefs.connectors != nil {
+		d.prefs.connectors.stale = true
+	}
+}
+
 func (v *view) prefs() *botPreferences { return &v.s.Panel.prefs }
 
 // settingsBack leaves what is open in the settings, the innermost first.

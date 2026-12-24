@@ -25,9 +25,22 @@ type connector struct {
 	expires time.Time
 }
 
-type refusal int
+type refusal struct {
+	status int
+	code   string
+}
 
-func (r refusal) Error() string { return fmt.Sprintf("Orca Cloud connector returned HTTP %d.", r) }
+func (r refusal) Error() string {
+	if r.code != "" {
+		return fmt.Sprintf("Orca Cloud connector returned %s (HTTP %d).", r.code, r.status)
+	}
+	return fmt.Sprintf("Orca Cloud connector returned HTTP %d.", r.status)
+}
+
+func (r refusal) Is(target error) bool {
+	other, ok := target.(refusal)
+	return ok && other.status == r.status && (other.code == "" || other.code == r.code)
+}
 
 var connectorHTTP = &http.Client{Timeout: 70 * time.Second, CheckRedirect: transport.CheckRedirect}
 
@@ -54,7 +67,11 @@ func request(ctx context.Context, method, endpoint, bearer string, body, out any
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return refusal(resp.StatusCode)
+		var failure struct {
+			Error string `json:"error"`
+		}
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&failure)
+		return refusal{status: resp.StatusCode, code: failure.Error}
 	}
 	if out != nil && json.NewDecoder(io.LimitReader(resp.Body, 3<<20)).Decode(out) != nil {
 		return errors.New("Unreadable Orca Cloud connector response.")
@@ -125,8 +142,15 @@ func (x *connector) call(ctx context.Context, method, path string, body, out any
 		}
 	}
 	err := request(ctx, method, x.client.connector+path, x.token, body, out)
-	if errors.Is(err, refusal(401)) {
+	if errors.Is(err, refusal{status: 401}) {
 		x.expires = time.Time{}
+		if mintErr := x.mint(ctx); mintErr != nil {
+			return mintErr
+		}
+		err = request(ctx, method, x.client.connector+path, x.token, body, out)
+		if errors.Is(err, refusal{status: 401}) {
+			x.expires = time.Time{}
+		}
 	}
 	return err
 }

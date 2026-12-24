@@ -15,9 +15,10 @@ import (
 // shell (and so orcad) to do. The functions returning a value are followed; the
 // Render ones run once for each thing they show.
 type Callbacks struct {
-	LoadItemEvents     func(Bot, Item, func([]ItemEvent, bool, error))
-	SearchChats        func(Bot, string, func([]string, int, error))
-	RenderCloudWebhook func(string)
+	LoadItemEvents            func(Bot, Item, func([]ItemEvent, bool, error))
+	SearchChats               func(Bot, string, func([]string, int, error))
+	RenderCloudWebhooksNotice func()
+	RenderCloudWebhook        func(string)
 	// Mentions is who "@" offers in an item's comment box: every bot but botID; nil when bots
 	// are off.
 	Mentions func(botID string) []uikit.MentionCandidate
@@ -41,9 +42,6 @@ type Callbacks struct {
 	OnAnswer       func(bot Bot, item Item, ask int, option, busyKey string)
 	OnApproveTool  func(bot Bot, tool Tool)
 	OnRemoveTool   func(bot Bot, tool Tool)
-	OnRevealKey    func(bot Bot, hook Hook)
-	OnNewKey       func(bot Bot, hook Hook)
-	OnSetListener  func(bind string)
 	OnSetPrecheck  func(bot Bot, auto Automation, command string)
 	OnLookAround   func(bot Bot, on bool)
 	OnRename       func(bot Bot, name string)

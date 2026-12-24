@@ -80,7 +80,7 @@ func (b *bridge) start(ctx context.Context, d delivery) (string, error) {
 		}
 	}
 	if err := b.call(ctx, "GET", path+"/envelope", nil, &envelope); err != nil {
-		if errors.Is(err, refusal(410)) || errors.Is(err, refusal(404)) {
+		if errors.Is(err, refusal{status: 410}) || errors.Is(err, refusal{status: 404}) {
 			return "expired", nil
 		}
 		return "", err
@@ -94,10 +94,10 @@ func (b *bridge) start(ctx context.Context, d delivery) (string, error) {
 		RetryAt int64
 	}
 	if err := b.call(ctx, "POST", path+"/start", map[string]any{"v": 1, "runId": id}, &grant); err != nil {
-		if errors.Is(err, refusal(410)) {
+		if errors.Is(err, refusal{status: 410}) {
 			return "expired", nil
 		}
-		if errors.Is(err, refusal(409)) {
+		if errors.Is(err, refusal{status: 409}) {
 			return "refused", nil
 		}
 		return "", err

@@ -446,15 +446,35 @@ func botsAutomationsOf(records []map[string]any) map[string][]bots.Automation {
 	return out
 }
 
-// showBotKey keeps a webhook key on screen for bots.KeyShownFor, then takes it off.
-func (a *App) showBotKey(hookID, key string, fresh bool) {
-	a.Bots.ShowKey(hookID, key, fresh, time.Now())
-	time.AfterFunc(bots.KeyShownFor+time.Second, func() {
-		a.postUI(func() {
-			if a.Bots.ExpireKeys(time.Now()) {
-				a.InvalidateViews()
-			}
-		})
+func (a *App) setWebhookPaused(hookID string, paused bool) {
+	if a.Client() == nil {
+		a.PostToast(errBotsNotHere.Error())
+		return
+	}
+	botID := a.Bots.SelectedID
+	what := "Pausing webhook"
+	doneMsg := "Webhook paused"
+	if !paused {
+		what = "Resuming webhook"
+		doneMsg = "Webhook resumed"
+	}
+	a.botsDo(what, botID, "hook-pause-"+hookID, botsConfirmTimeout, "webhooks.pause", map[string]any{"hookId": hookID, "paused": paused}, func(map[string]any) {
+		a.Bots.Panel.RefreshConnectors()
+		a.syncCloudWebhooks()
+		a.PostToast(doneMsg)
+	})
+}
+
+func (a *App) deleteWebhook(hookID string) {
+	if a.Client() == nil {
+		a.PostToast(errBotsNotHere.Error())
+		return
+	}
+	botID := a.Bots.SelectedID
+	a.botsDo("Deleting webhook", botID, "hook-delete-"+hookID, botsConfirmTimeout, "webhooks.delete", map[string]any{"hookId": hookID}, func(map[string]any) {
+		a.Bots.Panel.RefreshConnectors()
+		a.syncCloudWebhooks()
+		a.PostToast("Webhook deleted")
 	})
 }
 
@@ -536,15 +556,16 @@ func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 		}
 	}
 	return bots.Callbacks{
-		RenderCloudWebhook: a.renderCloudWebhook,
-		SearchChats:        a.searchBotChats,
-		LoadItemEvents:     a.loadItemEvents,
-		Mentions:           a.itemMentions(pal),
-		LocalActions:       a.localBotActions(),
-		Palette:            pal,
-		RailVisible:        a.railVisible,
-		OnRefresh:          func() { go a.refreshBots(true, "") },
-		OnBack:             func() { a.SetActiveSection(apprail.SectionWorkspaces) },
+		RenderCloudWebhooksNotice: a.renderCloudWebhooksNotice,
+		RenderCloudWebhook:        a.renderCloudWebhook,
+		SearchChats:               a.searchBotChats,
+		LoadItemEvents:            a.loadItemEvents,
+		Mentions:                  a.itemMentions(pal),
+		LocalActions:              a.localBotActions(),
+		Palette:                   pal,
+		RailVisible:               a.railVisible,
+		OnRefresh:                 func() { go a.refreshBots(true, "") },
+		OnBack:                    func() { a.SetActiveSection(apprail.SectionWorkspaces) },
 		LiveChat: func(ch bots.Chat) bots.Chat {
 			a.rev.Track()
 			if sess := a.chatSession(ch.ID); sess != nil {
@@ -582,27 +603,6 @@ func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 		},
 		OnRemoveTool: func(b bots.Bot, t bots.Tool) {
 			a.botsDo("Removing "+t.Name, b.ID, "", botsCallTimeout, "bots.tools.remove", map[string]any{"botId": b.ID, "name": t.Name}, nil)
-		},
-		OnRevealKey: func(b bots.Bot, h bots.Hook) {
-			a.botsDo("Showing the key", b.ID, "reveal-"+h.HookID, botsConfirmTimeout, "webhooks.reveal", map[string]any{"hookId": h.HookID}, func(out map[string]any) {
-				if k, _ := out["key"].(string); k != "" {
-					a.showBotKey(h.HookID, k, false)
-				}
-			})
-		},
-		OnNewKey: func(b bots.Bot, h bots.Hook) {
-			a.botsDo("Making a new key", b.ID, "newkey-"+h.HookID, botsConfirmTimeout, "webhooks.secret", map[string]any{"hookId": h.HookID, "generate": true}, func(out map[string]any) {
-				if k, _ := out["secret"].(string); k != "" {
-					a.showBotKey(h.HookID, k, true)
-				}
-			})
-		},
-		OnSetListener: func(bind string) {
-			// allowOtherAddress only says the owner may ask for a non-loopback bind: orcad still
-			// confirms such a bind itself (its own dialog) before it moves the listener.
-			a.botsDo("Moving the listener", "", "listener", botsConfirmTimeout, "webhooks.listener", map[string]any{"bind": strings.TrimSpace(bind), "allowOtherAddress": true, "plainKeys": false}, func(map[string]any) {
-				a.Bots.ListenerDraft = ""
-			})
 		},
 		OnSetPrecheck: func(b bots.Bot, au bots.Automation, command string) {
 			var pre any
@@ -678,7 +678,10 @@ func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 			a.botsDo("Adding connector", "", key, botsCallTimeout, "automation.create", map[string]any{
 				"name": name, "prompt": prompt, "on": []string{trigger},
 				"bot": map[string]string{"botId": b.ID, "runsIn": "chat", "resultsTo": "chat"},
-			}, func(_ map[string]any) { done() })
+			}, func(_ map[string]any) {
+				done()
+				a.syncCloudWebhooks()
+			})
 		},
 		LoadSkills: listHome("skills"), LoadTopics: listHome("memory"),
 		LoadSkillScan: func(b bots.Bot, finish func(bots.SkillScan, error)) {
