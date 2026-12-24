@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/rx"
@@ -24,10 +25,20 @@ type ConnectorStatus struct {
 
 type connectorSummary struct{ Kind, Instance, Place, State string }
 
+type webhookCallsState struct {
+	loading bool
+	loaded  bool
+	showAll bool
+	gen     int
+	calls   []HookCall
+	err     error
+}
+
 type connectorPage struct {
 	github, webhooks         bool
 	discord                  discordPage
 	expanded                 map[string]bool
+	calls                    map[string]*webhookCallsState
 	status                   ConnectorStatus
 	loading                  bool
 	stale                    bool
@@ -161,14 +172,7 @@ func (v *view) connectorPage(d *connectorPage) {
 		ui.Show(v.read(func() bool { return d.githubStatus().known }), func() { v.githubConnector(d) })
 		open := v.read(func() bool { return d.webhooks })
 		v.connectorRow(icons.Webhook, "Webhooks", func() string {
-			switch n := len(hooks.Get()); n {
-			case 0:
-				return "Receive requests through Orca Cloud"
-			case 1:
-				return "1 webhook"
-			default:
-				return fmt.Sprintf("%d webhooks", n)
-			}
+			return v.webhooksCaption(hooks.Get())
 		}, func() bool { return len(hooks.Get()) > 0 }, open, func() {
 			if d.webhooks = !d.webhooks; !d.webhooks {
 				s.ClearKeys()
@@ -179,7 +183,11 @@ func (v *view) connectorPage(d *connectorPage) {
 				if v.cb.RenderCloudWebhooksNotice != nil {
 					v.cb.RenderCloudWebhooksNotice()
 				}
-				ui.Show(func() bool { return len(hooks.Get()) == 0 }, func() { v.note("Add a webhook to start an automation with an HTTP POST.") })
+				ui.Show(func() bool { return len(hooks.Get()) == 0 }, func() {
+					v.note("Add a webhook to start an automation with an HTTP POST.")
+				}, func() {
+					v.note("Any tool or script can POST to a hook’s URL. Each hook starts one automation, and its results go wherever that automation sends them.")
+				})
 				ui.ForStore(hooks, func(hook connectorSummary) string { return hook.Instance }, func(hook *ui.Store[connectorSummary]) {
 					v.hook(d, hook.Peek().Instance, hook.Get, func() bool { return len(hooks.Get()) == 1 })
 				})
@@ -307,6 +315,294 @@ func (v *view) hook(d *connectorPage, id string, hook func() connectorSummary, o
 			if v.cb.RenderCloudWebhook != nil {
 				v.cb.RenderCloudWebhook(id)
 			}
+			v.hookMetaAndCalls(d, id, hook)
 		})
 	})
+}
+
+const shownWebhookCalls = 5
+
+func (v *view) hookSummaryOf(id string) (Hook, bool) {
+	for _, h := range v.detail().Hooks {
+		if h.HookID == id {
+			return h, true
+		}
+	}
+	return Hook{}, false
+}
+
+func (v *view) webhooksCaption(list []connectorSummary) string {
+	n := len(list)
+	if n == 0 {
+		return "Receive requests through Orca Cloud"
+	}
+	count := "1 hook"
+	if n > 1 {
+		count = fmt.Sprintf("%d hooks", n)
+	}
+	var lastAt int64
+	for _, h := range v.detail().Hooks {
+		if h.LastCall != nil && h.LastCall.At > lastAt {
+			lastAt = h.LastCall.At
+		}
+	}
+	if lastAt > 0 {
+		return count + " · last call " + webhookRelativeTime(lastAt, time.Now())
+	}
+	return count + " · no calls yet"
+}
+
+func (v *view) ensureWebhookCalls(d *connectorPage, hookID string, refresh bool) {
+	if v.cb.LoadWebhookCalls == nil || hookID == "" {
+		return
+	}
+	if d.calls == nil {
+		d.calls = map[string]*webhookCallsState{}
+	}
+	cs := d.calls[hookID]
+	if cs == nil {
+		cs = &webhookCallsState{}
+		d.calls[hookID] = cs
+	}
+	if cs.loading || (cs.loaded && !refresh) {
+		return
+	}
+	cs.loading = true
+	bot := ui.Untrack(v.bot)
+	v.cb.LoadWebhookCalls(bot, hookID, func(calls []HookCall, err error) {
+		v.change(func() {
+			cs.loading = false
+			cs.loaded = true
+			cs.calls = calls
+			cs.err = err
+			cs.gen++
+		})
+	})
+}
+
+func (v *view) hookField(label, value string) {
+	p := v.p
+	ui.Row().Style(fill, style.MinHeight(22), style.Align(style.Start), style.Gap(8)).Children(func() {
+		ui.Text(label).Style(style.Width(68), style.NoShrink(true), v.small(p.TextMuted))
+		ui.Text(value).Style(grow, style.MinWidth(0), v.small(p.TextSecondary))
+	})
+}
+
+func (v *view) hookMetaAndCalls(d *connectorPage, id string, summary func() connectorSummary) {
+	p := v.p
+	type hookMetaView struct {
+		ok       bool
+		checks   string
+		starts   string
+		onlyWhen string
+	}
+	ui.DynamicOn(v.read(func() hookMetaView {
+		h, ok := v.hookSummaryOf(id)
+		if !ok {
+			return hookMetaView{}
+		}
+		checks := "X-Orca-Signature (HMAC-SHA256)"
+		if h.Adapter != nil && strings.TrimSpace(*h.Adapter) != "" {
+			checks = *h.Adapter
+		}
+		starts := firstNonEmptyString(h.AutomationName, summary().Place, id)
+		if h.ResultsTo != "" {
+			starts += " → " + webhookResultsLabel(h.ResultsTo)
+		}
+		return hookMetaView{ok: true, checks: checks, starts: starts, onlyWhen: webhookFiltersLabel(h.Filters)}
+	}), func(m hookMetaView) {
+		if !m.ok {
+			return
+		}
+		ui.Column().Style(fill, style.Gap(2), style.Padding(2, 0, 2, 0)).Children(func() {
+			v.hookField("Checks", m.checks)
+			v.hookField("Starts", m.starts)
+			v.hookField("Only when", m.onlyWhen)
+		})
+	})
+	if v.cb.LoadWebhookCalls == nil {
+		return
+	}
+	ui.Watch(v.read(func() bool {
+		cs := d.calls[id]
+		return cs == nil || (!cs.loaded && !cs.loading)
+	}), func(due, _ bool) {
+		if due {
+			v.ensureWebhookCalls(d, id, false)
+		}
+	})
+	type callsKey struct {
+		loading bool
+		loaded  bool
+		showAll bool
+		gen     int
+		errText string
+		count   int
+	}
+	ui.DynamicOn(v.read(func() callsKey {
+		cs := d.calls[id]
+		if cs == nil || cs.loading || !cs.loaded {
+			return callsKey{loading: true}
+		}
+		errText := ""
+		if cs.err != nil {
+			errText = cs.err.Error()
+		}
+		return callsKey{
+			loaded:  true,
+			showAll: cs.showAll,
+			gen:     cs.gen,
+			errText: errText,
+			count:   len(cs.calls),
+		}
+	}), func(key callsKey) {
+		var shown []HookCall
+		hidden := 0
+		if cs := d.calls[id]; cs != nil && key.loaded && key.errText == "" {
+			shown = cs.calls
+			if !key.showAll && len(shown) > shownWebhookCalls {
+				hidden = len(shown) - shownWebhookCalls
+				shown = shown[:shownWebhookCalls]
+			}
+		}
+		ui.Column().Style(fill, style.Padding(4, 0, 0, 0), style.Gap(4)).Children(func() {
+			ui.Row().Style(fill, style.Align(style.Center), style.Gap(6)).Children(func() {
+				title := "Recent calls"
+				if key.loaded && key.errText == "" && key.count > 0 {
+					title = fmt.Sprintf("Recent calls (%d)", key.count)
+				}
+				ui.Text(title).Style(style.FontSize(theme.FontXS), medium, style.TextColor(p.TextMuted))
+				ui.Box().Style(grow)
+				if hidden > 0 || (key.showAll && key.count > shownWebhookCalls) {
+					label := "Show all"
+					if key.showAll {
+						label = "Show fewer"
+					}
+					uikit.Button(label, p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM}).
+						Key("hook-calls-toggle-" + id).OnClick(func() {
+						v.change(func() {
+							if cs := d.calls[id]; cs != nil {
+								cs.showAll = !cs.showAll
+							}
+						})
+					})
+				}
+				v.panelIcon("Refresh calls", icons.Refresh, func() {
+					v.ensureWebhookCalls(d, id, true)
+				})
+			})
+			switch {
+			case key.loading:
+				v.note("Loading calls…")
+			case key.errText != "":
+				v.note(key.errText)
+			case key.count == 0:
+				v.note("No calls yet.")
+			default:
+				now := time.Now()
+				for _, c := range shown {
+					label, detail := webhookCallSummary(c)
+					when := c.ReceivedAt
+					if c.Kind != "call" {
+						when = c.Minute
+					}
+					ui.Row().Style(fill, style.MinHeight(22), style.Align(style.Center), style.Gap(8)).Children(func() {
+						ui.Text(webhookRelativeTime(when, now)).Style(style.Width(64), style.NoShrink(true), v.small(p.TextMuted))
+						ui.Text(label).Style(style.NoShrink(true), v.small(p.TextPrimary))
+						if detail != "" {
+							ui.Text(detail).Style(grow, style.MinWidth(0), oneLine, v.small(p.TextSecondary)).Tooltip(detail)
+						}
+					})
+				}
+			}
+		})
+	})
+}
+
+func webhookResultsLabel(resultsTo string) string {
+	switch resultsTo {
+	case "none":
+		return "silent"
+	case "chat":
+		return "Home Chat"
+	default:
+		return resultsTo
+	}
+}
+
+func webhookFiltersLabel(filters map[string]any) string {
+	if len(filters) == 0 {
+		return "Every call"
+	}
+	var parts []string
+	if w, ok := filters["where"].(map[string]any); ok && len(w) > 0 {
+		keys := make([]string, 0, len(w))
+		for k := range w {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			parts = append(parts, fmt.Sprintf("%s = %v", k, w[k]))
+		}
+	}
+	if s, ok := filters["textContains"].(string); ok && strings.TrimSpace(s) != "" {
+		parts = append(parts, "contains "+strings.TrimSpace(s))
+	}
+	if len(parts) == 0 {
+		return "Filtered"
+	}
+	return strings.Join(parts, " · ")
+}
+
+func webhookCallSummary(c HookCall) (label, detail string) {
+	if c.Kind != "call" {
+		if c.Count > 1 {
+			return "Blocked", fmt.Sprintf("%s (%d×)", c.Kind, c.Count)
+		}
+		return "Blocked", c.Kind
+	}
+	switch c.State {
+	case "started":
+		label = "Started"
+	case "filtered":
+		label = "Skipped"
+	case "duplicate":
+		label = "Duplicate"
+	case "paused":
+		label = "Paused"
+	default:
+		if c.State == "" {
+			label = "Received"
+		} else {
+			label = strings.ToUpper(c.State[:1]) + c.State[1:]
+		}
+	}
+	var details []string
+	if c.Sample {
+		details = append(details, "sample")
+	}
+	if strings.TrimSpace(c.Reason) != "" {
+		details = append(details, strings.TrimSpace(c.Reason))
+	}
+	if strings.TrimSpace(c.RunID) != "" && len(details) == 0 {
+		details = append(details, c.RunID)
+	}
+	return label, strings.Join(details, " · ")
+}
+
+func webhookRelativeTime(ms int64, now time.Time) string {
+	if ms <= 0 {
+		return "—"
+	}
+	d := max(now.Sub(time.UnixMilli(ms)), 0)
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d/time.Minute))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh ago", int(d/time.Hour))
+	default:
+		return fmt.Sprintf("%dd ago", int(d/(24*time.Hour)))
+	}
 }

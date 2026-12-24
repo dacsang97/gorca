@@ -169,7 +169,7 @@ func (v *view) automationRow(row func() HostAutomationRow, cols automationColumn
 								})
 							})
 							ui.Text(auto(func(r HostAutomationRow) string {
-								sched := FormatScheduleShort(r.Automation.RRule)
+								sched := FormatAutomationTriggerShort(r.Automation)
 								if r.Automation.WorkspaceMode == "new_per_run" {
 									sched += " · Worktree per run"
 								}
@@ -227,6 +227,7 @@ type nextRunKind int
 
 const (
 	nextRunPaused nextRunKind = iota
+	nextRunEvent
 	nextRunKnown
 	nextRunUnknown
 )
@@ -235,7 +236,9 @@ func nextRun(row HostAutomationRow) nextRunKind {
 	switch {
 	case !row.Automation.Enabled:
 		return nextRunPaused
-	case row.Automation.NextRunAt > 0:
+	case IsEventOnlyAutomation(row.Automation):
+		return nextRunEvent
+	case row.Automation.NextRunAt > 0 && row.Automation.NextRunAt < eventOnlySentinelMS:
 		return nextRunKnown
 	default:
 		return nextRunUnknown
@@ -252,6 +255,9 @@ func (v *view) nextRunCell(row func() HostAutomationRow, ago func(int64) string)
 				ui.Box().Style(style.Width(6), style.Height(6), style.Radius(theme.RadiusPill), style.BorderWidth(1.25), style.BorderColor(p.TextMuted), style.NoShrink(true))
 				ui.Text("Paused").Style(v.value, style.TextColor(p.TextMuted))
 			})
+		case nextRunEvent:
+			ui.Text(func() string { return automationNextRunEventLabel(row().Automation) }).Style(v.value, style.TextColor(p.TextPrimary))
+			ui.Text("Event trigger").Style(v.note)
 		case nextRunKnown:
 			ui.Text(func() string { return ago(at()) }).Style(v.value, tnum, style.TextColor(p.TextPrimary))
 			ui.Text(func() string { return FormatTimestampCompact(at()) }).Style(v.note, tnum)

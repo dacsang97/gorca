@@ -92,39 +92,53 @@ type AutomationUsageSummaryWire struct {
 	LastRunAt        *int64   `json:"lastRunAt,omitempty"`
 }
 
+type AutomationBotWire struct {
+	BotID     string `json:"botId"`
+	RunsIn    string `json:"runsIn,omitempty"`
+	ResultsTo string `json:"resultsTo,omitempty"`
+}
+
+type AutomationEventTriggerWire struct {
+	ID     string `json:"id,omitempty"`
+	Source string `json:"source"`
+	Event  string `json:"event,omitempty"`
+}
+
 type AutomationItem struct {
-	ID                    string                     `json:"id"`
-	CreationKey           string                     `json:"creationKey,omitempty"`
-	Name                  string                     `json:"name"`
-	Prompt                string                     `json:"prompt"`
-	Precheck              *AutomationPrecheckSpec    `json:"precheck"`
-	AgentID               string                     `json:"agentId"`
-	Surface               string                     `json:"surface,omitempty"`
-	LaunchPreferences     *AutomationLaunchPrefsWire `json:"launchPreferences,omitempty"`
-	ExtraAgentArgs        string                     `json:"extraAgentArgs,omitempty"`
-	RunContext            *AutomationRunContextWire  `json:"runContext,omitempty"`
-	ProjectID             string                     `json:"projectId"`
-	ExecutionTargetType   string                     `json:"executionTargetType"`
-	ExecutionTargetID     string                     `json:"executionTargetId"`
-	SchedulerOwner        string                     `json:"schedulerOwner"`
-	WorkspaceMode         string                     `json:"workspaceMode"`
-	WorkspaceID           *string                    `json:"workspaceId"`
-	BaseBranch            *string                    `json:"baseBranch"`
-	SetupDecision         string                     `json:"setupDecision,omitempty"`
-	SetupTrustHash        string                     `json:"setupTrustHash,omitempty"`
-	ReuseSession          bool                       `json:"reuseSession"`
-	Timezone              string                     `json:"timezone"`
-	RRule                 string                     `json:"rrule"`
-	DTStart               int64                      `json:"dtstart"`
-	Enabled               bool                       `json:"enabled"`
-	NextRunAt             int64                      `json:"nextRunAt"`
-	LastRunAt             *int64                     `json:"lastRunAt,omitempty"`
-	MissedRunPolicy       string                     `json:"missedRunPolicy"`
-	MissedRunGraceMinutes int                        `json:"missedRunGraceMinutes"`
-	RunTimeoutMinutes     *int                       `json:"runTimeoutMinutes,omitempty"`
-	KeepCleanWorkspaces   *int                       `json:"keepCleanWorkspaces,omitempty"`
-	CreatedAt             int64                      `json:"createdAt"`
-	UpdatedAt             int64                      `json:"updatedAt"`
+	ID                    string                       `json:"id"`
+	CreationKey           string                       `json:"creationKey,omitempty"`
+	Name                  string                       `json:"name"`
+	Prompt                string                       `json:"prompt"`
+	Precheck              *AutomationPrecheckSpec      `json:"precheck"`
+	AgentID               string                       `json:"agentId"`
+	Surface               string                       `json:"surface,omitempty"`
+	LaunchPreferences     *AutomationLaunchPrefsWire   `json:"launchPreferences,omitempty"`
+	ExtraAgentArgs        string                       `json:"extraAgentArgs,omitempty"`
+	RunContext            *AutomationRunContextWire    `json:"runContext,omitempty"`
+	Bot                   *AutomationBotWire           `json:"bot,omitempty"`
+	On                    []AutomationEventTriggerWire `json:"on,omitempty"`
+	ProjectID             string                       `json:"projectId"`
+	ExecutionTargetType   string                       `json:"executionTargetType"`
+	ExecutionTargetID     string                       `json:"executionTargetId"`
+	SchedulerOwner        string                       `json:"schedulerOwner"`
+	WorkspaceMode         string                       `json:"workspaceMode"`
+	WorkspaceID           *string                      `json:"workspaceId"`
+	BaseBranch            *string                      `json:"baseBranch"`
+	SetupDecision         string                       `json:"setupDecision,omitempty"`
+	SetupTrustHash        string                       `json:"setupTrustHash,omitempty"`
+	ReuseSession          bool                         `json:"reuseSession"`
+	Timezone              string                       `json:"timezone"`
+	RRule                 string                       `json:"rrule"`
+	DTStart               int64                        `json:"dtstart"`
+	Enabled               bool                         `json:"enabled"`
+	NextRunAt             int64                        `json:"nextRunAt"`
+	LastRunAt             *int64                       `json:"lastRunAt,omitempty"`
+	MissedRunPolicy       string                       `json:"missedRunPolicy"`
+	MissedRunGraceMinutes int                          `json:"missedRunGraceMinutes"`
+	RunTimeoutMinutes     *int                         `json:"runTimeoutMinutes,omitempty"`
+	KeepCleanWorkspaces   *int                         `json:"keepCleanWorkspaces,omitempty"`
+	CreatedAt             int64                        `json:"createdAt"`
+	UpdatedAt             int64                        `json:"updatedAt"`
 }
 
 type AutomationListEntry struct {

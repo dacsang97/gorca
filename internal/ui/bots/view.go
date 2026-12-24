@@ -19,6 +19,7 @@ type Callbacks struct {
 	SearchChats               func(Bot, string, func([]string, int, error))
 	RenderCloudWebhooksNotice func()
 	RenderCloudWebhook        func(string)
+	LoadWebhookCalls          func(Bot, string, func([]HookCall, error))
 	// Mentions is who "@" offers in an item's comment box: every bot but botID; nil when bots
 	// are off.
 	Mentions func(botID string) []uikit.MentionCandidate

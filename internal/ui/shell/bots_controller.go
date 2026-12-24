@@ -923,14 +923,30 @@ func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 	return bots.Callbacks{
 		RenderCloudWebhooksNotice: a.renderCloudWebhooksNotice,
 		RenderCloudWebhook:        a.renderCloudWebhook,
-		SearchChats:               a.searchBotChats,
-		LoadItemEvents:            a.loadItemEvents,
-		Mentions:                  a.itemMentions(pal),
-		LocalActions:              a.localBotActions(),
-		Palette:                   pal,
-		RailVisible:               a.railVisible,
-		OnRefresh:                 func() { go a.refreshBots(true, "") },
-		OnBack:                    func() { a.SetActiveSection(apprail.SectionWorkspaces) },
+		LoadWebhookCalls: func(b bots.Bot, hookID string, finish func([]bots.HookCall, error)) {
+			if hookID == "" {
+				finish(nil, nil)
+				return
+			}
+			go func() {
+				var out struct {
+					Calls []bots.HookCall `json:"calls"`
+				}
+				err := a.botsCallFor(b.MachineID, botsCallTimeout, "webhooks.calls", map[string]any{"hookId": hookID}, &out)
+				a.postUI(func() {
+					finish(out.Calls, err)
+					a.InvalidateViews()
+				})
+			}()
+		},
+		SearchChats:    a.searchBotChats,
+		LoadItemEvents: a.loadItemEvents,
+		Mentions:       a.itemMentions(pal),
+		LocalActions:   a.localBotActions(),
+		Palette:        pal,
+		RailVisible:    a.railVisible,
+		OnRefresh:      func() { go a.refreshBots(true, "") },
+		OnBack:         func() { a.SetActiveSection(apprail.SectionWorkspaces) },
 		LiveChat: func(ch bots.Chat) bots.Chat {
 			a.rev.Track()
 			if sess := a.chatSession(ch.ID); sess != nil {

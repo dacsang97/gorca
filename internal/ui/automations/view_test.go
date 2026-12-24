@@ -562,3 +562,38 @@ func TestRunStatusLabelsShowInterruptedRuns(t *testing.T) {
 		t.Fatalf("runOutcomeVisual(no error code) = %q", label)
 	}
 }
+
+func TestWebhookAutomationDisplaysEventTrigger(t *testing.T) {
+	item := orcarpc.AutomationItem{
+		ID:        "auto-wh-1",
+		Name:      "GOrca PR Hook",
+		Prompt:    "Review PR",
+		AgentID:   "omp",
+		RRule:     "FREQ=DAILY;BYHOUR=0;BYMINUTE=0",
+		DTStart:   eventOnlySentinelMS,
+		NextRunAt: eventOnlySentinelMS,
+		Enabled:   true,
+		Timezone:  "UTC",
+		Bot:       &orcarpc.AutomationBotWire{BotID: "bot-1", RunsIn: "new", ResultsTo: "chat"},
+		On:        []orcarpc.AutomationEventTriggerWire{{ID: "wh-1", Source: "webhook", Event: "call"}},
+	}
+	if !IsEventOnlyAutomation(item) {
+		t.Fatal("expected webhook automation to be detected as event-only")
+	}
+	if got := FormatAutomationTriggerShort(item); got != "When its webhook is called" {
+		t.Fatalf("FormatAutomationTriggerShort = %q", got)
+	}
+	if got := FormatAutomationTriggerHuman(item); got != "When its webhook is called" {
+		t.Fatalf("FormatAutomationTriggerHuman = %q", got)
+	}
+	row := HostAutomationRow{Automation: item}
+	if kind := nextRun(row); kind != nextRunEvent {
+		t.Fatalf("nextRun = %v, want nextRunEvent", kind)
+	}
+	s := NewState()
+	s.Rows = []HostAutomationRow{row}
+	s.SearchQuery.Set("webhook")
+	if got := s.FilteredRows(); len(got) != 1 || got[0].Automation.ID != "auto-wh-1" {
+		t.Fatalf("search for 'webhook' missed webhook automation: %+v", got)
+	}
+}
