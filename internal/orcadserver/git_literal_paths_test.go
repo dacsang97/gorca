@@ -85,6 +85,39 @@ func TestGitDiffPreservesPOSIXBackslashes(t *testing.T) {
 	}
 }
 
+func TestGitDiffMissingAndUnreadableWorkingSide(t *testing.T) {
+	srv, repo := setupAutomationTestServer(t, "absent")
+	const file = "tracked.txt"
+	path := filepath.Join(repo, file)
+	if err := os.WriteFile(path, []byte("original\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("git", "add", "--", file)
+	cmd.Dir = repo
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git add: %v: %s", err, out)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	params, _ := json.Marshal(map[string]string{"worktree": "repo-1::" + repo, "filePath": file})
+	req := localrpc.Request{Method: "git.diff", Params: params}
+	out, rpcErr, handled := srv.catalog.dispatchGitExtra(t.Context(), nil, req)
+	got, ok := out.(map[string]any)
+	if !handled || rpcErr != nil || !ok || got["originalContent"] != "original\n" || got["modifiedContent"] != "" {
+		t.Fatalf("missing file: got %v, error %v", out, rpcErr)
+	}
+	// Replacing a file with a directory makes it unreadable as a file even
+	// when the tests run with privileges that bypass file permissions.
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, rpcErr, handled = srv.catalog.dispatchGitExtra(t.Context(), nil, req)
+	if !handled || rpcErr == nil || out != nil {
+		t.Fatalf("unreadable file: got %v, error %v", out, rpcErr)
+	}
+}
+
 func TestGitDiffPDFWithoutNUL(t *testing.T) {
 	srv, repo := setupAutomationTestServer(t, "absent")
 	for _, tc := range []struct{ path, content, kind string }{
