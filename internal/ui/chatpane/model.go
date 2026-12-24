@@ -494,7 +494,7 @@ func (s *SessionState) ApplyAvailabilityEvent(raw json.RawMessage) {
 	}
 }
 
-// TurnPermissionMode is the bot mode the running turn started with, empty between turns. Views
+// TurnPermissionMode is the bot mode the running turn runs in now, empty between turns. Views
 // follow it; it reads the chat as last synced.
 func (s *SessionState) TurnPermissionMode() string {
 	s.shown.Track()

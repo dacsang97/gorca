@@ -42,7 +42,7 @@ func TestPermissionChoicesFollowTheAgent(t *testing.T) {
 }
 
 // The composer's control is a glyph whose name says the mode; its menu offers the agent's modes, and
-// a request waiting on the owner's confirmation shows apart from the mode in force.
+// a change not yet saved shows apart from the mode in force.
 func TestPermissionPickerInTheComposer(t *testing.T) {
 	s := NewState()
 	b := Bot{ID: "a", Name: "Scout", Agent: "omp", PermissionMode: "default"}
@@ -69,14 +69,14 @@ func TestPermissionPickerInTheComposer(t *testing.T) {
 	s.PermPending = map[string]string{b.ID: FullAccess}
 	s.Rev.Touch()
 	tt.Frame()
-	if _, ok := tt.Find("Permissions for Scout: Ask for approval (asking for Full access)"); !ok {
+	if _, ok := tt.Find("Permissions for Scout: Ask for approval (changing to Full access)"); !ok {
 		t.Fatal("no waiting state", tt.Texts())
 	}
 	checkReactive(t, tt)
 }
 
-// While the bot's mode differs from the one the running turn started with, the control says when
-// the new one applies: after a raise and after a lowering, until the turn ends or they match.
+// While the running turn is not in the bot's mode, the control says when the new one applies: after
+// a raise and after a lowering, until the turn takes it or ends. A turn that took it says nothing.
 func TestPermissionPickerSaysWhenTheNewModeApplies(t *testing.T) {
 	s := NewState()
 	s.SetBots([]Bot{{ID: "a", Name: "Scout", Agent: "omp", PermissionMode: "default"}})
@@ -90,20 +90,26 @@ func TestPermissionPickerSaysWhenTheNewModeApplies(t *testing.T) {
 		running.Set(turn)
 		tt.Frame()
 	}
-	for _, tc := range []struct{ mode, turn, notice, label string }{
-		{"default", "", "", "Permissions for Scout: Ask for approval"},
-		{FullAccess, "default", "Full access from next turn", "Permissions for Scout: Full access from next turn (this turn: Ask for approval)"},
-		{"default", FullAccess, "Ask for approval from next turn", "Permissions for Scout: Ask for approval from next turn (this turn: Full access)"},
-		{"default", "default", "", "Permissions for Scout: Ask for approval"},
-		{FullAccess, "default", "Full access from next turn", "Permissions for Scout: Full access from next turn (this turn: Ask for approval)"},
-		{FullAccess, "", "", "Permissions for Scout: Full access"},
+	const (
+		raised  = "Permissions for Scout: Full access applies to your next message; currently using Ask for approval"
+		lowered = "Permissions for Scout: Ask for approval applies to your next message; currently using Full access"
+	)
+	for _, tc := range []struct{ agent, mode, turn, notice, label string }{
+		{"omp", "default", "", "", "Permissions for Scout: Ask for approval"},
+		{"omp", FullAccess, "default", "Full access applies to your next message", raised},
+		{"omp", FullAccess, FullAccess, "", "Permissions for Scout: Full access"},
+		{"omp", "default", FullAccess, "Ask for approval applies to your next message", lowered},
+		{"omp", "default", "default", "", "Permissions for Scout: Ask for approval"},
+		{"codex", FullAccess, "default", "Full access applies to your next message", raised + ". Codex can't change permissions while a turn runs"},
+		{"codex", FullAccess, "", "", "Permissions for Scout: Full access"},
 	} {
+		s.Bots[0].Agent = tc.agent
 		set(tc.mode, tc.turn)
 		if _, ok := tt.Find(tc.label); !ok {
 			t.Fatalf("%+v: no control %q", tc, tt.Texts())
 		}
 		shown := slices.DeleteFunc(tt.Texts(), func(text string) bool {
-			return !strings.HasSuffix(text, " from next turn")
+			return !strings.HasSuffix(text, " applies to your next message")
 		})
 		if got := strings.Join(shown, "|"); got != tc.notice {
 			t.Fatalf("%+v: notice %q", tc, got)

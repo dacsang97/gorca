@@ -62,13 +62,18 @@ func TestPermissionNoticeFollowsTheRunningTurn(t *testing.T) {
 				sess.Rev.Touch()
 				tt.changed()
 			}
-			const notice = "Ask for approval from next turn"
+			const notice = "Ask for approval applies to your next message"
 			feed(`{"type":"snapshot","page":{"epoch":"e","items":[],"working":true,"turnPermissionMode":"full-access"}}`)
 			if !tt.HasText(notice) {
 				t.Fatalf("no notice: %q", tt.Texts())
 			}
-			snapshot(t, tt, "permission-next-turn-"+name)
-			feed(`{"type":"batch","working":false,"batch":{"cursor":{"epoch":"e","sequence":1},"items":[]}}`)
+			snapshot(t, tt, "permission-next-message-"+name)
+			feed(`{"type":"batch","working":true,"turnPermissionMode":"default","batch":{"cursor":{"epoch":"e","sequence":1},"items":[]}}`)
+			if tt.HasText(notice) {
+				t.Fatalf("the notice outlives the change: %q", tt.Texts())
+			}
+			feed(`{"type":"batch","working":true,"turnPermissionMode":"full-access","batch":{"cursor":{"epoch":"e","sequence":2},"items":[]}}`)
+			feed(`{"type":"batch","working":false,"batch":{"cursor":{"epoch":"e","sequence":3},"items":[]}}`)
 			if tt.HasText(notice) {
 				t.Fatalf("the notice outlives the turn: %q", tt.Texts())
 			}

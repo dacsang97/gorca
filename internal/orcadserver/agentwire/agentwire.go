@@ -119,6 +119,20 @@ type Driver interface {
 	Restore(state []byte) error
 }
 
+// ModeSwitcher is a Driver whose running process can move a bot's chat to
+// another permission mode, a turn in progress included. Codex has none: its
+// app-server takes a new policy for later turns only (turn/start and
+// thread/settings/update).
+type ModeSwitcher interface {
+	// SwitchMode returns the frames that move the process to the BotMode and
+	// Permission of o; none when it is there or on its way, or cannot go there.
+	// Requests the provider already made keep waiting for the user.
+	SwitchMode(o Options) []string
+	// RunningMode is the BotMode the process runs in now, which follows
+	// SwitchMode once the provider took the change.
+	RunningMode() string
+}
+
 // EventKind names what an Event reports.
 type EventKind string
 

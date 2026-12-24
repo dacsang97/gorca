@@ -46,7 +46,6 @@ func (a *App) Refresh() {
 		a.pollBotsMeta(a.currentSection() == apprail.SectionBots)
 	}
 	a.syncVisibleTerminals()
-	a.cancelOtherBotPermissions(a.Bots.PanelBotID(), a.botsMeta.responder)
 	a.titles = nil
 	a.touchModels()
 	a.touch()

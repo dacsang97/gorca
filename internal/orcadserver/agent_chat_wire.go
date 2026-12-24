@@ -399,7 +399,7 @@ func sessionWorking(rec *persistedAgentSession) bool {
 	return rec.Status == "running" || rec.AwaitingTurnEnd || rec.queuedDispatches > 0
 }
 
-// turnPermissionMode is the bot mode the running turn started with; empty between turns and for
+// turnPermissionMode is the bot mode the running turn runs in now; empty between turns and for
 // a chat that is not a bot's.
 func turnPermissionMode(rec *persistedAgentSession) string {
 	if rec.Bot == nil || rec.Status != "running" && !rec.AwaitingTurnEnd {

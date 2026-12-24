@@ -58,12 +58,11 @@ type botsMeta struct {
 	machineName atomic.Pointer[string]
 	// rooms are the group chats opened, by group and thread: each keeps its draft and place.
 	// room is the one last shown; responder is the bot its composer shows model and permission for.
-	rooms      map[string]*chatpane.SessionState
-	room       string
-	responder  string
-	drafts     map[botFileKey]botFileDraft
-	permCancel map[string]context.CancelFunc // bot id -> its permission request still waiting
-	forks      map[string]*botForkIntent     // "source session|reply id" -> its fork, until it is settled
+	rooms     map[string]*chatpane.SessionState
+	room      string
+	responder string
+	drafts    map[botFileKey]botFileDraft
+	forks     map[string]*botForkIntent // "source session|reply id" -> its fork, until it is settled
 	// layoutSaves are the sidebar layouts still to write, oldest first, one per client;
 	// layoutSaving is set while their writer runs. layoutMu guards both.
 	layoutMu     sync.Mutex

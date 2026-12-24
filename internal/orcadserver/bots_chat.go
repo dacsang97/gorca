@@ -73,8 +73,8 @@ type botSessionState struct {
 	// TurnStartedAt: when the current turn was sent; a relay exit recorded before it belongs to
 	// an earlier relay and must not end this turn.
 	TurnStartedAt int64 `json:"turnStartedAt,omitempty"`
-	// TurnPermissionMode: the bot's mode as the current turn started, which it keeps whatever the
-	// record says since. Empty for a look around, which never takes the record's.
+	// TurnPermissionMode: the bot's mode the current turn runs in: the record's as it started, then
+	// what its process took since. Empty for a look around, which never takes the record's.
 	TurnPermissionMode string `json:"turnPermissionMode,omitempty"`
 	// Stopping: the watchdog is stopping a quiet background turn's relay; new turns queue meanwhile.
 	Stopping bool `json:"stopping,omitempty"`

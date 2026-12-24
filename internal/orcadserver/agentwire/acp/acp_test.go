@@ -1216,6 +1216,45 @@ func TestBotFullAccessApprovesOnlyItsTools(t *testing.T) {
 	}
 }
 
+// A bot's mode changes for the next tool call of the running turn, except to and from Plan, whose
+// tools are fixed at launch.
+func TestBotModeSwitchesMidTurn(t *testing.T) {
+	ask := agentwire.Options{Cwd: "/w", BotMode: "default", Permission: agentwire.PermissionAsk}
+	full := agentwire.Options{Cwd: "/w", BotMode: "full-access", Permission: agentwire.PermissionFullAccess}
+	plan := agentwire.Options{Cwd: "/w", BotMode: "plan", Permission: agentwire.PermissionAsk}
+	h := running(t, OMP, ask)
+	sw := h.d.(agentwire.ModeSwitcher)
+	h.update(ompCall("call_read", `"name":"read","kind":"other"`))
+	events, _ := h.apply(ompAsk(0, "call_read"))
+	wantKinds(t, events, agentwire.PromptOpened)
+	first := events[0].RequestID
+
+	sw.SwitchMode(full)
+	if events, frames := h.apply(ompAsk(1, "call_read")); len(events) != 0 || len(frames) != 1 {
+		t.Fatalf("after the raise: %v %v", kinds(events), frames)
+	}
+	if sw.RunningMode() != "full-access" || h.d.Stale(full) {
+		t.Fatal("the raise did not hold")
+	}
+	if h.d.Answer(agentwire.Answer{RequestID: first, OptionID: "reject_once"}) == nil {
+		t.Fatal("the request made before the raise was settled")
+	}
+	sw.SwitchMode(ask)
+	events, _ = h.apply(ompAsk(2, "call_read"))
+	wantKinds(t, events, agentwire.PromptOpened)
+
+	sw.SwitchMode(plan)
+	if sw.RunningMode() != "default" || !h.d.Stale(plan) {
+		t.Fatal("moved to Plan with every tool")
+	}
+	h = running(t, OMP, plan)
+	sw = h.d.(agentwire.ModeSwitcher)
+	sw.SwitchMode(full)
+	if sw.RunningMode() != "plan" || !h.d.Stale(full) {
+		t.Fatal("left Plan without its tools")
+	}
+}
+
 // ompAsk is omp's general approval request: the call's id and input, no kind and no name.
 func ompAsk(id int, call string) string {
 	return fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"session/request_permission","params":{"sessionId":"%s","toolCall":{"toolCallId":%q,"status":"pending","rawInput":{"path":"a"}},"options":[{"optionId":"allow_once","name":"Allow once","kind":"allow_once"},{"optionId":"reject_once","name":"Reject","kind":"reject_once"}]}}`, id, ompSession, call)

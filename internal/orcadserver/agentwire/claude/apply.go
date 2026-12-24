@@ -670,6 +670,10 @@ type controlResponse struct {
 func (d *driver) applyControlResponse(f frame) []agentwire.Event {
 	var r controlResponse
 	_ = json.Unmarshal(f["response"], &r)
+	if sw, ok := d.s.ModeSwitches[r.RequestID]; ok {
+		delete(d.s.ModeSwitches, r.RequestID)
+		return d.modeSwitched(sw, r)
+	}
 	what, ok := d.s.Controls[r.RequestID]
 	if !ok {
 		return nil

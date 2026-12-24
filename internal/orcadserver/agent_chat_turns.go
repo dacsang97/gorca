@@ -76,6 +76,11 @@ func (m *agentSessionManager) drive(ctx context.Context, sessionID string, fn fu
 		// Stored before the frames go out: a daemon that restarts right
 		// after must know what its provider was asked.
 		rec.DriverState = state
+		if noteTurnModeLocked(rec, ld.drv) {
+			rec.Sequence++
+			m.markStateDirtyLocked(sessionID)
+			m.publishLocked(sessionID)
+		}
 		_ = m.saveSessionLocked(rec)
 	}
 	m.mu.Unlock()
@@ -456,7 +461,7 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 	opts := chatOptions(rec)
 	opts.Fork = fork
 	if rec.Bot != nil {
-		// The bot's mode as this turn starts; a change takes effect from the next turn.
+		// The bot's mode as this turn starts; syncBotPermission carries a later change into it.
 		opts.BotMode = botPreface.permissionMode
 		if !validStoredBotPermissionMode(opts.BotMode) {
 			opts.BotMode = "default"
@@ -467,13 +472,7 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 			opts.BotMode = "default"
 			rec.Bot.TurnPermissionMode = ""
 		}
-		opts.Permission = agentwire.PermissionAsk
-		switch {
-		case opts.BotMode == "acceptEdits" && rec.Agent == "claude":
-			opts.Permission = agentwire.PermissionAcceptEdits
-		case opts.BotMode == botFullAccess:
-			opts.Permission = agentwire.PermissionFullAccess
-		}
+		opts.Permission = botWirePermission(rec.Agent, opts.BotMode)
 	}
 
 	wtID := rec.WorktreeID
@@ -543,10 +542,15 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 	} else {
 		m.mu.Lock()
 		stopping := rec.Stopping && rec.AwaitingTurnEnd && rec.ActiveTurnID == turnID
+		botID := botIDOf(rec)
 		m.mu.Unlock()
 		if stopping {
 			// A stop that arrived while the provider was starting.
 			_ = m.drive(ctx, sessionID, func(d agentwire.Driver) []string { return d.Interrupt() })
+		}
+		if botID != "" && m.server != nil {
+			// A mode picked while the provider was starting found no process to tell.
+			m.server.syncBotPermission(ctx, botID, sessionID)
 		}
 	}
 
@@ -672,6 +676,9 @@ func (m *agentSessionManager) spawnRelay(
 		}
 		if agent == "claude" {
 			args = append(args, claude.ForkArgs(opts)...)
+			if opts.Permission != agentwire.PermissionFullAccess && claudeTakesBypassLater(ctx, binPath) {
+				args = append(args, claudeBypassLaterFlag)
+			}
 		}
 		if readOnly {
 			if args = lookAroundAgentArgs(agent, opts.Model, opts.Effort, opts.ResumeID, opts.Cwd, m.server.root); args == nil {
@@ -939,6 +946,10 @@ func (m *agentSessionManager) applyRelayLine(sessionID string, line []byte, endO
 		rec.DriverState = state
 	}
 	fx := m.reduceEventsLocked(rec, events, live)
+	if held && m.drivers[sessionID] == ld && noteTurnModeLocked(rec, ld.drv) {
+		m.markStateDirtyLocked(sessionID)
+		fx.changed, fx.urgent = true, true
+	}
 	if writeErr != nil && rec.AwaitingTurnEnd {
 		// The provider waits for a frame it never got; its turn cannot end.
 		label := rec.Agent
