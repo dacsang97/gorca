@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcadserver/workspace"
@@ -20,6 +21,8 @@ type threadState struct {
 	pending map[sidebar.ThreadKey]bool
 	// Only read and advanced on the desktop UI thread.
 	openSequence uint64
+	// starting is set while a new thread is being created.
+	starting atomic.Bool
 }
 
 type threadHistory struct {
@@ -432,4 +435,69 @@ func (a *App) threadTabRetired(row sidebar.Thread) {
 		})
 		a.machineCatalogs[ag.MachineID] = machine
 	}
+}
+
+// startThread creates a chat with the first agent the host can run and opens
+// it. An empty worktree is the host's Home; an empty machine is the active one.
+func (a *App) startThread(machineID, wtID string) {
+	if !a.threads.starting.CompareAndSwap(false, true) {
+		return
+	}
+	a.InvalidateViews()
+	if machineID == "" {
+		machineID = a.currentActiveMachineID()
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), machineActionTimeout)
+		defer cancel()
+		home := wtID == ""
+		var res *orcarpc.AgentSessionCreateResult
+		agent := ""
+		err := a.withMachineClient(ctx, machineID, func(ctx context.Context, host *orcarpc.Client) error {
+			if home {
+				id, err := host.ThreadHome(ctx)
+				if err != nil {
+					return err
+				}
+				wtID = id
+			}
+			agents, err := host.AgentSessionAgents(ctx)
+			if err != nil {
+				return err
+			}
+			for _, candidate := range agents {
+				if candidate.Runnable() {
+					agent = candidate.Key()
+					break
+				}
+			}
+			if agent == "" {
+				return errors.New("no chat agent is installed on this host")
+			}
+			res, err = host.AgentSessionCreate(ctx, orcarpc.AgentSessionCreateParams{WorktreeID: wtID, Agent: agent})
+			return err
+		})
+		if err == nil {
+			a.rememberThreadChat(machineID, orcarpc.AgentHistoryThread{
+				SessionID: res.SessionID, WorktreeID: wtID, Agent: agent, Title: res.Title, UpdatedAt: time.Now(), TabOpen: true,
+			})
+			// Home may be new to the catalog: read it before opening a tab in it.
+			if a.isActiveMachine(machineID) {
+				a.RefreshInitialData(ctx)
+			} else {
+				a.requestMachineCatalogRefresh()
+			}
+		}
+		a.threads.starting.Store(false)
+		a.InvalidateViews()
+		if err != nil {
+			a.PostToast("Could not start thread: " + chatReason(err))
+			return
+		}
+		a.postUI(func() {
+			a.jumpToAgent(&state.AgentItem{
+				ID: res.SessionID, MachineID: machineID, WorktreeID: wtID, SessionID: res.SessionID, Provider: agent, Name: res.Title,
+			})
+		})
+	}()
 }

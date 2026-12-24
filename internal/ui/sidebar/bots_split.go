@@ -55,14 +55,17 @@ func (v *view) botsSplit() {
 	}))
 	wrap.Children(func() {
 		v.cb.RenderBots()
-		ui.Show(func() bool { return v.botsFolded() || v.projectsFolded() }, func() { theme.HDivider(p.BorderSubtle) }, func() { v.botsSeam(wrap) })
+		ui.Show(func() bool { return v.botsFolded() || v.projectsFolded() }, func() { theme.HDivider(p.BorderSubtle) }, func() { v.sectionSeam(wrap, "Resize bots and projects", 1, &st.BotsHeight) })
 	})
 }
 
 // seamLine is the seam under the pointer or with the focus.
 var seamLine = theme.Colors.Accent.Alpha(0.45)
 
-func (v *view) botsSeam(wrap ui.Element) {
+// sectionSeam is the line between wrap, a section whose height is capped, and Projects: dragging it
+// moves height between the two. dir is 1 for a section above Projects, whose seam is its lower edge,
+// and -1 for one below. saved is the cap it sets; 0 is the content-sized default.
+func (v *view) sectionSeam(wrap ui.Element, label string, dir float32, saved *float32) {
 	st, p := v.s, v.p
 	height := func() float32 { return wrap.Bounds().H }
 	resize := func(want float32) {
@@ -70,12 +73,12 @@ func (v *view) botsSeam(wrap ui.Element) {
 		if v.projectsBody != (ui.Element{}) {
 			list = max(v.projectsBody.Bounds().H-sectionHeaderHeight, 0)
 		}
-		st.BotsHeight = clampBotsHeight(want, height(), list)
+		*saved = clampBotsHeight(want, height(), list)
 		st.Rev.Touch()
 	}
 	// Up and Down move the focused seam a step, as a drag would, within the same limits.
 	step := func(d float32) {
-		resize(height() + d)
+		resize(height() + dir*d)
 		saveOptions(v.cb)
 	}
 	dragging := ui.NewSignal(false)
@@ -84,8 +87,12 @@ func (v *view) botsSeam(wrap ui.Element) {
 	var startY, startHeight float32
 	moved := false
 	extent := wrap.Size()
-	handle := ui.Column().Group().Style(fillWidth, style.Height(7), style.NoShrink(true), style.Justify(style.End), style.Cursor(style.CursorResizeRow)).
-		Label("Resize bots and projects").Role(ui.RoleSeparator).Value(func() string { return strconv.Itoa(int(extent.Get().Height)) }).
+	edge := style.End
+	if dir < 0 {
+		edge = style.Start
+	}
+	handle := ui.Column().Group().Style(fillWidth, style.Height(7), style.NoShrink(true), style.Justify(edge), style.Cursor(style.CursorResizeRow)).
+		Label(label).Role(ui.RoleSeparator).Value(func() string { return strconv.Itoa(int(extent.Get().Height)) }).
 		Focusable().FocusRing(false).Tooltip("Drag to resize · double-click to reset").
 		OnShortcut(0, ui.KeyUp, func() { step(-botsKeyStep) }).OnShortcut(0, ui.KeyDown, func() { step(botsKeyStep) })
 	handle.OnPointer(func(e ui.PointerEvent) {
@@ -97,7 +104,7 @@ func (v *view) botsSeam(wrap ui.Element) {
 			if e.Clicks == 2 {
 				// Back to the content-sized default share.
 				dragging.Set(false)
-				st.BotsHeight = 0
+				*saved = 0
 				st.Rev.Touch()
 				saveOptions(v.cb)
 				return
@@ -106,7 +113,7 @@ func (v *view) botsSeam(wrap ui.Element) {
 			dragging.Set(true)
 		case ui.PointerMove:
 			if moved = moved || e.Window.Y != startY; moved && dragging.Peek() {
-				resize(startHeight + e.Window.Y - startY)
+				resize(startHeight + dir*(e.Window.Y-startY))
 			}
 		case ui.PointerRelease, ui.PointerCancel:
 			if dragging.Peek() {

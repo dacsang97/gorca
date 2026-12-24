@@ -47,14 +47,13 @@ type HelperStatus struct {
 type State struct {
 	Rev rx.Rev
 
-	ActiveTab           Tab
-	ThemeMode           theme.Mode
-	FontSize            int
-	ShowAppRail         bool
-	ExperimentalThreads bool
-	SSHTargets          []orcarpc.SSHTarget
-	WSLDistros          []orcarpc.WSLDistro
-	SavedRemotes        []orcarpc.SavedRemoteSummary
+	ActiveTab    Tab
+	ThemeMode    theme.Mode
+	FontSize     int
+	ShowAppRail  bool
+	SSHTargets   []orcarpc.SSHTarget
+	WSLDistros   []orcarpc.WSLDistro
+	SavedRemotes []orcarpc.SavedRemoteSummary
 	// MachineNames holds the labels the user gave saved machines in GOrca,
 	// by machine ID.
 	MachineNames   map[string]string
@@ -205,8 +204,6 @@ type Callbacks struct {
 	OnImportProfile     func()
 	OnToggleHooks       func(enabled bool)
 	OnRefreshHooks      func()
-	// OnChangeExperimentalThreads persists whether the Threads sidebar is enabled.
-	OnChangeExperimentalThreads func(enabled bool)
 	// LaunchAtLogin reports whether GOrca starts when the user logs in, and OnChangeLaunchAtLogin
 	// changes it, giving why it could not. Both are nil on a system with no such setting here: the
 	// Startup section is then not shown.

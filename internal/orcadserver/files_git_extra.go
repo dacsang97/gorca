@@ -2752,6 +2752,14 @@ func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Reque
 			return nil, rpcError("invalid_argument", "Invalid folderWorkspace parameters"), true
 		}
 		rawPath := firstNonempty(p.Path, p.FolderPath)
+		if p.ProjectGroupID == threadHomeRequest && strings.TrimSpace(rawPath) == "" {
+			// Orca's request for the profile's one Home, where a thread starts outside any project.
+			home, err := ensureThreadHome(store.Root(), store.ActiveProfileID())
+			if err != nil {
+				return nil, rpcError("runtime_error", err.Error()), true
+			}
+			rawPath, p.Name, p.DisplayName, p.GroupID, p.ProjectGroupID = home, "Home", "", "", ""
+		}
 		if strings.TrimSpace(rawPath) == "" {
 			return nil, rpcError("invalid_argument", "path is required"), true
 		}

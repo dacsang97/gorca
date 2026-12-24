@@ -19,9 +19,13 @@ type State struct {
 
 	Activity      bool
 	activityQuery string
-	threadQuery   string
+	// threadFolds are the status sections of Threads toggled from their default.
+	threadFolds map[threadGroup]bool
 
 	optionsOpen, statusOpen   *ui.Signal[bool]
+	threadDisplayOpen         *ui.Signal[bool]
+	threadPickerOpen          *ui.Signal[bool]
+	threadPickerQuery         *ui.Signal[string]
 	newWorkspaceMenu          *ui.Signal[bool]
 	optionsPage, projectQuery *ui.Signal[string]
 	// filterCursor is the row the filter field's arrows are on.
@@ -76,26 +80,29 @@ type State struct {
 
 func NewState() *State {
 	return &State{
-		Preferences:      Preferences{AgentSortMode: "priority", ShowIdleAgents: true},
-		CollapsedParents: make(map[string]bool),
-		optionsOpen:      ui.NewSignal(false),
-		statusOpen:       ui.NewSignal(false),
-		newWorkspaceMenu: ui.NewSignal(false),
-		optionsPage:      ui.NewSignal(""),
-		projectQuery:     ui.NewSignal(""),
-		filterCursor:     ui.NewSignal(0),
-		focusWanted:      ui.NewSignal(0),
-		removeOpen:       ui.NewSignal(false),
-		renameName:       ui.NewSignal(""),
-		renameOpen:       ui.NewSignal(false),
-		machineRename:    uikit.NewMachineRename(),
-		scopeOpen:        ui.NewSignal(false),
-		resources:        newResourceManager(),
-		newSpaceOpen:     ui.NewSignal(false),
-		newSpaceName:     ui.NewSignal(""),
-		newSpaceBase:     ui.NewSignal(""),
-		newSpaceMode:     ui.NewSignal(0),
-		branchMenu:       ui.NewSignal(false),
+		Preferences:       Preferences{AgentSortMode: "priority", ShowIdleAgents: true},
+		CollapsedParents:  make(map[string]bool),
+		optionsOpen:       ui.NewSignal(false),
+		statusOpen:        ui.NewSignal(false),
+		threadDisplayOpen: ui.NewSignal(false),
+		threadPickerOpen:  ui.NewSignal(false),
+		threadPickerQuery: ui.NewSignal(""),
+		newWorkspaceMenu:  ui.NewSignal(false),
+		optionsPage:       ui.NewSignal(""),
+		projectQuery:      ui.NewSignal(""),
+		filterCursor:      ui.NewSignal(0),
+		focusWanted:       ui.NewSignal(0),
+		removeOpen:        ui.NewSignal(false),
+		renameName:        ui.NewSignal(""),
+		renameOpen:        ui.NewSignal(false),
+		machineRename:     uikit.NewMachineRename(),
+		scopeOpen:         ui.NewSignal(false),
+		resources:         newResourceManager(),
+		newSpaceOpen:      ui.NewSignal(false),
+		newSpaceName:      ui.NewSignal(""),
+		newSpaceBase:      ui.NewSignal(""),
+		newSpaceMode:      ui.NewSignal(0),
+		branchMenu:        ui.NewSignal(false),
 	}
 }
 
@@ -142,19 +149,17 @@ func (s *State) FocusFilter() {
 
 func (s *State) SetActivity(on bool) {
 	s.Activity = on
-	s.ThreadsSelected = false
 	s.newWorkspaceMenu.Set(false)
 	s.statusOpen.Set(false)
 	s.optionsOpen.Set(false)
+	s.threadDisplayOpen.Set(false)
+	s.threadPickerOpen.Set(false)
 	s.scopeOpen.Set(false)
 	s.filterCursor.Set(0)
 	s.Rev.Touch()
 }
 
 func (s *State) query() *string {
-	if s.ThreadsSelected {
-		return &s.threadQuery
-	}
 	if s.Activity {
 		return &s.activityQuery
 	}

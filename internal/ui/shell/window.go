@@ -101,11 +101,7 @@ func (a *App) setSidebarCollapsed(collapsed bool) {
 
 func (a *App) renderRail(p theme.Palette) {
 	showSidebar := func(activity bool) {
-		wasThreads := a.Sidebar.ThreadsSelected
 		a.Sidebar.SetActivity(activity)
-		if wasThreads {
-			a.saveAppPreferences()
-		}
 		a.SetActiveSection(apprail.SectionWorkspaces)
 		a.setSidebarCollapsed(false)
 	}
@@ -131,7 +127,7 @@ func (a *App) renderRail(p theme.Palette) {
 			showSidebar(true)
 		},
 		OnSelectWorkspaces: func() {
-			if a.Sidebar.Activity || a.Sidebar.ThreadsSelected {
+			if a.Sidebar.Activity {
 				showSidebar(false)
 				return
 			}
@@ -167,7 +163,7 @@ func (a *App) renderMain(p theme.Palette) {
 				cb := a.botsCallbacks(p)
 				cb.Embedded = func() bool {
 					a.Sidebar.Rev.Track()
-					return !a.sidebarCollapsed() && !a.Sidebar.Activity && !a.Sidebar.ThreadsSelected
+					return !a.sidebarCollapsed() && !a.Sidebar.Activity
 				}
 				bots.Render(a.Bots, cb)
 			}, func() { a.renderWorkspaceArea(p) })

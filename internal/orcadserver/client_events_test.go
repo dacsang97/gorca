@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -277,6 +278,28 @@ func TestPairedCatalogClientEvents(t *testing.T) {
 	folderID := folder["id"].(string)
 	local("folderWorkspace.update", map[string]string{"id": folderID, "name": "Updated folder"})
 	next("reposChanged", "")
+	// Orca's request for Home makes one folder workspace under the profile and returns it again.
+	threadHome := func() (id, path string) {
+		t.Helper()
+		var out struct {
+			Folder struct{ ID, Name, FolderPath string } `json:"folder"`
+		}
+		if err := json.Unmarshal(mustJSON(local("folderWorkspace.create", map[string]string{"projectGroupId": threadHomeRequest})), &out); err != nil {
+			t.Fatal(err)
+		}
+		if out.Folder.Name != "Home" {
+			t.Fatalf("Home is named %q", out.Folder.Name)
+		}
+		return out.Folder.ID, out.Folder.FolderPath
+	}
+	homeID, homePath := threadHome()
+	next("reposChanged", "")
+	if st, err := os.Stat(homePath); err != nil || !st.IsDir() || filepath.Base(filepath.Dir(homePath)) != "threads" {
+		t.Fatalf("Home should be a folder under the profile's threads: %q, %v", homePath, err)
+	}
+	if again, _ := threadHome(); again != homeID || homeID == "" {
+		t.Fatalf("Home should be reused: %q then %q", homeID, again)
+	}
 	// Orca's shape, as Orca's sidebar rename and CLI send it.
 	orcaUpdate := func(params map[string]any) (map[string]any, *orcarpc.RPCError) {
 		t.Helper()
