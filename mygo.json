@@ -30,7 +30,7 @@
     "comment": "A native GPU terminal and coding-agent workbench",
     "categories": ["Development"],
     "depends": {
-      "deb": ["zenity"]
+      "deb": ["git", "zenity"]
     },
     "formats": ["deb"]
   }

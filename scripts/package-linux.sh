@@ -66,5 +66,9 @@ GOFLAGS="" go run ./scripts/verify-packaged-bundle.go -deb "${TARGET_DIST}/${TAR
 # only Linux download (dpkg updates it; MyGo's updater does not run from /opt), so the archive is
 # dropped here, and cannot be uploaded by a glob that matches it.
 rm -f "${TARGET_DIST}/${TARGET}/gorca-${VERSION}-linux-amd64.tar.gz"
+if compgen -G "${TARGET_DIST}/${TARGET}/*.tar.gz" > /dev/null; then
+  echo "ERROR: an archive is left in ${TARGET_DIST}/${TARGET}, and the release would publish it" >&2
+  exit 1
+fi
 
 ls -la "${TARGET_DIST}/${TARGET}"

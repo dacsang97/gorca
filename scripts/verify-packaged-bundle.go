@@ -92,7 +92,7 @@ func verifyDeb(debPath, desktopDigest string) error {
 	if control["Package"] != "gorca" || control["Architecture"] != "amd64" || control["Version"] != version {
 		return fmt.Errorf("control names %q %q %q, want gorca %s amd64", control["Package"], control["Version"], control["Architecture"], version)
 	}
-	for _, dep := range []string{"libgtk-4-1 (>= 4.14)", "libwebkitgtk-6.0-4", "zenity"} {
+	for _, dep := range []string{"libgtk-4-1 (>= 4.14)", "libwebkitgtk-6.0-4", "git", "zenity"} {
 		if !hasDepend(control["Depends"], dep) {
 			return fmt.Errorf("Depends %q does not include %q", control["Depends"], dep)
 		}
@@ -136,6 +136,14 @@ func verifyDeb(debPath, desktopDigest string) error {
 	}
 	if desktopDigest != "" && digest != desktopDigest {
 		return fmt.Errorf("the desktop in the package has digest %s, not %s, the one orcad accepts", digest, desktopDigest)
+	}
+	// The linker ignores -X for a variable that does not exist, so check that orcad holds the digest.
+	daemon, err := os.ReadFile(filepath.Join(root, installDir, "gorcad", "gorcad"))
+	if err != nil {
+		return err
+	}
+	if !bytes.Contains(daemon, []byte(digest)) {
+		return fmt.Errorf("/%s/gorcad/gorcad was not built with the desktop's digest %s: it would accept no desktop", installDir, digest)
 	}
 	if _, ok := entries[installDir+"/libghostty-vt.so"]; !ok {
 		return fmt.Errorf("/%s/libghostty-vt.so is missing", installDir)

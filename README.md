@@ -25,7 +25,7 @@ Run Claude Code, Codex, Gemini, OpenCode, and shells side by side in separate Gi
 
 ## Get started
 
-[Download the latest release](https://github.com/dacsang97/gorca/releases/latest) for macOS 13.5+ on Apple Silicon (`.dmg`), Windows x64 (`.exe`) or Ubuntu 24.04 on x64 (`.deb`: `sudo apt install ./gorca_<version>_amd64.deb`). On Linux the desktop needs GTK 4.14 and WebKitGTK 6.0, which the package depends on, so Ubuntu 22.04 (GTK 4.6) cannot install the app; `gorcad` and the `gorca` CLI build and run there from source (`CGO_ENABLED=0 go build ./cmd/gorcad ./cmd/gorca`). Start at login is off until you turn it on in Settings › Runtime.
+[Download the latest release](https://github.com/dacsang97/gorca/releases/latest) for macOS 13.5+ on Apple Silicon (`.dmg`), Windows x64 (`.exe`) or Ubuntu 24.04 on x64 (`.deb`: `sudo apt install ./gorca_<version>_amd64.deb`). On Linux the desktop needs GTK 4.14 and WebKitGTK 6.0, which the package depends on, so Ubuntu 22.04 (GTK 4.6) cannot install the app; `gorcad` and the `gorca` CLI build and run there from source (`CGO_ENABLED=0 go build ./cmd/gorcad ./cmd/gorca`). The Linux app does not update itself: to upgrade, quit GOrca and install the newer `.deb` the same way (an app left open cannot pair devices or confirm actions until you restart it). Start at login is off until you turn it on in Settings › Runtime.
 
 **Already using Orca?** GOrca automatically imports your profile and takes over device pairings on first launch. Read [Switching from Orca](https://gorca.sangn.dev/docs/migration/) before opening the app.
 
