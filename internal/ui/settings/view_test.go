@@ -932,6 +932,19 @@ func TestStartAtLoginIsOfferedOnlyWhereTheSystemHasIt(t *testing.T) {
 		LaunchAtLogin:         func() bool { return on },
 		OnChangeLaunchAtLogin: func(enabled bool) error { on = enabled && fail == nil; return fail },
 	}
+	for _, c := range []struct {
+		cb    Callbacks
+		found bool
+	}{{Callbacks{}, false}, {cb, true}} {
+		tester := render(c.cb)
+		if err := tester.Click("Search Settings"); err != nil {
+			t.Fatal(err)
+		}
+		tester.Type("autostart")
+		if found := !tester.HasText("No matching settings"); found != c.found {
+			t.Fatalf("searching for autostart found a page: %v, want %v", found, c.found)
+		}
+	}
 	st := NewState()
 	st.ActiveTab = TabRuntime
 	tester := newTester(t, true, func() {
