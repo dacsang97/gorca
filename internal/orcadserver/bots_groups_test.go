@@ -434,7 +434,7 @@ func TestGroupEveryoneIsTheOwnersAlone(t *testing.T) {
 func TestBotGroupsListAcceptsEmptyParams(t *testing.T) {
 	e := newMailEnv(t)
 	phone := &paired.Principal{DeviceID: "phone", Scope: "mobile"}
-	for _, raw := range []json.RawMessage{nil, json.RawMessage{}, json.RawMessage("   "), json.RawMessage("null"), json.RawMessage("{}")} {
+	for _, raw := range []json.RawMessage{nil, {}, json.RawMessage("   "), json.RawMessage("null"), json.RawMessage("{}")} {
 		out, rpcErr, handled := e.srv.dispatchBotsDomain(withRPCPrincipal(t.Context(), phone), reqOf("bots.groups.list", raw))
 		if !handled || rpcErr != nil {
 			t.Fatalf("params=%q: handled=%v err=%+v", string(raw), handled, rpcErr)
