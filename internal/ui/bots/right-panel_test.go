@@ -2,6 +2,9 @@ package bots
 
 import (
 	"encoding/json"
+	"image/png"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/ui/theme"
@@ -91,6 +94,57 @@ func TestRightPanelHomeListsChatsWaitingForTheOwner(t *testing.T) {
 	settle(tt)
 	if !tt.HasText(empty) || tt.HasText("Needs you") {
 		t.Fatalf("still waiting: %v", tt.Texts())
+	}
+}
+
+// Long answers wrap inside the item's card, recommended or not; a short one keeps its size.
+func TestItemPageWrapsLongAnswers(t *testing.T) {
+	const width = 360
+	long := "Đợt 1: mất mail, mất dữ liệu khi import, editor mất phần đang gõ, rồi tới các lỗi còn lại"
+	other := "Sửa hết 15 lỗi Critical và High trên main trước khi làm bất cứ việc nào khác trong tuần này"
+	answered := ""
+	b := Bot{ID: "b", Name: "OverLord", Agent: "claude"}
+	s, tt, click := rightPanelTester(t, b, width, Callbacks{OnAnswer: func(_ Bot, _ Item, _ int, option, _ string) { answered = option }})
+	s.Details["b"] = &Detail{Items: []Item{{
+		Number: 1, Title: "Audit repo", Status: "needs_you",
+		Questions: []Question{{Text: "Sửa phần nào trước?", Options: []string{long, other, "Chưa sửa"}, Recommended: 1}},
+	}}}
+	s.Rev.Touch()
+	settle(tt)
+	click("Audit repo")
+	short, ok := tt.Find("Chưa sửa")
+	if !ok {
+		t.Fatalf("no short answer: %v", tt.Texts())
+	}
+	for _, label := range []string{long + " (recommended)", other} {
+		at, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("%q missing: %v", label, tt.Texts())
+		}
+		// The card's own padding is inside the panel's.
+		if at.X < 20 || at.X+at.W > width-20 {
+			t.Errorf("%q leaves the card: %+v", label, at)
+		}
+		if at.H < short.H+10 {
+			t.Errorf("%q is not on more lines: %+v, short %+v", label, at, short)
+		}
+		if at.Y+at.H > short.Y {
+			t.Errorf("%q at %+v runs into the next answer at %+v", label, at, short)
+		}
+	}
+	if dir := os.Getenv("GORCA_RENDER_SNAPSHOT_DIR"); dir != "" {
+		f, err := os.Create(filepath.Join(dir, "item-long-answers.png"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, tt.Image()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	click(long + " (recommended)")
+	if answered != long {
+		t.Fatalf("answered %q", answered)
 	}
 }
 
