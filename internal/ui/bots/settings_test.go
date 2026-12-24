@@ -185,3 +185,65 @@ func TestBotConnectorSettings(t *testing.T) {
 	}
 	checkReactive(t, tt)
 }
+
+func TestBotWebhookDetailsAndRecentCalls(t *testing.T) {
+	b := Bot{ID: "alpha", Name: "Alpha"}
+	s := NewState()
+	s.SetBots([]Bot{b})
+	s.Details[b.ID] = &Detail{
+		Hooks: []Hook{{
+			HookID:         "wh_123",
+			AutomationName: "GOrca PR Hook",
+			State:          "live",
+			ResultsTo:      "chat",
+			Filters:        map[string]any{"textContains": "pull_request"},
+			LastCall:       &HookLastCall{At: 1700000000000, State: "started", SignatureValid: true},
+		}},
+	}
+	s.Panel.openPreferences(b, "Connectors")
+	var finishCalls func([]HookCall, error)
+	cb := Callbacks{
+		Palette: theme.Dark,
+		LoadConnectors: func(_ Bot, _ bool, done func(ConnectorStatus, error)) {
+			done(ConnectorStatus{Connectors: []connectorSummary{{Kind: "webhooks", Instance: "wh_123", Place: "GOrca PR Hook", State: "live"}}}, nil)
+		},
+		LoadWebhookCalls: func(_ Bot, hookID string, done func([]HookCall, error)) {
+			if hookID != "wh_123" {
+				t.Fatalf("unexpected hookID %q", hookID)
+			}
+			finishCalls = done
+		},
+	}
+	tt := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			newView(s, cb).about(func() Bot { return b }).settings()
+		})
+	}, 320, 900)
+	tt.Frame()
+	if finishCalls == nil {
+		t.Fatal("expected LoadWebhookCalls to be invoked for expanded hook")
+	}
+	if !tt.HasText("Checks") || !tt.HasText("Starts") || !tt.HasText("Only when") || !tt.HasText("contains pull_request") {
+		t.Fatalf("missing webhook metadata rows: %v", tt.Texts())
+	}
+	calls := make([]HookCall, 0, 6)
+	for i := range 6 {
+		calls = append(calls, HookCall{
+			Kind:       "call",
+			CallID:     string(rune('a' + i)),
+			ReceivedAt: 1700000000000,
+			State:      "started",
+			Sample:     i == 0,
+		})
+	}
+	finishCalls(calls, nil)
+	tt.Frame()
+	if !tt.HasText("Recent calls (6)") || !tt.HasText("Show all") || !tt.HasText("sample") {
+		t.Fatalf("missing recent calls UI: %v", tt.Texts())
+	}
+	clicker(t, tt)("Show all")
+	if !tt.HasText("Show fewer") {
+		t.Fatalf("expected Show fewer after expanding calls: %v", tt.Texts())
+	}
+	checkReactive(t, tt)
+}

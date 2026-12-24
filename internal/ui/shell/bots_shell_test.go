@@ -571,6 +571,9 @@ func TestBotConnectorSidebar(t *testing.T) {
 			}
 			done(status, nil)
 		}
+		cb.LoadWebhookCalls = func(b bots.Bot, hookID string, done func([]bots.HookCall, error)) {
+			done(nil, nil)
+		}
 		tester := newAppTester(app, func() {
 			app.followThemeMode()
 			ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { bots.Render(app.Bots, cb) })

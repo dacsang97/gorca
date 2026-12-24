@@ -96,7 +96,7 @@ func (v *view) automationDetailPage() {
 			})
 			ui.Text(func() string {
 				r, n := row(), names.Get()
-				parts := []string{FormatScheduleHuman(r.Automation.RRule, r.Automation.Timezone)}
+				parts := []string{FormatAutomationTriggerHuman(r.Automation)}
 				if n.project != "" && n.project != "—" {
 					if ownWorkspace(r, n) {
 						parts = append(parts, n.project+" / "+n.workspace)
@@ -266,6 +266,9 @@ func (v *view) nextRunHealth(ago func(int64) string) {
 			case nextRunPaused:
 				ui.Text("Paused").Style(v.figure, style.TextColor(p.TextSecondary))
 				ui.Text("Resume to re-arm schedule").Style(v.note)
+			case nextRunEvent:
+				ui.Text(func() string { return automationNextRunEventLabel(auto()) }).Style(v.figure, style.TextColor(p.TextPrimary))
+				ui.Text(func() string { return FormatAutomationTriggerShort(auto()) }).Style(v.note, ellipsis)
 			case nextRunKnown:
 				ui.Text(func() string { return ago(auto().NextRunAt) }).Style(v.figure, tnum, style.TextColor(p.TextPrimary))
 				ui.Text(func() string {
@@ -274,7 +277,7 @@ func (v *view) nextRunHealth(ago func(int64) string) {
 				}).Style(v.note, tnum, ellipsis)
 			default:
 				ui.Text("Scheduled").Style(v.figure, style.TextColor(p.TextPrimary))
-				ui.Text(func() string { return FormatScheduleShort(auto().RRule) }).Style(v.note)
+				ui.Text(func() string { return FormatAutomationTriggerShort(auto()) }).Style(v.note)
 			}
 		})
 	})
@@ -441,7 +444,16 @@ func (v *view) scheduleCard() {
 		return ""
 	}
 	v.configCard("Schedule", func() {
-		v.definitionRow(definition{label: rx.Const("Repeats"), value: func() string { return FormatScheduleShort(auto().RRule) }, tabular: true})
+		v.definitionRow(definition{
+			label: func() string {
+				if IsEventOnlyAutomation(auto()) {
+					return "Trigger"
+				}
+				return "Repeats"
+			},
+			value:   func() string { return FormatAutomationTriggerShort(auto()) },
+			tabular: true,
+		})
 		theme.HDivider(p.Split)
 		v.definitionRow(definition{label: rx.Const("Timezone"), value: func() string { return firstNonEmptyStr(auto().Timezone, "UTC") }})
 		theme.HDivider(p.Split)

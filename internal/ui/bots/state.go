@@ -176,11 +176,37 @@ type Tool struct {
 	Env      []string `json:"env"`
 }
 
-type Hook struct {
-	HookID         string `json:"hookId"`
+type HookLastCall struct {
+	At             int64  `json:"at"`
 	State          string `json:"state"`
-	AutomationName string `json:"automationName"`
-	KeyGeneration  int    `json:"keyGeneration"`
+	SignatureValid bool   `json:"signatureValid"`
+}
+
+type HookCall struct {
+	Kind       string `json:"kind"`
+	CallID     string `json:"callId"`
+	ReceivedAt int64  `json:"receivedAt"`
+	State      string `json:"state"`
+	Sample     bool   `json:"sample"`
+	RunID      string `json:"runId"`
+	Reason     string `json:"reason"`
+	Minute     int64  `json:"minute"`
+	Count      int    `json:"count"`
+}
+
+type Hook struct {
+	HookID         string         `json:"hookId"`
+	AutomationID   string         `json:"automationId"`
+	State          string         `json:"state"`
+	URL            string         `json:"url"`
+	Adapter        *string        `json:"adapter"`
+	AutomationName string         `json:"automationName"`
+	ResultsTo      string         `json:"resultsTo"`
+	Filters        map[string]any `json:"filters"`
+	LastCall       *HookLastCall  `json:"lastCall"`
+	KeyGeneration  int            `json:"keyGeneration"`
+	ListenerError  string         `json:"listenerError"`
+	ListenerNote   string         `json:"listenerNote"`
 }
 
 type Listener struct {

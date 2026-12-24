@@ -115,6 +115,102 @@ func RunStatusBadge(status, errorCode string) (string, uikit.Tone) {
 	}
 }
 
+// eventOnlySentinelMS matches orcad's far-future dtstart/nextRunAt (year 9999)
+// for automations started only by events (webhooks, GitHub, Discord).
+const eventOnlySentinelMS int64 = 253370764800000
+
+// IsEventOnlyAutomation reports whether a runs only when triggered by an event
+// rather than a recurring schedule.
+func IsEventOnlyAutomation(a orcarpc.AutomationItem) bool {
+	if len(a.On) == 0 {
+		return false
+	}
+	return a.DTStart >= eventOnlySentinelMS || strings.TrimSpace(a.RRule) == ""
+}
+
+func automationEventLabel(t orcarpc.AutomationEventTriggerWire) string {
+	switch t.Source {
+	case "webhook":
+		return "When its webhook is called"
+	case "github":
+		switch t.Event {
+		case "issue_opened":
+			return "When an issue is opened"
+		case "pr_opened":
+			return "When a pull request is opened"
+		case "pr_pushed":
+			return "On a push to a pull request"
+		case "pr_merged":
+			return "When a pull request merges"
+		case "comment":
+			return "On a GitHub comment"
+		case "review_comment":
+			return "On a review comment"
+		case "review":
+			return "On a pull request review"
+		case "mentioned":
+			return "When mentioned on GitHub"
+		default:
+			return "On a GitHub event"
+		}
+	case "discord":
+		switch t.Event {
+		case "dm":
+			return "On a Discord DM"
+		case "mentioned":
+			return "When mentioned on Discord"
+		default:
+			return "On a Discord event"
+		}
+	case "slack":
+		return "On a Slack event"
+	case "linear":
+		return "On a Linear event"
+	case "gmail":
+		return "On a new email"
+	case "calendar":
+		return "Before a meeting starts"
+	default:
+		if t.Source != "" {
+			return "On " + t.Source
+		}
+		return "On event"
+	}
+}
+
+func automationNextRunEventLabel(a orcarpc.AutomationItem) string {
+	if len(a.On) == 1 && a.On[0].Source == "webhook" {
+		return "On webhook"
+	}
+	return "On event"
+}
+
+func FormatAutomationTriggerShort(a orcarpc.AutomationItem) string {
+	if IsEventOnlyAutomation(a) {
+		if len(a.On) == 1 {
+			return automationEventLabel(a.On[0])
+		}
+		labels := make([]string, 0, len(a.On))
+		seen := make(map[string]bool, len(a.On))
+		for _, t := range a.On {
+			label := automationEventLabel(t)
+			if !seen[label] {
+				seen[label] = true
+				labels = append(labels, label)
+			}
+		}
+		return strings.Join(labels, " · ")
+	}
+	return FormatScheduleShort(a.RRule)
+}
+
+func FormatAutomationTriggerHuman(a orcarpc.AutomationItem) string {
+	if IsEventOnlyAutomation(a) {
+		return FormatAutomationTriggerShort(a)
+	}
+	return FormatScheduleHuman(a.RRule, a.Timezone)
+}
+
 func FormatScheduleShort(rrule string) string {
 	raw := strings.TrimSpace(rrule)
 	if raw == "" {

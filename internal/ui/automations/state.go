@@ -497,6 +497,7 @@ func (s *State) FilteredRows() []HostAutomationRow {
 				AgentDisplayName(r.Automation.AgentID),
 				r.Automation.Prompt,
 				r.Automation.RRule,
+				FormatAutomationTriggerShort(r.Automation),
 				workspaceID,
 				workspaceName,
 			}, "\x00")))
