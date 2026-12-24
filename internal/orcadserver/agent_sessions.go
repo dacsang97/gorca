@@ -3020,8 +3020,25 @@ func spawnExtraEnv(readOnly bool, m *agentSessionManager, home string) map[strin
 		// git is not a look's; should anything start it, it finds no repository.
 		env["GIT_DIR"] = os.DevNull
 		env["GIT_CEILING_DIRECTORIES"] = home
+		// gh talks to github.com only.
+		env["GH_HOST"] = "github.com"
 	}
 	return env
+}
+
+// lookAroundScrubEnv: variables a look's gh must not see (another host's token, a repo or server
+// that names another host). They are removed from env and returned, to be deleted from the
+// inherited environment too.
+func lookAroundScrubEnv(env map[string]string) []string {
+	names := []string{"GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_REPO", "GITHUB_SERVER_URL"}
+	for k := range env {
+		for _, n := range names {
+			if strings.EqualFold(k, n) {
+				delete(env, k)
+			}
+		}
+	}
+	return names
 }
 
 func botIDOf(rec *persistedAgentSession) string {
