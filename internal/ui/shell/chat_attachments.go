@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -25,7 +26,7 @@ var (
 // pickChatFiles opens the system's file picker for a chat's next message. What is chosen joins
 // that chat's draft, on the UI thread, while the chat is still open on the same host; a
 // cancelled picker leaves the draft as it was.
-func (a *App) pickChatFiles(sessionID string) {
+func (a *App) pickChatFiles(chat func() *chatpane.SessionState) {
 	if a.BrowseFiles == nil {
 		return
 	}
@@ -48,7 +49,7 @@ func (a *App) pickChatFiles(sessionID string) {
 			files = append(files, att)
 		}
 		a.postUI(func() {
-			sess := a.chatSession(sessionID)
+			sess := chat()
 			if sess == nil || a.Client() != cl {
 				return
 			}
@@ -56,6 +57,17 @@ func (a *App) pickChatFiles(sessionID string) {
 			a.InvalidateViews()
 		})
 	}()
+}
+
+// readChatPicture reads a picture a message carries from the machine its chat is on.
+func (a *App) readChatPicture(machineID, path string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), chatRequestTimeout)
+	defer cancel()
+	cl, err := a.botClientFor(ctx, machineID)
+	if err != nil {
+		return nil, err
+	}
+	return cl.AgentSessionReadAttachment(ctx, path)
 }
 
 // readChatAttachment is the content of one attachment, at most maxAttachmentBytes. A file chosen

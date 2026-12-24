@@ -539,6 +539,8 @@ func (a *App) chatCallbacks(worktreeID string, p theme.Palette) chatpane.Callbac
 		OnToast:  a.PostToast,
 		Context:  rx.Derive(func() chatpane.Context { return a.chatContext(a.snapshot(), worktreeID) }).Get,
 		Mentions: func() []uikit.MentionCandidate { return a.chatMentions(worktreeID, p) },
+
+		ReadPicture: func(path string) ([]byte, error) { return a.readChatPicture(a.currentActiveMachineID(), path) },
 		OnSend: func(sessionID, messageID, text string, attachments []chatpane.PendingAttachment) {
 			// asked says the send request went out: from there on only the
 			// host knows whether it holds the message.

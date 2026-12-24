@@ -22,7 +22,9 @@ type GroupPost struct {
 	// Bot names the member whose turn this is; BotID is its face. Both are empty otherwise.
 	BotID, Bot string
 	// Text is the owner's words, or the caption; Tip is what a shortened caption stands for.
-	Text    string
+	Text string
+	// Images are the host paths of the pictures the owner attached.
+	Images  []string
 	Caption bool
 	Tip     string
 	// Parts are what a turn said; Note stands for them when it said nothing.
@@ -78,7 +80,8 @@ func RenderGroup(s *SessionState, room func() GroupRoom, cb Callbacks) {
 		s.shown.Track()
 		return s.room.Name
 	}
-	v := &view{s: s, cb: cb, p: p, c: ui.Current(), day: ui.NewSignal(0), actionsShown: true}
+	s.picturesOnly = true
+	v := &view{s: s, cb: cb, p: p, c: ui.Current(), day: ui.NewSignal(0), actionsShown: true, viewer: &pictureViewer{}}
 	n := 0
 	ui.WatchFunc(func() groupCause {
 		s.Rev.Track()
@@ -102,6 +105,7 @@ func RenderGroup(s *SessionState, room func() GroupRoom, cb Callbacks) {
 		cb.OnStop(s.SessionID)
 		return true
 	})
+	dropTarget := v.takeFileDrops()
 	v.root.Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Height(theme.HeaderH), style.NoShrink(true), style.Justify(style.Center), style.Align(style.Center)).Children(func() {
 			name := v.bot.Get
@@ -115,6 +119,8 @@ func RenderGroup(s *SessionState, room func() GroupRoom, cb Callbacks) {
 		})
 		v.renderGroupTimeline()
 		v.renderComposer()
+		dropTarget()
+		v.renderPictureViewer()
 		v.attachContextMenu()
 	})
 }
@@ -143,6 +149,10 @@ func (s *SessionState) syncGroup(room GroupRoom, offline bool) {
 			body = orcarpc.ChatBody{Kind: "status", Text: post.Text}
 		case post.Bot != "":
 			body.Role, body.Blocks[0].Text = "assistant", strings.Join(post.Parts, "\n\n")
+		default:
+			for _, file := range post.Images {
+				body.Blocks = append(body.Blocks, orcarpc.ChatBlock{Type: "image-ref", Path: file})
+			}
 		}
 		it := &orcarpc.ChatItem{ItemID: post.ID, ObservedAt: post.At, Body: body}
 		t.rows[i], t.ids[i], t.at[post.ID], t.byID[post.ID] = it, post.ID, i, it
@@ -156,7 +166,7 @@ func (s *SessionState) syncGroup(room GroupRoom, offline bool) {
 	f := &s.f
 	f.built, f.link = true, linkLive
 	f.working = room.Working && !offline
-	f.offline, f.reachable, f.canSend = offline, !offline, !offline
+	f.offline, f.reachable, f.canSend, f.takesFiles = offline, !offline, !offline, !offline
 	f.hasOlder = room.HasOlder
 	f.sending, f.notice = s.sending, s.notice
 	if restore := s.restore; restore != nil {
@@ -198,7 +208,7 @@ func (v *view) renderOlderButton(list *ui.ListElement[string, string], atTop fun
 
 func samePost(a, b GroupPost) bool {
 	return a.ID == b.ID && a.BotID == b.BotID && a.Bot == b.Bot && a.Text == b.Text && a.Caption == b.Caption && a.Tip == b.Tip &&
-		a.Note == b.Note && a.Worked == b.Worked && a.Working == b.Working && a.At == b.At && slices.Equal(a.Parts, b.Parts)
+		a.Note == b.Note && a.Worked == b.Worked && a.Working == b.Working && a.At == b.At && slices.Equal(a.Parts, b.Parts) && slices.Equal(a.Images, b.Images)
 }
 
 func (v *view) renderGroupPost(id string) {

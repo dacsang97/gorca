@@ -858,7 +858,7 @@ func TestAttachmentsRideTheNextMessage(t *testing.T) {
 	tester.Command("paste")
 	tester.Frame()
 	for _, name := range []string{"before.png", "pasted-2.png"} {
-		if !tester.HasText(name) {
+		if _, ok := tester.Find("Remove " + name); !ok {
 			t.Fatalf("attachment %q is not shown: %v", name, tester.Texts())
 		}
 	}
@@ -874,8 +874,10 @@ func TestAttachmentsRideTheNextMessage(t *testing.T) {
 	s.SendFailed("Message not sent: upload failed")
 	s.Rev.Touch()
 	tester.Frame()
-	if !tester.HasText("before.png") || !tester.HasText("pasted-2.png") {
-		t.Fatalf("attachments were not put back: %v", tester.Texts())
+	for _, name := range []string{"before.png", "pasted-2.png"} {
+		if _, ok := tester.Find("Remove " + name); !ok {
+			t.Fatalf("attachment %q was not put back: %v", name, tester.Texts())
+		}
 	}
 
 	// An agent that takes no files gets none.

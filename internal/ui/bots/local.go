@@ -51,6 +51,7 @@ type Group struct {
 }
 type Message struct {
 	ID, Text   string
+	Images     []struct{ Path string }
 	Sequence   int
 	CreatedAt  int64
 	Author     struct{ Kind, Name string }
