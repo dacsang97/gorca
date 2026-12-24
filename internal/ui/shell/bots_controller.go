@@ -58,17 +58,20 @@ type botsMeta struct {
 	machineName atomic.Pointer[string]
 	// rooms are the group chats opened, by group and thread: each keeps its draft and place.
 	// room is the one last shown; responder is the bot its composer shows model and permission for.
-	rooms      map[string]*chatpane.SessionState
-	room       string
-	responder  string
-	drafts     map[botFileKey]botFileDraft
-	permCancel map[string]context.CancelFunc // bot id -> its permission request still waiting
-	forks      map[string]*botForkIntent     // "source session|reply id" -> its fork, until it is settled
+	rooms     map[string]*chatpane.SessionState
+	room      string
+	responder string
+	drafts    map[botFileKey]botFileDraft
+	forks     map[string]*botForkIntent // "source session|reply id" -> its fork, until it is settled
 	// layoutSaves are the sidebar layouts still to write, oldest first, one per client;
 	// layoutSaving is set while their writer runs. layoutMu guards both.
 	layoutMu     sync.Mutex
 	layoutSaves  []sidebarLayoutSave
 	layoutSaving bool
+	// chatsRead is when the read of a bot's chats now shown began, for those read on their own;
+	// rereads are the bots about to be read so. Both belong to the UI thread.
+	chatsRead map[string]time.Time
+	rereads   map[string]bool
 }
 
 // sidebarLayoutSave is a layout and the client it was made on.
@@ -474,6 +477,7 @@ func (a *App) botMachineTargets() []botMachineTarget {
 
 func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 	seq := a.botsMeta.seq.Add(1) // taken in the order started: an older answer never overwrites a newer one
+	began := time.Now()
 	if showLoading {
 		a.postUI(func() { a.Bots.Loading = true; a.InvalidateViews() })
 	}
@@ -684,6 +688,7 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		if !anyEnabled {
 			a.Bots.Unavailable = "Bots are disabled for this profile."
 		}
+		a.keepNewerChats(r.Details, began)
 		if a.Bots.Apply(r) && r.LayoutRead {
 			a.botsMeta.layoutRead.Store(true)
 		}
@@ -694,20 +699,20 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		if a.botsMeta.seq.Load() != seq {
 			break
 		}
-		b := b
 		go func() {
-			if a.botsMeta.seq.Load() != seq {
-				return
-			}
-			if chats, err := a.botChatsOn(b.MachineID, b.ID); err == nil {
-				a.postUI(func() {
-					if d := a.Bots.Details[b.ID]; d != nil && a.Bots.Applied == seq {
-						d.Chats = chats
-						a.InvalidateViews()
-					}
-				})
+			if a.botsMeta.seq.Load() == seq {
+				a.loadBotChats(b.MachineID, b.ID)
 			}
 		}()
+	}
+}
+
+// keepNewerChats puts the chats shown into a reload that began before they were read.
+func (a *App) keepNewerChats(details map[string]*bots.Detail, began time.Time) {
+	for id, d := range details {
+		if shown := a.Bots.Details[id]; shown != nil && a.botsMeta.chatsRead[id].After(began) {
+			d.Chats = shown.Chats
+		}
 	}
 }
 
@@ -963,6 +968,7 @@ func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 			}
 			return ch
 		},
+		OnRevealAsk: a.revealBotAsk,
 		OnSelect:    a.selectBot,
 		OnTab:       func(tab int) { a.botsMeta.editorSeq++; a.Bots.ClearKeys(); a.Bots.Tab = tab; a.InvalidateViews() },
 		RenderFiles: func(b bots.Bot) { a.renderBotFiles(b, pal) },

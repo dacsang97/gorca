@@ -849,9 +849,6 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 			break
 		}
 	}
-	// A change of agent or permission mode is the owner's, and a raise to Full access is confirmed
-	// by orcad on this computer before any lock is taken; the save below checks nothing moved since.
-	var permSnap *botPermissionSnapshot
 	var agentRaw, modeRaw any
 	_, agentGiven := p.Updates["agent"]
 	_, modeGiven := p.Updates["permissionMode"]
@@ -863,12 +860,11 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 			return nil, botErr("invalid_argument", "Bots run on "+botAgentsText()+" in GOrca")
 		}
 	}
-	if agentGiven || modeGiven {
-		snap, err := s.prepareBotPermissionChange(ctx, raw, id, agentRaw, modeRaw, agentGiven, modeGiven)
-		if err != nil {
-			return nil, err
-		}
-		permSnap = snap
+	// Another permission mode is the owner's to pick. Who asks is read before any lock is taken;
+	// whether the update really changes the mode is known below.
+	var notOwner error
+	if modeGiven {
+		notOwner = s.botPermissionOwnerCall(ctx, raw)
 	}
 	if m, ok := p.Updates["members"]; ok {
 		// GitHub people by their numeric id (looked up through gh before any lock is taken).
@@ -1045,14 +1041,10 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 		if err != nil {
 			return nil, err
 		}
+		if change.needsOwner() && notOwner != nil {
+			return nil, notOwner
+		}
 		if change.changed() {
-			// What the owner was asked about must still be what the bot has, in this live request.
-			if permSnap == nil || botPermissionSnapshotOf(cur) != *permSnap {
-				return nil, botErr("bot_changed", "This bot's agent or permissions changed meanwhile; choose again")
-			}
-			if ctx.Err() != nil {
-				return nil, botErr("not_confirmed", "The request ended before the change was saved")
-			}
 			next["agent"] = change.agentTo
 			next["permissionMode"] = change.modeTo
 			next["permissionRevision"] = botPermissionRevision(cur) + 1
@@ -1104,11 +1096,20 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 	if paused, _ := next["paused"].(bool); !paused && s.orchestration != nil {
 		s.orchestration.kickDelivery() // mail held while the bot was paused goes now
 	}
-	if agent := botString(next, "agent"); agent != botString(cur, "agent") {
-		// Its chats and the automations that follow the bot run on its new agent.
+	agent := botString(next, "agent")
+	agentChanged := agent != botString(cur, "agent")
+	modeChanged := botPermissionModeOf(next) != botPermissionModeOf(cur)
+	if agentChanged || modeChanged {
 		afterUnlock = func() {
-			s.followBotChats(context.WithoutCancel(ctx), id)
-			s.syncBotAutomationsAgent(context.WithoutCancel(ctx), id, agent)
+			ctx := context.WithoutCancel(ctx)
+			if modeChanged {
+				s.syncBotPermission(ctx, id, "")
+			}
+			if agentChanged {
+				// Its chats and the automations that follow the bot run on its new agent.
+				s.followBotChats(ctx, id)
+				s.syncBotAutomationsAgent(ctx, id, agent)
+			}
 		}
 	}
 	return map[string]any{"bot": redactSensitiveRPCValue(next)}, nil

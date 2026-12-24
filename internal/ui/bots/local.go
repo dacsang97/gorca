@@ -3,6 +3,7 @@ package bots
 import (
 	"context"
 	"slices"
+	"strings"
 
 	"github.com/dacsang97/gorca/internal/ui/uikit"
 )
@@ -15,6 +16,32 @@ type Chat struct {
 	Home, Closed                      bool
 	// GroupID is the room a member chat belongs to; such a chat is not one of the bot's own.
 	GroupID string
+	// Ask is what a chat that needs a reply waits on, where the host told.
+	Ask ChatAsk `json:"-"`
+}
+
+// ChatAsk is the first open prompt of a chat: an approval of a tool, or a question.
+type ChatAsk struct {
+	ItemID   string
+	Approval bool
+	Tool     string // the tool an approval is for
+	Text     string // the command or path to approve, or the question
+}
+
+func (k ChatAsk) line() string {
+	var parts []string
+	switch {
+	case k.Approval && k.Tool != "":
+		parts = append(parts, "Permission", k.Tool)
+	case k.Approval:
+		parts = append(parts, "Permission needed")
+	case k.Text == "":
+		return "Waiting for you"
+	}
+	if text := strings.Join(strings.Fields(k.Text), " "); text != "" {
+		parts = append(parts, text)
+	}
+	return strings.Join(parts, " · ")
 }
 
 // listed reports whether a chat shows among the bot's own: a group's member chat only while it

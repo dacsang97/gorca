@@ -212,7 +212,7 @@ type ChatPage struct {
 	HasOlder          bool                `json:"hasOlder"`
 	Working           *bool               `json:"working"`
 	QueuedMessages    []ChatQueuedMessage `json:"queuedMessages"`
-	// TurnPermissionMode is the bot mode the running turn started with; absent between turns,
+	// TurnPermissionMode is the bot mode the running turn runs in now; absent between turns,
 	// for other chats and from an older host.
 	TurnPermissionMode string `json:"turnPermissionMode,omitempty"`
 	// ContextUsage is absent from a host that does not measure it.
@@ -249,7 +249,7 @@ type ChatJournal struct {
 	Fence int
 	// Working says the agent is busy with a turn.
 	Working bool
-	// TurnPermissionMode is the bot mode that turn started with, when the host says.
+	// TurnPermissionMode is the bot mode that turn runs in now, when the host says.
 	TurnPermissionMode string
 	// HasOlder says rows older than the ones held can be paged in.
 	HasOlder bool

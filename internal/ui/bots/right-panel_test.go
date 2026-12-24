@@ -41,6 +41,59 @@ func TestRightPanelConnectorsTabShowsWhatOrcadReports(t *testing.T) {
 	}
 }
 
+// A bot with no items whose chats wait for the owner lists those chats, approvals first, instead of
+// saying there is nothing; a row opens its chat at the prompt.
+func TestRightPanelHomeListsChatsWaitingForTheOwner(t *testing.T) {
+	const empty = "No items yet"
+	b := Bot{ID: "b", Name: "Scout", Agent: "claude"}
+	var opened []Chat
+	selected := ""
+	s, tt, click := rightPanelTester(t, b, 380, Callbacks{
+		OnSelect:    func(id string) { selected = id },
+		OnRevealAsk: func(_ Bot, ch Chat) { opened = append(opened, ch) },
+	})
+	settle(tt)
+	if !tt.HasText(empty) || tt.HasText("Needs you") {
+		t.Fatalf("nothing waits: %v", tt.Texts())
+	}
+	home := Chat{ID: "home", Home: true, Status: "running", NeedsReply: true, Ask: ChatAsk{ItemID: "q1", Text: "Which env?"}}
+	side := Chat{ID: "side", Title: "Audit", Status: "running", NeedsReply: true, Ask: ChatAsk{ItemID: "p1", Approval: true, Tool: "bash", Text: "git log\n--oneline"}}
+	busy := Chat{ID: "busy", Title: "Busy chat", Status: "running"}
+	s.Details["b"] = &Detail{Chats: []Chat{home, busy, side}}
+	s.Rev.Touch()
+	settle(tt)
+	for _, want := range []string{"Needs you", "2 need your attention", "Your chat with Scout", "Which env?", "Audit", "Permission · bash · git log --oneline"} {
+		if !tt.HasText(want) {
+			t.Errorf("%q missing: %v", want, tt.Texts())
+		}
+	}
+	if tt.HasText(empty) || tt.HasText("Busy chat") {
+		t.Errorf("shows what does not wait: %v", tt.Texts())
+	}
+	approval, _ := tt.Find("Audit")
+	question, _ := tt.Find("Your chat with Scout")
+	if approval.Y >= question.Y {
+		t.Errorf("the approval at %v is not over the question at %v", approval.Y, question.Y)
+	}
+	click("Audit")
+	if len(opened) != 1 || opened[0].ID != "side" || opened[0].Ask.ItemID != "p1" || selected != "b" || s.ChatID != "side" {
+		t.Fatalf("opened %+v, bot %q, chat %q", opened, selected, s.ChatID)
+	}
+	click("Your chat with Scout")
+	if len(opened) != 2 || opened[1].Ask.ItemID != "q1" || s.ChatID != "" {
+		t.Fatalf("opened %+v, chat %q", opened, s.ChatID)
+	}
+
+	// Answered: the row goes and the empty state is back.
+	home.NeedsReply, side.NeedsReply = false, false
+	s.Details["b"] = &Detail{Chats: []Chat{home, busy, side}}
+	s.Rev.Touch()
+	settle(tt)
+	if !tt.HasText(empty) || tt.HasText("Needs you") {
+		t.Fatalf("still waiting: %v", tt.Texts())
+	}
+}
+
 func TestRightPanelConnectorsTabSaysWhenNothingIsConnected(t *testing.T) {
 	var st ConnectorStatus
 	_ = json.Unmarshal([]byte(`{"services":[{"source":"discord","signedIn":false},{"source":"github","signedIn":false}],"connectors":[]}`), &st)

@@ -73,8 +73,8 @@ type botSessionState struct {
 	// TurnStartedAt: when the current turn was sent; a relay exit recorded before it belongs to
 	// an earlier relay and must not end this turn.
 	TurnStartedAt int64 `json:"turnStartedAt,omitempty"`
-	// TurnPermissionMode: the bot's mode as the current turn started, which it keeps whatever the
-	// record says since. Empty for a look around, which never takes the record's.
+	// TurnPermissionMode: the bot's mode the current turn runs in: the record's as it started, then
+	// what its process took since. Empty for a look around, which never takes the record's.
 	TurnPermissionMode string `json:"turnPermissionMode,omitempty"`
 	// Stopping: the watchdog is stopping a quiet background turn's relay; new turns queue meanwhile.
 	Stopping bool `json:"stopping,omitempty"`
@@ -1380,6 +1380,16 @@ func botLastAnswer(rec *persistedAgentSession) string {
 	return ""
 }
 
+// asksOwner reports whether the chat waits on an approval or a question. m.mu is held.
+func (rec *persistedAgentSession) asksOwner() bool {
+	for _, pp := range rec.PendingPrompts {
+		if pp != nil && !pp.Resolved {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *runtimeServer) botsChats(ctx context.Context, raw json.RawMessage) (any, error) {
 	b, callerSession, err := s.botTarget(ctx, raw)
 	if err != nil {
@@ -1402,6 +1412,9 @@ func (s *runtimeServer) botsChats(ctx context.Context, raw json.RawMessage) (any
 				"closed": rec.Bot.Retired, "status": rec.Status, "asking": sid == callerSession,
 				"lastAsk": botLastAsk(rec), "lastAnswer": botLastAnswer(rec),
 				"createdAt": rec.CreatedAt, "updatedAt": rec.UpdatedAt,
+			}
+			if !rec.Bot.Retired && rec.asksOwner() {
+				row["needsReply"] = true
 			}
 			// A group member chat is the room's, not one of the bot's own conversations.
 			if rec.Bot.GroupID != "" {

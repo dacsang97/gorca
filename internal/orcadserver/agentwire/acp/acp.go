@@ -403,6 +403,33 @@ func (d *driver) Stale(o agentwire.Options) bool {
 		!slices.Equal(st.Launch.AddDirs, o.AddDirs)
 }
 
+// SwitchMode moves a bot's OMP process at once: it asks about every tool call
+// whatever the mode, and the driver answers. Plan is the exception, being
+// launched with fewer tools.
+func (d *driver) SwitchMode(o agentwire.Options) []string {
+	st := &d.st
+	if d.dialect.kind == kindOMP && st.Launch.BotMode != "plan" && o.BotMode != "plan" {
+		st.Launch.BotMode, st.Want.Permission = o.BotMode, o.Permission
+	}
+	return nil
+}
+
+func (d *driver) RunningMode() string { return d.st.Launch.BotMode }
+
+func (d *driver) Covered() []agentwire.Answer {
+	t := d.st.Turn
+	if t == nil || t.Interrupted || d.st.Want.Permission != agentwire.PermissionFullAccess {
+		return nil
+	}
+	var out []agentwire.Answer
+	for _, p := range t.Prompts {
+		if p.Allow != "" {
+			out = append(out, agentwire.Answer{RequestID: p.RequestID, OptionID: p.Allow})
+		}
+	}
+	return out
+}
+
 func (d *driver) Exited(stderrTail string) []agentwire.Event {
 	st := &d.st
 	var res out

@@ -464,6 +464,15 @@ func main() {
 					}
 				}()
 			}
+			if statusCh, err := r.client.AgentSessionSubscribeStatus(ctx); err == nil {
+				go func() {
+					for raw := range statusCh {
+						if active() {
+							app.HandleSessionStatus(raw)
+						}
+					}
+				}()
+			}
 			if dockCh, err := r.client.OrchestrationWorkerDockSubscribe(ctx, "default"); err == nil {
 				go func() {
 					for range dockCh {

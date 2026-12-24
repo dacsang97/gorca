@@ -263,10 +263,18 @@ func (v *view) groupPanel() {
 				ui.Text(v.read(func() string { return s.OpenGroup().Name })).Style(style.FontSize(theme.FontMD), semibold, style.TextColor(p.TextPrimary), oneLine)
 				ui.Text(v.read(func() string {
 					g := s.OpenGroup()
-					if RoomWorking(s.Room.Messages) {
-						return fmt.Sprintf("Working… · %d bots", len(g.Members))
+					var parts []string
+					asking, working := s.groupStanding(g, v.cb)
+					if asking > 0 {
+						parts = append(parts, asksText(asking))
 					}
-					return fmt.Sprintf("Idle · %d bots", len(g.Members))
+					if working > 0 {
+						parts = append(parts, fmt.Sprintf("%d working", working))
+					}
+					if len(parts) == 0 {
+						parts = append(parts, choose(RoomWorking(s.Room.Messages), "Working…", "Idle"))
+					}
+					return strings.Join(append(parts, fmt.Sprintf("%d bots", len(g.Members))), " · ")
 				})).Style(v.small(p.TextMuted), oneLine)
 			})
 			v.panelIcon("Edit group", icons.Gear, func() { s.editGroup(s.OpenGroup()) })
@@ -296,12 +304,13 @@ func (v *view) groupPanel() {
 					id, name string
 					face     face
 					paused   bool
+					standing standing
 				}
 				members := rx.DeriveDeep(func() []member {
 					var rows []member
 					for _, m := range s.OpenGroup().Members {
 						if b := s.byID(m.BotID); b != nil {
-							rows = append(rows, member{b.ID, b.Name, faceOf(*b), b.Paused})
+							rows = append(rows, member{b.ID, b.Name, faceOf(*b), b.Paused, s.standing(*b, v.cb)})
 						}
 					}
 					return rows
@@ -314,9 +323,15 @@ func (v *view) groupPanel() {
 							ui.Row().Style(fill, style.Gap(8), style.Align(style.Center)).Children(func() {
 								v.botFace(func() face { return m.face }, 20).Style(style.Radius(theme.RadiusSM))
 								ui.Text(m.name).Style(grow, oneLine, style.FontSize(theme.FontBase), style.TextColor(p.TextPrimary))
-								if m.paused {
-									ui.Text("Paused").Style(v.small(p.TextMuted))
+								switch {
+								case m.standing == botAsking:
+									ui.Text("Needs you").Style(v.small(p.Warning), style.NoShrink(true))
+								case m.standing == botWorking:
+									ui.Text("Working…").Style(v.small(p.TextMuted), style.NoShrink(true))
+								case m.paused:
+									ui.Text("Paused").Style(v.small(p.TextMuted), style.NoShrink(true))
 								}
+								v.standingMark(rx.Const(m.standing), "Needs you")
 							})
 						})
 				})
@@ -388,14 +403,29 @@ func (v *view) groupFaces(groupID string, size float32) {
 	})
 }
 
-// groupRow is what the sidebar shows of a group: its newest post and how long ago.
+// asksText says how many of a group's bots wait for the owner.
+func asksText(n int) string { return choose(n == 1, "1 needs you", fmt.Sprintf("%d need you", n)) }
+
+// groupRow is what the sidebar shows of a group: its newest post and how long ago, and what its
+// members are at.
 type groupRow struct {
 	id, name, line, host string
 	at                   int64
 	current              bool
+	asking, working      int
 }
 
-func (s *State) groupRow(g Group, active bool) groupRow {
+func (r groupRow) standing() standing {
+	switch {
+	case r.asking > 0:
+		return botAsking
+	case r.working > 0:
+		return botWorking
+	}
+	return botIdle
+}
+
+func (s *State) groupRow(g Group, active bool, cb Callbacks) groupRow {
 	var host string
 	if g.MachineID != "" {
 		host = g.MachineName
@@ -404,6 +434,7 @@ func (s *State) groupRow(g Group, active bool) groupRow {
 		}
 	}
 	row := groupRow{id: g.ID, name: g.Name, host: host, line: fmt.Sprintf("%d bots", len(g.Members)), current: active && s.Page == "" && s.GroupID == g.ID}
+	row.asking, row.working = s.groupStanding(g, cb)
 	if l := g.Latest; l != nil {
 		author := "You"
 		if l.AuthorName != nil {
@@ -454,6 +485,7 @@ func (v *view) groupRow(row func() groupRow, ago clock) {
 					})
 				})
 			})
+		v.standingMark(func() standing { return row().standing() }, func() string { return asksText(row().asking) })
 	})
 }
 

@@ -837,6 +837,89 @@ func TestStale(t *testing.T) {
 	}
 }
 
+// A bot's running process changes mode when the CLI answers: from then on it runs unasked, what it
+// asked before still waits, and the next turn needs no new process.
+func TestSwitchModeMidTurn(t *testing.T) {
+	ask := agentwire.Options{BotMode: "default", Permission: agentwire.PermissionAsk}
+	full := agentwire.Options{BotMode: "full-access", Permission: agentwire.PermissionFullAccess}
+	h := start(t, ask)
+	h.turn("m1", "go", ask)
+	sw := h.d.(agentwire.ModeSwitcher)
+	pick := func(o agentwire.Options, mode string) string {
+		t.Helper()
+		frames := sw.SwitchMode(o)
+		if len(frames) != 1 {
+			t.Fatalf("switch to %s wrote %v", mode, frames)
+		}
+		v := decode(t, frames[0])
+		req, _ := v["request"].(map[string]any)
+		if req["subtype"] != "set_permission_mode" || req["mode"] != mode {
+			t.Fatalf("switch frame: %s", frames[0])
+		}
+		return v["request_id"].(string)
+	}
+	answer := func(id, subtype string) []agentwire.Event {
+		events, _ := h.feed(`{"type":"control_response","response":{"subtype":"` + subtype + `","request_id":"` + id + `","error":"no"}}`)
+		return events
+	}
+	request := func(id string) string {
+		return strings.Replace(bashPermission, "f55de2cf-c186-4638-9e9c-b496e9c5724a", id, 1)
+	}
+	asks := func(id string) bool {
+		t.Helper()
+		events, frames := h.feed(request(id))
+		if len(events)+len(frames) != 1 {
+			t.Fatalf("%s: events %v frames %v", id, events, frames)
+		}
+		return len(events) == 1
+	}
+
+	id := pick(full, "bypassPermissions")
+	if sw.SwitchMode(full) != nil {
+		t.Fatal("asked twice for one mode")
+	}
+	h.feed(strings.Replace(request("must"), `"subtype":"can_use_tool"`, `"subtype":"can_use_tool","requires_user_interaction":true`, 1))
+	if !asks("r1") || sw.RunningMode() != "default" || sw.Covered() != nil {
+		t.Fatal("ran unasked before the CLI answered")
+	}
+	answer(id, "success")
+	if sw.RunningMode() != "full-access" || asks("r2") || h.d.Stale(full) {
+		t.Fatal("not in full access after the CLI answered")
+	}
+	if got := sw.Covered(); len(got) != 1 || got[0].RequestID != "r1" || got[0].OptionID != "allow" {
+		t.Fatalf("Full access covers %+v of what was open", got)
+	}
+	if h.d.Answer(agentwire.Answer{RequestID: "r1", OptionID: "deny"}) == nil {
+		t.Fatal("the request made before the raise was settled")
+	}
+
+	// Lowering stops approvals at once; an older raise answered late does not bring them back.
+	lower := pick(ask, "default")
+	if !asks("r3") {
+		t.Fatal("still unasked after lowering")
+	}
+	answer(lower, "success")
+	raise := pick(full, "bypassPermissions")
+	lower = pick(ask, "default")
+	answer(raise, "success")
+	if !asks("r4") {
+		t.Fatal("an overtaken raise allowed a tool")
+	}
+	answer(lower, "success")
+	if sw.RunningMode() != "default" || h.d.Stale(ask) {
+		t.Fatalf("after lowering: %q", sw.RunningMode())
+	}
+
+	// Refused: the turn goes on asking, says so, and the next one needs a process launched for it.
+	events := answer(pick(full, "bypassPermissions"), "error")
+	if len(events) != 1 || events[0].Item == nil || !strings.Contains(events[0].Item.Text, "applies to your next message") {
+		t.Fatalf("refusal: %+v", events)
+	}
+	if sw.RunningMode() != "default" || !asks("r5") || !h.d.Stale(full) {
+		t.Fatal("a refused raise changed the turn")
+	}
+}
+
 func TestExitedMidTurn(t *testing.T) {
 	h := start(t, agentwire.Options{ResumeID: session})
 	h.turn("m1", "hi", agentwire.Options{ResumeID: session})

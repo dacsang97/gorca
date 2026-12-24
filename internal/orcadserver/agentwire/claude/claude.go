@@ -33,7 +33,12 @@ type driver struct {
 type state struct {
 	BotMode string
 	Bot     bool
-	// FullAccess and AddDirs are fixed by the command line of the process.
+	// PickedMode is the last mode SwitchMode asked for, and ModeSwitches the
+	// ones the CLI has yet to answer, by control request id.
+	PickedMode   string                `json:"pickedMode,omitempty"`
+	ModeSwitches map[string]modeSwitch `json:"modeSwitches,omitempty"`
+	// FullAccess and AddDirs are fixed by the command line of the process,
+	// but for a bot's FullAccess, which SwitchMode changes too.
 	FullAccess bool     `json:"fullAccess,omitempty"`
 	AddDirs    []string `json:"addDirs,omitempty"`
 
@@ -65,6 +70,12 @@ type state struct {
 	Controls map[string]string `json:"controls,omitempty"`
 	// Seq numbers the rows that have no provider id.
 	Seq int `json:"seq,omitempty"`
+}
+
+// modeSwitch is a permission mode a bot's running process was asked to take.
+type modeSwitch struct {
+	BotMode    string               `json:"botMode"`
+	Permission agentwire.Permission `json:"permission"`
 }
 
 type turn struct {
@@ -167,6 +178,7 @@ func (d *driver) Start(o agentwire.Options) []string {
 // launched records the options the process runs with.
 func (d *driver) launched(o agentwire.Options) {
 	d.s.BotMode = o.BotMode
+	d.s.PickedMode, d.s.ModeSwitches = "", nil
 	d.s.Bot = o.BotMode != ""
 	d.s.FullAccess = o.Permission == agentwire.PermissionFullAccess
 	d.s.AddDirs = slices.Clone(o.AddDirs)
@@ -252,6 +264,73 @@ func (d *driver) control(what string, body controlBody) string {
 		d.s.Controls[id] = what
 	}
 	return agentwire.Frame(controlRequest{Type: "control_request", RequestID: id, Request: body})
+}
+
+// SwitchMode asks the CLI to change mode now. It takes bypassPermissions only
+// when launched with a flag that allows it; after a refusal the chat changes
+// mode with its next turn, in a new process.
+func (d *driver) SwitchMode(o agentwire.Options) []string {
+	wanted := d.s.BotMode
+	if len(d.s.ModeSwitches) > 0 {
+		wanted = d.s.PickedMode
+	}
+	if o.BotMode == wanted {
+		return nil
+	}
+	mode := permissionMode(o.Permission)
+	switch {
+	case o.Permission == agentwire.PermissionFullAccess:
+		mode = "bypassPermissions"
+	case o.BotMode == "plan":
+		mode = "plan"
+	}
+	if o.Permission != agentwire.PermissionFullAccess {
+		d.s.FullAccess = false // nothing more is allowed unasked, before the CLI answers
+	}
+	id := requestID()
+	d.s.PickedMode = o.BotMode
+	if d.s.ModeSwitches == nil {
+		d.s.ModeSwitches = map[string]modeSwitch{}
+	}
+	d.s.ModeSwitches[id] = modeSwitch{BotMode: o.BotMode, Permission: o.Permission}
+	return []string{agentwire.Frame(controlRequest{
+		Type: "control_request", RequestID: id, Request: controlBody{Subtype: "set_permission_mode", Mode: mode},
+	})}
+}
+
+func (d *driver) RunningMode() string { return d.s.BotMode }
+
+func (d *driver) Covered() []agentwire.Answer {
+	if !d.s.FullAccess {
+		return nil
+	}
+	var out []agentwire.Answer
+	for _, p := range d.s.Prompts {
+		if p.Covered {
+			out = append(out, agentwire.Answer{RequestID: p.RequestID, OptionID: optionAllow})
+		}
+	}
+	return out
+}
+
+// modeSwitched settles a SwitchMode the CLI answered. The CLI answers in the
+// order asked, so a request after it was made in the mode it names.
+func (d *driver) modeSwitched(sw modeSwitch, r controlResponse) []agentwire.Event {
+	latest := d.s.PickedMode == sw.BotMode
+	if r.Subtype != "error" {
+		d.s.BotMode, d.s.Permission = sw.BotMode, sw.Permission
+		// An answer a newer pick overtook never allows anything unasked.
+		d.s.FullAccess = latest && sw.Permission == agentwire.PermissionFullAccess
+		return nil
+	}
+	if !latest {
+		return nil
+	}
+	text := agentName + " could not change its permission mode while running"
+	if reason := strings.TrimSpace(rawString(r.Error)); reason != "" {
+		text += ": " + reason
+	}
+	return []agentwire.Event{notice("notice:"+r.RequestID, "", agentwire.ToneWarning, text+". The new mode applies to your next message.")}
 }
 
 func (d *driver) Interrupt() []string {

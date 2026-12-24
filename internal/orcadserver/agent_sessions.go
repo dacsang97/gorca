@@ -493,6 +493,9 @@ type agentSessionManager struct {
 	relaySendForTest  func(ctx context.Context, sessionID, agent, binPath, cwd, wtID, modelOpt, effortOpt, permOpt string, addDirs []string, provSessID, msgID, text string, paths []string) error
 	botApprovalTimers []*time.Timer
 	catalogs          *modelCatalogs
+	// permissionSync orders the changes of bots' permission modes sent to live
+	// processes. Taken before a driver's lock and mu.
+	permissionSync sync.Mutex
 
 	mu            sync.Mutex
 	sessions      map[string]*persistedAgentSession
@@ -2980,7 +2983,7 @@ func relayAgentArgs(agent, modelOpt, effortOpt, permOpt string, addDirs []string
 		args = append(args, "-c", "model_reasoning_effort="+effortOpt)
 	}
 	if botSession && permOpt == botFullAccess {
-		// The owner confirmed Full access: no approvals and no sandbox, as an owner's own chat.
+		// The owner chose Full access: no approvals and no sandbox, as an owner's own chat.
 		args = append(args, "-c", `approval_policy="never"`, "-c", `sandbox_mode="danger-full-access"`)
 		return append(args, "app-server")
 	}

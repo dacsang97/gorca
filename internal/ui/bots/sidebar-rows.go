@@ -19,7 +19,8 @@ type botRow struct {
 	face                 face
 	at                   int64
 	waiting              int // on the owner
-	running, current     bool
+	standing             standing
+	current              bool
 	foldable, expanded   bool
 	searching            bool
 	showOlder            bool
@@ -68,7 +69,7 @@ func (v *view) botRows(active bool) []botRow {
 			foldable:  b.foldable(),
 			searching: query != "", showOlder: s.ShowOlder[b.ID],
 		}
-		row.line, row.at, row.running = botActivity(b, chats)
+		row.line, row.at, row.standing = botActivity(b, chats)
 		row.expanded = row.foldable && (row.searching || !s.Collapsed[b.ID])
 		if row.expanded {
 			for _, ch := range homeFirst(chats) {
@@ -126,7 +127,8 @@ func (v *view) botRow(row func() botRow, ago clock, visible func() []string) {
 									ui.Text(func() string { return row().host }).Style(v.small(p.TextMuted), style.NoShrink(true))
 								})
 							})
-							ui.Text(func() string { return row().line }).Style(v.small(p.TextMuted), oneLine, grow, style.MinWidth(0))
+							ui.Text(func() string { return row().line }).Style(v.small(p.TextMuted), oneLine, grow, style.MinWidth(0),
+								style.When(func() bool { return row().standing == botAsking }, style.TextColor(p.Warning)))
 						})
 					})
 				})
@@ -135,7 +137,7 @@ func (v *view) botRow(row func() botRow, ago clock, visible func() []string) {
 		ui.Show(func() bool { return waiting() > 0 }, func() {
 			uikit.Tag(countText(waiting), p, uikit.TagProps{Tone: uikit.ToneWarning, Round: true, Tabular: true})
 		}, func() {
-			ui.Show(func() bool { return row().running }, func() { uikit.Spinner(12, p.TextSecondary) })
+			v.standingMark(func() standing { return row().standing }, "Needs you")
 		})
 		ui.Show(func() bool { return row().foldable && !row().searching }, func() {
 			expanded := func() bool { return row().expanded }
@@ -150,6 +152,19 @@ func (v *view) botRow(row func() botRow, ago clock, visible func() []string) {
 				})
 			})
 		})
+	})
+}
+
+// standingMark is a warning sign, with asks as its tooltip, while the owner is waited for, and a
+// spinner at work.
+func (v *view) standingMark[S ui.StringValue](at func() standing, asks S) {
+	ui.DynamicOn(at, func(at standing) {
+		switch at {
+		case botAsking:
+			ui.Icon(icons.ChatQuestion).Style(square(13), style.TextColor(v.p.Warning)).Tooltip(asks)
+		case botWorking:
+			uikit.Spinner(12, v.p.TextSecondary)
+		}
 	})
 }
 

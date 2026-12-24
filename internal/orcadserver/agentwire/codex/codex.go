@@ -153,7 +153,9 @@ func (d *driver) Interrupt() []string {
 	return []string{d.interrupt(t)}
 }
 
-// Stale is never true: model, effort, tier and permission ride turn/start.
+// Stale is true only for another bot mode: model, effort, tier and permission
+// ride turn/start. Codex has no request that changes the policy of a turn
+// already running, so the driver is no agentwire.ModeSwitcher.
 func (d *driver) Stale(o agentwire.Options) bool { return d.s.Opts.BotMode != o.BotMode }
 
 func (d *driver) Exited(stderrTail string) []agentwire.Event {

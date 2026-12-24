@@ -1,20 +1,19 @@
 package orcadserver
 
 // A bot's permission mode lives on the bot (bots.update), never on one chat: every chat and
-// automation run of the bot starts its next turn with the mode on the record. Modes:
+// automation run of the bot starts its turns with the mode on the record, and a turn already
+// running takes a change at once where its agent can (bots_permission_live.go). Modes:
 //   - default ("Ask for approval"): every tool call the agent's own policy asks about asks the owner;
 //   - acceptEdits, plan: earlier GOrca modes. A record keeps them until the owner picks again; new
 //     choices offer them only where the agent really has them (Claude);
 //   - full-access: the agent runs its tools without asking. Only the owner sets it, from the GOrca
-//     app or a paired phone, and orcad itself asks the owner on this computer (askOwner) before
-//     every raise, whoever sent the request. A look-around run never gets it.
-// permissionRevision counts every change of agent or mode; only orcad writes it. A raise is saved
-// only if the bot still has the revision, agent and mode it had when the owner was asked.
+//     app or a paired phone; their pick there is the whole of it, as in Orca, with no second
+//     confirmation. A look-around run never gets it.
+// permissionRevision counts every change of agent or mode; only orcad writes it.
 
 import (
 	"context"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 )
@@ -77,7 +76,7 @@ func (c botPermissionChange) changed() bool {
 	return c.agentFrom != c.agentTo || c.modeFrom != c.modeTo
 }
 
-// raises: the update ends in Full access on an agent the owner has not confirmed it for.
+// raises: the update ends in Full access on an agent the owner has not picked it for.
 func (c botPermissionChange) raises() bool {
 	return c.modeTo == botFullAccess && (c.modeFrom != botFullAccess || c.agentFrom != c.agentTo)
 }
@@ -90,8 +89,7 @@ func (c botPermissionChange) needsOwner() bool {
 
 // planBotPermissionChange checks the agent and mode an update leaves the bot with. A mode the
 // update names must be one its final agent offers (or the mode the bot already has, unchanged). An
-// agent change away from Full access drops to Ask unless the same update asks for Full access again,
-// which is then confirmed for the new agent.
+// agent change away from Full access drops to Ask unless the same update asks for Full access again.
 func planBotPermissionChange(cur botRecord, agentRaw, modeRaw any, agentGiven, modeGiven bool) (botPermissionChange, error) {
 	c := botPermissionChange{agentFrom: botString(cur, "agent"), modeFrom: botPermissionModeOf(cur)}
 	c.agentTo, c.modeTo = c.agentFrom, c.modeFrom
@@ -159,17 +157,6 @@ func botAgentLabel(agent string) string {
 	return agent
 }
 
-// botPermissionSnapshot is what the owner was asked about.
-type botPermissionSnapshot struct {
-	revision int64
-	agent    string
-	mode     string
-}
-
-func botPermissionSnapshotOf(b botRecord) botPermissionSnapshot {
-	return botPermissionSnapshot{revision: botPermissionRevision(b), agent: botString(b, "agent"), mode: botPermissionModeOf(b)}
-}
-
 // botPermissionOwnerCall checks a permission change comes from the owner's app (the GOrca desktop
 // or a paired phone), not an agent, a worker, a runtime or workspace credential or a bare socket.
 func (s *runtimeServer) botPermissionOwnerCall(ctx context.Context, raw []byte) error {
@@ -185,65 +172,4 @@ func (s *runtimeServer) botPermissionOwnerCall(ctx context.Context, raw []byte) 
 		guidance = appOnlyNoDesktop
 	}
 	return botErr("forbidden", "Only the owner changes a bot's permissions: "+guidance)
-}
-
-// confirmBotFullAccess asks the owner on this computer, in orcad's own dialog, to give the bot
-// Full access; nil only when they allowed it.
-func (s *runtimeServer) confirmBotFullAccess(ctx context.Context, b botRecord, agent string) error {
-	name := botString(b, "name")
-	detail := fmt.Sprintf("Give the bot %q Full access?\n\nAgent: %s\nComputer: %s\n\n"+
-		"Every chat of this bot, and every automation and scheduled run it starts, will run tools without asking you first, from its next turn on: "+
-		"it can run commands, edit and delete files outside the bot's folder, read URLs and reach services and files on this computer and your network.\n\n"+
-		"Look around runs still only read. Choose Ask for approval again at any time to make it ask.",
-		name, botAgentLabel(agent), s.botMachineLabel())
-	return ownerAskError(askOwner(ctx, "Full access for "+name, "give "+name+" Full access", detail))
-}
-
-// botMachineLabel names this computer for the owner's dialog.
-func (s *runtimeServer) botMachineLabel() string {
-	if host, err := os.Hostname(); err == nil && strings.TrimSpace(host) != "" {
-		return "this computer (" + strings.TrimSpace(host) + ")"
-	}
-	return "this computer"
-}
-
-// prepareBotPermissionChange runs before bots.update takes its lock: it checks who asks, and for a
-// raise to Full access asks the owner with no lock held. The snapshot it returns must still match
-// the record when the update is saved.
-func (s *runtimeServer) prepareBotPermissionChange(ctx context.Context, raw []byte, id string, agentRaw, modeRaw any, agentGiven, modeGiven bool) (*botPermissionSnapshot, error) {
-	s.botsMu.Lock()
-	bots, err := s.normalizedBotsLocked(ctx)
-	if err != nil {
-		s.botsMu.Unlock()
-		return nil, err
-	}
-	_, cur := findBot(bots, id)
-	if cur == nil {
-		s.botsMu.Unlock()
-		return nil, botErr("not_found", "Bot not found")
-	}
-	cur = cloneBot(cur)
-	s.botsMu.Unlock()
-	change, err := planBotPermissionChange(cur, agentRaw, modeRaw, agentGiven, modeGiven)
-	if err != nil {
-		return nil, err
-	}
-	if !change.changed() {
-		return nil, nil
-	}
-	if change.needsOwner() {
-		if err := s.botPermissionOwnerCall(ctx, raw); err != nil {
-			return nil, err
-		}
-	}
-	snap := botPermissionSnapshotOf(cur)
-	if change.raises() {
-		if err := s.confirmBotFullAccess(ctx, cur, change.agentTo); err != nil {
-			return nil, err
-		}
-		if ctx.Err() != nil {
-			return nil, botErr("not_confirmed", "The request ended while you were asked")
-		}
-	}
-	return &snap, nil
 }

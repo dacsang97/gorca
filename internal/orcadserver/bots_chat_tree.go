@@ -99,13 +99,8 @@ func (s *runtimeServer) botChatTreeRows(ctx context.Context, b botRecord, includ
 			if !rec.Bot.Retired && (rec.Status == "running" || rec.AwaitingTurnEnd) {
 				live = "replying"
 			}
-			if !rec.Bot.Retired {
-				for _, pp := range rec.PendingPrompts {
-					if pp != nil && !pp.Resolved {
-						live = "needs-you"
-						break
-					}
-				}
+			if !rec.Bot.Retired && rec.asksOwner() {
+				live = "needs-you"
 			}
 			preview := botLastAnswer(rec)
 			if preview == "" {

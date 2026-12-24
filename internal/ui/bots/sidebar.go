@@ -205,7 +205,7 @@ func (v *view) list(active func() bool) {
 		at := 0
 		groupsAt := func(i int) {
 			for _, g := range slots[i] {
-				out.rows = append(out.rows, listRow{group: true, id: g.ID, room: s.groupRow(g, on)})
+				out.rows = append(out.rows, listRow{group: true, id: g.ID, room: s.groupRow(g, on, v.cb)})
 			}
 		}
 		for i, e := range entries {

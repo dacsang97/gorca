@@ -37,7 +37,9 @@ type prompt struct {
 	Kind  string
 	// Options are the option ids a permission or choice offers.
 	Options []string
-	Fields  []formField
+	// Allow is the option Full access picks, "" for a request it does not cover.
+	Allow  string
+	Fields []formField
 }
 
 // formField is one property of a form, in the order asked.
@@ -167,20 +169,21 @@ func (d *driver) permission(o *out, m message) {
 		return
 	}
 
-	if d.st.Want.Permission == agentwire.PermissionFullAccess && d.fullAccessCovers(t, tc.ToolCallID, tc.Name, tc.Kind) {
-		for _, opt := range p.Options {
-			if opt.Kind == string(agentwire.AllowOnce) {
-				o.frame(resultReply(m.ID, permissionSelected(opt.OptionID)))
-				return
-			}
-		}
+	allow := ""
+	if i := slices.IndexFunc(p.Options, func(opt permissionOption) bool { return opt.Kind == string(agentwire.AllowOnce) }); i >= 0 &&
+		d.fullAccessCovers(t, tc.ToolCallID, tc.Name, tc.Kind) {
+		allow = p.Options[i].OptionID
+	}
+	if allow != "" && d.st.Want.Permission == agentwire.PermissionFullAccess {
+		o.frame(resultReply(m.ID, permissionSelected(allow)))
+		return
 	}
 
 	pr := t.open(m, promptPermission)
 	if pr == nil {
 		return
 	}
-	pr.Options = ids
+	pr.Options, pr.Allow = ids, allow
 	ask := &agentwire.Prompt{RequestID: pr.RequestID, Kind: agentwire.PromptApproval, Title: label(tc.Title, "Permission requested")}
 	input := tc.RawInput
 	if antigravity && present(input) {

@@ -3,10 +3,13 @@ package orcadserver
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
-	"sync"
 	"testing"
 
+	"github.com/dacsang97/gorca/internal/orcadserver/agentwire"
 	"github.com/dacsang97/gorca/internal/orcadserver/paired"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
@@ -26,20 +29,15 @@ func (e *botsTestEnv) callAs(t *testing.T, p *paired.Principal, method string, p
 	return asMap(out), nil
 }
 
-// fakeOwnerDialog stands in for orcad's own confirmation; answer runs while the owner is asked.
-func fakeOwnerDialog(t *testing.T, answer func(title, detail string) error) *[]string {
+// noOwnerDialog fails the test if orcad shows its own confirmation (and so macOS's owner check).
+func noOwnerDialog(t *testing.T) {
 	t.Helper()
-	var mu sync.Mutex
-	var asked []string
 	old := ownerDialog
-	ownerDialog = func(_ context.Context, title, _, detail string) error {
-		mu.Lock()
-		asked = append(asked, title+"\n"+detail)
-		mu.Unlock()
-		return answer(title, detail)
+	ownerDialog = func(_ context.Context, title, _, _ string) error {
+		t.Errorf("orcad asked the owner: %s", title)
+		return errOwnerDeclined
 	}
 	t.Cleanup(func() { ownerDialog = old })
-	return &asked
 }
 
 func botByID(t *testing.T, e *botsTestEnv, id string) map[string]any {
@@ -53,7 +51,9 @@ func botByID(t *testing.T, e *botsTestEnv, id string) map[string]any {
 	return nil
 }
 
-func TestBotPermissionIsTheOwnersAndFullAccessIsConfirmedHere(t *testing.T) {
+// Only the owner's app picks a mode, and the pick is all Full access takes: no dialog, as in Orca.
+func TestBotPermissionIsTheOwnersPick(t *testing.T) {
+	noOwnerDialog(t)
 	e := setupBotsTestServer(t, map[string]string{"settings": botsOn}, nil)
 	id := e.mustCall(t, "bots.create", map[string]any{"name": "Scout", "agent": "claude"})["bot"].(map[string]any)["id"].(string)
 	phone := &paired.Principal{Scope: "mobile"}
@@ -63,37 +63,23 @@ func TestBotPermissionIsTheOwnersAndFullAccessIsConfirmedHere(t *testing.T) {
 		return rpcErr
 	}
 	// No one but the owner's app changes the mode, down or up: not a bare socket, not an agent.
-	allow := true
-	asked := fakeOwnerDialog(t, func(string, string) error {
-		if allow {
-			return nil
+	for _, mode := range []string{"acceptEdits", "full-access"} {
+		if rpcErr := update(nil, map[string]any{"permissionMode": mode}); rpcErr == nil || rpcErr.Code != "forbidden" {
+			t.Fatalf("bare socket, %s: %+v", mode, rpcErr)
 		}
-		return errOwnerDeclined
-	})
-	if rpcErr := update(nil, map[string]any{"permissionMode": "acceptEdits"}); rpcErr == nil || rpcErr.Code != "forbidden" {
-		t.Fatalf("bare socket: %+v", rpcErr)
+		raw, _ := json.Marshal(map[string]any{"botId": id, "callerToolToken": "tt_x", "updates": map[string]any{"permissionMode": mode}})
+		if _, rpcErr, _ := e.srv.dispatchBotsDomain(withRPCPrincipal(context.Background(), phone), reqOf("bots.update", raw)); rpcErr == nil || rpcErr.Code != "forbidden" {
+			t.Fatalf("an agent's tool token, %s: %+v", mode, rpcErr)
+		}
 	}
-	raw, _ := json.Marshal(map[string]any{"botId": id, "callerToolToken": "tt_x", "updates": map[string]any{"permissionMode": "acceptEdits"}})
-	if _, rpcErr, _ := e.srv.dispatchBotsDomain(withRPCPrincipal(context.Background(), phone), reqOf("bots.update", raw)); rpcErr == nil || rpcErr.Code != "forbidden" {
-		t.Fatalf("an agent's tool token: %+v", rpcErr)
-	}
-	if len(*asked) != 0 {
-		t.Fatalf("asked before any raise: %v", *asked)
+	if b := botByID(t, e, id); b["permissionMode"] == "full-access" || b["permissionRevision"] != nil {
+		t.Fatalf("a refused change was saved: %v", b)
 	}
 	// Old fields keep their contract.
 	if rpcErr := update(nil, map[string]any{"name": "Scout Two"}); rpcErr != nil {
 		t.Fatal(rpcErr)
 	}
 
-	// A raise asks the owner on this computer even from a paired phone; a no leaves the bot as it was.
-	allow = false
-	if rpcErr := update(phone, map[string]any{"permissionMode": "full-access"}); rpcErr == nil || rpcErr.Code != "not_confirmed" {
-		t.Fatalf("declined: %+v", rpcErr)
-	}
-	if b := botByID(t, e, id); b["permissionMode"] == "full-access" || b["permissionRevision"] != nil {
-		t.Fatalf("declined raise saved: %v", b)
-	}
-	allow = true
 	if rpcErr := update(phone, map[string]any{"permissionMode": "full-access"}); rpcErr != nil {
 		t.Fatal(rpcErr)
 	}
@@ -101,16 +87,16 @@ func TestBotPermissionIsTheOwnersAndFullAccessIsConfirmedHere(t *testing.T) {
 	if b["permissionMode"] != "full-access" || b["permissionRevision"] != float64(1) {
 		t.Fatalf("after the raise: %v", b)
 	}
-	last := (*asked)[len(*asked)-1]
-	for _, want := range []string{"Scout Two", "Claude", "computer", "Every chat", "automation", "URLs", "outside the bot's folder", "commands"} {
-		if !strings.Contains(last, want) {
-			t.Fatalf("the confirmation does not say %q:\n%s", want, last)
-		}
+	// The same mode again changes nothing, so anyone may send it with other fields.
+	if rpcErr := update(nil, map[string]any{"permissionMode": "full-access"}); rpcErr != nil {
+		t.Fatalf("repeat: %+v", rpcErr)
 	}
-	// The same mode again changes nothing and asks nothing.
-	n := len(*asked)
-	if rpcErr := update(phone, map[string]any{"permissionMode": "full-access"}); rpcErr != nil || len(*asked) != n {
-		t.Fatalf("repeat: %+v, asked %d", rpcErr, len(*asked)-n)
+	if b := botByID(t, e, id); b["permissionRevision"] != float64(1) {
+		t.Fatalf("after the repeat: %v", b)
+	}
+	// The same mode on another agent is a new pick, the owner's.
+	if rpcErr := update(nil, map[string]any{"agent": "codex", "permissionMode": "full-access"}); rpcErr == nil || rpcErr.Code != "forbidden" {
+		t.Fatalf("full access carried to another agent: %+v", rpcErr)
 	}
 
 	// Another agent never inherits Full access: an agent change alone drops to Ask.
@@ -120,12 +106,12 @@ func TestBotPermissionIsTheOwnersAndFullAccessIsConfirmedHere(t *testing.T) {
 	if b := botByID(t, e, id); b["agent"] != "codex" || b["permissionMode"] != "default" || b["permissionRevision"] != float64(2) {
 		t.Fatalf("after the agent change: %v", b)
 	}
-	// Asking for both is confirmed for the new agent.
+	// The owner may pick both at once.
 	if rpcErr := update(phone, map[string]any{"agent": "omp", "permissionMode": "full-access"}); rpcErr != nil {
 		t.Fatal(rpcErr)
 	}
-	if last := (*asked)[len(*asked)-1]; !strings.Contains(last, "Oh My Pi") {
-		t.Fatalf("confirmed for the wrong agent:\n%s", last)
+	if b := botByID(t, e, id); b["agent"] != "omp" || b["permissionMode"] != "full-access" {
+		t.Fatalf("after both: %v", b)
 	}
 	// Oh My Pi offers Ask and Full access only; aliases are never accepted.
 	for _, mode := range []string{"acceptEdits", "plan", "bypassPermissions", "yolo"} {
@@ -133,9 +119,7 @@ func TestBotPermissionIsTheOwnersAndFullAccessIsConfirmedHere(t *testing.T) {
 			t.Fatalf("omp %s: %+v", mode, rpcErr)
 		}
 	}
-	// Lowering needs the owner, not a confirmation.
-	n = len(*asked)
-	if rpcErr := update(phone, map[string]any{"permissionMode": "default"}); rpcErr != nil || len(*asked) != n {
+	if rpcErr := update(phone, map[string]any{"permissionMode": "default"}); rpcErr != nil {
 		t.Fatalf("lower: %+v", rpcErr)
 	}
 	if rpcErr := update(nil, map[string]any{"permissionRevision": 99}); rpcErr == nil {
@@ -157,27 +141,6 @@ func TestBotPermissionIsTheOwnersAndFullAccessIsConfirmedHere(t *testing.T) {
 	// Creating never grants Full access.
 	if _, rpcErr := e.call(t, "bots.create", map[string]any{"name": "Wide", "permissionMode": "full-access"}); rpcErr == nil {
 		t.Fatal("created with Full access")
-	}
-}
-
-// A change while the owner is asked, even one undone, makes the confirmation stale.
-func TestBotFullAccessConfirmationGoesStale(t *testing.T) {
-	e := setupBotsTestServer(t, map[string]string{"settings": botsOn}, nil)
-	id := e.mustCall(t, "bots.create", map[string]any{"name": "Racer", "agent": "claude"})["bot"].(map[string]any)["id"].(string)
-	phone := &paired.Principal{Scope: "mobile"}
-	fakeOwnerDialog(t, func(string, string) error {
-		for _, mode := range []string{"acceptEdits", "default"} {
-			if _, rpcErr := e.callAs(t, phone, "bots.update", map[string]any{"botId": id, "updates": map[string]any{"permissionMode": mode}}); rpcErr != nil {
-				t.Errorf("meanwhile: %+v", rpcErr)
-			}
-		}
-		return nil
-	})
-	if _, rpcErr := e.callAs(t, phone, "bots.update", map[string]any{"botId": id, "updates": map[string]any{"permissionMode": "full-access"}}); rpcErr == nil || rpcErr.Code != "bot_changed" {
-		t.Fatalf("stale confirmation: %+v", rpcErr)
-	}
-	if b := botByID(t, e, id); b["permissionMode"] != "default" || b["permissionRevision"] != float64(2) {
-		t.Fatalf("after: %v", b)
 	}
 }
 
@@ -204,7 +167,6 @@ func TestBotTurnTakesTheModeOfTheRecord(t *testing.T) {
 	bot := e.mustCall(t, "bots.create", map[string]any{"name": "Turner"})["bot"].(map[string]any)
 	id := bot["id"].(string)
 	sid := e.mustCall(t, "bots.chat.open", map[string]any{"botId": id})["sessionId"].(string)
-	fakeOwnerDialog(t, func(string, string) error { return nil })
 	if _, rpcErr := e.callAs(t, &paired.Principal{Scope: "mobile"}, "bots.update", map[string]any{"botId": id, "updates": map[string]any{"permissionMode": "full-access"}}); rpcErr != nil {
 		t.Fatal(rpcErr)
 	}
@@ -222,33 +184,173 @@ func TestBotTurnTakesTheModeOfTheRecord(t *testing.T) {
 	}
 }
 
-// A chat's frames name the mode its running turn started with, which a change to the bot leaves be.
-func TestBotChatTellsTheRunningTurnsMode(t *testing.T) {
-	e := newBotChatEnv(t)
-	id := e.mustCall(t, "bots.create", map[string]any{"name": "Turner"})["bot"].(map[string]any)["id"].(string)
-	sid := e.mustCall(t, "bots.chat.open", map[string]any{"botId": id})["sessionId"].(string)
-	fakeOwnerDialog(t, func(string, string) error { return nil })
-	setMode := func(mode string) {
+// A change of the bot's mode reaches a turn already running where the agent can take it, and the
+// chat's frames name the mode the turn really runs in.
+func TestBotModeReachesTheRunningTurn(t *testing.T) {
+	noOwnerDialog(t)
+	fakeAgentBinary(t, "omp")
+	type chat struct {
+		*botChatEnv
+		id, sid string
+	}
+	open := func(t *testing.T, agent string) chat {
 		t.Helper()
-		if _, rpcErr := e.callAs(t, &paired.Principal{Scope: "mobile"}, "bots.update", map[string]any{"botId": id, "updates": map[string]any{"permissionMode": mode}}); rpcErr != nil {
+		e := newBotChatEnv(t)
+		id := e.mustCall(t, "bots.create", map[string]any{"name": "Turner", "agent": agent})["bot"].(map[string]any)["id"].(string)
+		return chat{e, id, e.mustCall(t, "bots.chat.open", map[string]any{"botId": id})["sessionId"].(string)}
+	}
+	setMode := func(t *testing.T, c chat, mode string) {
+		t.Helper()
+		if _, rpcErr := c.callAs(t, &paired.Principal{Scope: "mobile"}, "bots.update", map[string]any{"botId": c.id, "updates": map[string]any{"permissionMode": mode}}); rpcErr != nil {
 			t.Fatal(rpcErr)
 		}
 	}
-	told := func() any {
-		e.m.mu.Lock()
-		defer e.m.mu.Unlock()
-		return agentSessionHistoryPageLocked(e.m.sessions[sid], "tail", nil, journalHistoryInitialLimit)["turnPermissionMode"]
+	told := func(c chat) any {
+		c.m.mu.Lock()
+		defer c.m.mu.Unlock()
+		return agentSessionHistoryPageLocked(c.m.sessions[c.sid], "tail", nil, journalHistoryInitialLimit)["turnPermissionMode"]
 	}
-	setMode("full-access")
-	e.send(t, context.Background(), sid, "go")
-	setMode("default")
-	if got := told(); got != botFullAccess {
-		t.Fatalf("running turn tells %v", got)
+	wantTold := func(t *testing.T, c chat, want any) {
+		t.Helper()
+		if got := told(c); got != want {
+			t.Fatalf("the running turn tells %v, want %v", got, want)
+		}
 	}
-	e.m.mu.Lock()
-	e.m.sessions[sid].Status, e.m.sessions[sid].AwaitingTurnEnd = "idle", false
-	e.m.mu.Unlock()
-	if got := told(); got != nil {
-		t.Fatalf("between turns it tells %v", got)
+	// asked is the control request Claude has yet to answer.
+	asked := func(t *testing.T, c chat) string {
+		t.Helper()
+		c.m.mu.Lock()
+		ld := c.m.drivers[c.sid]
+		c.m.mu.Unlock()
+		ld.mu.Lock()
+		defer ld.mu.Unlock()
+		raw, _ := ld.drv.State()
+		var st struct {
+			ModeSwitches map[string]json.RawMessage `json:"modeSwitches"`
+		}
+		_ = json.Unmarshal(raw, &st)
+		if len(st.ModeSwitches) != 1 {
+			t.Fatalf("waiting switches: %s", raw)
+		}
+		for id := range st.ModeSwitches {
+			return id
+		}
+		return ""
+	}
+
+	t.Run("omp", func(t *testing.T) {
+		c := open(t, "omp")
+		c.send(t, context.Background(), c.sid, "go")
+		wantTold(t, c, "default")
+		setMode(t, c, "full-access")
+		wantTold(t, c, "full-access")
+		setMode(t, c, "default")
+		wantTold(t, c, "default")
+	})
+	t.Run("claude", func(t *testing.T) {
+		c := open(t, "claude")
+		c.send(t, context.Background(), c.sid, "go")
+		needsReply := func() bool {
+			chats := c.mustCall(t, "bots.chats", map[string]any{"botId": c.id})["chats"].([]any)
+			return chats[0].(map[string]any)["needsReply"] == true
+		}
+		c.claude(c.sid,
+			`{"type":"control_request","request_id":"bash","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"t1"}}`,
+			`{"type":"control_request","request_id":"plan","request":{"subtype":"can_use_tool","tool_name":"ExitPlanMode","input":{"plan":"p"},"tool_use_id":"t2"}}`)
+		resolutions := func() string {
+			c.m.mu.Lock()
+			defer c.m.mu.Unlock()
+			var out []string
+			for _, it := range c.m.sessions[c.sid].Items {
+				if it.Kind == rowApproval {
+					out = append(out, it.Resolution)
+				}
+			}
+			return strings.Join(out, ",")
+		}
+		setMode(t, c, "full-access")
+		wantTold(t, c, "default") // until Claude answers
+		if got := resolutions(); got != "," || !needsReply() {
+			t.Fatalf("before Claude is in full access: %q", got)
+		}
+		c.claude(c.sid, `{"type":"control_response","response":{"subtype":"success","request_id":"`+asked(t, c)+`"}}`)
+		wantTold(t, c, "full-access")
+		// The open tool approval is allowed; the plan is still the owner's.
+		waitFor(t, "the open approval allowed", func() bool { return resolutions() == "allow," })
+		if !needsReply() {
+			t.Fatal("the plan no longer waits")
+		}
+		c.m.mu.Lock()
+		c.m.sessions[c.sid].Status, c.m.sessions[c.sid].AwaitingTurnEnd = "idle", false
+		c.m.mu.Unlock()
+		wantTold(t, c, nil)
+	})
+	t.Run("claude refuses", func(t *testing.T) {
+		c := open(t, "claude")
+		c.send(t, context.Background(), c.sid, "go")
+		setMode(t, c, "full-access")
+		c.claude(c.sid, `{"type":"control_response","response":{"subtype":"error","request_id":"`+asked(t, c)+`","error":"not launched for it"}}`)
+		wantTold(t, c, "default")
+		items := c.session(c.sid).Items
+		if last := items[len(items)-1]; !strings.Contains(last.Text, "applies to your next message") {
+			t.Fatalf("no notice: %+v", last)
+		}
+	})
+	t.Run("codex cannot", func(t *testing.T) {
+		c := open(t, "codex")
+		c.send(t, context.Background(), c.sid, "go")
+		setMode(t, c, "full-access")
+		wantTold(t, c, "default")
+	})
+	t.Run("a look around stays read-only", func(t *testing.T) {
+		c := open(t, "omp")
+		c.m.mu.Lock()
+		c.m.sessions[c.sid].Bot.LookAround = true
+		c.m.mu.Unlock()
+		c.send(t, context.Background(), c.sid, "look")
+		setMode(t, c, "full-access")
+		wantTold(t, c, nil)
+		c.m.mu.Lock()
+		drv := c.m.drivers[c.sid].drv.(agentwire.ModeSwitcher)
+		c.m.mu.Unlock()
+		if got := drv.RunningMode(); got != "default" {
+			t.Fatalf("a look around runs in %q", got)
+		}
+	})
+	t.Run("picked while the agent starts", func(t *testing.T) {
+		c := open(t, "omp")
+		start := c.m.relaySendForTest
+		c.m.relaySendForTest = func(ctx context.Context, sid, agent, bin, cwd, wt, model, effort, perm string, dirs []string, prov, msg, text string, paths []string) error {
+			setMode(t, c, "full-access")
+			return start(ctx, sid, agent, bin, cwd, wt, model, effort, perm, dirs, prov, msg, text, paths)
+		}
+		c.send(t, context.Background(), c.sid, "go")
+		wantTold(t, c, "full-access")
+	})
+}
+
+// The flag that lets a running Claude be raised goes only to a Claude that knows it.
+func TestClaudeTakesBypassLater(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("POSIX shell fake agent; root never takes the flag")
+	}
+	for name, tc := range map[string]struct {
+		script string
+		want   bool
+	}{
+		"new":    {"echo '  --allow-dangerously-skip-permissions  Enable bypassing'", true},
+		"old":    {"echo '  --dangerously-skip-permissions  Bypass'", false},
+		"broken": {"echo '--allow-dangerously-skip-permissions'; exit 1", false},
+	} {
+		path := filepath.Join(t.TempDir(), "claude")
+		if err := os.WriteFile(path, []byte("#!/bin/sh\n"+tc.script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if got := claudeTakesBypassLater(context.Background(), path); got != tc.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+	if claudeTakesBypassLater(context.Background(), filepath.Join(t.TempDir(), "none")) {
+		t.Error("a missing Claude")
 	}
 }

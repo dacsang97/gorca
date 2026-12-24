@@ -136,6 +136,8 @@ type SessionState struct {
 	atEnd    bool
 	topRow   string
 	topIndex int
+	// reveal is the row to bring into view once it is there (RevealItem).
+	reveal string
 
 	outline  promptOutline
 	reply    *replyTarget
@@ -494,7 +496,7 @@ func (s *SessionState) ApplyAvailabilityEvent(raw json.RawMessage) {
 	}
 }
 
-// TurnPermissionMode is the bot mode the running turn started with, empty between turns. Views
+// TurnPermissionMode is the bot mode the running turn runs in now, empty between turns. Views
 // follow it; it reads the chat as last synced.
 func (s *SessionState) TurnPermissionMode() string {
 	s.shown.Track()
