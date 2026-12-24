@@ -24,5 +24,14 @@
   "windows": {
     "installer": "nsis",
     "installerInclude": "scripts/installer-windows.nsh"
+  },
+  "linux": {
+    "maintainer": "GOrca",
+    "comment": "A native GPU terminal and coding-agent workbench",
+    "categories": ["Development"],
+    "depends": {
+      "deb": ["git", "zenity"]
+    },
+    "formats": ["deb"]
   }
 }

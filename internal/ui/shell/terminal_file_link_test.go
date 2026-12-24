@@ -18,7 +18,7 @@ import (
 func TestTerminalFolderLinkRevealsNestedDirectory(t *testing.T) {
 	const runtimeID, token = "terminal-folder-fixture", "fixture-owner"
 	const wtID, handle, raw = "wt1", "term_source", "./ref/orca"
-	ln, kind, err := localrpc.Listen(t.TempDir())
+	ln, kind, err := localrpc.Listen(privateTempDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

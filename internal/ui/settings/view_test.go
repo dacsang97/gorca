@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"errors"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -911,5 +912,68 @@ func TestSettingsEscapeDismissesSelectBeforeLeaving(t *testing.T) {
 	tt.Key(0, ui.KeyEscape)
 	if !backed {
 		t.Fatal("second Escape did not leave Settings")
+	}
+}
+
+func TestStartAtLoginIsOfferedOnlyWhereTheSystemHasIt(t *testing.T) {
+	render := func(cb Callbacks) *ui.Tester {
+		st := NewState()
+		st.ActiveTab = TabRuntime
+		return newTester(t, true, func() {
+			Render(st, rx.Const(state.RuntimeStatus{Connected: true, Owned: true}), theme.Colors, cb)
+		}, 860, 900)
+	}
+	if render(Callbacks{}).HasText("Start at login") {
+		t.Fatal("Start at login is offered where the system has no such setting")
+	}
+
+	on, fail := false, error(nil)
+	cb := Callbacks{
+		LaunchAtLogin:         func() bool { return on },
+		OnChangeLaunchAtLogin: func(enabled bool) error { on = enabled && fail == nil; return fail },
+	}
+	for _, c := range []struct {
+		cb    Callbacks
+		found bool
+	}{{Callbacks{}, false}, {cb, true}} {
+		tester := render(c.cb)
+		if err := tester.Click("Search Settings"); err != nil {
+			t.Fatal(err)
+		}
+		tester.Type("autostart")
+		if found := !tester.HasText("No matching settings"); found != c.found {
+			t.Fatalf("searching for autostart found a page: %v, want %v", found, c.found)
+		}
+	}
+	st := NewState()
+	st.ActiveTab = TabRuntime
+	tester := newTester(t, true, func() {
+		Render(st, rx.Const(state.RuntimeStatus{Connected: true, Owned: true}), theme.Colors, cb)
+	}, 860, 900)
+	if !tester.HasText("Start at login") || !tester.HasText("Off") {
+		t.Fatalf("Start at login is not shown off by default: %v", tester.Texts())
+	}
+	if err := tester.Click("Start GOrca at login"); err != nil {
+		t.Fatal(err)
+	}
+	refresh(st, tester)
+	if !on || !tester.HasText("On") {
+		t.Fatalf("turning it on did not reach the system (on=%v): %v", on, tester.Texts())
+	}
+	if err := tester.Click("Start GOrca at login"); err != nil {
+		t.Fatal(err)
+	}
+	refresh(st, tester)
+	if on || !tester.HasText("Off") {
+		t.Fatalf("turning it off did not reach the system (on=%v)", on)
+	}
+
+	fail = errors.New("permission denied")
+	if err := tester.Click("Start GOrca at login"); err != nil {
+		t.Fatal(err)
+	}
+	refresh(st, tester)
+	if on || !tester.HasText("Could not change Start at login") || !tester.HasText("permission denied") {
+		t.Fatalf("a refused change did not stay off and say why (on=%v): %v", on, tester.Texts())
 	}
 }

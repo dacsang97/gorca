@@ -401,8 +401,14 @@ func TestRootOwnedMeansTheWholeWayDown(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("no root-owned paths on Windows")
 	}
-	if !ownedByRoot("/usr/bin/true") {
-		t.Fatal("/usr/bin/true is root's")
+	// A regular file: ownedByRoot does not follow links (a link is 0777), and /usr/bin/true is one on
+	// some Linux (Ubuntu 26.04's is a link to gnutrue).
+	rootFile := "/usr/bin/true"
+	if runtime.GOOS == "linux" {
+		rootFile = "/etc/passwd"
+	}
+	if !ownedByRoot(rootFile) {
+		t.Fatalf("%s is root's", rootFile)
 	}
 	mine := filepath.Join(t.TempDir(), "GOrca")
 	_ = os.WriteFile(mine, []byte("x"), 0o755)

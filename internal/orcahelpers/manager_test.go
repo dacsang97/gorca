@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -186,8 +187,18 @@ func TestDesktopLaunchDoesNotNeedWebShellNetwork(t *testing.T) {
 	}
 	launchWithoutWeb()
 	t.Setenv("GORCA_LEGACY_PTY_BRIDGE", "1")
-	if _, err := m.ForDesktopLaunch(t.Context()); err == nil || requests == 0 {
-		t.Fatal("legacy startup must still provision required executables")
+	_, err = m.ForDesktopLaunch(t.Context())
+	switch runtime.GOOS + "/" + runtime.GOARCH {
+	case "windows/amd64", "darwin/arm64":
+		// The legacy Rust helpers exist for these: startup must go and fetch them.
+		if err == nil || requests == 0 {
+			t.Fatal("legacy startup must still provision required executables")
+		}
+	default:
+		// None are published elsewhere: legacy startup must refuse, not fall back to anything.
+		if err == nil {
+			t.Fatal("legacy startup succeeded on a platform with no legacy helpers")
+		}
 	}
 }
 

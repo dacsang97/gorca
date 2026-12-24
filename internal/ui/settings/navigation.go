@@ -164,7 +164,11 @@ func (v *view) nav(active *ui.Memo[Tab]) {
 		if words := words(); len(words) > 0 {
 			for _, group := range navGroups {
 				for _, tab := range group.tabs {
-					if matchesPage(pages[tab], words) {
+					pg := pages[tab]
+					if tab == TabRuntime && v.cb.OnChangeLaunchAtLogin != nil {
+						pg.topics += " startup start at login autostart launch"
+					}
+					if matchesPage(pg, words) {
 						out = append(out, tab)
 					}
 				}

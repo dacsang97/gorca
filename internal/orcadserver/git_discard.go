@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -100,6 +101,14 @@ func checkDiscardWorktrees(ctx context.Context, root *os.Root, repo string, remo
 	}
 	out, stderr, err := runGitCommand(ctx, repo, 5*time.Second, "worktree", "list", "--porcelain", "-z")
 	if err != nil {
+		// Git before 2.36 (Ubuntu 22.04 has 2.34) has no -z: read the newline form instead.
+		var plain []byte
+		plain, stderr, err = runGitCommand(ctx, repo, 5*time.Second, "worktree", "list", "--porcelain")
+		if err == nil {
+			out, err = nulTerminatedWorktreeList(plain)
+		}
+	}
+	if err != nil {
 		return fmt.Errorf("cannot check Git worktrees: %s", firstNonempty(strings.TrimSpace(string(stderr)), err.Error()))
 	}
 	main := true
@@ -135,6 +144,23 @@ func checkDiscardWorktrees(ctx context.Context, root *os.Root, repo string, remo
 		}
 	}
 	return nil
+}
+
+// plainWorktreeList matches the newline form of `git worktree list --porcelain`: every record has
+// its attributes once each and in Git's order, so the rest of a path cut at a newline (even one
+// that reads like an attribute) is followed by an attribute out of place.
+var plainWorktreeList = regexp.MustCompile(`\A(?:worktree [^\n]+\n` +
+	`(?:bare\n|HEAD (?:[0-9a-f]{40}|[0-9a-f]{64})\n(?:detached\n|branch [^\n]+\n)?)` +
+	`(?:locked(?: [^\n]*)?\n)?(?:prunable(?: [^\n]*)?\n)?\n)+\z`)
+
+// nulTerminatedWorktreeList turns the newline form of `git worktree list --porcelain` into the
+// NUL-terminated one. A list with a newline in a path is refused: reading it would miss that
+// worktree.
+func nulTerminatedWorktreeList(plain []byte) ([]byte, error) {
+	if !plainWorktreeList.Match(plain) {
+		return nil, errors.New("this Git (before 2.36) cannot list the worktrees safely; a worktree path may contain a newline")
+	}
+	return bytes.ReplaceAll(plain, []byte{'\n'}, []byte{0}), nil
 }
 
 func checkDiscardRestore(root *os.Root, name string, removed map[string]bool) error {

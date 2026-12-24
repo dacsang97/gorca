@@ -15,8 +15,11 @@ package orcadserver
 //     write a runtime-image desktop-source.json and a fake signed bundle and be taken for the
 //     desktop. Even with the digest this is an identity layer, not a boundary against code running
 //     as the same user (it could drive the real app); Developer ID signing and a signature check of
-//     the peer (desktopCodeCheck) are separate release work, and Linux has no same-user boundary at
-//     all, so its sensitive actions go through a paired phone.
+//     the peer (desktopCodeCheck) are separate release work. An ELF desktop has no signature, so its
+//     digest is that of the whole file, and what makes the .deb's desktop trusted in /opt/gorca is
+//     that only root could have put it there (fileOwnedByRoot). X11 lets a program of the same user
+//     drive any window, so on Linux the owner's own confirmation is a prompt, not a boundary,
+//     like Windows's.
 
 import (
 	"context"
@@ -42,8 +45,10 @@ var desktopCodeCheck = func(path string) error { return nil }
 var desktopNames = map[string]bool{"GOrca": true, "gorca": true, "GOrca.exe": true, "gorca.exe": true}
 
 // fixedDesktopPaths are where an installed GOrca lives. Tests replace it.
-var fixedDesktopPaths = func() []string {
-	switch runtime.GOOS {
+var fixedDesktopPaths = func() []string { return fixedDesktopPathsFor(runtime.GOOS) }
+
+func fixedDesktopPathsFor(goos string) []string {
+	switch goos {
 	case "darwin":
 		return []string{"/Applications/GOrca.app/Contents/MacOS/GOrca"}
 	case "windows":
@@ -55,6 +60,11 @@ var fixedDesktopPaths = func() []string {
 			out = append(out, filepath.Join(v, "GOrca", "gorca.exe"))
 		}
 		return out
+	case "linux":
+		// The Debian package's folder (scripts/package-linux.sh): root's, so the file passes
+		// fileOwnedByRoot. A copy anywhere else is known only by being the desktop that made the
+		// runtime image orcad runs from.
+		return []string{"/opt/gorca/gorca"}
 	}
 	return nil
 }

@@ -56,10 +56,8 @@ jobs:
       - name: Build
         run: |
           set -eu
-          if [ "$GOOS" != linux ]; then
-            go build -tags=mygo_noinspector -o /dev/null ./cmd/gorca-desktop
-            go build -tags=mygo_nowebview -o /dev/null ./cmd/gorca-desktop
-          fi
+          go build -tags=mygo_noinspector -o /dev/null ./cmd/gorca-desktop
+          go build -tags=mygo_nowebview -o /dev/null ./cmd/gorca-desktop
           go build -tags="$ORCAD_DIET_TAGS" -ldflags="-s -w" -o /dev/null ./cmd/gorcad
           # The release orcad (what ships) differs from the development one: its desktop rules too.
           go build -tags="gorcarelease,$ORCAD_DIET_TAGS" -ldflags="-s -w -X github.com/dacsang97/gorca/internal/orcadserver.expectedDesktopDigest=$(printf '0%.0s' $(seq 64))" -o /dev/null ./cmd/gorcad
@@ -73,6 +71,8 @@ jobs:
           go build -o /dev/null ./scripts/desktop-digest.go
           go build -o /dev/null ./scripts/dev-mygo.go
           bash -n scripts/package-macos.sh
+          bash -n scripts/package-linux.sh
+          bash scripts/test-release-feed.sh
           pwsh -NoProfile -Command '$e = $null; [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/package-windows.ps1), [ref]$null, [ref]$e) | Out-Null; if ($e) { $e; exit 1 }'
 
       - name: Save Go cache for every branch and tag
@@ -82,6 +82,54 @@ jobs:
           job: check-${{ matrix.goos }}
           mode: save
 
+  # The release's Linux packaging path, up to but not including publishing: the .deb is built, then
+  # installed on a clean Ubuntu 24.04, its desktop is started under Xvfb (X11), and the package is removed.
+  package-linux:
+    name: Package & smoke test (linux-amd64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - uses: ./.github/actions/go-cache
+        with:
+          job: package-linux
+
+      - name: Install the smoke test's tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends jq xvfb x11-utils imagemagick dbus-x11 libgl1-mesa-dri fonts-dejavu-core desktop-file-utils
+
+      - name: Build the .deb
+        run: bash scripts/package-linux.sh "$RUNNER_TEMP/dist"
+
+      - name: Install it, start the desktop under Xvfb, remove it
+        run: bash scripts/smoke-linux-desktop.sh "$RUNNER_TEMP"/dist/linux-amd64/gorca_*_amd64.deb "$RUNNER_TEMP/evidence"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: linux-amd64-package-smoke
+          path: |
+            ${{ runner.temp }}/dist/linux-amd64/gorca_*_amd64.deb
+            ${{ runner.temp }}/evidence
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Save Go cache for every branch and tag
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/go-cache
+        with:
+          job: package-linux
+          mode: save
+
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -89,7 +137,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        # ubuntu-latest moves with GitHub (26.04 now). The two LTS releases GOrca supports are pinned:
+        # 24.04 packages the desktop, and 22.04 holds gorcad and the gorca CLI (git 2.34, glibc 2.35)
+        # to it too, though its GTK 4.6 is too old for the desktop.
+        os: [windows-latest, macos-latest, ubuntu-latest, ubuntu-24.04, ubuntu-22.04]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -104,6 +155,17 @@ jobs:
         with:
           job: test
 
+      # The desktop's text engine loads GTK's libraries, and the tests that draw text need it and a
+      # font. zsh and ripgrep are what the terminal and search tests run against; Ubuntu 22.04's
+      # ripgrep 13 lacks what the PCRE2 search tests need (24.04 has 14), so it is left out there and
+      # those tests skip.
+      - name: Install the desktop's system libraries and the tools the tests use
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libgtk-4-1 fonts-dejavu-core zsh
+          if [ "$(. /etc/os-release && echo "$VERSION_ID")" != 22.04 ]; then sudo apt-get install -y -qq --no-install-recommends ripgrep; fi
+
       - name: Run unit, migration, E2EE, cutover journal & contract suites
         env:
           CGO_ENABLED: '0'
@@ -117,7 +179,7 @@ jobs:
           CGO_ENABLED: '0'
         run: go test -count=1 -tags=gorcarelease,mygo_nowebview -run 'TestTheDesktop|TestAReleaseTakes|TestTheBundleStamp|TestATampered|TestSensitiveActions|TestPairingAsks|TestCommandToolsFromTheDesktop|TestOwnerConfirmations|TestAPrecheckFromTheDesktop|TestRootOwned|TestOnlyAPhoneOrTheDesktop' ./internal/orcadserver/
       - name: Exercise native terminal sleep, restart and wake
-        if: runner.os == 'macOS'
+        if: runner.os != 'Windows'
         env:
           CGO_ENABLED: '0'
           GORCA_TEST_RUST_PTY_BIN: native

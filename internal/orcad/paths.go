@@ -725,6 +725,44 @@ func verifyNativeBinaryHeader(path, goos, goarch string, mustBeExecutable bool) 
 		if mustBeExecutable && fileType != machOFileTypeExec {
 			return fmt.Errorf("orcad: %s Mach-O filetype is 0x%x, want MH_EXECUTE (0x2)", filepath.Base(path), fileType)
 		}
+	case "linux":
+		return verifyELFHeader(filepath.Base(path), hdr[:n], goarch, mustBeExecutable)
+	}
+	return nil
+}
+
+// verifyELFHeader checks that hdr, the start of a file, is a little-endian 64-bit ELF image
+// for goarch (x86-64 or ARM64), and, when mustBeExecutable, an executable (a position-independent
+// executable is one: its type is ET_DYN) and not a relocatable object or a core file.
+func verifyELFHeader(name string, hdr []byte, goarch string, mustBeExecutable bool) error {
+	const (
+		elfClass64  = 2
+		elfDataLSB  = 1
+		elfTypeExec = 2
+		elfTypeDyn  = 3
+		machineX64  = 0x3e
+		machineARM  = 0xb7
+	)
+	if len(hdr) < 20 || string(hdr[:4]) != "\x7fELF" {
+		return fmt.Errorf("orcad: %s is not an ELF binary", name)
+	}
+	if hdr[4] != elfClass64 || hdr[5] != elfDataLSB {
+		return fmt.Errorf("orcad: %s is not a 64-bit little-endian ELF binary", name)
+	}
+	wantMachine := uint16(0)
+	switch goarch {
+	case "amd64":
+		wantMachine = machineX64
+	case "arm64":
+		wantMachine = machineARM
+	default:
+		return fmt.Errorf("orcad: no ELF machine known for %s", goarch)
+	}
+	if machine := binary.LittleEndian.Uint16(hdr[18:20]); machine != wantMachine {
+		return fmt.Errorf("orcad: %s ELF machine is 0x%04x, want 0x%04x (%s)", name, machine, wantMachine, goarch)
+	}
+	if kind := binary.LittleEndian.Uint16(hdr[16:18]); mustBeExecutable && kind != elfTypeExec && kind != elfTypeDyn {
+		return fmt.Errorf("orcad: %s ELF type is 0x%x, want an executable", name, kind)
 	}
 	return nil
 }

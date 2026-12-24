@@ -59,6 +59,9 @@ func (v *view) runtimePage() {
 			}))
 		})
 	})
+	if v.cb.OnChangeLaunchAtLogin != nil {
+		v.startupSettings()
+	}
 	perms := rx.Derive(func() macosperm.Status { return s.MacPermissions }, &s.Rev)
 	ui.Show(func() bool { return perms.Get().Supported }, func() { v.macPermissions(perms.Get) })
 	v.tailnetSettings()

@@ -55,8 +55,8 @@ func TestResolveTerminalShell(t *testing.T) {
 		}
 	})
 	t.Run("account login shell beats inherited SHELL", func(t *testing.T) {
-		if runtime.GOOS != "darwin" {
-			t.Skip("login shell lookup is darwin-only")
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows picks its shell by itself")
 		}
 		login := fakeShell(t, "zsh", 0o755)
 		stubLoginShell(t, login, nil, login)
@@ -341,8 +341,8 @@ func TestTerminalChildColorEnvironment(t *testing.T) {
 }
 
 func TestDetectHostShellChoicesDefaultFollowsLoginShell(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("login shell lookup is darwin-only")
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows picks its shell by itself")
 	}
 	t.Run("standard shell", func(t *testing.T) {
 		stubLoginShell(t, "/bin/bash", nil, "/bin/bash")

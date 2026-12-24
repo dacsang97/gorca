@@ -113,6 +113,7 @@ func (a *App) renderSettings(p theme.Palette) {
 			st.Rev.Touch()
 		}
 	})
+	launchAtLogin, changeLaunchAtLogin := systemLoginStarter()
 	settings.Render(a.settings, func() state.RuntimeStatus { return a.localRuntimeStatus(a.snapshot()) }, p, settings.Callbacks{
 		RenderCloudAccount: a.renderCloudAccount,
 		OnBack:             a.backFromSettings,
@@ -136,6 +137,8 @@ func (a *App) renderSettings(p theme.Palette) {
 			a.saveAppPreferences()
 			a.InvalidateViews()
 		},
+		LaunchAtLogin:             launchAtLogin,
+		OnChangeLaunchAtLogin:     changeLaunchAtLogin,
 		OnAddSSH:                  func(target orcarpc.SSHTarget) { go a.addSSHTarget(target) },
 		OnRemoveSSH:               func(id string) { go a.removeSSHTarget(id) },
 		OnRetryMachine:            a.retryMachineConnection,

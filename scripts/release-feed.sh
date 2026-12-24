@@ -3,7 +3,9 @@
 #
 #   configure  points mygo.json at this repository's releases (tags vX.Y.Z), so
 #              the build signs manifests whose archives live on the release.
-#   verify     checks every built manifest against the release it is uploaded to.
+#              The Linux package has no feed: dpkg installs and updates it.
+#   verify     checks every built manifest against the release it is uploaded to,
+#              and that the Linux package is there.
 #   check-published
 #              checks manifests downloaded from a published release against
 #              the assets of that release, before a manual bridge.
@@ -14,6 +16,8 @@ set -euo pipefail
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 
+# Targets whose installed apps update themselves from a signed manifest. linux-amd64 ships only
+# its Debian package (MyGo's updater does not run from /opt, where dpkg puts the app).
 targets=(darwin-arm64 windows-amd64)
 
 repo=${GITHUB_REPOSITORY:-}
@@ -21,7 +25,9 @@ repo=${GITHUB_REPOSITORY:-}
 
 case "${1:-}" in
   configure)
-    : "${DESKTOP_UPDATE_PUBLIC_KEY:?}" "${TARGET:?}"
+    : "${TARGET:?}"
+    if [[ "$TARGET" == linux-amd64 ]]; then exit 0; fi
+    : "${DESKTOP_UPDATE_PUBLIC_KEY:?}"
     case "$TARGET" in
       darwin-arm64)
         [[ "$GORCA_MACOS_SIGN_ID" == 'Developer ID Application: '* ]] || fail 'GORCA_MACOS_SIGN_ID must be a Developer ID Application identity'
@@ -73,6 +79,7 @@ case "${1:-}" in
         [[ $(wc -c < "$dir/$filename" | tr -d '[:space:]') == "$expected_size" ]] || fail "Incorrect delta size for $target"
       done < <(jq -r '.deltas[]? | [(.url | split("/") | last), .size] | @tsv' "$manifest")
     done
+    [[ -s "artifacts/linux-amd64/gorca_${VERSION}_amd64.deb" ]] || fail "Missing Linux package gorca_${VERSION}_amd64.deb"
     ;;
   check-published)
     # The manifests downloaded from a published release, in artifacts/<target>/,

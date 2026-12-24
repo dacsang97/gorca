@@ -76,6 +76,7 @@ jobs:
         include:
           - { target: darwin-arm64, runner: macos-26 }
           - { target: windows-amd64, runner: ubuntu-latest }
+          - { target: linux-amd64, runner: ubuntu-24.04 }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -159,6 +160,11 @@ jobs:
           set -euo pipefail
           : "${MYGO_UPDATER_PRIVATE_KEY:?}"
           bash scripts/package-windows.sh
+      # No signing or update key here: dpkg installs and updates the package.
+      - name: Package Linux x64 (.deb)
+        if: matrix.target == 'linux-amd64'
+        shell: bash
+        run: bash scripts/package-linux.sh
       - name: Save Go cache for every branch and tag
         if: github.ref == 'refs/heads/main' && hashFiles('.github/actions/go-cache/action.yml') != ''
         uses: ./.github/actions/go-cache
@@ -172,6 +178,7 @@ jobs:
           path: |
             dist/${{ matrix.target }}/gorca-*.dmg
             dist/${{ matrix.target }}/gorca-setup-*.exe
+            dist/${{ matrix.target }}/gorca_*_amd64.deb
             dist/${{ matrix.target }}/gorca-*.tar.gz
             dist/${{ matrix.target }}/gorca-*.delta
             dist/${{ matrix.target }}/update-${{ matrix.target }}.json
@@ -203,7 +210,7 @@ jobs:
           [[ $(gh release view "$TAG" --json isDraft --jq .isDraft) == true ]]
           bash scripts/release-feed.sh verify
       # Apps read the manifests of the latest release: upload them after every
-      # file they name, and publish only once both platforms are there.
+      # file they name, and publish only once every platform is there.
       - name: Upload installers and update files, manifests last
         env:
           GH_TOKEN: ${{ github.token }}
@@ -211,7 +218,7 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           gh release upload "$TAG" --clobber \
-            artifacts/darwin-arm64/*.dmg artifacts/windows-amd64/*.exe \
+            artifacts/darwin-arm64/*.dmg artifacts/windows-amd64/*.exe artifacts/linux-amd64/*.deb \
             artifacts/*/gorca-*.tar.gz artifacts/*/gorca-*.delta
           gh release upload "$TAG" --clobber artifacts/*/update-*.json
       - name: Publish the GitHub Release

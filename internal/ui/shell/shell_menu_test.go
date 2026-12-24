@@ -18,7 +18,7 @@ import (
 
 func newTestLocalClient(t *testing.T, handler func(context.Context, localrpc.Request) (any, *orcarpc.RPCError)) *orcarpc.Client {
 	t.Helper()
-	ln, kind, err := localrpc.Listen(t.TempDir())
+	ln, kind, err := localrpc.Listen(privateTempDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,4 +183,16 @@ func TestNewTabMenuFallsBackToSingleTerminalWithoutChoices(t *testing.T) {
 	if !slices.Contains(tester.Texts(), "Terminal") {
 		t.Fatalf("expected single Terminal row when no Windows shell choices are returned, got %v", tester.Texts())
 	}
+}
+
+// privateTempDir is a temporary folder only its owner can enter, as the folder of a runtime's
+// socket is: a socket in a shared-mode folder is refused. (Where the system's temporary folder is
+// long, Listen puts the socket in a private folder of its own and the mode would not matter.)
+func privateTempDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }

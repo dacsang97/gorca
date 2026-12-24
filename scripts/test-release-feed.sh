@@ -14,10 +14,14 @@ base="https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION"
 printf '{"version":"%s","updates":{"url":"https://old.example.test/releases"}}\n' "$VERSION" > mygo.json
 DESKTOP_UPDATE_PUBLIC_KEY=$' pub\nkey ' TARGET=windows-amd64 bash "$feed" configure
 jq -e --arg repo "$GITHUB_REPOSITORY" '.updates == {github:$repo, publicKey:"pubkey", deltas:1}' mygo.json > /dev/null
-if DESKTOP_UPDATE_PUBLIC_KEY=k TARGET=linux-amd64 bash "$feed" configure 2> /dev/null; then
+if DESKTOP_UPDATE_PUBLIC_KEY=k TARGET=freebsd-amd64 bash "$feed" configure 2> /dev/null; then
   echo 'configure accepted an unsupported platform' >&2
   exit 1
 fi
+# The Linux package has no update feed: configure leaves mygo.json as it is, and needs no key.
+cp mygo.json before-linux.json
+TARGET=linux-amd64 bash "$feed" configure
+cmp before-linux.json mygo.json
 if GITHUB_REPOSITORY='not a repo' DESKTOP_UPDATE_PUBLIC_KEY=k TARGET=windows-amd64 bash "$feed" configure 2> /dev/null; then
   echo 'configure accepted a malformed repository' >&2
   exit 1
@@ -38,6 +42,8 @@ for target in darwin-arm64 windows-amd64; do
     --arg signature "$signature" '{version:$version,url:$url,size:12,signature:$signature}' \
     > "$dir/update-$target.json"
 done
+mkdir -p artifacts/linux-amd64
+printf 'package' > "artifacts/linux-amd64/gorca_${VERSION}_amd64.deb"
 bash "$feed" verify
 
 mac=artifacts/darwin-arm64
@@ -74,6 +80,12 @@ reject 'a delta with no package artifact' 'Missing delta'
 rm "$mac/gorca-$VERSION-arm64.dmg"
 reject 'a release with no installer' 'Missing manifest, archive or installer'
 printf 'installer' > "$mac/gorca-$VERSION-arm64.dmg"
+rm "artifacts/linux-amd64/gorca_${VERSION}_amd64.deb"
+reject 'a release with no Linux package' 'Missing Linux package'
+printf 'package' > artifacts/linux-amd64/gorca_2.9.0_amd64.deb
+reject 'a Linux package of another version' 'Missing Linux package'
+rm artifacts/linux-amd64/gorca_2.9.0_amd64.deb
+printf 'package' > "artifacts/linux-amd64/gorca_${VERSION}_amd64.deb"
 
 # check-published matches downloaded manifests against the release's assets.
 assets() {
