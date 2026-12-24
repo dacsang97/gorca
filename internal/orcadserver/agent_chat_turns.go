@@ -389,6 +389,10 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 	}
 	// Read before the message joins the rows it would otherwise quote.
 	handoff := claimHandoffLocked(rec, turnID, text)
+	var autoNotesPreamble string
+	if rec.Bot != nil && !botTurnUnattended(ctx) {
+		autoNotesPreamble = m.claimAutomationResultNotesLocked(sessionID, rec, msgID)
+	}
 	// A forked chat's first turn asks its agent for its own copy, the excerpt held in reserve.
 	fork := m.claimNativeForkLocked(rec, text)
 	userItem := &agentRenderItem{ID: msgID, TurnID: turnID, Kind: rowUser, Text: text, Images: paths, ObservedAt: now}
@@ -480,6 +484,10 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 	}
 	prompt = strings.TrimSpace(prompt)
 	var fallback string
+	if autoNotesPreamble != "" {
+		// Unread automation result notes ride along once, ahead of the person's words.
+		prompt = autoNotesPreamble + "\n\n" + prompt
+	}
 	if handoff != "" && fork != nil {
 		fallback = handoff // only if the agent cannot make its copy
 	} else if handoff != "" {

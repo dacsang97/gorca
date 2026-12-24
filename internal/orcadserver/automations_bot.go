@@ -1309,30 +1309,68 @@ func (s *runtimeServer) deliverBotRunResult(ctx context.Context, auto Automation
 		return run
 	}
 	home, _, err := s.ensureBotHomeChat(ctx, botString(b, "id"))
-	h := s.orchestration
-	if err != nil || h == nil {
+	if err != nil {
 		msg := "The run finished, but its result could not be sent to the bot's Chat."
 		run.Status, run.Error = "dispatch_failed", &msg
 		return run
 	}
-	id := "msg_autores_" + strings.ReplaceAll(run.ID, "-", "")
-	h.mu.Lock()
-	if h.messageLocked(id) == nil {
-		h.state.Messages = append(h.state.Messages, &orchMessage{
-			ID: id, From: "orca", To: sessionMailbox(home), Type: "automation_result",
-			Subject: fmt.Sprintf("Automation %q finished (%s)", auto.Name, run.Title), Body: reply,
-			BotID: botString(b, "id"), SenderVerified: true, CreatedAt: time.Now().UnixMilli(),
-		})
+	if !takesAutomationResultNote(&t) {
+		h := s.orchestration
+		if h == nil {
+			msg := "The run finished, but its result could not be sent to the bot's Chat."
+			run.Status, run.Error = "dispatch_failed", &msg
+			return run
+		}
+		id := "msg_autores_" + strings.ReplaceAll(run.ID, "-", "")
+		h.mu.Lock()
+		if h.messageLocked(id) == nil {
+			h.state.Messages = append(h.state.Messages, &orchMessage{
+				ID: id, From: "orca", To: sessionMailbox(home), Type: "automation_result",
+				Subject: fmt.Sprintf("Automation %q finished (%s)", auto.Name, run.Title), Body: reply,
+				BotID: botString(b, "id"), SenderVerified: true, CreatedAt: time.Now().UnixMilli(),
+			})
+		}
+		saveErr := h.saveLockedErr()
+		h.mu.Unlock()
+		if saveErr != nil {
+			msg := "The run finished, but its result could not be saved for the bot's Chat."
+			run.Status, run.Error = "dispatch_failed", &msg
+			return run
+		}
+		go s.deliverSessionMail(context.Background(), sessionMailbox(home))
+		return run
 	}
-	saveErr := h.saveLockedErr()
-	h.mu.Unlock()
-	if saveErr != nil {
+	trigger := "schedule"
+	if len(auto.On) > 0 {
+		trigger = "event"
+	}
+	sessionID := ""
+	if run.ChatSessionID != nil {
+		sessionID = *run.ChatSessionID
+	}
+	note := makeAutomationResultNote(automationResultNote{
+		AutomationID:   auto.ID,
+		AutomationName: auto.Name,
+		BotName:        botString(b, "name"),
+		RunID:          run.ID,
+		SessionID:      sessionID,
+		Trigger:        trigger,
+		Outcome:        "finished",
+		Result:         reply,
+		At:             time.Now().UnixMilli(),
+	})
+	if err := s.agentSessions.appendAutomationResultNote(home, note); err != nil {
 		msg := "The run finished, but its result could not be saved for the bot's Chat."
 		run.Status, run.Error = "dispatch_failed", &msg
 		return run
 	}
-	go s.deliverSessionMail(context.Background(), sessionMailbox(home))
 	return run
+}
+
+// takesAutomationResultNote reports whether a finished run leaves a passive note in Home Chat
+// instead of waking the bot with automation_result mail.
+func takesAutomationResultNote(t *automationBotTarget) bool {
+	return t != nil && t.ResultsTo == "chat" && t.RunsIn == "new" && (t.LetBotReact == nil || !*t.LetBotReact)
 }
 
 // botAutomationHome is the bot's home folder, where its runs' prechecks run.

@@ -29,6 +29,8 @@ const (
 	rowTurn      = "turn"
 	// rowSwitch is the divider where the chat changed agents.
 	rowSwitch = "switch"
+	// rowAutomationResult is a passive note of a bot automation run in its Home Chat.
+	rowAutomationResult = "automation-result"
 )
 
 type agentPlanEntry struct {
@@ -91,6 +93,9 @@ type agentRenderItem struct {
 
 	// Switch is set on a rowSwitch divider.
 	Switch *agentHarnessSwitch `json:"harnessSwitch,omitempty"`
+
+	// AutomationResult is set on a rowAutomationResult passive note.
+	AutomationResult *automationResultNote `json:"automationResult,omitempty"`
 
 	RequestID string                   `json:"requestId,omitempty"`
 	Revision  int                      `json:"revision,omitempty"`
@@ -314,6 +319,16 @@ func journalWireBody(rec *persistedAgentSession, it *agentRenderItem, whole bool
 		body := map[string]any{"kind": "status", "text": it.Text, "presentation": "harness-switched"}
 		if it.Switch != nil {
 			body["harnessSwitch"] = it.Switch
+		}
+		return body
+	case rowAutomationResult:
+		text := it.Text
+		if text == "" && it.AutomationResult != nil {
+			text = automationResultNoteText(it.AutomationResult)
+		}
+		body := map[string]any{"kind": "status", "text": text, "presentation": automationResultNotePresentation}
+		if it.AutomationResult != nil {
+			body["automationResult"] = it.AutomationResult
 		}
 		return body
 	case rowApproval:
