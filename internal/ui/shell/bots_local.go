@@ -14,16 +14,16 @@ import (
 
 func (a *App) localBotActions() bots.LocalActions {
 	s := a.Bots
-	run := func(key, method string, params map[string]any, after func(map[string]any)) {
+	run := func(machineID, key, method string, params map[string]any, after func(map[string]any)) {
 		if s.Busy[key] {
 			return
 		}
 		s.Busy[key] = true
 		s.ActionError = ""
-		a.botsDo("Bot action", "", key, botsCallTimeout, method, params, after)
+		a.botsDoFor(machineID, "Bot action", "", key, botsCallTimeout, method, params, after)
 	}
 	upload := func(b bots.Bot, data []byte) {
-		a.botsDo("Saving picture", b.ID, "", botsCallTimeout, "bots.avatar.upload", map[string]any{"botId": b.ID, "png": base64.StdEncoding.EncodeToString(data), "expectedAvatarRevision": b.AvatarRevision}, nil)
+		a.botsDoFor(b.MachineID, "Saving picture", b.ID, "", botsCallTimeout, "bots.avatar.upload", map[string]any{"botId": b.ID, "png": base64.StdEncoding.EncodeToString(data), "expectedAvatarRevision": b.AvatarRevision}, nil)
 	}
 	return bots.LocalActions{
 		UploadAvatar: upload,
@@ -47,7 +47,7 @@ func (a *App) localBotActions() bots.LocalActions {
 			} else {
 				params["text"] = text
 			}
-			run(key, method, params, func(_ map[string]any) {
+			run(b.MachineID, key, method, params, func(_ map[string]any) {
 				if s.Drafts[key] == draft {
 					delete(s.Drafts, key)
 				}
@@ -62,10 +62,10 @@ func (a *App) localBotActions() bots.LocalActions {
 			params := map[string]any{"botId": b.ID, "name": t.Name}
 			if address != "" {
 				params["address"] = address
-				a.botsDo("Finishing sign-in", b.ID, key, botsConfirmTimeout, "bots.tools.finishSignIn", params, nil)
+				a.botsDoFor(b.MachineID, "Finishing sign-in", b.ID, key, botsConfirmTimeout, "bots.tools.finishSignIn", params, nil)
 				return
 			}
-			a.botsDo("Signing in to "+t.Name, b.ID, key, botsConfirmTimeout, "bots.tools.connect", params, func(out map[string]any) {
+			a.botsDoFor(b.MachineID, "Signing in to "+t.Name, b.ID, key, botsConfirmTimeout, "bots.tools.connect", params, func(out map[string]any) {
 				link, _ := out["authorizationUrl"].(string)
 				if link == "" || a.OpenSafeURL == nil {
 					a.PostToast("Could not open the sign-in page.")
@@ -83,7 +83,7 @@ func (a *App) localBotActions() bots.LocalActions {
 						Version      int
 					}
 				}
-				err := a.botsCall(botsCallTimeout, "bots.tools.details", map[string]any{"botId": b.ID, "name": e.Name}, &out)
+				err := a.botsCallFor(b.MachineID, botsCallTimeout, "bots.tools.details", map[string]any{"botId": b.ID, "name": e.Name}, &out)
 				a.postUI(func() {
 					e.Loading = false
 					if err != nil {
@@ -109,7 +109,7 @@ func (a *App) localBotActions() bots.LocalActions {
 			e.Saving, e.Error = true, ""
 			go func() {
 				var out map[string]any
-				err := a.botsCall(botsConfirmTimeout, method, params, &out)
+				err := a.botsCallFor(b.MachineID, botsConfirmTimeout, method, params, &out)
 				a.postUI(func() {
 					e.Saving = false
 					if err != nil {
@@ -125,7 +125,7 @@ func (a *App) localBotActions() bots.LocalActions {
 			}()
 		},
 		OnSchedule: func(b bots.Bot, name, prompt, rule string) {
-			run("schedule", "automation.create", map[string]any{"name": name, "prompt": prompt, "rrule": rule, "bot": map[string]string{"botId": b.ID, "runsIn": "chat", "resultsTo": "chat"}}, func(_ map[string]any) {
+			run(b.MachineID, "schedule", "automation.create", map[string]any{"name": name, "prompt": prompt, "rrule": rule, "bot": map[string]string{"botId": b.ID, "runsIn": "chat", "resultsTo": "chat"}}, func(_ map[string]any) {
 				if s.Schedule.BotID == b.ID {
 					s.Schedule = bots.Schedule{}
 				}
@@ -136,13 +136,15 @@ func (a *App) localBotActions() bots.LocalActions {
 			if action == "update" {
 				params["updates"] = map[string]bool{"enabled": !auto.Enabled}
 			}
-			run(auto.ID, "automation."+action, params, nil)
+			run(a.automationMachineID(auto.ID), auto.ID, "automation."+action, params, nil)
 		},
 		OnCreate: func(d bots.NewBotRequest) {
 			params := d.Params()
-			run("create", "bots.create", params, func(out map[string]any) {
+			machineID := a.currentActiveMachineID()
+			run(machineID, "create", "bots.create", params, func(out map[string]any) {
 				var b bots.Bot
 				bots.DecodeInto(out["bot"], &b)
+				b.MachineID = machineID
 				if len(d.PicturePNG) > 0 && b.ID != "" {
 					upload(b, d.PicturePNG)
 				}
@@ -157,7 +159,7 @@ func (a *App) localBotActions() bots.LocalActions {
 					s.PendingAsk = "Help me get started. " + d.Template.First
 					for i, schedule := range d.Schedules {
 						key := fmt.Sprintf("schedule-%s-%d", b.ID, i)
-						a.botsDo("Creating schedule for "+b.Name, b.ID, key, botsCallTimeout, "automation.create", map[string]any{
+						a.botsDoFor(machineID, "Creating schedule for "+b.Name, b.ID, key, botsCallTimeout, "automation.create", map[string]any{
 							"name": schedule.What, "prompt": d.Purpose + "\n\n" + schedule.What + ". Use only available local data. If input is missing, ask for it in Home chat.",
 							"enabled": false, "rrule": schedule.RRule, "bot": map[string]string{"botId": b.ID, "runsIn": "chat", "resultsTo": "chat"},
 						}, nil)
@@ -174,10 +176,10 @@ func (a *App) localBotActions() bots.LocalActions {
 		},
 		OnImport: func() {
 			s.Sources = nil
-			run("sources", "bots.import.sources", nil, func(out map[string]any) { bots.DecodeInto(out["sources"], &s.Sources) })
+			run(a.currentActiveMachineID(), "sources", "bots.import.sources", nil, func(out map[string]any) { bots.DecodeInto(out["sources"], &s.Sources) })
 		},
 		OnNewChat: func(b bots.Bot) {
-			run("new-chat", "bots.session.start", map[string]any{"botId": b.ID}, func(out map[string]any) {
+			run(b.MachineID, "new-chat", "bots.session.start", map[string]any{"botId": b.ID}, func(out map[string]any) {
 				if s.SelectedID == b.ID && s.GroupID == "" {
 					a.botsMeta.editorSeq++
 					a.botsMeta.stashEditor()
@@ -189,14 +191,14 @@ func (a *App) localBotActions() bots.LocalActions {
 			})
 		},
 		OnDelete: func(b bots.Bot) {
-			run("remove", "bots.delete", map[string]any{"botId": b.ID}, func(_ map[string]any) { s.Confirm = ""; s.ClearKeys() })
+			run(b.MachineID, "remove", "bots.delete", map[string]any{"botId": b.ID}, func(_ map[string]any) { s.Confirm = ""; s.ClearKeys() })
 		},
 		OnRestore: func(b bots.Bot) {
 			method := "bots.import.orca"
 			if b.Status == "home_missing" {
 				method = "bots.home.restore"
 			}
-			run("restore", method, map[string]any{"botId": b.ID}, nil)
+			run(b.MachineID, "restore", method, map[string]any{"botId": b.ID}, nil)
 		},
 		OnLook: func(b bots.Bot, avatar, color, outfit string) {
 			// "" clears a color or an outfit: orcad drops a field set to null.
@@ -207,13 +209,13 @@ func (a *App) localBotActions() bots.LocalActions {
 			if outfit != "" {
 				o = outfit
 			}
-			run("picture", "bots.update", map[string]any{"botId": b.ID, "updates": map[string]any{"avatar": avatar, "avatarColor": c, "avatarOutfit": o}}, nil)
+			run(b.MachineID, "picture", "bots.update", map[string]any{"botId": b.ID, "updates": map[string]any{"avatar": avatar, "avatarColor": c, "avatarOutfit": o}}, nil)
 		},
 		OnUndo: func(b bots.Bot, id string) {
-			run(id, "bots.memory.undo", map[string]any{"botId": b.ID, "rowId": id}, nil)
+			run(b.MachineID, id, "bots.memory.undo", map[string]any{"botId": b.ID, "rowId": id}, nil)
 		},
 		OnLookNow: func(b bots.Bot) {
-			run("look-now", "bots.lookAround.lookNow", map[string]any{"botId": b.ID}, func(out map[string]any) {
+			run(b.MachineID, "look-now", "bots.lookAround.lookNow", map[string]any{"botId": b.ID}, func(out map[string]any) {
 				if reason, _ := out["refused"].(string); reason != "" {
 					a.PostToast(reason)
 				} else {
@@ -222,7 +224,7 @@ func (a *App) localBotActions() bots.LocalActions {
 			})
 		},
 		OnSuggestion: func(b bots.Bot, id, action string) {
-			run(id, "bots.suggestions."+action, map[string]any{"botId": b.ID, "suggestionId": id}, func(out map[string]any) {
+			run(b.MachineID, id, "bots.suggestions."+action, map[string]any{"botId": b.ID, "suggestionId": id}, func(out map[string]any) {
 				if action == "start" && s.SelectedID == b.ID {
 					a.botsMeta.editorSeq++
 					a.botsMeta.stashEditor()
@@ -235,21 +237,28 @@ func (a *App) localBotActions() bots.LocalActions {
 			})
 		},
 		OnStopWorker: func(b bots.Bot, w bots.Work) {
-			run("stop-"+w.DispatchID, "orchestration.workerStop", map[string]any{"dispatch": w.DispatchID}, nil)
+			run(b.MachineID, "stop-"+w.DispatchID, "orchestration.workerStop", map[string]any{"dispatch": w.DispatchID}, nil)
 		},
 		OnGroupCreate: func(name string, ids []string) {
 			params := map[string]any{"name": name, "botIds": ids}
 			method := "bots.groups.create"
+			machineID := a.currentActiveMachineID()
+			if len(ids) > 0 {
+				machineID = a.botMachineID(ids[0])
+			}
 			if g := s.EditGroup; g.ID != "" {
 				method = "bots.groups.update"
 				params["revision"] = g.Revision
 				params["groupId"] = g.ID
+				machineID = g.MachineID
 			}
-			run("create", method, params, func(out map[string]any) {
+			run(machineID, "create", method, params, func(out map[string]any) {
 				var g bots.Group
 				bots.DecodeInto(out["group"], &g)
+				g.MachineID = machineID
+				g.MachineName = a.botMachineName(machineID)
 				s.Page, s.Search = "", ""
-				a.openBotRoom(g.ID, "", 0)
+				a.openBotRoomOn(machineID, g.ID, "", 0)
 			})
 		},
 		OnRoom: a.openBotRoom,
@@ -258,18 +267,18 @@ func (a *App) localBotActions() bots.LocalActions {
 			if botID != "" {
 				mode["botId"] = botID
 			}
-			run("replies", "bots.groups.update", map[string]any{"groupId": g.ID, "revision": g.Revision, "replyMode": mode}, func(map[string]any) {
+			run(g.MachineID, "replies", "bots.groups.update", map[string]any{"groupId": g.ID, "revision": g.Revision, "replyMode": mode}, func(map[string]any) {
 				if s.GroupID == g.ID {
-					a.openBotRoom(g.ID, s.ThreadID, 0)
+					a.openBotRoomOn(g.MachineID, g.ID, s.ThreadID, 0)
 				}
 				a.refreshBotsList()
 			})
 		},
 		OnThread: func(g bots.Group) {
-			run("thread", "bots.groups.newThread", map[string]any{"groupId": g.ID, "revision": g.Revision}, func(out map[string]any) {
+			run(g.MachineID, "thread", "bots.groups.newThread", map[string]any{"groupId": g.ID, "revision": g.Revision}, func(out map[string]any) {
 				thread, _ := out["threadId"].(string)
 				if s.GroupID == g.ID {
-					a.openBotRoom(g.ID, thread, 0)
+					a.openBotRoomOn(g.MachineID, g.ID, thread, 0)
 				}
 			})
 		},
@@ -278,6 +287,10 @@ func (a *App) localBotActions() bots.LocalActions {
 
 // Each navigation invalidates older replies, including a poll of the previous room.
 func (a *App) openBotRoom(id, thread string, before int) {
+	a.openBotRoomOn(a.groupMachineID(id), id, thread, before)
+}
+
+func (a *App) openBotRoomOn(machineID, id, thread string, before int) {
 	s := a.Bots
 	s.ClearKeys()
 	s.EnterRoom(id, thread)
@@ -285,7 +298,7 @@ func (a *App) openBotRoom(id, thread string, before int) {
 	seq := a.botsMeta.roomSeq
 	go func() {
 		var room bots.Room
-		err := a.botsCall(botsCallTimeout, "bots.groups.read", map[string]any{"groupId": id, "threadId": thread, "beforeSequence": before}, &room)
+		err := a.botsCallFor(machineID, botsCallTimeout, "bots.groups.read", map[string]any{"groupId": id, "threadId": thread, "beforeSequence": before}, &room)
 		a.postUI(func() {
 			if a.botsMeta.roomSeq != seq || s.GroupID != id || s.ThreadID != thread {
 				return
@@ -295,6 +308,8 @@ func (a *App) openBotRoom(id, thread string, before int) {
 				a.InvalidateViews()
 				return
 			}
+			room.Group.MachineID = machineID
+			room.Group.MachineName = a.botMachineName(machineID)
 			if before > 0 {
 				room.Messages = append(room.Messages, s.Room.Messages...)
 			} else if len(room.Messages) > 0 && len(s.Room.Messages) > 0 {
@@ -312,7 +327,7 @@ func (a *App) openBotRoom(id, thread string, before int) {
 			time.AfterFunc(3*time.Second, func() {
 				a.postUI(func() {
 					if a.currentSection() == apprail.SectionBots && a.botsMeta.roomSeq == seq && s.GroupID == id && s.ThreadID == thread {
-						a.openBotRoom(id, thread, 0)
+						a.openBotRoomOn(machineID, id, thread, 0)
 					}
 				})
 			})

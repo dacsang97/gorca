@@ -19,6 +19,7 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/editorpane"
 
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/sidebar"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
@@ -84,6 +85,99 @@ func (a *App) botsLocal() (*orcarpc.LocalClient, error) {
 	return cl.Local, nil
 }
 
+func isRPCError(err error) bool {
+	var rpcErr *orcarpc.RPCError
+	return errors.As(err, &rpcErr)
+}
+
+func (a *App) botDialMutex(machineID string) *sync.Mutex {
+	a.botDialMu.Lock()
+	defer a.botDialMu.Unlock()
+	if a.botDialWait == nil {
+		a.botDialWait = make(map[string]*sync.Mutex)
+	}
+	m := a.botDialWait[machineID]
+	if m == nil {
+		m = &sync.Mutex{}
+		a.botDialWait[machineID] = m
+	}
+	return m
+}
+
+func (a *App) cachedBotClient(machineID string) *orcarpc.Client {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if a.client != nil && machineID == a.activeMachineID {
+		return a.client
+	}
+	cl := a.botClients[machineID]
+	if cl != nil && (cl.Local != nil || cl.WS != nil) {
+		return cl
+	}
+	return nil
+}
+
+func (a *App) ensureBotClientAsync(machineID string) {
+	if a.ConnectMachine == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), botsCallTimeout)
+		defer cancel()
+		if _, err := a.botClientFor(ctx, machineID); err == nil {
+			a.InvalidateViews()
+		}
+	}()
+}
+
+func (a *App) dropBotClient(machineID string, bad *orcarpc.Client) {
+	if bad == nil {
+		return
+	}
+	a.mu.Lock()
+	removed := a.botClients[machineID] == bad
+	if removed {
+		delete(a.botClients, machineID)
+		delete(a.remoteLaunchers, bad)
+	}
+	a.mu.Unlock()
+	if removed {
+		go bad.Close()
+	}
+}
+
+func (a *App) botClientFor(ctx context.Context, machineID string) (*orcarpc.Client, error) {
+	if cl := a.cachedBotClient(machineID); cl != nil {
+		return cl, nil
+	}
+	if a.ConnectMachine == nil {
+		return nil, errBotsNotHere
+	}
+	dialMu := a.botDialMutex(machineID)
+	dialMu.Lock()
+	defer dialMu.Unlock()
+	if cl := a.cachedBotClient(machineID); cl != nil {
+		return cl, nil
+	}
+	own, err := a.ConnectMachine(ctx, machineID)
+	if err != nil {
+		return nil, err
+	}
+	a.mu.Lock()
+	if a.client != nil && machineID == a.activeMachineID {
+		active := a.client
+		a.mu.Unlock()
+		go own.Close()
+		return active, nil
+	}
+	if a.botClients == nil {
+		a.botClients = make(map[string]*orcarpc.Client)
+	}
+	a.botClients[machineID] = own
+	a.mu.Unlock()
+	return own, nil
+}
+
 func (a *App) callBotRPC(ctx context.Context, cl *orcarpc.Client, method string, params any, out any) error {
 	if cl == nil {
 		return errBotsNotHere
@@ -94,14 +188,99 @@ func (a *App) callBotRPC(ctx context.Context, cl *orcarpc.Client, method string,
 	return cl.Call(ctx, method, params, out)
 }
 
-func (a *App) botsCall(timeout time.Duration, method string, params any, out any) error {
-	cl := a.Client()
-	if cl == nil {
-		return errBotsNotHere
+func (a *App) callBotRPCOn(ctx context.Context, machineID, method string, params any, out any) error {
+	cl, err := a.botClientFor(ctx, machineID)
+	if err != nil {
+		return err
 	}
+	err = a.callBotRPC(ctx, cl, method, params, out)
+	if err != nil && !isRPCError(err) && ctx.Err() == nil && !a.isActiveMachine(machineID) {
+		a.dropBotClient(machineID, cl)
+		if retryCl, retryErr := a.botClientFor(ctx, machineID); retryErr == nil {
+			return a.callBotRPC(ctx, retryCl, method, params, out)
+		}
+	}
+	return err
+}
+
+func (a *App) botsCallFor(machineID string, timeout time.Duration, method string, params any, out any) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	return a.callBotRPC(ctx, cl, method, params, out)
+	return a.callBotRPCOn(ctx, machineID, method, params, out)
+}
+
+func (a *App) botMachineID(botID string) string {
+	if botID != "" {
+		if b := a.botByID(botID); b != nil {
+			return b.MachineID
+		}
+	}
+	return a.currentActiveMachineID()
+}
+
+func (a *App) groupMachineID(groupID string) string {
+	if groupID != "" && a.Bots != nil {
+		if a.Bots.Room.Group.ID == groupID {
+			return a.Bots.Room.Group.MachineID
+		}
+		for _, g := range a.Bots.Groups {
+			if g.ID == groupID {
+				return g.MachineID
+			}
+		}
+	}
+	return a.currentActiveMachineID()
+}
+
+func (a *App) automationMachineID(autoID string) string {
+	if autoID != "" && a.Bots != nil {
+		for _, b := range a.Bots.Bots {
+			for _, au := range a.Bots.Detail(b.ID).Automations {
+				if au.ID == autoID {
+					return b.MachineID
+				}
+			}
+		}
+	}
+	return a.currentActiveMachineID()
+}
+
+func (a *App) botMachineName(machineID string) string {
+	if machineID == "" {
+		return a.localMachineName()
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if custom := a.machineNames[machineID]; custom != "" {
+		return custom
+	}
+	if mc, ok := a.machineCatalogs[machineID]; ok && mc.Name != "" {
+		return mc.Name
+	}
+	return "Remote machine"
+}
+
+func (a *App) botWorkspacePath(b bots.Bot) string {
+	if b.FolderPath != "" {
+		return b.FolderPath
+	}
+	if b.WorkspaceID == "" {
+		return ""
+	}
+	if b.MachineID == a.currentActiveMachineID() {
+		if p := a.snapshot().WorktreeByID[b.WorkspaceID].Path; p != "" {
+			return p
+		}
+	}
+	a.mu.RLock()
+	spaces := a.machineCatalogs[b.MachineID].Spaces
+	a.mu.RUnlock()
+	for _, wt := range spaces {
+		if wt.ID == b.WorkspaceID {
+			return wt.Path
+		}
+	}
+	return ""
 }
 
 // resetBotsForMachine drops the outgoing machine's bots state and forces the next refresh to poll
@@ -145,8 +324,11 @@ func (a *App) resetBotsForMachine() {
 func (a *App) saveSidebarLayout(layout bots.SidebarLayout) {
 	local, err := a.botsLocal()
 	if err != nil {
-		log.Printf("gorca: bots: saving the sidebar layout: %v", err)
-		return
+		if a.ConnectMachine == nil {
+			log.Printf("gorca: bots: saving the sidebar layout: %v", err)
+			return
+		}
+		local = nil
 	}
 	m := &a.botsMeta
 	m.layoutMu.Lock()
@@ -178,7 +360,13 @@ func (a *App) writeSidebarLayouts() {
 		m.layoutMu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), botsCallTimeout)
 		var out map[string]any
-		if err := save.local.Call(ctx, "ui.set", map[string]any{bots.SidebarUIKey: save.layout}, &out); err != nil {
+		var err error
+		if save.local != nil {
+			err = save.local.Call(ctx, "ui.set", map[string]any{bots.SidebarUIKey: save.layout}, &out)
+		} else {
+			err = a.callBotRPCOn(ctx, "", "ui.set", map[string]any{bots.SidebarUIKey: save.layout}, &out)
+		}
+		if err != nil {
 			log.Printf("gorca: bots: saving the sidebar layout: %v", err)
 		}
 		cancel()
@@ -190,7 +378,7 @@ func (a *App) writeSidebarLayouts() {
 // only the sidebar list and its chats, and rarely: the dot then shows what was last loaded.
 func (a *App) pollBotsMeta(onScreen bool) {
 	m := &a.botsMeta
-	if a.Client() == nil {
+	if a.Client() == nil && a.ConnectMachine == nil {
 		return // not connected yet: ask once it is
 	}
 	every := botsMetaOffScreen
@@ -233,7 +421,11 @@ func (a *App) loadBotsSidebarLayout() (*bots.SidebarLayout, bool) {
 	var out struct {
 		UI map[string]any `json:"ui"`
 	}
-	if a.botsCall(botsCallTimeout, "ui.get", map[string]any{}, &out) != nil {
+	machineID := a.currentActiveMachineID()
+	if a.ConnectMachine != nil {
+		machineID = ""
+	}
+	if a.botsCallFor(machineID, botsCallTimeout, "ui.get", map[string]any{}, &out) != nil {
 		return nil, false
 	}
 	return bots.ParseSidebarLayout(out.UI[bots.SidebarUIKey]), true
@@ -245,20 +437,216 @@ func (a *App) refreshBots(showLoading bool, only string) { a.reloadBots(showLoad
 // refreshBotsList reloads sidebar rows without opening settings, memory or tools.
 func (a *App) refreshBotsList() { a.reloadBots(false, "", false) }
 
+type botMachineTarget struct {
+	id     string
+	name   string
+	active bool
+}
+
+func (a *App) botMachineTargets() []botMachineTarget {
+	activeID := a.currentActiveMachineID()
+	hasActive := a.Client() != nil
+	if a.ConnectMachine == nil {
+		return []botMachineTarget{{id: activeID, name: a.botMachineName(activeID), active: true}}
+	}
+	known := a.knownMachineIDsAndNames()
+	a.mu.RLock()
+	catalogs := make(map[string]sidebar.MachineCatalog, len(a.machineCatalogs))
+	for k, v := range a.machineCatalogs {
+		catalogs[k] = v
+	}
+	a.mu.RUnlock()
+	var targets []botMachineTarget
+	seen := map[string]bool{}
+	for _, m := range known {
+		mc, hasCatalog := catalogs[m.id]
+		online := (!hasCatalog && m.id == "") || (hasCatalog && (mc.Status == "" || mc.Status == "Connected"))
+		if (m.id == activeID && hasActive) || online {
+			targets = append(targets, botMachineTarget{id: m.id, name: m.name, active: m.id == activeID})
+			seen[m.id] = true
+		}
+	}
+	if hasActive && !seen[activeID] {
+		targets = append(targets, botMachineTarget{id: activeID, name: a.botMachineName(activeID), active: true})
+	}
+	return targets
+}
+
 func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 	seq := a.botsMeta.seq.Add(1) // taken in the order started: an older answer never overwrites a newer one
 	if showLoading {
 		a.postUI(func() { a.Bots.Loading = true; a.InvalidateViews() })
 	}
-	var list struct {
-		Bots        []map[string]any `json:"bots"`
-		BotsEnabled bool             `json:"botsEnabled"`
-		IsDesktop   *bool            `json:"isDesktop"`
+	targets := a.botMachineTargets()
+	if len(targets) == 0 {
+		a.postUI(func() {
+			if seq <= a.Bots.Applied {
+				return
+			}
+			a.Bots.Loading = false
+			a.Bots.Unavailable = errBotsNotHere.Error()
+			a.InvalidateViews()
+		})
+		return
 	}
-	err := a.botsCall(botsCallTimeout, "bots.list", map[string]any{}, &list)
-	if err != nil {
-		if !errors.Is(err, errBotsNotHere) {
-			log.Printf("gorca: bots: %v", err)
+
+	type machineBotsResult struct {
+		target      botMachineTarget
+		botsEnabled bool
+		isDesktop   bool
+		bots        []bots.Bot
+		groups      []bots.Group
+		details     map[string]*bots.Detail
+		automations map[string][]bots.Automation
+		listener    *bots.Listener
+		sidebarBots []bots.Bot
+		err         error
+	}
+
+	results := make([]machineBotsResult, len(targets))
+	var wg sync.WaitGroup
+	for i, target := range targets {
+		wg.Add(1)
+		go func(idx int, tgt botMachineTarget) {
+			defer wg.Done()
+			var res machineBotsResult
+			res.target = tgt
+			var list struct {
+				Bots        []map[string]any `json:"bots"`
+				BotsEnabled bool             `json:"botsEnabled"`
+				IsDesktop   *bool            `json:"isDesktop"`
+			}
+			if err := a.botsCallFor(tgt.id, botsCallTimeout, "bots.list", map[string]any{}, &list); err != nil {
+				res.err = err
+				results[idx] = res
+				return
+			}
+			res.botsEnabled = list.BotsEnabled
+			res.isDesktop = list.IsDesktop == nil || *list.IsDesktop
+			if tgt.id == "" && (pages || a.botsMeta.machineName.Load() == nil) {
+				var status orcarpc.StatusResult
+				if a.botsCallFor(tgt.id, botsCallTimeout, "status.get", map[string]any{}, &status) == nil && status.MachineName != "" {
+					a.botsMeta.machineName.Store(&status.MachineName)
+				}
+			}
+			var rooms struct{ Groups []bots.Group }
+			if list.BotsEnabled {
+				if err := a.botsCallFor(tgt.id, botsCallTimeout, "bots.groups.list", map[string]any{}, &rooms); err != nil {
+					log.Printf("gorca: loading groups (%s): %v", tgt.id, err)
+				}
+			}
+			for _, g := range rooms.Groups {
+				g.MachineID = tgt.id
+				if tgt.id != "" {
+					g.MachineName = tgt.name
+				}
+				res.groups = append(res.groups, g)
+			}
+			for _, rec := range list.Bots {
+				b := bots.BotFromRecord(rec)
+				b.MachineID = tgt.id
+				if tgt.id != "" {
+					b.MachineName = tgt.name
+				}
+				if list.IsDesktop != nil {
+					desk := *list.IsDesktop
+					b.IsDesktop = &desk
+				}
+				b.FolderPath = a.botWorkspacePath(b)
+				if strings.HasPrefix(b.Avatar, "upload:") && bots.Picture(b.Avatar) == nil {
+					var img struct{ Avatar, PNG string }
+					if a.botsCallFor(tgt.id, botsCallTimeout, "bots.avatar.read", map[string]string{"botId": b.ID}, &img) == nil && img.Avatar == b.Avatar {
+						if data, err := base64.StdEncoding.DecodeString(img.PNG); err == nil {
+							bots.CachePicture(b.Avatar, data)
+						}
+					}
+				}
+				res.bots = append(res.bots, b)
+				if !pages && list.BotsEnabled && b.Status != "imported" && b.Status != "home_missing" {
+					res.sidebarBots = append(res.sidebarBots, b)
+				}
+			}
+			if pages && list.BotsEnabled && len(res.bots) > 0 {
+				res.details = map[string]*bots.Detail{}
+				for _, b := range res.bots {
+					if only == "" || only == b.ID {
+						res.details[b.ID] = a.loadBotPage(b)
+					}
+				}
+				// What is the same for every bot on this host is read once, not once per bot.
+				res.automations, res.listener = a.loadBotsSharedOn(tgt.id)
+			}
+			results[idx] = res
+		}(i, target)
+	}
+	wg.Wait()
+
+	var (
+		succeeded   int
+		firstErr    error
+		activeErr   error
+		anyEnabled  bool
+		isDesktop   = true
+		hasDesktop  bool
+		allBots     []bots.Bot
+		allGroups   []bots.Group
+		allDetails  map[string]*bots.Detail
+		allAutos    map[string][]bots.Automation
+		listener    *bots.Listener
+		sidebarBots []bots.Bot
+	)
+	for _, res := range results {
+		if res.err != nil {
+			if firstErr == nil {
+				firstErr = res.err
+			}
+			if res.target.active {
+				activeErr = res.err
+			}
+			if !errors.Is(res.err, errBotsNotHere) {
+				log.Printf("gorca: bots (%s): %v", res.target.id, res.err)
+			}
+			continue
+		}
+		succeeded++
+		if res.botsEnabled || len(res.bots) > 0 {
+			anyEnabled = true
+		}
+		if res.target.id == "" || (!hasDesktop && res.target.active) {
+			isDesktop = res.isDesktop
+			hasDesktop = true
+		}
+		allBots = append(allBots, res.bots...)
+		allGroups = append(allGroups, res.groups...)
+		sidebarBots = append(sidebarBots, res.sidebarBots...)
+		if len(res.details) > 0 {
+			if allDetails == nil {
+				allDetails = map[string]*bots.Detail{}
+			}
+			for id, d := range res.details {
+				allDetails[id] = d
+			}
+		}
+		if len(res.automations) > 0 {
+			if allAutos == nil {
+				allAutos = map[string][]bots.Automation{}
+			}
+			for id, list := range res.automations {
+				allAutos[id] = list
+			}
+		}
+		if res.listener != nil && (listener == nil || res.target.id == "" || res.target.active) {
+			listener = res.listener
+		}
+	}
+
+	if succeeded == 0 {
+		err := activeErr
+		if err == nil {
+			err = firstErr
+		}
+		if err == nil {
+			err = errBotsNotHere
 		}
 		a.postUI(func() {
 			if seq <= a.Bots.Applied {
@@ -274,57 +662,26 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		})
 		return
 	}
-	// Read again with the pages: the runtime may have restarted or been renamed.
-	if pages || a.botsMeta.machineName.Load() == nil {
-		var status orcarpc.StatusResult
-		if a.botsCall(botsCallTimeout, "status.get", map[string]any{}, &status) == nil && status.MachineName != "" {
-			a.botsMeta.machineName.Store(&status.MachineName)
-		}
+
+	r := bots.Refresh{
+		Seq:         seq,
+		IsDesktop:   isDesktop,
+		Bots:        allBots,
+		Details:     allDetails,
+		Automations: allAutos,
+		Listener:    listener,
 	}
-	var rooms struct{ Groups []bots.Group }
-	if list.BotsEnabled {
-		if err := a.botsCall(botsCallTimeout, "bots.groups.list", map[string]any{}, &rooms); err != nil {
-			log.Printf("gorca: loading groups: %v", err)
-		}
-	}
-	r := bots.Refresh{Seq: seq, IsDesktop: list.IsDesktop == nil || *list.IsDesktop}
 	if !a.botsMeta.layoutRead.Load() {
 		r.Layout, r.LayoutRead = a.loadBotsSidebarLayout()
-	}
-	var sidebarIDs []string
-	for _, rec := range list.Bots {
-		b := bots.BotFromRecord(rec)
-		if strings.HasPrefix(b.Avatar, "upload:") && bots.Picture(b.Avatar) == nil {
-			var img struct{ Avatar, PNG string }
-			if a.botsCall(botsCallTimeout, "bots.avatar.read", map[string]string{"botId": b.ID}, &img) == nil && img.Avatar == b.Avatar {
-				if data, err := base64.StdEncoding.DecodeString(img.PNG); err == nil {
-					bots.CachePicture(b.Avatar, data)
-				}
-			}
-		}
-		r.Bots = append(r.Bots, b)
-		if !pages && list.BotsEnabled && b.Status != "imported" && b.Status != "home_missing" {
-			sidebarIDs = append(sidebarIDs, b.ID)
-		}
-	}
-	if pages && list.BotsEnabled && len(r.Bots) > 0 {
-		r.Details = map[string]*bots.Detail{}
-		for _, b := range r.Bots {
-			if only == "" || only == b.ID {
-				r.Details[b.ID] = a.loadBotPage(b)
-			}
-		}
-		// What is the same for every bot is read once, not once per bot.
-		r.Automations, r.Listener = a.loadBotsShared()
 	}
 	a.postUI(func() {
 		if seq <= a.Bots.Applied {
 			return
 		}
-		a.botsMeta.enabled.Store(list.BotsEnabled)
-		a.Bots.Groups = rooms.Groups
+		a.botsMeta.enabled.Store(anyEnabled)
+		a.Bots.Groups = allGroups
 		a.Bots.Loading, a.Bots.Err, a.Bots.Unavailable = false, "", ""
-		if !list.BotsEnabled {
+		if !anyEnabled {
 			a.Bots.Unavailable = "Bots are disabled for this profile."
 		}
 		if a.Bots.Apply(r) && r.LayoutRead {
@@ -333,24 +690,30 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		a.InvalidateViews()
 	})
 	// Publish the bot list first so a slow chat read never holds up the sidebar.
-	for _, id := range sidebarIDs {
+	for _, b := range sidebarBots {
 		if a.botsMeta.seq.Load() != seq {
 			break
 		}
-		if chats, err := a.botChats(id); err == nil {
-			a.postUI(func() {
-				if d := a.Bots.Details[id]; d != nil && a.Bots.Applied == seq {
-					d.Chats = chats
-					a.InvalidateViews()
-				}
-			})
-		}
+		b := b
+		go func() {
+			if a.botsMeta.seq.Load() != seq {
+				return
+			}
+			if chats, err := a.botChatsOn(b.MachineID, b.ID); err == nil {
+				a.postUI(func() {
+					if d := a.Bots.Details[b.ID]; d != nil && a.Bots.Applied == seq {
+						d.Chats = chats
+						a.InvalidateViews()
+					}
+				})
+			}
+		}()
 	}
 }
 
-func (a *App) botChats(id string) ([]bots.Chat, error) {
+func (a *App) botChatsOn(machineID, id string) ([]bots.Chat, error) {
 	var out struct{ Chats []bots.Chat }
-	err := a.botsCall(botsCallTimeout, "bots.chats", map[string]any{"botId": id}, &out)
+	err := a.botsCallFor(machineID, botsCallTimeout, "bots.chats", map[string]any{"botId": id}, &out)
 	return out.Chats, err
 }
 
@@ -359,26 +722,26 @@ func (a *App) loadBotPage(b bots.Bot) *bots.Detail {
 	d := &bots.Detail{}
 	target := map[string]any{"botId": b.ID}
 	var history struct{ Rows []bots.MemoryRow }
-	if a.botsCall(botsCallTimeout, "bots.memory.history", target, &history) == nil {
+	if a.botsCallFor(b.MachineID, botsCallTimeout, "bots.memory.history", target, &history) == nil {
 		d.Memory = history.Rows
 	}
-	d.Chats, _ = a.botChats(b.ID)
+	d.Chats, _ = a.botChatsOn(b.MachineID, b.ID)
 	var activity struct {
 		UpNext struct{ Items []bots.Suggestion }
 	}
-	if b.LookAroundOn && a.botsCall(botsCallTimeout, "bots.activity", target, &activity) == nil {
+	if b.LookAroundOn && a.botsCallFor(b.MachineID, botsCallTimeout, "bots.activity", target, &activity) == nil {
 		d.Suggestions = activity.UpNext.Items
 	}
 	var work struct{ Work []bots.Work }
-	if a.botsCall(botsCallTimeout, "bots.work.list", target, &work) == nil {
+	if a.botsCallFor(b.MachineID, botsCallTimeout, "bots.work.list", target, &work) == nil {
 		d.Work = work.Work
 	}
 
-	a.loadChatActivity(b.ID, d)
+	a.loadChatActivity(b.MachineID, b.ID, d)
 	var items struct {
 		Items []bots.Item `json:"items"`
 	}
-	if a.botsCall(botsCallTimeout, "bots.items.owner.list", map[string]any{"botId": b.ID}, &items) == nil {
+	if a.botsCallFor(b.MachineID, botsCallTimeout, "bots.items.owner.list", map[string]any{"botId": b.ID}, &items) == nil {
 		d.Items = items.Items
 	}
 	var tools struct {
@@ -387,7 +750,7 @@ func (a *App) loadBotPage(b bots.Bot) *bots.Detail {
 		HostMcpServers *bool
 		Problems       map[string]struct{ Kind, Detail string }
 	}
-	if err := a.botsCall(botsCallTimeout, "bots.tools.list", target, &tools); err == nil {
+	if err := a.botsCallFor(b.MachineID, botsCallTimeout, "bots.tools.list", target, &tools); err == nil {
 		d.Tools, d.Inherited, d.HostServers = tools.Own, tools.Inherited, tools.HostMcpServers
 		for i, tool := range d.Tools {
 			if problem := tools.Problems[tool.Name]; problem.Kind == "start" || problem.Kind == "unconfirmed" {
@@ -400,24 +763,23 @@ func (a *App) loadBotPage(b bots.Bot) *bots.Detail {
 	var hooks struct {
 		Hooks []bots.Hook `json:"hooks"`
 	}
-	if a.botsCall(botsCallTimeout, "webhooks.list", map[string]any{"botId": b.ID}, &hooks) == nil {
+	if a.botsCallFor(b.MachineID, botsCallTimeout, "webhooks.list", map[string]any{"botId": b.ID}, &hooks) == nil {
 		d.Hooks = hooks.Hooks
 	}
 	return d
 }
 
-// loadBotsShared reads the automations (sorted by bot) and the webhook listener: two calls, however
-// many bots there are.
-func (a *App) loadBotsShared() (map[string][]bots.Automation, *bots.Listener) {
+// loadBotsSharedOn reads the automations (sorted by bot) and the webhook listener on one machine.
+func (a *App) loadBotsSharedOn(machineID string) (map[string][]bots.Automation, *bots.Listener) {
 	var listener *bots.Listener
 	var l bots.Listener
-	if a.botsCall(botsCallTimeout, "webhooks.listener", map[string]any{}, &l) == nil {
+	if a.botsCallFor(machineID, botsCallTimeout, "webhooks.listener", map[string]any{}, &l) == nil {
 		listener = &l
 	}
 	var autos struct {
 		Automations []map[string]any `json:"automations"`
 	}
-	if a.botsCall(botsCallTimeout, "automation.list", map[string]any{}, &autos) != nil {
+	if a.botsCallFor(machineID, botsCallTimeout, "automation.list", map[string]any{}, &autos) != nil {
 		return nil, listener
 	}
 	return botsAutomationsOf(autos.Automations), listener
@@ -493,9 +855,13 @@ func (a *App) botsAttention() bool {
 // botsDo runs an owner action off the UI thread, then reloads bot's page (every bot's when bot is
 // empty); a failure is a toast.
 func (a *App) botsDo(what, bot, busyKey string, timeout time.Duration, method string, params any, after func(out map[string]any)) {
+	a.botsDoFor(a.botMachineID(bot), what, bot, busyKey, timeout, method, params, after)
+}
+
+func (a *App) botsDoFor(machineID, what, bot, busyKey string, timeout time.Duration, method string, params any, after func(out map[string]any)) {
 	go func() {
 		var out map[string]any
-		err := a.botsCall(timeout, method, params, &out)
+		err := a.botsCallFor(machineID, timeout, method, params, &out)
 		a.postUI(func() {
 			if busyKey != "" {
 				delete(a.Bots.Busy, busyKey)
@@ -517,19 +883,22 @@ func (a *App) botsDo(what, bot, busyKey string, timeout time.Duration, method st
 func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 	upd := func(b bots.Bot, updates map[string]any) {
 		a.Bots.ActionError = ""
-		a.botsDo("Saving "+b.Name, b.ID, "", botsCallTimeout, "bots.update", map[string]any{"botId": b.ID, "updates": updates}, nil)
+		a.botsDoFor(b.MachineID, "Saving "+b.Name, b.ID, "", botsCallTimeout, "bots.update", map[string]any{"botId": b.ID, "updates": updates}, nil)
 	}
 	listHome := func(dir string) func(bots.Bot, func([]string, error)) {
 		return func(b bots.Bot, finish func([]string, error)) {
-			cl := a.Client()
-			if cl == nil || b.WorkspaceID == "" {
+			if b.WorkspaceID == "" || (a.Client() == nil && a.ConnectMachine == nil) {
 				finish(nil, errBotsNotHere)
 				return
 			}
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), botsCallTimeout)
 				defer cancel()
-				entries, err := cl.FilesReadDir(ctx, b.WorkspaceID, dir)
+				cl, err := a.botClientFor(ctx, b.MachineID)
+				var entries []orcarpc.DirEntry
+				if err == nil {
+					entries, err = cl.FilesReadDir(ctx, b.WorkspaceID, dir)
+				}
 				var rpcErr *orcarpc.RPCError
 				if errors.As(err, &rpcErr) && rpcErr.Message == "file_not_found" {
 					err = nil
@@ -545,11 +914,7 @@ func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 				}
 				slices.Sort(names)
 				a.postUI(func() {
-					if cl == a.Client() {
-						finish(names, err)
-					} else {
-						finish(nil, errors.New("Connection changed. Refresh the list."))
-					}
+					finish(names, err)
 					a.InvalidateViews()
 				})
 			}()
@@ -647,11 +1012,17 @@ func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 				}
 			})
 		},
-		SettingsAgents: func() map[string]bool { return a.chatInventory(a.trackedClient()).runnable },
-		FolderPath:     func(b bots.Bot) string { return a.snapshot().WorktreeByID[b.WorkspaceID].Path },
+		SettingsAgents: func() map[string]bool {
+			if b := a.Bots.Selected(); b != nil {
+				if cl := a.cachedBotClient(b.MachineID); cl != nil {
+					return a.chatInventory(cl).runnable
+				}
+			}
+			return a.chatInventory(a.trackedClient()).runnable
+		},
+		FolderPath: func(b bots.Bot) string { return a.botWorkspacePath(b) },
 		LoadConnectors: func(b bots.Bot, refresh bool, finish func(bots.ConnectorStatus, error)) {
-			cl := a.Client()
-			if cl == nil {
+			if a.Client() == nil && a.ConnectMachine == nil {
 				finish(bots.ConnectorStatus{}, errBotsNotHere)
 				return
 			}
@@ -659,12 +1030,10 @@ func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 				ctx, cancel := context.WithTimeout(context.Background(), botsCallTimeout)
 				defer cancel()
 				var status bots.ConnectorStatus
-				err := a.callBotRPC(ctx, cl, "bots.connectors", map[string]any{"botId": b.ID, "refresh": refresh}, &status)
+				err := a.callBotRPCOn(ctx, b.MachineID, "bots.connectors", map[string]any{"botId": b.ID, "refresh": refresh}, &status)
 				a.postUI(func() {
-					if cl == a.Client() {
-						finish(status, err)
-						a.InvalidateViews()
-					}
+					finish(status, err)
+					a.InvalidateViews()
 				})
 			}()
 		},
@@ -675,7 +1044,7 @@ func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 			}
 			a.Bots.Busy[key] = true
 			a.Bots.ActionError = ""
-			a.botsDo("Adding connector", "", key, botsCallTimeout, "automation.create", map[string]any{
+			a.botsDoFor(b.MachineID, "Adding connector", b.ID, key, botsCallTimeout, "automation.create", map[string]any{
 				"name": name, "prompt": prompt, "on": []string{trigger},
 				"bot": map[string]string{"botId": b.ID, "runsIn": "chat", "resultsTo": "chat"},
 			}, func(_ map[string]any) {
@@ -685,29 +1054,25 @@ func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 		},
 		LoadSkills: listHome("skills"), LoadTopics: listHome("memory"),
 		LoadSkillScan: func(b bots.Bot, finish func(bots.SkillScan, error)) {
-			cl := a.Client()
-			local, err := a.botsLocal()
-			if err != nil {
-				finish(bots.SkillScan{}, err)
+			if a.Client() == nil && a.ConnectMachine == nil {
+				finish(bots.SkillScan{}, errBotsNotHere)
 				return
 			}
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), botsCallTimeout)
 				defer cancel()
 				var scan bots.SkillScan
-				err := local.Call(ctx, "bots.skillProjects.scan", map[string]any{"botId": b.ID}, &scan)
+				err := a.callBotRPCOn(ctx, b.MachineID, "bots.skillProjects.scan", map[string]any{"botId": b.ID}, &scan)
 				a.postUI(func() {
-					if cl == a.Client() {
-						finish(scan, err)
-						a.InvalidateViews()
-					}
+					finish(scan, err)
+					a.InvalidateViews()
 				})
 			}()
 		},
 		OnReviewSkillProject: func(b bots.Bot, repoID string, finish func(*bots.SkillProjectReview, error)) {
 			go func() {
 				var out struct{ Review *bots.SkillProjectReview }
-				err := a.botsCall(botsCallTimeout, "bots.skillProjects.scan", map[string]any{"botId": b.ID, "reviewRepoId": repoID}, &out)
+				err := a.botsCallFor(b.MachineID, botsCallTimeout, "bots.skillProjects.scan", map[string]any{"botId": b.ID, "reviewRepoId": repoID}, &out)
 				a.postUI(func() { finish(out.Review, err); a.InvalidateViews() })
 			}()
 		},
@@ -718,7 +1083,7 @@ func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 			}
 			go func() {
 				var out map[string]any
-				err := a.botsCall(botsCallTimeout, "bots.update", map[string]any{"botId": b.ID, "updates": updates}, &out)
+				err := a.botsCallFor(b.MachineID, botsCallTimeout, "bots.update", map[string]any{"botId": b.ID, "updates": updates}, &out)
 				a.postUI(func() { finish(err); a.InvalidateViews() })
 				if err == nil {
 					a.refreshBots(false, b.ID)
@@ -732,7 +1097,7 @@ func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 			}
 			go func() {
 				var out map[string]any
-				err := a.botsCall(botsCallTimeout, "bots.discord."+method, p, &out)
+				err := a.botsCallFor(b.MachineID, botsCallTimeout, "bots.discord."+method, p, &out)
 				a.postUI(func() { finish(out, err); a.InvalidateViews() })
 				if err == nil && method != "guilds" && method != "people" && method != "install" {
 					a.refreshBots(false, b.ID)
@@ -792,14 +1157,15 @@ func (a *App) botHomeIDs() map[string]bool {
 	if a.Bots == nil || !a.botsMeta.enabled.Load() {
 		return nil
 	}
+	activeID := a.currentActiveMachineID()
 	homes := make(map[string]bool, len(a.Bots.Bots)+len(a.Bots.Groups))
 	for _, b := range a.Bots.Bots {
-		if b.WorkspaceID != "" {
+		if b.WorkspaceID != "" && b.MachineID == activeID {
 			homes[b.WorkspaceID] = true
 		}
 	}
 	for _, g := range a.Bots.Groups {
-		if g.FolderWorkspaceID != "" {
+		if g.FolderWorkspaceID != "" && g.MachineID == activeID {
 			homes["folder:"+strings.TrimPrefix(g.FolderWorkspaceID, "folder:")] = true
 		}
 	}
@@ -854,7 +1220,7 @@ func (a *App) openBotChat(b bots.Bot) {
 		if a.chatSession(b.ChatSessionID) == nil {
 			defer a.touch()
 		}
-		a.ensureChatSession(splittree.Tab{SessionID: b.ChatSessionID, WorktreeID: b.WorkspaceID, Agent: b.Agent}, 0)
+		a.ensureChatSessionOn(b.MachineID, splittree.Tab{SessionID: b.ChatSessionID, WorktreeID: b.WorkspaceID, Agent: b.Agent}, 0)
 		a.markChatSeen(b)
 		return
 	}
@@ -864,7 +1230,7 @@ func (a *App) openBotChat(b bots.Bot) {
 	go func() {
 		defer func() { a.postUI(func() { a.botsMeta.opening.Store(false); a.InvalidateViews() }) }()
 		var out map[string]any
-		if err := a.botsCall(botsCallTimeout, "bots.chat.open", map[string]any{"botId": b.ID}, &out); err != nil {
+		if err := a.botsCallFor(b.MachineID, botsCallTimeout, "bots.chat.open", map[string]any{"botId": b.ID}, &out); err != nil {
 			a.postUI(func() { a.Bots.OpenFailure = b.ID; a.Bots.ActionError = err.Error(); a.InvalidateViews() })
 			return
 		}
@@ -897,16 +1263,27 @@ func (a *App) renderBotSession(b bots.Bot, sess *chatpane.SessionState, pal them
 		return b
 	}
 	cb := a.chatCallbacks(b.WorkspaceID, pal)
+	cb.Offline = func() bool { a.rev.Track(); return a.cachedBotClient(bot().MachineID) == nil }
+	cb.Mentions = func() []uikit.MentionCandidate {
+		mID := bot().MachineID
+		return a.botMentions(pal, func(other bots.Bot) bool {
+			return other.MachineID != mID || (other.WorkspaceID != "" && other.WorkspaceID == b.WorkspaceID)
+		})
+	}
 	cb.BotName = func() string { return bot().Name }
 	cb.BotPurpose = func() string { return bot().Specialty }
 	cb.BotPicture = func() *ui.Bitmap { return bots.Picture(bot().Avatar) }
-	inventory := cb.Agents
-	cb.Agents = func() []orcarpc.RegisteredAgent { return bots.ChatAgents(inventory()) }
+	cb.Agents = func() []orcarpc.RegisteredAgent {
+		return bots.ChatAgents(a.chatInventory(a.cachedBotClient(bot().MachineID)).agents)
+	}
+	cb.AgentModels = func(agent string) chatpane.AgentModels {
+		return a.chatAgentModels(a.cachedBotClient(bot().MachineID), agent)
+	}
 	// The bot's own machine and home folder, never a branch or another machine's name.
-	home := cb.Context
 	cb.Context = func() chatpane.Context {
 		a.rev.Track()
-		return chatpane.Context{Machine: a.localMachineName(), Folder: bot().Name, FolderPath: home().FolderPath}
+		cur := bot()
+		return chatpane.Context{Machine: a.botMachineName(cur.MachineID), Folder: cur.Name, FolderPath: a.botWorkspacePath(cur)}
 	}
 	cb.OnPickFiles = a.pickChatFiles
 	cb.RenderFork = a.renderBotFork(b)
@@ -914,7 +1291,8 @@ func (a *App) renderBotSession(b bots.Bot, sess *chatpane.SessionState, pal them
 		bots.RenderPermissionPicker(a.Bots, b, enabled, sess.TurnPermissionMode, p, func(mode string) { a.setBotPermission(bot(), mode) })
 	}
 	cb.OnRetryKickoff = func(string) {
-		a.botsDo("Trying again", b.ID, "retry-kickoff", botsCallTimeout, "bots.kickoff.retry", map[string]any{"botId": b.ID}, nil)
+		cur := bot()
+		a.botsDoFor(cur.MachineID, "Trying again", cur.ID, "retry-kickoff", botsCallTimeout, "bots.kickoff.retry", map[string]any{"botId": cur.ID}, nil)
 	}
 	chatpane.Render(sess, cb)
 	a.followBots(func() {
@@ -972,8 +1350,7 @@ func (a *App) openBotFileAt(b bots.Bot, file string, line, col int) {
 			doc.GoTo(line, col)
 		}
 	}
-	cl := a.Client()
-	if cl == nil || b.WorkspaceID == "" {
+	if b.WorkspaceID == "" || (a.Client() == nil && a.ConnectMachine == nil) {
 		a.PostToast("This bot's home is not reachable from here")
 		return
 	}
@@ -998,9 +1375,23 @@ func (a *App) openBotFileAt(b bots.Bot, file string, line, col int) {
 		}
 	}
 	go func() {
-		doc := a.loadWorkspaceDoc(cl, b.WorkspaceID, file)
+		ctx, cancel := context.WithTimeout(context.Background(), botsCallTimeout)
+		defer cancel()
+		cl, err := a.botClientFor(ctx, b.MachineID)
+		var doc *editorpane.DocState
+		if err == nil {
+			doc = a.loadWorkspaceDoc(cl, b.WorkspaceID, file)
+			if doc != nil {
+				a.mu.Lock()
+				if a.editorMachines == nil {
+					a.editorMachines = make(map[*editorpane.DocState]string)
+				}
+				a.editorMachines[doc] = b.MachineID
+				a.mu.Unlock()
+			}
+		}
 		a.postUI(func() {
-			if a.Client() != cl || seq != a.botsMeta.editorSeq || a.Bots.SelectedID != b.ID || a.Bots.GroupID != "" || a.Bots.Page != "" {
+			if seq != a.botsMeta.editorSeq || a.Bots.SelectedID != b.ID || a.Bots.GroupID != "" || a.Bots.Page != "" {
 				return
 			}
 			if doc == nil {
@@ -1046,13 +1437,13 @@ func (a *App) saveBotMemory(b bots.Bot, d *editorpane.DocState) {
 	}
 	go func() {
 		for _, line := range removed {
-			if err := a.botsCall(botsCallTimeout, "bots.memory.forget", map[string]any{"botId": b.ID, "fact": line}, nil); err != nil {
+			if err := a.botsCallFor(b.MachineID, botsCallTimeout, "bots.memory.forget", map[string]any{"botId": b.ID, "fact": line}, nil); err != nil {
 				a.PostToast("Removing a memory line failed: " + err.Error())
 				return
 			}
 		}
 		for _, line := range added {
-			if err := a.botsCall(botsCallTimeout, "bots.memory.edit", map[string]any{"botId": b.ID, "text": line}, nil); err != nil {
+			if err := a.botsCallFor(b.MachineID, botsCallTimeout, "bots.memory.edit", map[string]any{"botId": b.ID, "text": line}, nil); err != nil {
 				a.PostToast("Adding a memory line failed: " + err.Error())
 				return
 			}
@@ -1108,7 +1499,7 @@ func (a *App) botsSectionEntered() {
 	if a.Bots.GroupID != "" {
 		a.openBotRoom(a.Bots.GroupID, a.Bots.ThreadID, 0)
 	}
-	if a.Client() != nil {
+	if a.Client() != nil || a.ConnectMachine != nil {
 		go a.refreshBots(true, "")
 	}
 }

@@ -340,15 +340,19 @@ func (a *App) loadExplorerDir(wtID, dirPath string, reload bool) {
 }
 
 func (a *App) loadTreeDir(tree *explorer.TreeState, wtID, dirPath string, reload bool) {
-	cl := a.Client()
+	a.loadTreeDirFor(a.Client(), tree, wtID, dirPath, reload)
+}
+
+func (a *App) loadTreeDirFor(cl *orcarpc.Client, tree *explorer.TreeState, wtID, dirPath string, reload bool) {
 	if cl == nil || wtID == "" || tree == nil || tree.CurrentWorktreeID() != wtID {
 		return
 	}
+	isPrimary := cl == a.Client()
 	tree.LoadDirectory(wtID, dirPath, reload, func() ([]orcarpc.DirEntry, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		entries, err := cl.FilesReadDir(ctx, wtID, dirPath)
-		if a.Client() != cl || tree.CurrentWorktreeID() != wtID {
+		if (isPrimary && a.Client() != cl) || tree.CurrentWorktreeID() != wtID {
 			return nil, context.Canceled
 		}
 		return entries, err
@@ -478,8 +482,22 @@ func (a *App) openFileAsyncOn(cl *orcarpc.Client, wtID, relPath string, line, co
 }
 
 func (a *App) saveEditorDoc(doc *editorpane.DocState, force bool) {
+	if doc == nil || doc.State.Buffer == nil || doc.ReadOnly {
+		return
+	}
 	cl := a.Client()
-	if cl == nil || doc == nil || doc.State.Buffer == nil || doc.ReadOnly {
+	a.mu.RLock()
+	machineID, ok := a.editorMachines[doc]
+	a.mu.RUnlock()
+	if ok {
+		var err error
+		cl, err = a.botClientFor(context.Background(), machineID)
+		if err != nil {
+			a.PostToast("Save failed: " + err.Error())
+			return
+		}
+	}
+	if cl == nil {
 		return
 	}
 	expSig := doc.ExpectedHash

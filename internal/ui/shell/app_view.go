@@ -158,9 +158,17 @@ type App struct {
 	refreshInitCancel  context.CancelFunc
 
 	chatCancels       map[string]context.CancelFunc
+	chatClients       map[string]*orcarpc.Client
+	chatMachines      map[string]string
+	editorMachines    map[*editorpane.DocState]string
+	botClients        map[string]*orcarpc.Client
+	botDialMu         sync.Mutex
+	botDialWait       map[string]*sync.Mutex
+	remoteLaunchers   map[*orcarpc.Client]*launcherHost
 	availStreamMu     sync.Mutex
 	availStreamFor    *orcarpc.Client
 	availStreamStop   context.CancelFunc
+	availStreams      map[*orcarpc.Client]context.CancelFunc
 	lastBadgeVer      uint64
 	lastBadge         string
 	cachedPaletteVer  uint64
@@ -282,6 +290,13 @@ func NewApp(store *state.Store, sup *orcad.Supervisor, layoutPath string) *App {
 		Diffs:            make(map[string]*gitpane.DiffReviewState),
 		Comments:         make(map[string][]gitpane.ReviewComment),
 		chatCancels:      make(map[string]context.CancelFunc),
+		chatClients:      make(map[string]*orcarpc.Client),
+		chatMachines:     make(map[string]string),
+		editorMachines:   make(map[*editorpane.DocState]string),
+		botClients:       make(map[string]*orcarpc.Client),
+		botDialWait:      make(map[string]*sync.Mutex),
+		remoteLaunchers:  make(map[*orcarpc.Client]*launcherHost),
+		availStreams:     make(map[*orcarpc.Client]context.CancelFunc),
 		wakingTabs:       make(map[string]bool),
 		machineRefresh:   make(chan struct{}, 1),
 	}
@@ -316,9 +331,27 @@ func (a *App) replaceClient(c *orcarpc.Client) {
 	}
 	clear(a.restoringTabs)
 	clear(a.wakingTabs)
+	old := a.client
 	for id, cancel := range a.chatCancels {
-		cancel()
-		delete(a.chatCancels, id)
+		if chCl := a.chatClients[id]; chCl == nil || chCl == old {
+			cancel()
+			delete(a.chatCancels, id)
+			delete(a.chatClients, id)
+			delete(a.chatMachines, id)
+		}
+	}
+	if old != nil {
+		a.availStreamMu.Lock()
+		if a.availStreamFor == old && a.availStreamStop != nil {
+			a.availStreamStop()
+			a.availStreamStop = nil
+			a.availStreamFor = nil
+		}
+		if stop := a.availStreams[old]; stop != nil {
+			stop()
+			delete(a.availStreams, old)
+		}
+		a.availStreamMu.Unlock()
 	}
 	// Reads tied to the previous client cannot populate these tabs.
 	clear(a.docLoads)

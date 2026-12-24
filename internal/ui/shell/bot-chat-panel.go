@@ -9,7 +9,7 @@ import (
 )
 
 // Enrich the older bots.chats response without losing its agent and last question.
-func (a *App) loadChatActivity(botID string, data *bots.Detail) {
+func (a *App) loadChatActivity(machineID, botID string, data *bots.Detail) {
 	var tree struct {
 		Chats []struct {
 			ChatID, Live      string
@@ -17,7 +17,7 @@ func (a *App) loadChatActivity(botID string, data *bots.Detail) {
 			Running, Finished []struct{ DispatchID, Title, State string }
 		}
 	}
-	if a.botsCall(botsCallTimeout, "bots.chatTree", map[string]string{"botId": botID}, &tree) != nil {
+	if a.botsCallFor(machineID, botsCallTimeout, "bots.chatTree", map[string]string{"botId": botID}, &tree) != nil {
 		return
 	}
 	chats := make(map[string]*bots.Chat, len(data.Chats))
@@ -54,8 +54,7 @@ func (a *App) loadChatActivity(botID string, data *bots.Detail) {
 }
 
 func (a *App) searchBotChats(b bots.Bot, q string, finish func([]string, int, error)) {
-	cl := a.Client()
-	if cl == nil {
+	if a.Client() == nil && a.ConnectMachine == nil {
 		finish(nil, 0, errors.New("Reconnect to search chat history."))
 		return
 	}
@@ -66,16 +65,12 @@ func (a *App) searchBotChats(b bots.Bot, q string, finish func([]string, int, er
 			Matches []struct{ ChatID string }
 			More    int
 		}
-		err := a.callBotRPC(ctx, cl, "bots.chats.search", map[string]any{"botId": b.ID, "query": q, "limit": 100}, &out)
+		err := a.callBotRPCOn(ctx, b.MachineID, "bots.chats.search", map[string]any{"botId": b.ID, "query": q, "limit": 100}, &out)
 		var ids []string
 		for _, hit := range out.Matches {
 			ids = append(ids, hit.ChatID)
 		}
 		a.postUI(func() {
-			if cl != a.Client() {
-				finish(nil, 0, errors.New("Connection changed. Retry the search."))
-				return
-			}
 			finish(ids, out.More, err)
 			a.InvalidateViews()
 		})
@@ -89,15 +84,14 @@ func (a *App) markChatSeen(b bots.Bot) {
 		if ch.ID != b.ChatSessionID || !ch.Unseen {
 			continue
 		}
-		cl := a.Client()
-		if cl == nil {
+		if a.Client() == nil && a.ConnectMachine == nil {
 			return
 		}
 		ch.Unseen = false
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			if err := a.callBotRPC(ctx, cl, "bots.chats.seen", map[string]any{"sessionIds": []string{b.ChatSessionID}}, nil); err != nil {
+			if err := a.callBotRPCOn(ctx, b.MachineID, "bots.chats.seen", map[string]any{"sessionIds": []string{b.ChatSessionID}}, nil); err != nil {
 				a.PostToast("Could not mark chat as read: " + err.Error())
 			}
 		}()
@@ -106,8 +100,7 @@ func (a *App) markChatSeen(b bots.Bot) {
 }
 
 func (a *App) loadItemEvents(b bots.Bot, it bots.Item, finish func([]bots.ItemEvent, bool, error)) {
-	cl := a.Client()
-	if cl == nil {
+	if a.Client() == nil && a.ConnectMachine == nil {
 		finish(nil, false, errors.New("Reconnect to load this item’s activity."))
 		return
 	}
@@ -121,15 +114,11 @@ func (a *App) loadItemEvents(b bots.Bot, it bots.Item, finish func([]bots.ItemEv
 				NextEventsAfter int64
 			}
 		}
-		err := a.callBotRPC(ctx, cl, "bots.items.owner.show", map[string]any{"botId": b.ID, "item": it.Number}, &out)
+		err := a.callBotRPCOn(ctx, b.MachineID, "bots.items.owner.show", map[string]any{"botId": b.ID, "item": it.Number}, &out)
 		if err == nil && out.Item.BotID != b.ID {
 			err = errors.New("This item has moved to another bot.")
 		}
 		a.postUI(func() {
-			if cl != a.Client() {
-				finish(nil, false, errors.New("Connection changed. Refresh activity."))
-				return
-			}
 			if err != nil {
 				finish(nil, false, err)
 			} else {

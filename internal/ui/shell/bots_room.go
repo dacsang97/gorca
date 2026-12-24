@@ -115,7 +115,7 @@ func (a *App) renderBotThread(groupID, thread string, p theme.Palette) {
 			picked.Set(nil)
 			return
 		}
-		a.ensureChatSession(splittree.Tab{SessionID: now.session, WorktreeID: last.FolderWorkspaceID, Agent: now.agent}, 0)
+		a.ensureChatSessionOn(last.MachineID, splittree.Tab{SessionID: now.session, WorktreeID: last.FolderWorkspaceID, Agent: now.agent}, 0)
 		picked.Set(a.chatSession(now.session))
 	})
 
@@ -135,20 +135,20 @@ func (a *App) renderBotThread(groupID, thread string, p theme.Palette) {
 				}
 			})
 		},
-		Offline:     func() bool { a.rev.Track(); return a.Client() == nil },
+		Offline:     func() bool { a.rev.Track(); return a.cachedBotClient(last.MachineID) == nil },
 		Placeholder: "Message the group, @ to mention a bot",
 		Mentions:    func() []uikit.MentionCandidate { return a.roomMentions(group().RoomMembers(thread), p) },
 		Context: func() chatpane.Context {
 			a.rev.Track()
 			g := group()
-			return chatpane.Context{Machine: a.localMachineName(), Folder: g.Name, FolderPath: g.Folder}
+			return chatpane.Context{Machine: a.botMachineName(g.MachineID), Folder: g.Name, FolderPath: g.Folder}
 		},
 		OnSend: func(_, _, text string, _ []chatpane.PendingAttachment) {
 			g := last
 			go func() {
 				id, err := orcad.NewUUIDv4()
 				if err == nil {
-					err = a.botsCall(botsCallTimeout, "bots.groups.send", map[string]any{"groupId": g.ID, "threadId": thread, "revision": g.Revision, "messageId": id, "text": text}, nil)
+					err = a.botsCallFor(g.MachineID, botsCallTimeout, "bots.groups.send", map[string]any{"groupId": g.ID, "threadId": thread, "revision": g.Revision, "messageId": id, "text": text}, nil)
 				}
 				sess.SendReplied(err)
 				a.redrawChat(sess)
@@ -157,7 +157,7 @@ func (a *App) renderBotThread(groupID, thread string, p theme.Palette) {
 		},
 		OnStop: func(string) {
 			go func() {
-				if err := a.botsCall(botsCallTimeout, "bots.groups.stop", map[string]any{"groupId": groupID, "threadId": thread}, nil); err != nil {
+				if err := a.botsCallFor(last.MachineID, botsCallTimeout, "bots.groups.stop", map[string]any{"groupId": groupID, "threadId": thread}, nil); err != nil {
 					sess.Fail("Could not stop: " + err.Error())
 					a.redrawChat(sess)
 				}
@@ -215,16 +215,23 @@ func (a *App) roomMentions(members []bots.GroupMember, p theme.Palette) []uikit.
 	return out
 }
 
-// chatMentions is who "@" offers in a chat of worktreeID: every bot but the one whose own
-// folder it is. Bots sharing a name say which is which.
+// chatMentions is who "@" offers in a chat of worktreeID: every bot on the active machine
+// except the one whose own folder it is. Bots sharing a name say which is which.
 func (a *App) chatMentions(worktreeID string, p theme.Palette) []uikit.MentionCandidate {
-	return a.botMentions(p, func(b bots.Bot) bool { return b.WorkspaceID != "" && b.WorkspaceID == worktreeID })
+	activeID := a.currentActiveMachineID()
+	return a.botMentions(p, func(b bots.Bot) bool {
+		return b.MachineID != activeID || (b.WorkspaceID != "" && b.WorkspaceID == worktreeID)
+	})
 }
 
-// itemMentions is who "@" offers in the comment box of one bot's item: every other bot.
+// itemMentions is who "@" offers in the comment box of one bot's item: every other bot on the
+// same machine.
 func (a *App) itemMentions(p theme.Palette) func(botID string) []uikit.MentionCandidate {
 	return func(botID string) []uikit.MentionCandidate {
-		return a.botMentions(p, func(b bots.Bot) bool { return b.ID == botID })
+		machineID := a.botMachineID(botID)
+		return a.botMentions(p, func(b bots.Bot) bool {
+			return b.ID == botID || b.MachineID != machineID
+		})
 	}
 }
 

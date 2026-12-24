@@ -54,6 +54,10 @@ type Bot struct {
 	ProjectID                            string // the registered project the bot is bound to, "" for none
 	ProjectGrantCount                    int    // how many of that project's secrets the owner granted the bot
 	Members                              []Member
+	MachineID                            string // "" for this computer; remote machine ID for paired hosts
+	MachineName                          string
+	FolderPath                           string
+	IsDesktop                            *bool
 }
 
 // Member is a person (or, from Discord, a role) allowed to ask the bot.
@@ -260,9 +264,30 @@ func (s *State) Detail(id string) *Detail {
 	return &Detail{}
 }
 
+// BotIsDesktop reports whether owner-only actions on b can run from this desktop.
+func (s *State) BotIsDesktop(b Bot) bool {
+	if !s.IsDesktop {
+		return false
+	}
+	if b.IsDesktop != nil {
+		return *b.IsDesktop
+	}
+	return true
+}
+
 // SetBots replaces the list, keeping the selection when it still exists.
 func (s *State) SetBots(list []Bot) {
-	sort.SliceStable(list, func(i, j int) bool { return strings.ToLower(list[i].Name) < strings.ToLower(list[j].Name) })
+	sort.SliceStable(list, func(i, j int) bool {
+		a, b := strings.ToLower(list[i].Name), strings.ToLower(list[j].Name)
+		if a != b {
+			return a < b
+		}
+		ma, mb := strings.ToLower(list[i].MachineName), strings.ToLower(list[j].MachineName)
+		if ma != mb {
+			return ma < mb
+		}
+		return list[i].ID < list[j].ID
+	})
 	s.Bots = list
 	if s.Selected() == nil {
 		s.ChatID, s.Editing, s.Confirm = "", "", ""

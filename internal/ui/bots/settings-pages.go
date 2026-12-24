@@ -157,14 +157,23 @@ func (v *view) computerPage() {
 	}, &s.Rev).Get
 	found := func() bool { return folder() != "" }
 	v.inset("", func() {
-		v.prefRow(pref{icon: icons.Desktop, title: "This computer", value: rx.Const("Local")})
+		b := ui.Untrack(v.bot)
+		if b.MachineID != "" {
+			name := b.MachineName
+			if name == "" {
+				name = "Remote machine"
+			}
+			v.prefRow(pref{icon: icons.Server, title: name, value: rx.Const("Remote")})
+		} else {
+			v.prefRow(pref{icon: icons.Desktop, title: "This computer", value: rx.Const("Local")})
+		}
 		theme.HDivider(v.p.BorderSubtle)
 		v.prefRow(pref{icon: icons.Folder, title: "Folder", value: func() string { return v.bot().Folder }, control: func() {
 			ui.Show(found, func() { v.panelIcon("Copy path", icons.Copy, func() { c.WriteClipboard(folder()) }) })
 		}})
 		ui.Show(found, func() {
 			ui.Column().Style(fill, style.Padding(0, 12, 10, 12)).Children(func() { v.note(folder) })
-			if cb.RevealFolder != nil {
+			if cb.RevealFolder != nil && b.MachineID == "" {
 				v.action("reveal-home", "Show in file manager", nil, func() { cb.RevealFolder(folder()) })
 			}
 		})

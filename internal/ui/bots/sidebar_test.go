@@ -216,3 +216,27 @@ func TestFoldedBotsShowEachBotsFace(t *testing.T) {
 	}
 	checkReactive(t, tt)
 }
+
+func TestRemoteBotShowsMachineNameAndPerBotDesktopFlag(t *testing.T) {
+	remoteDesktop := false
+	s := NewState()
+	s.SetBots([]Bot{
+		{ID: "local-1", Name: "Hehe", Agent: "omp"},
+		{ID: "remote-1", Name: "Samwise", Agent: "omp", MachineID: "mini-1", MachineName: "Mac Mini 1", IsDesktop: &remoteDesktop},
+	})
+	if !s.BotIsDesktop(s.Bots[0]) || s.BotIsDesktop(s.Bots[1]) {
+		t.Fatalf("unexpected BotIsDesktop values: local=%v remote=%v", s.BotIsDesktop(s.Bots[0]), s.BotIsDesktop(s.Bots[1]))
+	}
+	tt := ui.NewTester(func() { RenderSidebar(s, Callbacks{Palette: theme.Dark}, rx.Const(false)) }, 280, 320)
+	tt.Frame()
+	if !tt.HasText("Hehe") || !tt.HasText("Samwise") || !tt.HasText("Mac Mini 1") {
+		t.Fatalf("expected remote bot and machine label, got %v", tt.Texts())
+	}
+	s.SearchOpen, s.Search = true, "mac mini 1"
+	s.Rev.Touch()
+	tt.Frame()
+	if !tt.HasText("Samwise") || tt.HasText("Hehe") {
+		t.Fatalf("expected search by machine name to match only remote bot, got %v", tt.Texts())
+	}
+	checkReactive(t, tt)
+}

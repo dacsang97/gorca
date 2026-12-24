@@ -49,7 +49,15 @@ func (v *view) settingsRoot() {
 		v.divided(
 			row(icons.Bot, "Agent", func(b Bot) string { return agentNames[indexOf(agents, b.Agent)] }),
 			row(icons.Shield, "Permissions", func(b Bot) string { return PermissionName(b.PermissionMode) }),
-			row(icons.Desktop, "Computer", func(Bot) string { return "This computer" }),
+			row(icons.Desktop, "Computer", func(b Bot) string {
+				if b.MachineID != "" {
+					if b.MachineName != "" {
+						return b.MachineName
+					}
+					return "Remote"
+				}
+				return "This computer"
+			}),
 			row(icons.Folder, "Bound project", func(b Bot) string { s.Rev.Track(); return boundProjectLabel(b, d.scan) }),
 			func() {
 				v.prefRow(pref{icon: icons.Activity, title: "Active", control: v.prefSwitch("Active", func(b Bot) bool { return !b.Paused }, func(on bool) { cb.OnPause(v.bot(), !on) })})

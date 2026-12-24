@@ -308,7 +308,9 @@ func (a *App) probeMachine(ctx context.Context, id string) {
 			a.mu.Unlock()
 			return
 		}
+		wasOffline := m.Status != "" && m.Status != "Connected"
 		m.Status = catalog.Status
+		becameOnline := wasOffline && (m.Status == "" || m.Status == "Connected")
 		if m.Status == "" {
 			m.Projects, m.Spaces = catalog.Projects, catalog.Spaces
 			if catalog.Agents != nil {
@@ -323,6 +325,9 @@ func (a *App) probeMachine(ctx context.Context, id string) {
 		}
 		a.machineCatalogs[id] = m
 		a.mu.Unlock()
+		if becameOnline {
+			a.botsMeta.lastPoll.Store(0)
+		}
 		a.InvalidateViews()
 	}
 	if err := a.LoadMachineCatalog(probeCtx, id, publish); err != nil {
@@ -516,13 +521,32 @@ func (a *App) SetMachineClient(c *orcarpc.Client, request MachineActivation, tar
 		}
 	}
 	a.activeMachineID = id
+	// Evict any pooled bot client for the newly active machine so it switches onto the primary client.
+	var staleBotCl *orcarpc.Client
+	if a.botClients != nil {
+		staleBotCl = a.botClients[id]
+		delete(a.botClients, id)
+		if staleBotCl != nil {
+			delete(a.remoteLaunchers, staleBotCl)
+		}
+	}
 	// The destination's last known catalog is what the sidebar showed for it
 	// a moment ago; keep showing it until the new client's refresh replaces it.
 	seed, known := a.machineCatalogs[id]
 	a.mu.Unlock()
+	if staleBotCl != nil {
+		go staleBotCl.Close()
+	}
 	if oldID != id {
 		a.settings.ResetMachineHostSettings()
-		a.resetBotsForMachine()
+		if a.ConnectMachine == nil {
+			a.resetBotsForMachine()
+		} else {
+			a.botsMeta.lastPoll.Store(0)
+			if a.botsMeta.polling.Load() {
+				a.botsMeta.repoll.Store(true)
+			}
+		}
 		a.replaceClient(nil)
 		a.Layout.Lock()
 		width, split, collapsed := a.Layout.SidebarWidth, a.Layout.SidebarSplitY, a.Layout.SidebarCollapsed

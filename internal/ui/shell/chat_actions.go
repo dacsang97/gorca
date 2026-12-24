@@ -127,6 +127,10 @@ func (a *App) chatFence(sessionID string) int {
 // Hydrating a visible chat is not navigation. In particular, a host refresh
 // can hydrate several panes long after the user selected a different tab.
 func (a *App) ensureChatSession(tab splittree.Tab, fence int) {
+	a.ensureChatSessionOn(a.currentActiveMachineID(), tab, fence)
+}
+
+func (a *App) ensureChatSessionOn(machineID string, tab splittree.Tab, fence int) {
 	a.mu.Lock()
 	sess := a.Chats[tab.SessionID]
 	if sess == nil {
@@ -138,15 +142,56 @@ func (a *App) ensureChatSession(tab splittree.Tab, fence int) {
 		}
 		a.Chats[tab.SessionID] = sess
 	}
+	if a.chatMachines == nil {
+		a.chatMachines = make(map[string]string)
+	}
+	a.chatMachines[tab.SessionID] = machineID
+	if a.chatCancels[tab.SessionID] != nil {
+		a.mu.Unlock()
+		return
+	}
 	cl := a.client
-	if cl == nil || cl.WS == nil || a.chatCancels[tab.SessionID] != nil {
+	isPrimary := machineID == a.activeMachineID
+	if !isPrimary {
+		cl = a.botClients[machineID]
+	}
+	if isPrimary && (cl == nil || cl.WS == nil) {
 		a.mu.Unlock()
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	a.chatCancels[tab.SessionID] = cancel
+	a.chatClients[tab.SessionID] = cl
 	a.mu.Unlock()
+	if cl == nil || cl.WS == nil {
+		go func() {
+			dialed, err := a.botClientFor(ctx, machineID)
+			if err != nil || dialed == nil || dialed.WS == nil {
+				a.mu.Lock()
+				delete(a.chatCancels, tab.SessionID)
+				delete(a.chatClients, tab.SessionID)
+				a.mu.Unlock()
+				return
+			}
+			a.mu.Lock()
+			a.chatClients[tab.SessionID] = dialed
+			a.mu.Unlock()
+			a.streamChatSession(ctx, dialed, sess)
+		}()
+		return
+	}
 	go a.streamChatSession(ctx, cl, sess)
+}
+
+func (a *App) chatClientForSession(ctx context.Context, sessionID string) (*orcarpc.Client, string, error) {
+	a.mu.RLock()
+	machineID, ok := a.chatMachines[sessionID]
+	if !ok {
+		machineID = a.activeMachineID
+	}
+	a.mu.RUnlock()
+	cl, err := a.botClientFor(ctx, machineID)
+	return cl, machineID, err
 }
 
 func (a *App) ensureAvailabilityStream(cl *orcarpc.Client) {
@@ -154,21 +199,27 @@ func (a *App) ensureAvailabilityStream(cl *orcarpc.Client) {
 		return
 	}
 	a.availStreamMu.Lock()
-	if a.availStreamFor == cl {
+	if a.availStreams != nil && a.availStreams[cl] != nil {
 		a.availStreamMu.Unlock()
 		return
 	}
-	if a.availStreamStop != nil {
-		a.availStreamStop()
+	if a.availStreams == nil {
+		a.availStreams = make(map[*orcarpc.Client]context.CancelFunc)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	a.availStreamFor = cl
-	a.availStreamStop = cancel
+	a.availStreams[cl] = cancel
+	if cl == a.Client() {
+		a.availStreamFor = cl
+		a.availStreamStop = cancel
+	}
 	a.availStreamMu.Unlock()
 
 	go func() {
 		avail, err := cl.AgentSessionSubscribeAvailability(ctx)
 		if err != nil {
+			a.availStreamMu.Lock()
+			delete(a.availStreams, cl)
+			a.availStreamMu.Unlock()
 			return
 		}
 		for ev := range avail {
@@ -183,6 +234,9 @@ func (a *App) ensureAvailabilityStream(cl *orcarpc.Client) {
 				a.redrawChat(s)
 			}
 		}
+		a.availStreamMu.Lock()
+		delete(a.availStreams, cl)
+		a.availStreamMu.Unlock()
 	}()
 }
 
@@ -271,11 +325,18 @@ type chatCall func(ctx context.Context, cl *orcarpc.Client, sess *chatpane.Sessi
 // chatRequest runs one request for a chat off the UI thread, hands its
 // outcome to done and redraws.
 func (a *App) chatRequest(sess *chatpane.SessionState, call chatCall, done func(sess *chatpane.SessionState, err error)) {
-	err := errChatOffline
-	if cl := a.Client(); cl != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), chatRequestTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), chatRequestTimeout)
+	defer cancel()
+	cl, machineID, err := a.chatClientForSession(ctx, sess.SessionID)
+	if err != nil || cl == nil {
+		if err == nil {
+			err = errChatOffline
+		}
+	} else {
 		err = call(ctx, cl, sess, a.chatFence(sess.SessionID))
-		cancel()
+		if err != nil && !isRPCError(err) && ctx.Err() == nil && !a.isActiveMachine(machineID) {
+			a.dropBotClient(machineID, cl)
+		}
 	}
 	done(sess, err)
 	a.redrawChat(sess)
