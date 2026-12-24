@@ -25,13 +25,14 @@ type ConnectorStatus struct {
 type connectorSummary struct{ Kind, Instance, Place, State string }
 
 type connectorPage struct {
-	listener, github, webhooks bool
-	discord                    discordPage
-	expanded                   map[string]bool
-	status                     ConnectorStatus
-	loading                    bool
-	err                        error
-	kind, name, prompt, repo   string
+	github, webhooks         bool
+	discord                  discordPage
+	expanded                 map[string]bool
+	status                   ConnectorStatus
+	loading                  bool
+	stale                    bool
+	err                      error
+	kind, name, prompt, repo string
 }
 
 var connectorRepo = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
@@ -76,7 +77,7 @@ func (d *connectorPage) githubStatus() githubStatus {
 }
 
 // loadConnectors reads the connectors of the bot into d.
-func (v *view) loadConnectors(d *connectorPage, refresh bool) {
+func (v *view) loadConnectors(d *connectorPage, refresh bool, after ...func()) {
 	v.change(func() { d.loading = true })
 	v.cb.LoadConnectors(v.bot(), refresh, func(status ConnectorStatus, err error) {
 		v.change(func() {
@@ -85,17 +86,24 @@ func (v *view) loadConnectors(d *connectorPage, refresh bool) {
 			if gh := d.githubStatus(); err == nil && gh.known && !gh.signedIn && d.kind == "GitHub" {
 				d.resetForm()
 			}
+			for _, fn := range after {
+				fn()
+			}
 		})
 	})
 }
 
-// ensureConnectors reads the bot's connectors the first time the view wants them.
+// ensureConnectors reads the bot's connectors the first time the view wants them, or after a change.
 func (v *view) ensureConnectors() {
 	prefs := v.prefs()
-	ui.Watch(v.read(func() bool { return prefs.connectors == nil }), func(missing, _ bool) {
-		if missing && v.cb.LoadConnectors != nil {
-			d := &connectorPage{webhooks: true}
-			prefs.connectors = d
+	ui.Watch(v.read(func() bool { return prefs.connectors == nil || prefs.connectors.stale }), func(due, _ bool) {
+		if due && v.cb.LoadConnectors != nil {
+			d := prefs.connectors
+			if d == nil {
+				d = &connectorPage{webhooks: true}
+				prefs.connectors = d
+			}
+			d.stale = false
 			v.loadConnectors(d, false)
 		}
 	})
@@ -155,26 +163,28 @@ func (v *view) connectorPage(d *connectorPage) {
 		v.connectorRow(icons.Webhook, "Webhooks", func() string {
 			switch n := len(hooks.Get()); n {
 			case 0:
-				return "Receive requests from other apps"
+				return "Receive requests through Orca Cloud"
 			case 1:
-				return "1 hook configured"
+				return "1 webhook"
 			default:
-				return fmt.Sprintf("%d hooks configured", n)
+				return fmt.Sprintf("%d webhooks", n)
 			}
-		}, nil, open, func() {
+		}, func() bool { return len(hooks.Get()) > 0 }, open, func() {
 			if d.webhooks = !d.webhooks; !d.webhooks {
 				s.ClearKeys()
 			}
 		})
 		ui.Show(open, func() {
-			ui.Column().Style(fill, style.Padding(0, 12, 8, 12), style.Gap(6)).Children(func() {
+			ui.Column().Style(fill, style.Padding(0, 12, 8, 12), style.Gap(8)).Children(func() {
+				if v.cb.RenderCloudWebhooksNotice != nil {
+					v.cb.RenderCloudWebhooksNotice()
+				}
 				ui.Show(func() bool { return len(hooks.Get()) == 0 }, func() { v.note("Add a webhook to start an automation with an HTTP POST.") })
 				ui.ForStore(hooks, func(hook connectorSummary) string { return hook.Instance }, func(hook *ui.Store[connectorSummary]) {
 					v.hook(d, hook.Peek().Instance, hook.Get, func() bool { return len(hooks.Get()) == 1 })
 				})
 				theme.HDivider(p.BorderSubtle)
 				v.addConnector(d, "Webhooks", "Add webhook")
-				v.webhookListener(d)
 			})
 		})
 	})
@@ -242,9 +252,22 @@ func (v *view) connectorForm(d *connectorPage, busy func() bool) {
 	input("connector-prompt", "Instructions", &d.prompt)
 	ui.Row().Style(style.Gap(6)).Children(func() {
 		v.action("create-connector", "Create", func() bool { return busy() || !d.ready() }, func() {
+			prevHooks := map[string]bool{}
+			for _, h := range d.hooks() {
+				prevHooks[h.Instance] = true
+			}
+			wasWebhook := d.kind == "Webhooks"
 			v.cb.OnAddConnector(v.bot(), strings.TrimSpace(d.name), strings.TrimSpace(d.prompt), d.trigger(), func() {
 				d.resetForm()
-				v.loadConnectors(d, false)
+				v.loadConnectors(d, false, func() {
+					if d.err == nil && wasWebhook {
+						for _, h := range d.hooks() {
+							if !prevHooks[h.Instance] {
+								setFlag(&d.expanded, h.Instance, true)
+							}
+						}
+					}
+				})
 			})
 		})
 		v.action("cancel-connector", "Cancel", busy, d.resetForm)
@@ -280,61 +303,9 @@ func (v *view) hook(d *connectorPage, id string, hook func() connectorSummary, o
 			ui.Icon(upDown(open)).Style(square(14), style.TextColor(p.TextMuted))
 		})
 	ui.Show(func() bool { return open() && id != "" }, func() {
-		v.localHook(id, state)
-		if v.cb.RenderCloudWebhook != nil {
-			v.cb.RenderCloudWebhook(id)
-		}
-	})
-}
-
-func (v *view) localHook(id string, state func() string) {
-	s := v.s
-	WebhookEndpoint(v.p, "Local", state, func() {
-		ask := func(key, label string, run func(Bot, Hook)) {
-			key += "-" + id
-			v.action(key, label, v.read(func() bool { return !s.IsDesktop || s.Busy[key] }), func() {
-				if run != nil {
-					s.Busy[key] = true
-					run(v.bot(), Hook{HookID: id})
-				}
-			})
-		}
-		ask("reveal", "Show key", v.cb.OnRevealKey)
-		ask("newkey", "New key", v.cb.OnNewKey)
-	})
-	key := v.read(func() string {
-		if key := s.NewKeys[id]; key != "" {
-			return "New key: " + key
-		}
-		if key := s.Revealed[id]; key != "" {
-			return "Key: " + key
-		}
-		return ""
-	})
-	ui.Show(func() bool { return key() != "" }, func() { v.note(key) })
-}
-
-func (v *view) webhookListener(d *connectorPage) {
-	s := v.s
-	listener := func() Listener { return v.detail().Listener }
-	open := v.read(func() bool { return d.listener })
-	v.styleGhost(ui.ButtonBase().Label("Local listener"), ghost{icon: rx.Const(icons.Server), trailing: upDown(open), text: rx.Const("Local listener"), block: true}).
-		Key("listener-settings").OnClick(func() {
-		v.change(func() { d.listener, s.ListenerDraft = !d.listener, listener().Bind })
-	})
-	ui.Show(open, func() {
-		ui.Show(v.read(func() bool { return !s.IsDesktop }), func() { v.note(NoDesktopNote) })
-		optional := func(text func() string) { ui.Show(func() bool { return text() != "" }, func() { v.note(text) }) }
-		optional(func() string { return listener().Error })
-		optional(func() string { return listener().URL })
-		v.note("Listener address")
-		v.input(func() string { return s.ListenerDraft }, func(text string) { s.ListenerDraft = text }, uikit.InputProps{Placeholder: "127.0.0.1:8787", Label: "Listener address"}).Key("listener-bind")
-		v.action("listener-set", "Move listener", func() bool {
-			return !s.IsDesktop || s.Busy["listener"] || s.ListenerDraft == listener().Bind || strings.TrimSpace(s.ListenerDraft) == ""
-		}, func() {
-			if v.cb.OnSetListener != nil {
-				s.Busy["listener"] = true
-				v.cb.OnSetListener(s.ListenerDraft)
+		ui.Column().Style(fill, style.Padding(0, 0, 8, 0), style.Gap(6)).Children(func() {
+			if v.cb.RenderCloudWebhook != nil {
+				v.cb.RenderCloudWebhook(id)
 			}
 		})
 	})

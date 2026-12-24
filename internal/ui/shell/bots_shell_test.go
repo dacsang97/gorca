@@ -588,12 +588,15 @@ func TestBotConnectorSidebar(t *testing.T) {
 		tester.Frame()
 		click("Open Connectors")
 		tester.Frame()
-		if !tester.HasText("Copy URL") || !tester.HasText("Show key") {
+		if !tester.HasText("Copy URL") || !tester.HasText("Copy key") || !tester.HasText("Send sample") || !tester.HasText("Pause") {
 			t.Fatal(tester.Texts())
 		}
+		if tester.HasText("Show key") || tester.HasText("Local listener") {
+			t.Fatal("local listener UI leaked into connectors:", tester.Texts())
+		}
 		snapshot(t, tester, fmt.Sprintf("connectors-%d", width))
-		click("Copy key…")
-		if !tester.HasText("Copy secret key") {
+		click("Delete…")
+		if !tester.HasText("Delete webhook") {
 			t.Fatal(tester.Texts())
 		}
 		click("Cancel")

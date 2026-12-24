@@ -24,6 +24,7 @@ type cloudProfile struct {
 	stop         context.CancelFunc
 	confirm      string
 	busy         bool
+	busyAction   string
 	id           string
 	client       *orcacloud.Client
 	account      orcacloud.Account
@@ -85,7 +86,7 @@ func (a *App) runCloudAction(d *cloudProfile, label string, action cloudAction) 
 			}
 			if account.Email == "" {
 				d.stopWebhooks()
-			} else if err == nil && d.stop == nil {
+			} else if d.stop == nil {
 				a.startCloudWebhooks(d)
 			}
 			d.refreshAfter = time.Now().Add(30 * time.Second)
@@ -111,6 +112,23 @@ func (a *App) cloudLogin(ctx context.Context, d *cloudProfile) (orcacloud.Accoun
 			return ctx.Err()
 		}
 	})
+}
+
+func (a *App) startCloudLogin(d *cloudProfile) {
+	a.runCloudAction(d, waitingForBrowser, func(ctx context.Context) (orcacloud.Account, error) { return a.cloudLogin(ctx, d) })
+}
+
+// ensureCloudReady ensures the account is checked and the Cloud webhook bridge is running when signed in.
+func (a *App) ensureCloudReady() {
+	if !a.cloudAccountOffered() {
+		return
+	}
+	a.ensureCloudAccount()
+	if d := a.cloud; d != nil && d.account.Email != "" && d.stop == nil && d.cancel == nil && d.err == nil {
+		if _, err := a.botsLocal(); err == nil {
+			a.startCloudWebhooks(d)
+		}
+	}
 }
 
 const waitingForBrowser = "Continue in your browser."
@@ -203,9 +221,7 @@ func (a *App) renderCloudAccountState(v cloudAccountView, p theme.Palette) {
 	cloudNote(v.hookErr, p)
 	cloudNote(v.err, p)
 	if v.email == "" {
-		button("Sign in to Orca Cloud", func(d *cloudProfile) {
-			a.runCloudAction(d, waitingForBrowser, func(ctx context.Context) (orcacloud.Account, error) { return a.cloudLogin(ctx, d) })
-		})
+		button("Sign in to Orca Cloud", a.startCloudLogin)
 		return
 	}
 	cloudNote(v.email, p)

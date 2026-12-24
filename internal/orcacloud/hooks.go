@@ -30,6 +30,8 @@ type (
 		Hooks      map[string]Hook
 		Err        error
 		CopyKey    string
+		CopyURL    string
+		SampleSent bool
 	}
 )
 
@@ -39,13 +41,14 @@ type localCaller interface {
 
 type bridge struct {
 	connector
-	local     localCaller
-	path      string
-	hooks     map[string]Hook
-	targets   map[string]orcarpc.CloudWebhookTarget
-	revision  int64
-	inventory [32]byte
-	version   string
+	local      localCaller
+	path       string
+	hooks      map[string]Hook
+	targets    map[string]orcarpc.CloudWebhookTarget
+	tombstoned map[string]bool
+	revision   int64
+	inventory  [32]byte
+	version    string
 }
 
 var hookID = regexp.MustCompile(`^wh_[A-Za-z0-9]{16}$`)
@@ -99,7 +102,7 @@ func (b *bridge) syncTargets(ctx context.Context, add string) error {
 		if linked && (h.BotID != t.BotID || h.AutomationID != t.AutomationID) {
 			return errors.New("Cloud webhook target changed.")
 		}
-		if linked || t.HookID == add {
+		if linked || add == "*" || t.HookID == add {
 			b.targets[t.HookID] = t
 		}
 	}
@@ -110,8 +113,10 @@ func (b *bridge) syncTargets(ctx context.Context, add string) error {
 			}
 		}
 	}
-	if _, ok := b.targets[add]; add != "" && !ok {
-		return errors.New("Webhook no longer exists.")
+	if add != "" && add != "*" {
+		if _, ok := b.targets[add]; !ok {
+			return errors.New("Webhook no longer exists.")
+		}
 	}
 	if len(b.targets) == 0 {
 		return nil
@@ -119,12 +124,29 @@ func (b *bridge) syncTargets(ctx context.Context, add string) error {
 	if err := b.hello(ctx); err != nil {
 		return err
 	}
-	if _, linked := b.hooks[add]; add != "" && !linked {
-		if err := b.mintHook(ctx, add); err != nil {
+	if add == "*" {
+		minted := false
+		for _, id := range slices.Sorted(maps.Keys(b.targets)) {
+			if _, linked := b.hooks[id]; !linked && !b.tombstoned[id] {
+				if err := b.mintHook(ctx, id, false); err != nil {
+					return err
+				}
+				minted = true
+			}
+		}
+		if minted {
+			if err := b.hello(ctx); err != nil {
+				return err
+			}
+		}
+	} else if _, linked := b.hooks[add]; add != "" && !linked {
+		delete(b.tombstoned, add)
+		if err := b.mintHook(ctx, add, true); err != nil {
 			return err
 		}
 	}
-	for id, h := range b.hooks {
+	for _, id := range slices.Sorted(maps.Keys(b.hooks)) {
+		h := b.hooks[id]
 		t := b.targets[id]
 		state := "live"
 		if t.Disabled || t.Paused {
@@ -135,8 +157,8 @@ func (b *bridge) syncTargets(ctx context.Context, add string) error {
 		}
 		var next Hook
 		body := map[string]any{"v": 1, "operationId": secret(), "state": state}
-		if err := b.call(ctx, "PUT", "webhooks/"+h.HookID+"/state", body, &next); err != nil {
-			return err
+		if err := b.callWithHelloRetry(ctx, "PUT", "webhooks/"+h.HookID+"/state", body, &next); err != nil {
+			return friendlyWebhookError(err)
 		}
 		if !next.valid() || next.HookID != h.HookID || next.BotID != h.BotID || next.AutomationID != h.AutomationID || next.State != state {
 			return errors.New("Cloud webhook state did not change.")
@@ -149,18 +171,30 @@ func (b *bridge) syncTargets(ctx context.Context, add string) error {
 	return nil
 }
 
-func (b *bridge) mintHook(ctx context.Context, add string) error {
+func (b *bridge) callWithHelloRetry(ctx context.Context, method, path string, body, out any) error {
+	err := b.call(ctx, method, path, body, out)
+	if errors.Is(err, refusal{status: 409, code: "hello_required"}) {
+		b.revision = 0
+		if helloErr := b.hello(ctx); helloErr != nil {
+			return helloErr
+		}
+		return b.call(ctx, method, path, body, out)
+	}
+	return err
+}
+
+func (b *bridge) mintHook(ctx context.Context, add string, sayHello bool) error {
 	t := b.targets[add]
 	var h Hook
 	body := map[string]any{"v": 1, "botId": t.BotID, "automationId": t.AutomationID, "operationId": secret()}
 	// Retry a lost mint response with the same operation ID.
-	if err := b.call(ctx, "POST", "webhooks", body, &h); err != nil {
+	if err := b.callWithHelloRetry(ctx, "POST", "webhooks", body, &h); err != nil {
 		var status refusal
-		if ctx.Err() != nil || (errors.As(err, &status) && status < 500) {
-			return err
+		if ctx.Err() != nil || (errors.As(err, &status) && status.status < 500 && status.code != "bot_not_on_host") {
+			return friendlyWebhookError(err)
 		}
-		if err = b.call(ctx, "POST", "webhooks", body, &h); err != nil {
-			return err
+		if err = b.callWithHelloRetry(ctx, "POST", "webhooks", body, &h); err != nil {
+			return friendlyWebhookError(err)
 		}
 	}
 	if !h.valid() || h.BotID != t.BotID || h.AutomationID != t.AutomationID {
@@ -171,12 +205,38 @@ func (b *bridge) mintHook(ctx context.Context, add string) error {
 		_ = b.remove(ctx, add, h)
 		return err
 	}
-	return b.hello(ctx)
+	if sayHello {
+		return b.hello(ctx)
+	}
+	return nil
+}
+
+func friendlyWebhookError(err error) error {
+	var r refusal
+	if !errors.As(err, &r) {
+		return err
+	}
+	switch r.code {
+	case "account_webhook_cap":
+		return errors.New("This Orca account has reached its 100-webhook limit; delete one first.")
+	case "host_webhook_cap":
+		return errors.New("This computer has reached its 50-webhook limit; delete one first.")
+	case "webhook_mint_rate":
+		return errors.New("Too many webhooks were created recently; try again later.")
+	case "automation_has_webhook":
+		return errors.New("This automation already has a webhook in Orca Cloud.")
+	case "bot_not_on_host":
+		return errors.New("Orca Cloud does not recognize this bot on this computer yet; retry in a moment.")
+	}
+	if r.status == 404 && r.code == "" {
+		return errors.New("Webhooks are unavailable on this Orca Cloud account.")
+	}
+	return err
 }
 
 func (b *bridge) remove(ctx context.Context, id string, h Hook) error {
-	if err := b.call(ctx, "DELETE", "webhooks/"+h.HookID, nil, nil); err != nil && !errors.Is(err, refusal(404)) {
-		return err
+	if err := b.call(ctx, "DELETE", "webhooks/"+h.HookID, nil, nil); err != nil && !errors.Is(err, refusal{status: 404}) {
+		return friendlyWebhookError(err)
 	}
 	delete(b.hooks, id)
 	b.revision = 0
@@ -191,14 +251,26 @@ func (b *bridge) hello(ctx context.Context) error {
 		t := b.targets[id]
 		if !seen[t.BotID] {
 			seen[t.BotID] = true
-			bots = append(bots, map[string]any{"id": t.BotID, "name": t.Name, "agent": t.Agent, "members": []string{}, "paused": t.Paused})
+			name := t.Name
+			if name == "" {
+				name = t.BotID
+			}
+			agent := t.Agent
+			if agent == "" {
+				agent = "claude"
+			}
+			bots = append(bots, map[string]any{"id": t.BotID, "name": name, "agent": agent, "members": []string{}, "paused": t.Paused})
 		}
 		if h, ok := b.hooks[id]; ok {
 			var rule map[string]any
 			if json.Unmarshal(t.Rule, &rule) != nil || rule == nil {
 				return errors.New("Invalid webhook rule.")
 			}
-			rule["id"], rule["botId"], rule["automationId"], rule["graceMinutes"] = "wh-"+h.HookID, t.BotID, t.AutomationID, t.GraceMinutes
+			if rev, _ := rule["rev"].(float64); rev < 1 {
+				rule["rev"] = 1
+			}
+			grace := max(t.GraceMinutes, 0)
+			rule["id"], rule["botId"], rule["automationId"], rule["graceMinutes"] = "wh-"+h.HookID, t.BotID, t.AutomationID, grace
 			rules = append(rules, rule)
 		}
 	}
@@ -220,13 +292,17 @@ func (b *bridge) hello(ctx context.Context) error {
 		Features, WebhookTombstones []string
 	}
 	if err := b.call(ctx, "PUT", "hello", data, &answer); err != nil {
-		return err
+		return friendlyWebhookError(err)
 	}
 	if answer.HelloRev <= 0 || !slices.Contains(answer.Features, "webhooks") {
 		return errors.New("Webhooks are unavailable on this Orca Cloud account.")
 	}
 	for id, h := range b.hooks {
 		if slices.Contains(answer.WebhookTombstones, h.HookID) {
+			if b.tombstoned == nil {
+				b.tombstoned = map[string]bool{}
+			}
+			b.tombstoned[id] = true
 			delete(b.hooks, id)
 			if err := b.persist(); err != nil {
 				return err
@@ -237,29 +313,46 @@ func (b *bridge) hello(ctx context.Context) error {
 	return nil
 }
 
-func (b *bridge) apply(ctx context.Context, a HookAction) (string, error) {
-	if a.Action == "enable" {
-		return "", b.syncTargets(ctx, a.LocalID)
+type hookActionResult struct {
+	copyKey    string
+	copyURL    string
+	sampleSent bool
+}
+
+func (b *bridge) apply(ctx context.Context, a HookAction) (hookActionResult, error) {
+	switch a.Action {
+	case "sync":
+		return hookActionResult{}, b.syncTargets(ctx, "*")
+	case "enable":
+		return hookActionResult{}, b.syncTargets(ctx, a.LocalID)
 	}
 	h, ok := b.hooks[a.LocalID]
 	if !ok {
-		return "", errors.New("Cloud webhook not linked.")
+		return hookActionResult{}, errors.New("Cloud webhook not linked.")
 	}
 	switch a.Action {
 	case "remove":
-		return "", b.remove(ctx, a.LocalID, h)
-	case "copy":
+		return hookActionResult{}, b.remove(ctx, a.LocalID, h)
+	case "copy", "copy-url":
 		var answer struct{ Key string }
 		err := b.call(ctx, "POST", "webhooks/"+h.HookID+"/reveal", map[string]int{"v": 1}, &answer)
 		if err != nil {
-			return "", err
+			return hookActionResult{}, friendlyWebhookError(err)
 		}
 		if !cloudKey.MatchString(answer.Key) {
-			return "", errors.New("Invalid Cloud webhook key.")
+			return hookActionResult{}, errors.New("Invalid Cloud webhook key.")
 		}
-		return answer.Key, nil
+		if a.Action == "copy-url" {
+			return hookActionResult{copyURL: h.URL + "/" + answer.Key}, nil
+		}
+		return hookActionResult{copyKey: answer.Key}, nil
+	case "sample":
+		if err := b.call(ctx, "POST", "webhooks/"+h.HookID+"/sample", map[string]any{"v": 1, "operationId": secret()}, nil); err != nil {
+			return hookActionResult{}, friendlyWebhookError(err)
+		}
+		return hookActionResult{sampleSent: true}, nil
 	}
-	return "", errors.New("Unknown Cloud webhook action.")
+	return hookActionResult{}, errors.New("Unknown Cloud webhook action.")
 }
 
 var cloudKey = regexp.MustCompile(`^orcawh_[A-Za-z0-9_-]{43}$`)
@@ -273,18 +366,22 @@ func (c *Client) RunWebhooks(ctx context.Context, local localCaller, version str
 		return
 	}
 	var action HookAction
+	initialSync := true
 	for ctx.Err() == nil {
-		var key string
+		var res hookActionResult
 		acted := action.Action != ""
 		if acted {
-			key, err = b.apply(ctx, action)
+			res, err = b.apply(ctx, action)
 			action = HookAction{}
+		} else if initialSync {
+			err = b.syncTargets(ctx, "*")
 		} else if len(b.hooks) > 0 {
 			err = b.syncTargets(ctx, "")
 		} else {
 			err = nil
 		}
-		notify(HookStatus{Hooks: maps.Clone(b.hooks), Err: err, CopyKey: key, ActionDone: acted})
+		initialSync = false
+		notify(HookStatus{Hooks: maps.Clone(b.hooks), Err: err, CopyKey: res.copyKey, CopyURL: res.copyURL, SampleSent: res.sampleSent, ActionDone: acted})
 		if errors.Is(err, errExpired) {
 			notify(HookStatus{Err: err, Finished: true})
 			return

@@ -1,11 +1,15 @@
 package shell
 
 import (
+	"context"
+	"errors"
 	"net/url"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcacloud"
+	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/egoist/mygo/style"
@@ -70,19 +74,77 @@ func TestCloudProfileBrowserAndCancel(t *testing.T) {
 }
 
 func TestCloudWebhookControls(t *testing.T) {
+	keyring.MockInit()
+	t.Cleanup(keyring.MockRestore)
 	app := NewApp(state.NewStore(nil), nil, "")
-	d := &cloudProfile{actions: make(chan orcacloud.HookAction, 1)}
+	app.CloudRoot = t.TempDir()
+	app.OpenCloudURL = func(string) error { return nil }
+	app.Migration.ActiveProfileID = "alpha"
+	var rpcMu sync.Mutex
+	var rpcCalls []string
+	var openedURL string
+	app.OpenCloudURL = func(u string) error { openedURL = u; return nil }
+	app.client = newTestLocalClient(t, func(_ context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
+		rpcMu.Lock()
+		rpcCalls = append(rpcCalls, req.Method)
+		rpcMu.Unlock()
+		return map[string]any{}, nil
+	})
+	posts := make(chan func(), 8)
+	app.PostUI = func(fn func()) { posts <- fn }
+	d := &cloudProfile{id: "alpha", checked: true, client: orcacloud.New(app.CloudRoot, "alpha"), actions: make(chan orcacloud.HookAction, 2)}
+	d.stop = func() {}
 	app.cloud = d
 	tt := newAppTester(app, func() {
 		app.followThemeMode()
-		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { app.renderCloudWebhook("hook") })
-	}, 250, 460)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			app.renderCloudWebhooksNotice()
+			app.renderCloudWebhook("hook")
+		})
+	}, 280, 460)
 	tt.Frame()
-	if tt.HasText("Enable Orca Cloud") {
-		t.Fatal("signed-out hook was actionable")
+	if !tt.HasText("Sign in to Orca Cloud") {
+		t.Fatal("signed-out webhook did not offer inline sign-in:", tt.Texts())
+	}
+	if err := tt.Click("Sign in to Orca Cloud"); err != nil {
+		t.Fatal(err, tt.Texts())
+	}
+	tt.Frame()
+	if !tt.HasText("Continue in your browser to sign in to Orca Cloud.") {
+		t.Fatal("inline sign-in did not show waiting state:", tt.Texts())
+	}
+	select {
+	case f := <-posts:
+		f()
+		tt.Frame()
+	case <-time.After(4 * time.Second):
+		t.Fatal("missing browser open callback")
+	}
+	if openedURL == "" {
+		t.Fatal("inline sign-in did not open browser URL")
+	}
+	if err := tt.Click("Cancel"); err != nil {
+		t.Fatal(err, tt.Texts())
+	}
+	select {
+	case f := <-posts:
+		f()
+		tt.Frame()
+	case <-time.After(4 * time.Second):
+		t.Fatal("missing cancel completion")
 	}
 	d.account.Email = "owner@example.com"
+	d.account.ExpiresAt = time.Now().Add(time.Hour)
 	tt.changed()
+	if !tt.HasText("Setting up Orca Cloud URL…") {
+		t.Fatal("missing setting-up indicator:", tt.Texts())
+	}
+	// Errors must surface inline with Retry rather than failing silently.
+	d.hooks.Err = errors.New("Webhooks are unavailable on this Orca Cloud account.")
+	tt.changed()
+	if !tt.HasText("Webhooks are unavailable on this Orca Cloud account.") || !tt.HasText("Retry") {
+		t.Fatal("cloud error was hidden:", tt.Texts())
+	}
 	click := func(label string) {
 		t.Helper()
 		if err := tt.Click(label); err != nil {
@@ -94,34 +156,58 @@ func TestCloudWebhookControls(t *testing.T) {
 		t.Helper()
 		select {
 		case got := <-d.actions:
-			if got.Action != action || got.LocalID != "hook" {
+			if got.Action != action {
 				t.Fatal(got)
 			}
 		default:
 			t.Fatal("missing action", action)
 		}
 		d.busy = false
+		d.busyAction = ""
 		tt.changed()
 	}
-	click("Enable Orca Cloud")
-	expect("enable")
-	d.hooks.Hooks = map[string]orcacloud.Hook{"hook": {State: "live", URL: "https://hooks.example.com/hooks/test"}}
-	var copied string
-	app.CopyText = func(s string) { copied = s }
+	click("Retry")
+	expect("sync")
+	d.hooks = orcacloud.HookStatus{Hooks: map[string]orcacloud.Hook{"hook": {State: "live", URL: "https://hooks.example.com/hooks/test"}}}
 	tt.changed()
+	if !tt.HasText("https://hooks.example.com/hooks/test/••••••••") {
+		t.Fatal("missing masked URL:", tt.Texts())
+	}
 	click("Copy URL")
-	if copied != d.hooks.Hooks["hook"].URL {
-		t.Fatal("wrong URL")
-	}
-	click("Copy key…")
-	click("Cancel")
-	if len(d.actions) != 0 {
-		t.Fatal("revealed without confirmation")
-	}
-	click("Copy key…")
-	click("Copy secret key")
+	expect("copy-url")
+	click("Copy key")
 	expect("copy")
-	click("Disable Cloud…")
-	click("Delete Cloud URL")
-	expect("remove")
+	click("Send sample")
+	expect("sample")
+	click("Pause")
+	click("Delete…")
+	click("Cancel")
+	click("Delete…")
+	click("Delete webhook")
+	hasRPC := func(want string) bool {
+		rpcMu.Lock()
+		defer rpcMu.Unlock()
+		for _, got := range rpcCalls {
+			if got == want {
+				return true
+			}
+		}
+		return false
+	}
+	for _, want := range []string{"webhooks.pause", "webhooks.delete"} {
+		deadline := time.Now().Add(4 * time.Second)
+		for time.Now().Before(deadline) && !hasRPC(want) {
+			select {
+			case f := <-posts:
+				f()
+			default:
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if !hasRPC(want) {
+			rpcMu.Lock()
+			t.Fatalf("missing RPC %s in %v", want, rpcCalls)
+			rpcMu.Unlock()
+		}
+	}
 }

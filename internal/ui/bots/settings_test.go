@@ -86,8 +86,18 @@ func TestBotConnectorSettings(t *testing.T) {
 	var finish func(ConnectorStatus, error)
 	var refreshed bool
 	var created string
+	var renderedHook string
+	var renderedNotice bool
 	cb := Callbacks{
 		Palette: theme.Dark,
+		RenderCloudWebhooksNotice: func() {
+			renderedNotice = true
+			ui.Text("Orca Cloud notice").Style()
+		},
+		RenderCloudWebhook: func(id string) {
+			renderedHook = id
+			ui.Text("Cloud URL for " + id).Style()
+		},
 		LoadConnectors: func(bot Bot, refresh bool, done func(ConnectorStatus, error)) {
 			if bot.ID != b.ID {
 				t.Fatal(bot.ID)
@@ -125,20 +135,19 @@ func TestBotConnectorSettings(t *testing.T) {
 	}
 	finish(status, nil)
 	tt.Frame()
-	if !tt.HasText("Show key") || !tt.HasText("Deploy") || !tt.HasText("Local") || !tt.HasText("live") || !tt.HasText("Signed in as @owner.") {
+	if !renderedNotice || renderedHook != "wh_123" || !tt.HasText("Cloud URL for wh_123") || !tt.HasText("Deploy") || !tt.HasText("Signed in as @owner.") {
 		t.Fatal(tt.Texts())
 	}
-	if _, ok := tt.Find("New key"); !ok {
-		t.Fatal("missing local rotation", tt.Texts())
+	if tt.HasText("Show key") || tt.HasText("New key") || tt.HasText("Local listener") {
+		t.Fatal("local listener controls should not be shown:", tt.Texts())
 	}
 	click("Deploy")
-	if tt.HasText("Show key") {
-		t.Fatal("collapsed webhook still shows its key controls")
+	if tt.HasText("Cloud URL for wh_123") {
+		t.Fatal("collapsed webhook still shows its cloud controls")
 	}
 	click("Deploy")
-	click("Local listener")
-	if s.Tab != TabChat || s.Panel.prefs.page != "Connectors" || !tt.HasText("Listener address") {
-		t.Fatal(tt.Texts())
+	if !tt.HasText("Cloud URL for wh_123") {
+		t.Fatal("re-expanded webhook did not show cloud controls")
 	}
 	click("Manage automations")
 	if s.Tab != TabSchedules {

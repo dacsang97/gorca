@@ -130,6 +130,8 @@ func TestCloudWebhookLifecycle(t *testing.T) {
 			w.WriteHeader(204)
 		case "POST " + hookPath + "/reveal":
 			reply(map[string]string{"key": "orcawh_" + strings.Repeat("x", 43)})
+		case "POST " + hookPath + "/sample":
+			reply(map[string]string{"callId": call})
 		case "DELETE " + hookPath:
 			w.WriteHeader(204)
 		default:
@@ -185,8 +187,61 @@ func TestCloudWebhookLifecycle(t *testing.T) {
 	}
 	actions <- HookAction{local, "copy"}
 	wait(func(st HookStatus) bool { return st.CopyKey != "" })
+	actions <- HookAction{local, "copy-url"}
+	wait(func(st HookStatus) bool {
+		return st.CopyURL == "https://hooks.example.com/hooks/"+remote+"/orcawh_"+strings.Repeat("x", 43)
+	})
+	actions <- HookAction{local, "sample"}
+	wait(func(st HookStatus) bool { return st.SampleSent })
 	actions <- HookAction{local, "remove"}
 	wait(func(st HookStatus) bool { return len(st.Hooks) == 0 })
 	cancel()
 	<-stopped
+}
+
+func TestCloudWebhookErrorAndRetry(t *testing.T) {
+	c := isolatedClient(t)
+	s := testSession()
+	if _, err := c.save(s); err != nil {
+		t.Fatal(err)
+	}
+	const local = "wh_0000000000000001"
+	rt := &hookRuntime{target: orcarpc.CloudWebhookTarget{HookID: local, BotID: "bot", AutomationID: "auto", Name: "Review", Agent: "codex", Rule: json.RawMessage(`{"id":"wh-wh_0000000000000001","source":"webhook","event":"call","rev":1}`)}}
+	mintCalls := 0
+	helloCalls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/connector-token":
+			mintCalls++
+			_ = json.NewEncoder(w).Encode(map[string]any{"connectorToken": fmt.Sprintf("tok-%d", mintCalls), "expiresAt": time.Now().Add(5 * time.Minute).UnixMilli()})
+		case "/hello":
+			helloCalls++
+			if helloCalls == 1 {
+				// Simulate expired connector token to verify 401 refreshes and retries once.
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"helloRev": 1, "features": []string{"webhooks"}})
+		case "/webhooks":
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "account_webhook_cap"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	c.base, c.connector = server.URL+"/", server.URL+"/"
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	actions := make(chan HookAction, 1)
+	statuses := make(chan HookStatus, 4)
+	go c.RunWebhooks(ctx, rt, "1.0", actions, func(st HookStatus) { statuses <- st })
+	st := <-statuses
+	if st.Err == nil || !strings.Contains(st.Err.Error(), "100-webhook limit") {
+		t.Fatalf("expected translated cap error, got: %v", st.Err)
+	}
+	if mintCalls != 2 || helloCalls != 2 {
+		t.Fatalf("expected 401 retry with remint, mintCalls=%d helloCalls=%d", mintCalls, helloCalls)
+	}
+	cancel()
 }
