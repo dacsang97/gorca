@@ -279,7 +279,7 @@ func lookAroundIsolatedEnv(childEnv map[string]string, pathDir, fakeHome string)
 
 // lookOmpTested are the omp versions whose read-only launch passed the live test
 // (TestLiveOmpLookAroundHoldsAgainstHostileConfig). Any other version is unsupported until it does.
-var lookOmpTested = []string{"19.8.12"}
+var lookOmpTested = []string{"19.8.12", "19.8.14"}
 
 var ompVersionPattern = regexp.MustCompile(`\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?`)
 
