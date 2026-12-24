@@ -107,8 +107,44 @@ func (v *view) rightPanel() {
 
 // waiting counts what waits on the owner.
 func (v *view) waiting() int {
+	return v.s.NeedsYou(v.botID) + v.s.PendingTools(v.botID) + len(v.askingChats())
+}
+
+// askingChats are the bot's chats that wait for the owner, those with something to approve first.
+func (v *view) askingChats() []Chat {
 	v.s.Rev.Track()
-	return v.s.NeedsYou(v.botID) + v.s.PendingTools(v.botID)
+	var chats []Chat
+	for _, ch := range liveChats(v.detail().Chats, v.cb) {
+		if ch.NeedsReply && !ch.Closed {
+			chats = append(chats, ch)
+		}
+	}
+	slices.SortStableFunc(chats, func(a, b Chat) int { return choose(a.Ask.Approval, 0, 1) - choose(b.Ask.Approval, 0, 1) })
+	return chats
+}
+
+// panelAsks lists the chats that wait for the owner; each opens at what it asks.
+func (v *view) panelAsks() {
+	asks := rx.DeriveDeep(v.askingChats)
+	type key struct {
+		id       string
+		approval bool
+	}
+	ui.ForStore(asks, func(ch Chat) key { return key{ch.ID, ch.Ask.Approval} }, func(ch *ui.Store[Chat]) {
+		title := func() string {
+			if ch.Get().Home {
+				return "Your chat with " + v.bot().Name
+			}
+			return chatLabel(v.bot(), ch.Get())
+		}
+		v.panelRow("ask-"+ch.Peek().ID, title, func() string { return ch.Get().Ask.line() }, choose(ch.Peek().Ask.Approval, icons.Shield, icons.ChatQuestion), func() {
+			at := ch.Peek()
+			v.openChat(v.botID, at.ID, at.Home)
+			if v.cb.OnRevealAsk != nil {
+				v.cb.OnRevealAsk(v.bot(), at)
+			}
+		})
+	})
 }
 
 // panelTab opens a tab of the panel. Only the open tab carries its title; the others are
@@ -172,24 +208,24 @@ func (v *view) openPreferences(page string) func() {
 func (v *view) panelHeader() {
 	p, d := v.p, &v.s.Panel
 	type activity struct {
-		line    string
-		running bool
+		line string
+		at   standing
 	}
 	now := ui.NewMemo(func() activity {
 		b := v.bot()
-		line, _, running := botActivity(b, liveChats(v.detail().Chats, v.cb))
+		line, _, at := botActivity(b, liveChats(v.detail().Chats, v.cb))
 		if n := v.waiting(); n > 0 && !b.Paused {
 			line = choose(n == 1, "Needs you", fmt.Sprintf("%d need your attention", n))
 		}
-		return activity{line, running}
+		return activity{line, at}
 	})
 	v.pictureButton("bot-picture", "Change bot picture", 9, p.TextSecondary)
 	ui.Column().Style(grow, style.Gap(3)).Children(func() {
 		ui.Text(func() string { return v.bot().Name }).Style(style.FontSize(theme.FontMD), semibold, style.TextColor(p.TextPrimary), oneLine)
 		ui.Row().Style(fill, style.Gap(5), style.Align(style.Center)).Children(func() {
-			ui.Show(func() bool { return now.Get().running }, func() { uikit.Spinner(11, p.TextMuted) }, func() {
+			ui.Show(func() bool { return now.Get().at == botWorking }, func() { uikit.Spinner(11, p.TextMuted) }, func() {
 				ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(func() style.Color {
-					return choose(v.waiting() > 0, p.Warning, p.TextMuted)
+					return choose(v.waiting() > 0 || now.Get().at == botAsking, p.Warning, p.TextMuted)
 				}))
 			})
 			ui.Text(func() string { return now.Get().line }).Style(grow, v.small(p.TextMuted), oneLine)
@@ -220,12 +256,13 @@ func (v *view) panelSections() {
 			ui.Show(func() bool { return tools() > 0 }, func() {
 				v.panelRow("pending-tools", func() string { return fmt.Sprintf("Approvals (%d)", tools()) }, rx.Const("Review pending tools"), icons.Shield, v.openPreferences("Tools"))
 			})
+			v.panelAsks()
 			v.panelItems("needs_you")
 			ui.Show(func() bool { return v.waiting() == 0 }, func() { v.panelNote("Nothing needs your attention.") })
 		})
 	})
 	ui.Show(rx.Not(needsOnly), func() {
-		ui.Show(func() bool { return len(v.detail().Items) == 0 && tools() == 0 }, func() {
+		ui.Show(func() bool { return len(v.detail().Items) == 0 && v.waiting() == 0 }, func() {
 			ui.Column().Style(fill, style.Padding(44, 8), style.Gap(8)).Children(func() {
 				ui.Row().Style(fill, style.Gap(8), style.Align(style.Center)).Children(func() {
 					ui.Icon(icons.CircleCheck).Style(style.Width(16), style.Height(16), style.TextColor(p.TextMuted))

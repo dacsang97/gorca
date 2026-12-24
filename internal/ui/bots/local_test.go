@@ -71,6 +71,49 @@ func TestSidebarShowsAGroupsNewestPostAmongTheBots(t *testing.T) {
 	}
 }
 
+// A group's members work in their own chats, so the group's panel and the sidebar tell what each
+// is at, and follow it.
+func TestAGroupShowsWhatItsMembersAreAt(t *testing.T) {
+	s := groupState()
+	s.EnterRoom("g", "")
+	s.Room.Group = s.Groups[0]
+	cb := Callbacks{Palette: theme.Dark, Embedded: uikit.Yes}
+	panel := ui.NewTester(func() { Render(s, cb) }, 1200, 700)
+	side := ui.NewTester(func() { RenderSidebar(s, cb, rx.Const(false)) }, 320, 600)
+	t.Cleanup(func() { checkReactive(t, panel); checkReactive(t, side) })
+	for _, tc := range []struct {
+		name        string
+		ada, zed    Chat
+		header      string
+		rows, never []string
+	}{
+		{"idle", Chat{ID: "1"}, Chat{ID: "2"}, "Idle · 2 bots", nil, []string{"Needs you", "Working…"}},
+		{"both", Chat{ID: "1", Status: "running", NeedsReply: true}, Chat{ID: "2", Status: "running"}, "1 needs you · 1 working · 2 bots", []string{"Needs you", "Working…"}, nil},
+		{"working", Chat{ID: "1", Status: "running"}, Chat{ID: "2", Status: "running"}, "2 working · 2 bots", []string{"Working…"}, []string{"Needs you"}},
+		{"closed chats do not count", Chat{ID: "1", Status: "running", Closed: true}, Chat{ID: "2", NeedsReply: true, Closed: true}, "Idle · 2 bots", nil, []string{"Needs you", "Working…"}},
+	} {
+		s.Details = map[string]*Detail{"a": {Chats: []Chat{tc.ada}}, "z": {Chats: []Chat{tc.zed}}}
+		s.Rev.Touch()
+		for _, tt := range []*ui.Tester{panel, side} {
+			tt.Frame()
+			tt.Frame()
+			for _, want := range tc.rows {
+				if !tt.HasText(want) {
+					t.Errorf("%s: %q missing: %q", tc.name, want, tt.Texts())
+				}
+			}
+			for _, no := range tc.never {
+				if tt.HasText(no) {
+					t.Errorf("%s: %q shows: %q", tc.name, no, tt.Texts())
+				}
+			}
+		}
+		if !panel.HasText(tc.header) {
+			t.Errorf("%s: header is not %q: %q", tc.name, tc.header, panel.Texts())
+		}
+	}
+}
+
 func TestReplyPickerSetsWhoAnswers(t *testing.T) {
 	s := groupState()
 	g := s.Groups[0]

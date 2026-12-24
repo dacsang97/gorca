@@ -22,18 +22,53 @@ func chatMatches(b Bot, ch Chat, q string) bool {
 	return strings.Contains(strings.ToLower(chatLabel(b, ch)+" "+ch.LastAsk), q)
 }
 
-func botActivity(b Bot, chats []Chat) (string, int64, bool) {
+// standing is what a bot is at, over all its chats.
+type standing int
+
+const (
+	botIdle standing = iota
+	botWorking
+	botAsking // waits for the owner
+)
+
+// standing tells what b is at; a group's work often runs in its members' own chats.
+func (s *State) standing(b Bot, cb Callbacks) standing {
+	if s.NeedsYou(b.ID)+s.PendingTools(b.ID) > 0 {
+		return botAsking
+	}
+	_, _, at := botActivity(b, liveChats(s.Detail(b.ID).Chats, cb))
+	return at
+}
+
+// groupStanding counts g's members that wait for the owner and those at work.
+func (s *State) groupStanding(g Group, cb Callbacks) (asking, working int) {
+	for _, m := range g.Members {
+		b := s.byID(m.BotID)
+		if b == nil {
+			continue
+		}
+		switch s.standing(*b, cb) {
+		case botAsking:
+			asking++
+		case botWorking:
+			working++
+		}
+	}
+	return asking, working
+}
+
+func botActivity(b Bot, chats []Chat) (string, int64, standing) {
 	agent := b.Agent
 	if i := slices.Index(agents, b.Agent); i >= 0 {
 		agent = agentNames[i]
 	}
 	switch {
 	case b.Status == "home_missing":
-		return "Home folder missing", 0, false
+		return "Home folder missing", 0, botIdle
 	case b.Status == "imported":
-		return "Ready to import", 0, false
+		return "Ready to import", 0, botIdle
 	case b.Paused:
-		return agent + " · Paused", 0, false
+		return agent + " · Paused", 0, botIdle
 	}
 	var last Chat
 	var working bool
@@ -43,7 +78,7 @@ func botActivity(b Bot, chats []Chat) (string, int64, bool) {
 			continue
 		}
 		if ch.NeedsReply {
-			return "Needs you", ch.UpdatedAt, false
+			return "Needs you", ch.UpdatedAt, botAsking
 		}
 		if ch.Status == "running" {
 			working = true
@@ -54,7 +89,7 @@ func botActivity(b Bot, chats []Chat) (string, int64, bool) {
 		}
 	}
 	if working {
-		return "Working…", runningAt, true
+		return "Working…", runningAt, botWorking
 	}
 	// The bot's latest words say more than what it was asked.
 	said := last.LastAnswer
@@ -62,12 +97,12 @@ func botActivity(b Bot, chats []Chat) (string, int64, bool) {
 		said = last.LastAsk
 	}
 	if said = strings.Join(strings.Fields(said), " "); said != "" && (last.Home || chatLabel(b, last) != said) {
-		return said, last.UpdatedAt, false
+		return said, last.UpdatedAt, botIdle
 	}
 	if b.Specialty != "" {
-		return b.Specialty, last.UpdatedAt, false
+		return b.Specialty, last.UpdatedAt, botIdle
 	}
-	return agent, last.UpdatedAt, false
+	return agent, last.UpdatedAt, botIdle
 }
 
 // homeFirst puts the bot's open Home Chat at the head of its chats and keeps the others' order: it

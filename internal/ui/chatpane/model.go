@@ -136,6 +136,8 @@ type SessionState struct {
 	atEnd    bool
 	topRow   string
 	topIndex int
+	// reveal is the row to bring into view once it is there (RevealItem).
+	reveal string
 
 	outline  promptOutline
 	reply    *replyTarget

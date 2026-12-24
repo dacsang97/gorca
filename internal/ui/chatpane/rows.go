@@ -89,6 +89,7 @@ func (v *view) renderRows(viewport ui.Element) {
 		list.ScrollTo(s.tl.at[s.topRow], style.Start)
 	}
 	s.list = list
+	v.afterSync(s.revealItem)
 	ui.OnCleanup(func() {
 		if s.list == list {
 			s.keepPlace()
@@ -130,6 +131,25 @@ func (s *SessionState) keepPlace() {
 	if !s.atEnd {
 		s.topRow, s.topIndex = s.tl.ids[first], first
 	}
+}
+
+// RevealItem brings a row to the top of the chat, once a pane shows the chat and has the row.
+func (s *SessionState) RevealItem(id string) {
+	s.reveal = id
+	s.Rev.Touch()
+}
+
+func (s *SessionState) revealItem() {
+	it := s.tl.byID[s.reveal]
+	if it == nil || s.list == nil {
+		return
+	}
+	s.reveal = ""
+	id := it.ItemID
+	if _, listed := s.tl.at[id]; !listed {
+		id = it.ParentItemID // shown inside its tool's row
+	}
+	s.scrollToRow(id, style.Start)
 }
 
 // scrollToRow brings row id of the list to where align says.

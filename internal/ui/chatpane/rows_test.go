@@ -126,6 +126,43 @@ func TestMessageActionsShowOnHoverWithoutMovingRows(t *testing.T) {
 	}
 }
 
+// A prompt asked to be shown comes into view, whether its row is there already or arrives later.
+func TestRevealItemBringsThePromptIntoView(t *testing.T) {
+	long := strings.Repeat("A line of the answer.\n\n", 60)
+	ask := row("p1", 3, obj{"kind": "approval", "title": "Run the audit?", "toolName": "bash", "options": []obj{{"id": "allow", "label": "Allow once", "intent": "allow_once"}}}, inTurn("turn-1"))
+	rows := []obj{
+		row("u1", 1, userMsg("Audit"), inTurn("turn-1")),
+		row("turn-1", 2, obj{"kind": "turn", "turnId": "turn-1", "state": "running"}),
+		ask,
+		row("a1", 4, assistantMsg(long, false), inTurn("turn-1")),
+	}
+	inView := func(tester *ui.Tester) bool {
+		settle(tester)
+		at, ok := tester.Find("Run the audit?")
+		return ok && at.Y >= 0 && at.Y+at.H <= 520
+	}
+	s := newChat(t, snapshot(t, true, nil, rows...))
+	tester := pane(t, s, &Callbacks{Palette: theme.Dark}, 720, 520)
+	if inView(tester) {
+		t.Fatal("the prompt is in view before it is asked for")
+	}
+	s.RevealItem("p1")
+	if !inView(tester) {
+		t.Fatal("the prompt of an open chat is not in view")
+	}
+
+	late := newChat(t, nil)
+	late.RevealItem("p1")
+	tester = pane(t, late, &Callbacks{Palette: theme.Dark}, 720, 520)
+	settle(tester)
+	if !late.feed(snapshot(t, true, nil, rows...)).fits {
+		t.Fatal("the snapshot did not fit")
+	}
+	if !inView(tester) {
+		t.Fatal("the prompt of a chat still loading is not in view")
+	}
+}
+
 func TestScrollToTopBringsTheReplyToTheTopOfTheChat(t *testing.T) {
 	long := strings.Repeat("A line of the answer.\n\n", 40)
 	s := newChat(t, snapshot(t, false, nil,

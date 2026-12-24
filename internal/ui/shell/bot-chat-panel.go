@@ -5,11 +5,23 @@ import (
 	"errors"
 	"time"
 
+	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/bots"
+	"github.com/dacsang97/gorca/internal/ui/splittree"
 )
 
-// Enrich the older bots.chats response without losing its agent and last question.
+// loadChatActivity adds to a bot's chats what each is at and what those that wait ask.
 func (a *App) loadChatActivity(machineID, botID string, data *bots.Detail) {
+	a.loadChatTree(machineID, botID, data)
+	for i := range data.Chats {
+		if ch := &data.Chats[i]; ch.NeedsReply {
+			ch.Ask = a.chatAsk(machineID, ch.ID)
+		}
+	}
+}
+
+// Enrich the older bots.chats response without losing its agent and last question.
+func (a *App) loadChatTree(machineID, botID string, data *bots.Detail) {
 	var tree struct {
 		Chats []struct {
 			ChatID, Live      string
@@ -75,6 +87,49 @@ func (a *App) searchBotChats(b bots.Bot, q string, finish func([]string, int, er
 			a.InvalidateViews()
 		})
 	}()
+}
+
+// chatAsk reads what a chat waits on: its first open prompt, approvals before questions. It is
+// empty when the host does not tell.
+func (a *App) chatAsk(machineID, sessionID string) bots.ChatAsk {
+	var out struct{ Page orcarpc.ChatPage }
+	if a.botsCallFor(machineID, botsCallTimeout, "agentSession.history", map[string]any{"sessionId": sessionID, "direction": "tail", "limit": 75}, &out) != nil {
+		return bots.ChatAsk{}
+	}
+	var question bots.ChatAsk
+	for _, it := range out.Page.Items {
+		body := &it.Body
+		if body.Resolution != nil && body.Resolution.State != "" && body.Resolution.State != "pending" {
+			continue
+		}
+		switch body.Kind {
+		case "approval":
+			text := body.Detail
+			if text == "" {
+				text = body.Title
+			}
+			return bots.ChatAsk{ItemID: it.ItemID, Approval: true, Tool: body.ToolName, Text: text}
+		case "question":
+			if question.ItemID == "" {
+				question = bots.ChatAsk{ItemID: it.ItemID, Text: body.Question}
+			}
+		}
+	}
+	return question
+}
+
+// revealBotAsk has the chat being opened show the prompt it waits on.
+func (a *App) revealBotAsk(b bots.Bot, ch bots.Chat) {
+	if ch.Ask.ItemID == "" {
+		return
+	}
+	agent := ch.Agent
+	if agent == "" {
+		agent = b.Agent
+	}
+	a.ensureChatSessionOn(b.MachineID, splittree.Tab{SessionID: ch.ID, WorktreeID: b.WorkspaceID, Agent: agent}, 0)
+	a.chatSession(ch.ID).RevealItem(ch.Ask.ItemID)
+	a.touch()
 }
 
 func (a *App) markChatSeen(b bots.Bot) {
