@@ -85,10 +85,8 @@ func (a *App) sidebarCallbacks(p theme.Palette) sidebar.Callbacks {
 		Snap:       a.snapshot,
 		BotHomes:   func() map[string]bool { a.rev.Track(); return a.botHomeIDs() },
 		RenderBots: renderBots,
-		// Bots are this computer's: a window on a remote server shows none, so Projects keeps the column.
 		ShowBots: func() bool {
-			cl := a.trackedClient()
-			return cl == nil || cl.Local != nil
+			return true
 		},
 		BotsFolded: func() bool { a.Bots.Rev.Track(); return a.Bots.Folded },
 		Palette:    p,

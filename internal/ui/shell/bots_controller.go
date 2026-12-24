@@ -26,9 +26,9 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// The Bots area (P9) talks to orcad over the local socket only: there orcad knows the desktop by
-// the file it runs from, and so takes it as the owner's app. A machine reached over the network
-// has no such connection; its bots are managed on that computer or from a paired phone.
+// Bots RPCs use the local socket on this computer (so orcad recognises the desktop by the file it
+// runs from) and fall back to the paired WebSocket when viewing another machine. Pairing relay
+// helpers keep using botsLocal.
 
 var errBotsNotHere = errors.New("Bots on another computer are managed on that computer, or from your paired phone.")
 
@@ -83,14 +83,58 @@ func (a *App) botsLocal() (*orcarpc.LocalClient, error) {
 	return cl.Local, nil
 }
 
+func (a *App) callBotRPC(ctx context.Context, cl *orcarpc.Client, method string, params any, out any) error {
+	if cl == nil {
+		return errBotsNotHere
+	}
+	if cl.Local != nil {
+		return cl.Local.Call(ctx, method, params, out)
+	}
+	return cl.Call(ctx, method, params, out)
+}
+
 func (a *App) botsCall(timeout time.Duration, method string, params any, out any) error {
-	local, err := a.botsLocal()
-	if err != nil {
-		return err
+	cl := a.Client()
+	if cl == nil {
+		return errBotsNotHere
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	return local.Call(ctx, method, params, out)
+	return a.callBotRPC(ctx, cl, method, params, out)
+}
+
+// resetBotsForMachine drops the outgoing machine's bots state and forces the next refresh to poll
+// the newly selected machine immediately. Any in-flight reload from the old machine is ignored.
+func (a *App) resetBotsForMachine() {
+	seq := a.botsMeta.seq.Add(1)
+	a.botsMeta.enabled.Store(false)
+	a.botsMeta.lastPoll.Store(0)
+	a.botsMeta.editorSeq++
+	a.botsMeta.roomSeq++
+	a.botsMeta.editorDoc = nil
+	a.botsMeta.memOrig = ""
+	a.botsMeta.drafts = nil
+	if a.Bots == nil {
+		return
+	}
+	s := a.Bots
+	s.Applied = seq
+	s.Bots = nil
+	s.Groups = nil
+	s.Details = map[string]*bots.Detail{}
+	s.SelectedID = ""
+	s.GroupID = ""
+	s.ChatID = ""
+	s.Editing = ""
+	s.Page = ""
+	s.Err = ""
+	s.Unavailable = ""
+	s.ActionError = ""
+	s.OpenFailure = ""
+	s.Loading = false
+	s.IsDesktop = true
+	s.ClearKeys()
+	s.Rev.Touch()
 }
 
 // saveSidebarLayout keeps the layout in the profile's ui settings, so the next run starts with it.
@@ -141,15 +185,11 @@ func (a *App) writeSidebarLayouts() {
 
 // pollBotsMeta keeps the rail's Bots entry current (shown when bots are on; a dot when one needs
 // the owner), off the UI thread. On the Bots screen it reloads everything once a minute; off it,
-// only the sidebar list and its chats, and rarely: the dot then shows what was last loaded. A client with no local
-// connection has nothing to poll.
+// only the sidebar list and its chats, and rarely: the dot then shows what was last loaded.
 func (a *App) pollBotsMeta(onScreen bool) {
 	m := &a.botsMeta
 	if a.Client() == nil {
 		return // not connected yet: ask once it is
-	}
-	if _, err := a.botsLocal(); err != nil {
-		return // bots are managed on the computer orcad runs on
 	}
 	every := botsMetaOffScreen
 	if onScreen {
@@ -444,7 +484,7 @@ func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 	listHome := func(dir string) func(bots.Bot, func([]string, error)) {
 		return func(b bots.Bot, finish func([]string, error)) {
 			cl := a.Client()
-			if cl == nil || cl.Local == nil || b.WorkspaceID == "" {
+			if cl == nil || b.WorkspaceID == "" {
 				finish(nil, errBotsNotHere)
 				return
 			}
@@ -593,16 +633,15 @@ func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 		FolderPath:     func(b bots.Bot) string { return a.snapshot().WorktreeByID[b.WorkspaceID].Path },
 		LoadConnectors: func(b bots.Bot, refresh bool, finish func(bots.ConnectorStatus, error)) {
 			cl := a.Client()
-			local, err := a.botsLocal()
-			if err != nil {
-				finish(bots.ConnectorStatus{}, err)
+			if cl == nil {
+				finish(bots.ConnectorStatus{}, errBotsNotHere)
 				return
 			}
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), botsCallTimeout)
 				defer cancel()
 				var status bots.ConnectorStatus
-				err := local.Call(ctx, "bots.connectors", map[string]any{"botId": b.ID, "refresh": refresh}, &status)
+				err := a.callBotRPC(ctx, cl, "bots.connectors", map[string]any{"botId": b.ID, "refresh": refresh}, &status)
 				a.postUI(func() {
 					if cl == a.Client() {
 						finish(status, err)
@@ -1082,7 +1121,7 @@ func (a *App) renderNewBot(p theme.Palette) {
 		return at.agents.failed || (!at.chat.checked.IsZero() && len(at.chat.agents) == 0)
 	}
 	cb.OtherAgents = func() []string { return bots.OtherInstalledAgents(found().agents.agents) }
-	if cl := a.Client(); cl != nil && cl.Local != nil {
+	if cl := a.Client(); cl != nil {
 		cb.OnRescan = a.rescanBotAgents
 	}
 	bots.RenderNewBot(a.Bots, cb, func() map[string]bool { return found().chat.runnable })
@@ -1091,7 +1130,7 @@ func (a *App) renderNewBot(p theme.Palette) {
 // rescanBotAgents has the host look for its agents again.
 func (a *App) rescanBotAgents() {
 	cl := a.Client()
-	if cl == nil || cl.Local == nil || a.Bots.Busy["rescan"] {
+	if cl == nil || a.Bots.Busy["rescan"] {
 		return
 	}
 	a.Bots.Busy["rescan"] = true

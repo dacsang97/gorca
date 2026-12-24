@@ -2564,7 +2564,21 @@ func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Reque
 
 	case "worktree.lineageList":
 		ws := c.currentWorkspace()
-		return map[string]any{"lineageByWorktreeId": ws.WorktreeLineageByID}, nil, true
+		lineage := ws.WorktreeLineageByID
+		if lineage == nil {
+			lineage = map[string]profile.WorktreeLineage{}
+		}
+		out := map[string]any{
+			"lineage":           lineage,
+			"workspaceLineage":  map[string]any{},
+			"crossStoreLineage": map[string]any{},
+		}
+		if c.server != nil {
+			if ident := c.server.currentIdentity(); ident != nil && ident.Descriptor.InstallationID != "" {
+				out["installationId"] = ident.Descriptor.InstallationID
+			}
+		}
+		return out, nil, true
 
 	case "worktree.autoName", "worktree.autoRenameBranch":
 		return map[string]any{"renamed": false}, nil, true
