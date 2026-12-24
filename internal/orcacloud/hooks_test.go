@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,13 +18,22 @@ import (
 )
 
 type hookRuntime struct {
-	target   orcarpc.CloudWebhookTarget
-	received chan orcarpc.CloudWebhookCall
+	target    orcarpc.CloudWebhookTarget
+	received  chan orcarpc.CloudWebhookCall
+	mu        sync.Mutex
+	cloudURLs map[string]string
 }
 
 func (rt *hookRuntime) Call(_ context.Context, method string, params, out any) error {
 	switch method {
 	case "webhooks.cloudTargets":
+		if p, ok := params.(map[string]any); ok {
+			if urls, ok := p["cloudUrls"].(map[string]string); ok {
+				rt.mu.Lock()
+				rt.cloudURLs = urls
+				rt.mu.Unlock()
+			}
+		}
 		raw, err := json.Marshal(map[string]any{"targets": []orcarpc.CloudWebhookTarget{rt.target}})
 		if err != nil {
 			return err
@@ -34,6 +44,16 @@ func (rt *hookRuntime) Call(_ context.Context, method string, params, out any) e
 		return json.Unmarshal([]byte(`{"state":"started"}`), out)
 	}
 	return errors.New("wrong method")
+}
+
+func (rt *hookRuntime) snapshotCloudURLs() map[string]string {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	out := make(map[string]string, len(rt.cloudURLs))
+	for k, v := range rt.cloudURLs {
+		out[k] = v
+	}
+	return out
 }
 
 func TestCloudWebhookLifecycle(t *testing.T) {
@@ -168,6 +188,9 @@ func TestCloudWebhookLifecycle(t *testing.T) {
 	}
 	actions <- HookAction{local, "enable"}
 	wait(func(st HookStatus) bool { return st.Hooks[local].State == "live" })
+	if urls := rt.snapshotCloudURLs(); urls[local] != "https://hooks.example.com/hooks/"+remote {
+		t.Fatalf("expected published cloud URL, got %v", urls)
+	}
 	select {
 	case <-ack:
 	case <-ctx.Done():
@@ -195,6 +218,9 @@ func TestCloudWebhookLifecycle(t *testing.T) {
 	wait(func(st HookStatus) bool { return st.SampleSent })
 	actions <- HookAction{local, "remove"}
 	wait(func(st HookStatus) bool { return len(st.Hooks) == 0 })
+	if urls := rt.snapshotCloudURLs(); len(urls) != 0 {
+		t.Fatalf("expected cloud URLs cleared after remove, got %v", urls)
+	}
 	cancel()
 	<-stopped
 }

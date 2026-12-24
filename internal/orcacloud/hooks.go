@@ -41,14 +41,15 @@ type localCaller interface {
 
 type bridge struct {
 	connector
-	local      localCaller
-	path       string
-	hooks      map[string]Hook
-	targets    map[string]orcarpc.CloudWebhookTarget
-	tombstoned map[string]bool
-	revision   int64
-	inventory  [32]byte
-	version    string
+	local         localCaller
+	path          string
+	hooks         map[string]Hook
+	targets       map[string]orcarpc.CloudWebhookTarget
+	tombstoned    map[string]bool
+	publishedURLs map[string]string
+	revision      int64
+	inventory     [32]byte
+	version       string
 }
 
 var (
@@ -94,11 +95,36 @@ func (b *bridge) persist() error {
 	return orcad.WritePrivateFileAtomic(b.path, data)
 }
 
-func (b *bridge) syncTargets(ctx context.Context, add string) error {
+func (b *bridge) cloudURLs() map[string]string {
+	out := make(map[string]string, len(b.hooks))
+	for id, h := range b.hooks {
+		out[id] = h.URL
+	}
+	return out
+}
+
+func (b *bridge) publishCloudURLs(ctx context.Context) error {
+	urls := b.cloudURLs()
+	if maps.Equal(urls, b.publishedURLs) {
+		return nil
+	}
 	var snapshot struct{ Targets []orcarpc.CloudWebhookTarget }
-	if err := b.local.Call(ctx, "webhooks.cloudTargets", map[string]string{"profileId": b.client.profile}, &snapshot); err != nil {
+	req := map[string]any{"profileId": b.client.profile, "cloudUrls": urls}
+	if err := b.local.Call(ctx, "webhooks.cloudTargets", req, &snapshot); err != nil {
 		return err
 	}
+	b.publishedURLs = urls
+	return nil
+}
+
+func (b *bridge) syncTargets(ctx context.Context, add string) error {
+	urls := b.cloudURLs()
+	var snapshot struct{ Targets []orcarpc.CloudWebhookTarget }
+	req := map[string]any{"profileId": b.client.profile, "cloudUrls": urls}
+	if err := b.local.Call(ctx, "webhooks.cloudTargets", req, &snapshot); err != nil {
+		return err
+	}
+	b.publishedURLs = urls
 	b.targets = map[string]orcarpc.CloudWebhookTarget{}
 	for _, t := range snapshot.Targets {
 		h, linked := b.hooks[t.HookID]
@@ -171,7 +197,7 @@ func (b *bridge) syncTargets(ctx context.Context, add string) error {
 			return err
 		}
 	}
-	return nil
+	return b.publishCloudURLs(ctx)
 }
 
 func (b *bridge) callWithHelloRetry(ctx context.Context, method, path string, body, out any) error {
@@ -335,7 +361,11 @@ func (b *bridge) apply(ctx context.Context, a HookAction) (hookActionResult, err
 	}
 	switch a.Action {
 	case "remove":
-		return hookActionResult{}, b.remove(ctx, a.LocalID, h)
+		if err := b.remove(ctx, a.LocalID, h); err != nil {
+			return hookActionResult{}, err
+		}
+		_ = b.publishCloudURLs(ctx)
+		return hookActionResult{}, nil
 	case "copy", "copy-url":
 		var answer struct{ Key string }
 		err := b.call(ctx, "POST", "webhooks/"+h.HookID+"/reveal", map[string]int{"v": 1}, &answer)

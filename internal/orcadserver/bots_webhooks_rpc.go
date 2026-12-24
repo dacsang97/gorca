@@ -119,7 +119,10 @@ func (s *runtimeServer) webhookAccess(ctx context.Context, raw json.RawMessage, 
 func (s *runtimeServer) webhookSummary(ctx context.Context, row webhookRow) map[string]any {
 	auto, rule, ok := s.webhookAutomation(ctx, row)
 	state := "live"
-	url := s.webhookURL(row.HookID)
+	url := s.webhookCloudURL(row.HookID)
+	if url == "" {
+		url = s.webhookURL(row.HookID)
+	}
 	switch {
 	case !ok:
 		state = "orphaned"
