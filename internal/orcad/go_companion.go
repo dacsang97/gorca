@@ -45,6 +45,8 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage st
 		}
 		if stable, actErr := activateRuntimeImage(dir, image, previousImage); actErr == nil {
 			image = stable
+			// Updates restart through here: the app may have been replaced since the last record.
+			recordDesktopSource(image)
 			_ = activateStagedConPTYAssets(dir, previousImage)
 		}
 		cliImage := image
