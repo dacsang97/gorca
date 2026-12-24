@@ -153,7 +153,7 @@ func TestAutomationScheduleSparseCronAcrossUTCDayBoundaries(t *testing.T) {
 }
 
 func TestAutomationScheduleCronRetainsRepeatedHour(t *testing.T) {
-	const cron, zone = "*/30 1 1 11 *", "America/New_York"
+	const cron, zone = "*/30 0-1 1 11 *", "America/New_York"
 	first := time.Date(2026, time.November, 1, 5, 30, 0, 0, time.UTC).UnixMilli()
 	second := time.Date(2026, time.November, 1, 6, 0, 0, 0, time.UTC).UnixMilli()
 	next, err := NextAutomationOccurrenceAfter(cron, first, first, zone)
@@ -163,6 +163,39 @@ func TestAutomationScheduleCronRetainsRepeatedHour(t *testing.T) {
 	latest, ok := LatestAutomationOccurrenceAtOrBefore(cron, first, second, zone)
 	if !ok || latest != second {
 		t.Fatalf("latest = %v, %v; want second pass at %v", time.UnixMilli(latest).UTC(), ok, time.UnixMilli(second).UTC())
+	}
+}
+
+func TestAutomationScheduleFixedCronDST(t *testing.T) {
+	parse := func(s string) int64 {
+		ts, err := time.Parse(time.RFC3339, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ts.UnixMilli()
+	}
+	const ny = "America/New_York"
+	const nuuk = "America/Nuuk"
+	for _, tt := range []struct {
+		zone, rule, after, want string
+	}{
+		{ny, "*/30 2 * * *", "2026-03-08T06:59:00Z", "2026-03-08T07:00:00Z"},
+		{ny, "*/30 1 * * *", "2026-11-01T05:30:00Z", "2026-11-02T06:00:00Z"},
+		{ny, "*/15 0-6 * * *", "2026-11-01T05:45:00Z", "2026-11-01T06:00:00Z"},
+		{ny, "*/1 1 * * *", "2026-11-01T05:59:00Z", "2026-11-01T06:00:00Z"},
+		{nuuk, "*/30 23 * * *", "2026-03-29T01:00:00Z", "2026-03-29T01:30:00Z"},
+		{nuuk, "FREQ=WEEKLY;BYDAY=SA;BYHOUR=23;BYMINUTE=30", "2026-03-29T01:00:00Z", "2026-03-29T01:30:00Z"},
+		{nuuk, "FREQ=WEEKLY;BYDAY=SU;BYHOUR=23;BYMINUTE=30", "2026-03-29T01:00:00Z", "2026-03-30T00:30:00Z"},
+	} {
+		t.Run(tt.zone+"/"+tt.rule, func(t *testing.T) {
+			start, after, want := parse("2026-01-01T00:00:00Z"), parse(tt.after), parse(tt.want)
+			if got, err := NextAutomationOccurrenceAfter(tt.rule, start, after, tt.zone); err != nil || got != want {
+				t.Fatalf("next = %s (%v), want %s", time.UnixMilli(got).UTC(), err, tt.want)
+			}
+			if got, ok := LatestAutomationOccurrenceAtOrBefore(tt.rule, start, want, tt.zone); !ok || got != want {
+				t.Fatalf("latest = %s (%v), want %s", time.UnixMilli(got).UTC(), ok, tt.want)
+			}
+		})
 	}
 }
 

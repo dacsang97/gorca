@@ -534,7 +534,8 @@ func parseAutomationCron(expr string, strictInput bool) (ParsedSchedule, error) 
 		HourValues:           hrs,
 		DayOfMonthRestricted: isCronFieldRestricted(parts[2]),
 		DayOfWeekRestricted:  isCronFieldRestricted(parts[4]),
-		FixedTime:            isCronFieldRestricted(parts[0]) && isCronFieldRestricted(parts[1]),
+		FixedTime: isCronFieldRestricted(parts[1]) &&
+			(isCronFieldRestricted(parts[0]) || (len(mins) < 60 && !hasNeighboringCronHours(hrs))),
 	}
 	for _, v := range mins {
 		out.Minutes[v] = true
@@ -696,22 +697,25 @@ func CronHasPossibleOccurrence(rule ParsedSchedule, anchorMS int64, loc *time.Lo
 	return false
 }
 
-func rruleDayMatches(rule ParsedSchedule, tsMS int64, loc *time.Location) bool {
-	if rule.Freq == "DAILY" {
-		return true
+func hasNeighboringCronHours(hours []int) bool {
+	for i := 1; i < len(hours); i++ {
+		if hours[i] == hours[i-1]+1 {
+			return true
+		}
 	}
-	w := wallFieldsAt(tsMS, loc)
-	code := automationDayCodes[w.weekday]
-	return slices.Contains(rule.ByDay, code)
+	return hours[0] == 0 && hours[len(hours)-1] == 23
 }
 
 func candidateTimesOnDay(rule ParsedSchedule, y, m, d int, loc *time.Location) []int64 {
 	if rule.Kind == "rrule" {
-		cand := resolveWallInstant(y, m, d, rule.ByHour, rule.ByMinute, loc)
-		if rruleDayMatches(rule, cand, loc) {
-			return []int64{cand}
+		if rule.Freq != "DAILY" {
+			// BYDAY refers to the scheduled date, even if a gap pushes the run past midnight.
+			weekday := time.Date(y, time.Month(m), d, 0, 0, 0, 0, time.UTC).Weekday()
+			if !slices.Contains(rule.ByDay, automationDayCodes[weekday]) {
+				return nil
+			}
 		}
-		return nil
+		return []int64{resolveWallInstant(y, m, d, rule.ByHour, rule.ByMinute, loc)}
 	}
 	dayStart := resolveWallInstant(y, m, d, 0, 0, loc)
 	if !cronWallDateMatches(&rule, wallFieldsAt(dayStart, loc)) {
@@ -731,15 +735,25 @@ func scanScheduleDays(rule ParsedSchedule, anchorMS int64, direction int, maxDay
 	for i := 0; i < maxDays; i++ {
 		var nearest int64
 		hasNearest := false
-		for _, cand := range candidateTimesOnDay(rule, y, m, d, loc) {
+		consider := func(cand int64) {
 			inRange := (direction == 1 && cand > anchorMS) || (direction == -1 && cand <= anchorMS)
 			if !inRange {
-				continue
+				return
 			}
 			if !hasNearest || (direction == 1 && cand < nearest) || (direction == -1 && cand > nearest) {
 				nearest = cand
 				hasNearest = true
 			}
+		}
+		if i == 0 {
+			// A gap can shift the previous day's late runs into the anchor date.
+			py, pm, pd := addCalendarDays(y, m, d, -1)
+			for _, cand := range candidateTimesOnDay(rule, py, pm, pd, loc) {
+				consider(cand)
+			}
+		}
+		for _, cand := range candidateTimesOnDay(rule, y, m, d, loc) {
+			consider(cand)
 		}
 		if hasNearest {
 			return nearest, true
