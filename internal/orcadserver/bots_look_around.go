@@ -229,9 +229,7 @@ var lookAroundReadCommands = map[string][][]string{
 	},
 }
 
-var (
-	lookOrcaRefused = regexp.MustCompile(`^--(join|download|out|offer|environment|pairing-code)`)
-)
+var lookOrcaRefused = regexp.MustCompile(`^--(join|download|out|offer|environment|pairing-code)`)
 
 // lookAroundOutsidePath: an argument (or a flag's value) naming a path outside the folder the
 // command runs in: absolute, from a home folder, or climbing out.
