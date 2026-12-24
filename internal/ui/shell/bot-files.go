@@ -36,9 +36,14 @@ func (f *botFilesPanel) reset() {
 
 func (a *App) renderBotFiles(b bots.Bot, p theme.Palette) {
 	ui.DynamicOn(func() *orcarpc.Client {
-		if cl := a.trackedClient(); b.WorkspaceID != "" && cl != nil {
+		a.rev.Track()
+		if b.WorkspaceID == "" {
+			return nil
+		}
+		if cl := a.cachedBotClient(b.MachineID); cl != nil {
 			return cl
 		}
+		a.ensureBotClientAsync(b.MachineID)
 		return nil
 	}, func(cl *orcarpc.Client) {
 		if cl == nil {
@@ -51,7 +56,7 @@ func (a *App) renderBotFiles(b bots.Bot, p theme.Palette) {
 
 func (a *App) renderBotFolder(cl *orcarpc.Client, b bots.Bot, p theme.Palette) {
 	f := &a.botsMeta.files
-	folder := rx.Derive(func() string { return a.snapshot().WorktreeByID[b.WorkspaceID].Path })
+	folder := rx.Derive(func() string { return a.botWorkspacePath(b) })
 	ui.Watch(folder.Get, func(folder, _ string) {
 		if f.tree.ConfigureWorkspaceScope(cl, b.WorkspaceID, b.Name, folder, "") {
 			f.reset()
@@ -64,7 +69,7 @@ func (a *App) renderBotFolder(cl *orcarpc.Client, b bots.Bot, p theme.Palette) {
 			uikit.Segmented(f.mode, []string{"Browse", "Search"}, p, uikit.SegmentedProps{Size: theme.SizeSM}).Key("file-mode")
 			ui.Box().Style(s.Grow(1))
 			uikit.ActionIcon(icons.File, p, uikit.ActionIconProps{Title: "Find bot file", Tooltip: "Find file by name", BoxSize: theme.ControlSM}).Key("quick-open").OnClick(f.search.OpenQuickOpen)
-			ui.Show(hasFolder, func() {
+			ui.Show(func() bool { return hasFolder() && b.MachineID == "" }, func() {
 				uikit.ActionIcon(icons.Folder, p, uikit.ActionIconProps{Title: "Reveal bot folder", Tooltip: "Show in file manager", BoxSize: theme.ControlSM}).Key("reveal").OnClick(func() {
 					mygo.Shell.ShowItemInFolder(folder.Peek())
 				})
@@ -79,7 +84,7 @@ func (a *App) renderBotFolder(cl *orcarpc.Client, b bots.Bot, p theme.Palette) {
 					defer cancel()
 					matches, err := cl.FilesSearch(ctx, r.WorktreeID, r.Query, 100)
 					a.postUI(func() {
-						if a.Client() == cl {
+						if a.cachedBotClient(b.MachineID) == cl {
 							f.search.CompleteContent(r, matches, err)
 						}
 					})
@@ -91,7 +96,7 @@ func (a *App) renderBotFolder(cl *orcarpc.Client, b bots.Bot, p theme.Palette) {
 					defer cancel()
 					paths, err := cl.FilesSearchPaths(ctx, r.WorktreeID, r.Query, 32)
 					a.postUI(func() {
-						if a.Client() == cl {
+						if a.cachedBotClient(b.MachineID) == cl {
 							f.search.CompletePaths(r, paths, err)
 						}
 					})
@@ -102,9 +107,9 @@ func (a *App) renderBotFolder(cl *orcarpc.Client, b bots.Bot, p theme.Palette) {
 			explorer.RenderContentSearchPanel(f.search, search)
 		}, func() {
 			explorer.RenderTree(f.tree, explorer.TreeCallbacks{
-				BrowseOnly: true, CanReveal: hasFolder, OnRevealPath: mygo.Shell.ShowItemInFolder, Palette: p,
+				BrowseOnly: true, CanReveal: func() bool { return hasFolder() && b.MachineID == "" }, OnRevealPath: mygo.Shell.ShowItemInFolder, Palette: p,
 				ActiveFile: func() string { a.Bots.Rev.Track(); return a.Bots.Editing },
-				OnLoadDir:  func(id, dir string, reload bool) { go a.loadTreeDir(f.tree, id, dir, reload) },
+				OnLoadDir:  func(id, dir string, reload bool) { go a.loadTreeDirFor(cl, f.tree, id, dir, reload) },
 				OnOpenFile: func(id, file string) {
 					if id == b.WorkspaceID {
 						a.openBotFile(b, file)

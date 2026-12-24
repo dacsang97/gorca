@@ -92,11 +92,26 @@ func (a *App) installedAgentInventory(worktreeID string) (*orcarpc.Client, agent
 func (a *App) chatInventory(cl *orcarpc.Client) chatAgentInventory {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	inventory := a.launcher.chat
-	if cl == nil || a.client != cl || inventory.loading || time.Since(inventory.checked) < agentInventoryTTL {
+	if cl == nil {
+		return chatAgentInventory{}
+	}
+	host := &a.launcher
+	isPrimary := a.client == cl
+	if !isPrimary {
+		if a.remoteLaunchers == nil {
+			a.remoteLaunchers = make(map[*orcarpc.Client]*launcherHost)
+		}
+		host = a.remoteLaunchers[cl]
+		if host == nil {
+			host = &launcherHost{}
+			a.remoteLaunchers[cl] = host
+		}
+	}
+	inventory := host.chat
+	if inventory.loading || time.Since(inventory.checked) < agentInventoryTTL {
 		return inventory
 	}
-	a.launcher.chat.loading = true
+	host.chat.loading = true
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
@@ -111,11 +126,11 @@ func (a *App) chatInventory(cl *orcarpc.Client) chatAgentInventory {
 			}
 		}
 		a.mu.Lock()
-		if a.client != cl {
+		if isPrimary && a.client != cl {
 			a.mu.Unlock()
 			return
 		}
-		a.launcher.chat = chatAgentInventory{agents: agents, runnable: runnable, checked: time.Now()}
+		host.chat = chatAgentInventory{agents: agents, runnable: runnable, checked: time.Now()}
 		a.mu.Unlock()
 		a.InvalidateViews()
 	}()
@@ -132,19 +147,34 @@ func (a *App) chatAgents(cl *orcarpc.Client) map[string]bool {
 func (a *App) agentCatalog(cl *orcarpc.Client, agentID string) modelCatalogEntry {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	entry, known := a.launcher.catalogs[agentID]
+	if cl == nil {
+		return modelCatalogEntry{models: tabstrip.LauncherModels{Status: uikit.ModelsLoading}}
+	}
+	host := &a.launcher
+	isPrimary := a.client == cl
+	if !isPrimary {
+		if a.remoteLaunchers == nil {
+			a.remoteLaunchers = make(map[*orcarpc.Client]*launcherHost)
+		}
+		host = a.remoteLaunchers[cl]
+		if host == nil {
+			host = &launcherHost{}
+			a.remoteLaunchers[cl] = host
+		}
+	}
+	entry, known := host.catalogs[agentID]
 	if !known {
 		entry.models.Status = uikit.ModelsLoading
 	}
-	if cl == nil || a.client != cl || entry.loading || time.Since(entry.checked) < modelCatalogTTL {
+	if entry.loading || time.Since(entry.checked) < modelCatalogTTL {
 		return entry
 	}
-	if a.launcher.catalogs == nil {
-		a.launcher.catalogs = make(map[string]modelCatalogEntry)
+	if host.catalogs == nil {
+		host.catalogs = make(map[string]modelCatalogEntry)
 	}
 	entry.loading = true
-	a.launcher.catalogs[agentID] = entry
-	go a.loadAgentModels(cl, agentID)
+	host.catalogs[agentID] = entry
+	go a.loadAgentModelsOn(host, isPrimary, cl, agentID)
 	return entry
 }
 
@@ -158,16 +188,16 @@ func (a *App) chatAgentModels(cl *orcarpc.Client, agentID string) chatpane.Agent
 	return chatpane.AgentModels{Status: entry.models.Status, Models: entry.chat}
 }
 
-// loadAgentModels fetches agent's models and, while the host is still asking
+// loadAgentModelsOn fetches agent's models and, while the host is still asking
 // the agent's CLI, waits for that listing so the panel fills in by itself.
-func (a *App) loadAgentModels(cl *orcarpc.Client, agentID string) {
+func (a *App) loadAgentModelsOn(host *launcherHost, isPrimary bool, cl *orcarpc.Client, agentID string) {
 	for attempt := 0; ; attempt++ {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		catalog, err := cl.AgentSessionModelCatalog(ctx, agentID, attempt > 0)
 		cancel()
 		listing := err == nil && catalog.ListingInProgress && attempt < modelListingWaits
 		a.mu.Lock()
-		if a.client != cl {
+		if isPrimary && a.client != cl {
 			a.mu.Unlock()
 			return
 		}
@@ -175,7 +205,10 @@ func (a *App) loadAgentModels(cl *orcarpc.Client, agentID string) {
 		if catalog != nil {
 			entry.chat = catalog.Models
 		}
-		a.launcher.catalogs[agentID] = entry
+		if host.catalogs == nil {
+			host.catalogs = make(map[string]modelCatalogEntry)
+		}
+		host.catalogs[agentID] = entry
 		a.mu.Unlock()
 		a.InvalidateViews()
 		if !listing {

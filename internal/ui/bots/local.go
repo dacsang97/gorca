@@ -31,6 +31,8 @@ type Source struct {
 type Group struct {
 	FolderWorkspaceID string `json:"folderWorkspaceId"`
 	ID, Name          string
+	MachineID         string
+	MachineName       string
 	Revision          int
 	Members           []GroupMember
 	Threads           []struct {

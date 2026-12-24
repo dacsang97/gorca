@@ -43,7 +43,7 @@ func (v *view) panelPeople() {
 		ui.Column().Style(fill, style.Padding(10, 10, 14, 10), style.Gap(8)).Children(func() {
 			v.remade(func() string {
 				b := ui.Untrack(v.bot)
-				return fmt.Sprint(v.s.IsDesktop, b.Name, b.Members, v.s.Panel.people.source)
+				return fmt.Sprint(v.s.BotIsDesktop(b), b.Name, b.Members, v.s.Panel.people.source)
 			}, v.people)
 		})
 	})
@@ -61,7 +61,8 @@ func (v *view) people() {
 			v.cb.OnMembers(b, next)
 		}
 	}
-	locked := !s.IsDesktop || v.cb.OnMembers == nil
+	desktop := s.BotIsDesktop(b)
+	locked := !desktop || v.cb.OnMembers == nil
 	for _, m := range b.Members {
 		v.person(m, locked, func() {
 			var keep []Member
@@ -73,7 +74,7 @@ func (v *view) people() {
 			replace(keep)
 		})
 	}
-	if !s.IsDesktop {
+	if !desktop {
 		v.panelNote("Change who can ask from the GOrca app on the computer that runs this bot.")
 		return
 	}

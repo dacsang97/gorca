@@ -68,8 +68,7 @@ func (a *App) renderBotFork(b bots.Bot) func(sessionID string, it func() *orcarp
 // reported at the source and ends the intent; an unknown outcome (no answer) keeps it, so trying
 // again asks for the same fork.
 func (a *App) forkBotReply(b bots.Bot, sess *chatpane.SessionState, it *orcarpc.ChatItem) {
-	cl := a.Client()
-	if cl == nil {
+	if a.Client() == nil && a.ConnectMachine == nil {
 		a.PostToast("Fork failed: not connected")
 		return
 	}
@@ -91,7 +90,11 @@ func (a *App) forkBotReply(b bots.Bot, sess *chatpane.SessionState, it *orcarpc.
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), botsCallTimeout)
 		defer cancel()
-		res, err := cl.AgentSessionFork(ctx, params)
+		cl, err := a.botClientFor(ctx, b.MachineID)
+		var res *orcarpc.AgentSessionCreateResult
+		if err == nil {
+			res, err = cl.AgentSessionFork(ctx, params)
+		}
 		var refusal *orcarpc.AgentSessionRefusal
 		refused := errors.As(err, &refusal)
 		if err == nil {

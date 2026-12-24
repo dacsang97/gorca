@@ -390,13 +390,20 @@ func (v *view) groupFaces(groupID string, size float32) {
 
 // groupRow is what the sidebar shows of a group: its newest post and how long ago.
 type groupRow struct {
-	id, name, line string
-	at             int64
-	current        bool
+	id, name, line, host string
+	at                   int64
+	current              bool
 }
 
 func (s *State) groupRow(g Group, active bool) groupRow {
-	row := groupRow{id: g.ID, name: g.Name, line: fmt.Sprintf("%d bots", len(g.Members)), current: active && s.Page == "" && s.GroupID == g.ID}
+	var host string
+	if g.MachineID != "" {
+		host = g.MachineName
+		if host == "" {
+			host = "Remote"
+		}
+	}
+	row := groupRow{id: g.ID, name: g.Name, host: host, line: fmt.Sprintf("%d bots", len(g.Members)), current: active && s.Page == "" && s.GroupID == g.ID}
 	if l := g.Latest; l != nil {
 		author := "You"
 		if l.AuthorName != nil {
@@ -435,7 +442,15 @@ func (v *view) groupRow(row func() groupRow, ago clock) {
 							ui.Text(name).Style(grow, oneLine, style.FontSize(theme.FontBase), medium, style.TextColor(p.TextPrimary))
 							v.age(ago, func() int64 { return row().at })
 						})
-						ui.Text(func() string { return row().line }).Style(v.small(p.TextMuted), oneLine, style.MinWidth(0))
+						ui.Row().Style(fill, style.Align(style.Center), style.Gap(4)).Children(func() {
+							ui.Show(func() bool { return row().host != "" }, func() {
+								ui.Row().Style(style.Align(style.Center), style.Gap(3), style.NoShrink(true)).Children(func() {
+									ui.Icon(icons.Server).Style(square(11), style.TextColor(p.TextMuted))
+									ui.Text(func() string { return row().host }).Style(v.small(p.TextMuted), style.NoShrink(true))
+								})
+							})
+							ui.Text(func() string { return row().line }).Style(v.small(p.TextMuted), oneLine, grow, style.MinWidth(0))
+						})
 					})
 				})
 			})

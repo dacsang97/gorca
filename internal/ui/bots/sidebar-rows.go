@@ -15,15 +15,15 @@ import (
 
 // botRow is what the list shows of a bot and its chats.
 type botRow struct {
-	id, name, line     string
-	face               face
-	at                 int64
-	waiting            int // on the owner
-	running, current   bool
-	foldable, expanded bool
-	searching          bool
-	showOlder          bool
-	chats, older       []chatRow
+	id, name, line, host string
+	face                 face
+	at                   int64
+	waiting              int // on the owner
+	running, current     bool
+	foldable, expanded   bool
+	searching            bool
+	showOlder            bool
+	chats, older         []chatRow
 }
 
 // chatRow is what a list shows of a chat.
@@ -51,12 +51,19 @@ func (v *view) botRows(active bool) []botRow {
 	var rows []botRow
 	for _, entry := range s.sidebarEntries(v.cb, active) {
 		b, chats := entry.bot, entry.chats
-		match := strings.Contains(strings.ToLower(b.Name+" "+b.Agent+" "+b.Specialty), query)
+		match := strings.Contains(strings.ToLower(b.Name+" "+b.Agent+" "+b.Specialty+" "+b.MachineName), query)
 		if !match && !slices.ContainsFunc(chats, func(ch Chat) bool { return !ch.Closed && chatMatches(b, ch, query) }) {
 			continue
 		}
+		var host string
+		if b.MachineID != "" {
+			host = b.MachineName
+			if host == "" {
+				host = "Remote"
+			}
+		}
 		row := botRow{
-			id: b.ID, name: b.Name, face: faceOf(b), waiting: s.NeedsYou(b.ID) + s.PendingTools(b.ID),
+			id: b.ID, name: b.Name, host: host, face: faceOf(b), waiting: s.NeedsYou(b.ID) + s.PendingTools(b.ID),
 			current:   active && s.Page == "" && s.GroupID == "" && b.ID == s.SelectedID,
 			foldable:  b.foldable(),
 			searching: query != "", showOlder: s.ShowOlder[b.ID],
@@ -112,7 +119,15 @@ func (v *view) botRow(row func() botRow, ago clock, visible func() []string) {
 							ui.Text(name).Style(grow, oneLine, style.FontSize(theme.FontBase), medium, style.TextColor(p.TextPrimary))
 							v.age(ago, func() int64 { return row().at })
 						})
-						ui.Text(func() string { return row().line }).Style(v.small(p.TextMuted), oneLine, style.MinWidth(0))
+						ui.Row().Style(fill, style.Align(style.Center), style.Gap(4)).Children(func() {
+							ui.Show(func() bool { return row().host != "" }, func() {
+								ui.Row().Style(style.Align(style.Center), style.Gap(3), style.NoShrink(true)).Children(func() {
+									ui.Icon(icons.Server).Style(square(11), style.TextColor(p.TextMuted))
+									ui.Text(func() string { return row().host }).Style(v.small(p.TextMuted), style.NoShrink(true))
+								})
+							})
+							ui.Text(func() string { return row().line }).Style(v.small(p.TextMuted), oneLine, grow, style.MinWidth(0))
+						})
 					})
 				})
 			})

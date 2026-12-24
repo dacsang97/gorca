@@ -58,7 +58,7 @@ func (v *view) schedules() {
 			})
 		})
 		ui.Show(func() bool { return len(automations.Get()) > 0 }, func() {
-			ui.Show(v.read(func() bool { return !s.IsDesktop }), func() { v.panelNote(NoDesktopNote) })
+			ui.Show(v.read(func() bool { return !s.BotIsDesktop(v.bot()) }), func() { v.panelNote(NoDesktopNote) })
 			uikit.SectionGroup("Prechecks", "A precheck is a shell command that runs as you before an automation starts, outside any agent's permission mode. GOrca asks you to confirm it.", v.p, func() {
 				type row struct{ id, name string }
 				rows := rx.DeriveDeep(func() []row {
@@ -122,7 +122,7 @@ func (v *view) precheckRow(id, name string) {
 			v.input(draft, func(text string) { s.PrecheckDrafts[id] = text }, uikit.InputProps{Placeholder: "No precheck", Label: "Precheck for " + name}).Key("precheck-" + id)
 		})
 		key := "precheck-set-" + id
-		uikit.Button("Set", v.p, uikit.ButtonProps{Size: theme.SizeSM, Loading: v.busy(key), Disabled: v.read(func() bool { return !s.IsDesktop || draft() == automation().Precheck })}).
+		uikit.Button("Set", v.p, uikit.ButtonProps{Size: theme.SizeSM, Loading: v.busy(key), Disabled: v.read(func() bool { return !s.BotIsDesktop(v.bot()) || draft() == automation().Precheck })}).
 			Key(key).OnClick(func() {
 			if v.cb.OnSetPrecheck != nil {
 				v.change(func() {

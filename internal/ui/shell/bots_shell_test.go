@@ -18,6 +18,7 @@ import (
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/apprail"
 	"github.com/dacsang97/gorca/internal/ui/bots"
+	"github.com/dacsang97/gorca/internal/ui/sidebar"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -838,5 +839,231 @@ func TestPollBotsMetaRepollsAfterMachineSwitchDuringFlight(t *testing.T) {
 	app.pollBotsMeta(false)
 	if !app.botsMeta.repoll.Load() {
 		t.Fatal("pollBotsMeta did not schedule repoll while outgoing poll was in flight")
+	}
+}
+
+func TestReloadBotsAggregatesLocalAndConnectedRemoteMachines(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	localCalls := make([]string, 0)
+	remoteCalls := make([]string, 0)
+	var mu sync.Mutex
+
+	localClient := newTestLocalClient(t, func(_ context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
+		mu.Lock()
+		localCalls = append(localCalls, req.Method)
+		mu.Unlock()
+		switch req.Method {
+		case "bots.list":
+			return map[string]any{
+				"botsEnabled": true,
+				"isDesktop":   true,
+				"bots": []map[string]any{
+					{"id": "local-bot", "name": "Hehe", "agent": "omp", "folderWorkspaceId": "ws-local"},
+				},
+			}, nil
+		case "bots.groups.list":
+			return map[string]any{"groups": []any{}}, nil
+		case "bots.chats":
+			return map[string]any{"chats": []any{}}, nil
+		case "ui.get":
+			return map[string]any{"ui": map[string]any{}}, nil
+		case "status.get":
+			return map[string]any{"machineName": "Evan's Mac"}, nil
+		}
+		return nil, nil
+	})
+
+	remoteClient := newTestLocalClient(t, func(_ context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
+		mu.Lock()
+		remoteCalls = append(remoteCalls, req.Method)
+		mu.Unlock()
+		switch req.Method {
+		case "bots.list":
+			return map[string]any{
+				"botsEnabled": true,
+				"isDesktop":   false,
+				"bots": []map[string]any{
+					{"id": "remote-samwise", "name": "Samwise", "agent": "omp", "folderWorkspaceId": "ws-samwise"},
+					{"id": "remote-reviewer", "name": "GOrca Reviewer", "agent": "omp", "folderWorkspaceId": "ws-reviewer"},
+				},
+			}, nil
+		case "bots.groups.list":
+			return map[string]any{
+				"groups": []map[string]any{
+					{"id": "grp-mini", "name": "Mini Crew", "folderWorkspaceId": "ws-grp"},
+				},
+			}, nil
+		case "bots.chats":
+			return map[string]any{"chats": []any{}}, nil
+		case "bots.session.start":
+			return map[string]any{"sessionId": "sess-new"}, nil
+		case "bots.chats.search":
+			return map[string]any{"matches": []map[string]any{{"chatId": "c1"}}, "more": 0}, nil
+		}
+		return nil, nil
+	})
+
+	app.client = localClient
+	app.machineOrder = []string{"", "mini-1"}
+	app.machineNames = map[string]string{"mini-1": "Mac Mini 1"}
+	app.machineCatalogs = map[string]sidebar.MachineCatalog{
+		"":       {Name: "This computer"},
+		"mini-1": {ID: "mini-1", Name: "GHTs-Mac-mini.local", Status: ""},
+	}
+	app.ConnectMachine = func(_ context.Context, id string) (*orcarpc.Client, error) {
+		if id == "mini-1" {
+			return remoteClient, nil
+		}
+		return localClient, nil
+	}
+
+	queued := make(chan func(), 32)
+	app.PostUI = func(fn func()) { queued <- fn }
+	drainUI := func() {
+		t.Helper()
+		for {
+			select {
+			case fn := <-queued:
+				fn()
+			case <-time.After(150 * time.Millisecond):
+				return
+			}
+		}
+	}
+
+	app.refreshBotsList()
+	drainUI()
+
+	if len(app.Bots.Bots) != 3 {
+		t.Fatalf("expected 3 aggregated bots, got %d: %+v", len(app.Bots.Bots), app.Bots.Bots)
+	}
+	if !app.botsMeta.enabled.Load() || app.Bots.Unavailable != "" {
+		t.Fatalf("expected bots enabled, got enabled=%v unavailable=%q", app.botsMeta.enabled.Load(), app.Bots.Unavailable)
+	}
+	var samwise bots.Bot
+	for _, b := range app.Bots.Bots {
+		if b.ID == "remote-samwise" {
+			samwise = b
+		}
+	}
+	if samwise.MachineID != "mini-1" || samwise.MachineName != "Mac Mini 1" {
+		t.Fatalf("remote bot metadata mismatch: %+v", samwise)
+	}
+	if !app.Bots.IsDesktop || app.Bots.BotIsDesktop(samwise) {
+		t.Fatalf("expected local IsDesktop=true and remote BotIsDesktop=false, got state=%v bot=%v", app.Bots.IsDesktop, app.Bots.BotIsDesktop(samwise))
+	}
+	if len(app.Bots.Groups) != 1 || app.Bots.Groups[0].MachineID != "mini-1" || app.Bots.Groups[0].MachineName != "Mac Mini 1" {
+		t.Fatalf("expected remote group stamped with Mac Mini 1, got %+v", app.Bots.Groups)
+	}
+	homes := app.botHomeIDs()
+	if !homes["folder:ws-local"] || homes["folder:ws-samwise"] {
+		t.Fatalf("botHomeIDs should only include active machine workspaces: %+v", homes)
+	}
+
+	// Remote bot actions route to Mac Mini 1, not This computer.
+	app.botsCallbacks(theme.Dark).LocalActions.OnNewChat(samwise)
+	done := make(chan []string, 1)
+	app.searchBotChats(samwise, "status", func(ids []string, _ int, err error) {
+		if err != nil {
+			t.Errorf("searchBotChats failed: %v", err)
+		}
+		done <- ids
+	})
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case fn := <-queued:
+			fn()
+		case ids := <-done:
+			if len(ids) != 1 || ids[0] != "c1" {
+				t.Fatalf("searchBotChats got %v", ids)
+			}
+			goto searched
+		case <-deadline:
+			t.Fatal("timed out waiting for searchBotChats")
+		}
+	}
+searched:
+	drainUI()
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, m := range localCalls {
+		if m == "bots.session.start" || m == "bots.chats.search" {
+			t.Fatalf("remote bot RPC %q leaked to local client", m)
+		}
+	}
+	var sawStart, sawSearch bool
+	for _, m := range remoteCalls {
+		if m == "bots.session.start" {
+			sawStart = true
+		}
+		if m == "bots.chats.search" {
+			sawSearch = true
+		}
+	}
+	if !sawStart || !sawSearch {
+		t.Fatalf("expected bots.session.start and bots.chats.search on remote client, got %v", remoteCalls)
+	}
+}
+
+func TestReloadBotsShowsRemoteBotsWhenLocalBotsDisabled(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	localClient := newTestLocalClient(t, func(_ context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
+		switch req.Method {
+		case "bots.list":
+			return map[string]any{"botsEnabled": false, "isDesktop": true, "bots": []any{}}, nil
+		case "ui.get":
+			return map[string]any{"ui": map[string]any{}}, nil
+		}
+		return nil, nil
+	})
+	remoteClient := newTestLocalClient(t, func(_ context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
+		switch req.Method {
+		case "bots.list":
+			return map[string]any{
+				"botsEnabled": true,
+				"isDesktop":   false,
+				"bots":        []map[string]any{{"id": "remote-1", "name": "Samwise", "agent": "omp"}},
+			}, nil
+		case "bots.groups.list":
+			return map[string]any{"groups": []any{}}, nil
+		case "bots.chats":
+			return map[string]any{"chats": []any{}}, nil
+		}
+		return nil, nil
+	})
+	app.client = localClient
+	app.machineOrder = []string{"", "mini-1"}
+	app.machineNames = map[string]string{"mini-1": "Mac Mini 1"}
+	app.machineCatalogs = map[string]sidebar.MachineCatalog{
+		"":       {Name: "This computer"},
+		"mini-1": {ID: "mini-1", Name: "GHTs-Mac-mini.local", Status: ""},
+	}
+	app.ConnectMachine = func(_ context.Context, id string) (*orcarpc.Client, error) {
+		if id == "mini-1" {
+			return remoteClient, nil
+		}
+		return localClient, nil
+	}
+
+	queued := make(chan func(), 16)
+	app.PostUI = func(fn func()) { queued <- fn }
+	app.refreshBotsList()
+	for {
+		select {
+		case fn := <-queued:
+			fn()
+		case <-time.After(150 * time.Millisecond):
+			goto done
+		}
+	}
+done:
+
+	if !app.botsMeta.enabled.Load() || app.Bots.Unavailable != "" {
+		t.Fatalf("expected bots enabled via remote host, got enabled=%v unavailable=%q", app.botsMeta.enabled.Load(), app.Bots.Unavailable)
+	}
+	if len(app.Bots.Bots) != 1 || app.Bots.Bots[0].Name != "Samwise" {
+		t.Fatalf("expected Samwise from remote host, got %+v", app.Bots.Bots)
 	}
 }

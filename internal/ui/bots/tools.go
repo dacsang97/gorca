@@ -187,8 +187,9 @@ func (v *view) toolDetails(name string, tool func() Tool) {
 			}
 			ui.Show(func() bool { return tool().Pending }, func() {
 				key := "approve-" + v.botID + "-" + name
-				ui.Show(v.read(func() bool { return !s.IsDesktop }), func() { v.panelNote(NoDesktopNote) })
-				uikit.Button("Approve", p, uikit.ButtonProps{Variant: uikit.BtnPrimary, Disabled: v.read(func() bool { return !s.IsDesktop || s.Busy[key] || cb.OnApproveTool == nil })}).
+				desktop := v.read(func() bool { return s.BotIsDesktop(v.bot()) })
+				ui.Show(rx.Not(desktop), func() { v.panelNote(NoDesktopNote) })
+				uikit.Button("Approve", p, uikit.ButtonProps{Variant: uikit.BtnPrimary, Disabled: v.read(func() bool { return !desktop() || s.Busy[key] || cb.OnApproveTool == nil })}).
 					Key(key).OnClick(func() {
 					v.change(func() {
 						s.Busy[key] = true
