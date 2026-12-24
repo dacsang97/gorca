@@ -39,6 +39,7 @@ type ButtonProps struct {
 	Block      bool
 	AlignStart bool // Left-aligns label and pushes trailing icon/hotkey to the far edge (auto-enabled for ChevronDown dropdowns)
 	Tabular    bool // Enables tabular numerals (tnum) for dynamic counts/timestamps
+	Wrap       bool // Breaks a label wider than the button's container onto more lines
 }
 
 // Button renders a standardized, accessible button with complete rest/hover/focus/active/disabled/loading states.
@@ -65,7 +66,12 @@ func StyleButton[S ui.StringValue](b ui.Element, text S, p theme.Palette, props 
 		b.Disabled(func() bool { return rx.On(props.Disabled) || rx.On(props.Loading) })
 	}
 
-	b.Style(controlBase, style.Height(h), style.Radius(rad), buttonLook(p, props.Variant))
+	b.Style(controlBase, style.Radius(rad), buttonLook(p, props.Variant))
+	if props.Wrap {
+		b.Style(style.MinHeight(h), style.MaxWidth(style.Percent(100)), style.PaddingY(theme.Space1))
+	} else {
+		b.Style(style.Height(h))
+	}
 	if props.Block {
 		b.Style(style.Width(style.Fill))
 	}
@@ -118,6 +124,9 @@ func StyleButton[S ui.StringValue](b ui.Element, text S, p theme.Palette, props 
 			gap = 6
 		}
 		row := ui.Row().Style(style.Gap(gap), style.Align(style.Center))
+		if props.Wrap {
+			row.Style(style.Shrink(1), style.MinWidth(0))
+		}
 		if alignStart {
 			row.Style(style.Grow(1), style.MinWidth(0))
 		} else {
@@ -130,7 +139,12 @@ func StyleButton[S ui.StringValue](b ui.Element, text S, p theme.Palette, props 
 				leading()
 			}
 			if hasText {
-				txt := ui.Text(text).Style(style.FontSize(fontSz), style.FontWeight(style.Weight(theme.WeightMedium)), style.SingleLine(true))
+				txt := ui.Text(text).Style(style.FontSize(fontSz), style.FontWeight(style.Weight(theme.WeightMedium)))
+				if props.Wrap {
+					txt.Style(style.Shrink(1), style.MinWidth(0))
+				} else {
+					txt.Style(style.SingleLine(true))
+				}
 				if props.Tabular {
 					txt.Style(style.FontFeatures("tnum"))
 				}

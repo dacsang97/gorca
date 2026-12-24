@@ -151,7 +151,7 @@ func (v *view) questions(item func() Item, number int) {
 				if q.Recommended == i+1 {
 					label, variant = label+" (recommended)", uikit.BtnPrimary
 				}
-				uikit.Button(label, v.p, uikit.ButtonProps{Variant: variant, Size: theme.SizeSM, Disabled: busy}).
+				uikit.Button(label, v.p, uikit.ButtonProps{Variant: variant, Size: theme.SizeSM, Disabled: busy, Wrap: true}).
 					Key(fmt.Sprintf("%s-%d", key, i)).OnClick(func() {
 					if v.cb.OnAnswer != nil {
 						v.change(func() {
