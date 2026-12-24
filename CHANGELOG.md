@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.29.0](https://github.com/dacsang97/gorca/compare/v0.28.0...v0.29.0) (2026-12-24)
+
+
+### Features
+
+* **sidebar:** show Threads under Projects by status, with New thread and a display menu ([#334](https://github.com/dacsang97/gorca/issues/334)) ([8d80806](https://github.com/dacsang97/gorca/commit/8d808066fb2bca31a6c3303e666a67802ce27e3c))
+
+
+### Bug Fixes
+
+* **bots:** retire finished runsIn=new automation chats and reconcile skipped webhook calls ([#333](https://github.com/dacsang97/gorca/issues/333)) ([4dbfcc3](https://github.com/dacsang97/gorca/commit/4dbfcc301f1ce652859f922b5ecadaa4f343afa2))
+
 ## [0.28.0](https://github.com/dacsang97/gorca/compare/v0.27.1...v0.28.0) (2026-12-24)
 
 
