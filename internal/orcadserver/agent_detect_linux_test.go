@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"testing"
+	"time"
 )
 
 func TestParseProcStat(t *testing.T) {
@@ -50,6 +51,10 @@ func TestLinuxProcessReadsSeeAChildProcess(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
 
+	// Start returns during the child's exec, a moment before the kernel shows its command line.
+	for deadline := time.Now().Add(5 * time.Second); readProcessArgs(cmd.Process.Pid) == "" && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
 	entry, ok := readSingleProcess(cmd.Process.Pid)
 	if !ok || entry.comm != "sleep" || entry.args != "sleep 30" || entry.ppid != uint32(os.Getpid()) {
 		t.Fatalf("readSingleProcess(child) = %+v, %v", entry, ok)

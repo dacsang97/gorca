@@ -18,8 +18,8 @@ const procCacheTTL = 1200 * time.Millisecond
 const procArgsMax = 64 << 10
 
 // readProcessSnapshot reads the live processes owned by the current UID from /proc, with no
-// `ps` spawn. A process another user owns (or a non-dumpable one, whose /proc entry belongs to
-// root) is skipped, as on macOS: its command line is not ours to read.
+// `ps` spawn. A process another user owns is skipped, as on macOS: its command line is not ours
+// to read.
 func readProcessSnapshot() (procSnapshot, error) {
 	dir, err := os.Open("/proc")
 	if err != nil {
@@ -49,6 +49,8 @@ func readProcessSnapshot() (procSnapshot, error) {
 	return procSnapshot{byPP: byPP}, nil
 }
 
+// procOwnedBy: the process at path (/proc/<pid>) runs as uid. That folder belongs to the process's
+// user even when the process is non-dumpable, which gives only the files in it to root.
 func procOwnedBy(path string, uid uint32) bool {
 	fi, err := os.Stat(path)
 	if err != nil {
