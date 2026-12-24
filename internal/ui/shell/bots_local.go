@@ -3,24 +3,29 @@ package shell
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/dacsang97/gorca/internal/botavatar"
+	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/apprail"
 	"github.com/dacsang97/gorca/internal/ui/bots"
 )
 
 func (a *App) localBotActions() bots.LocalActions {
 	s := a.Bots
-	run := func(machineID, key, method string, params map[string]any, after func(map[string]any)) {
+	runWith := func(machineID, key, method string, params map[string]any, after func(map[string]any), failed func(error) string) {
 		if s.Busy[key] {
 			return
 		}
 		s.Busy[key] = true
 		s.ActionError = ""
-		a.botsDoFor(machineID, "Bot action", "", key, botsCallTimeout, method, params, after)
+		a.botsDoWith(machineID, "Bot action", "", key, botsCallTimeout, method, params, after, failed)
+	}
+	run := func(machineID, key, method string, params map[string]any, after func(map[string]any)) {
+		runWith(machineID, key, method, params, after, nil)
 	}
 	upload := func(b bots.Bot, data []byte) {
 		a.botsDoFor(b.MachineID, "Saving picture", b.ID, "", botsCallTimeout, "bots.avatar.upload", map[string]any{"botId": b.ID, "png": base64.StdEncoding.EncodeToString(data), "expectedAvatarRevision": b.AvatarRevision}, nil)
@@ -155,8 +160,7 @@ func (a *App) localBotActions() bots.LocalActions {
 				s.Folded = false
 				a.SetActiveSection(apprail.SectionBots)
 				if d.Template != nil {
-					s.AskFor = b.ID
-					s.PendingAsk = "Help me get started. " + d.Template.First
+					s.Asks[b.ID] = "Help me get started. " + d.Template.First
 					for i, schedule := range d.Schedules {
 						key := fmt.Sprintf("schedule-%s-%d", b.ID, i)
 						a.botsDoFor(machineID, "Creating schedule for "+b.Name, b.ID, key, botsCallTimeout, "automation.create", map[string]any{
@@ -216,24 +220,37 @@ func (a *App) localBotActions() bots.LocalActions {
 		},
 		OnLookNow: func(b bots.Bot) {
 			run(b.MachineID, "look-now", "bots.lookAround.lookNow", map[string]any{"botId": b.ID}, func(out map[string]any) {
-				if reason, _ := out["refused"].(string); reason != "" {
-					a.PostToast(reason)
+				if started, _ := out["started"].(bool); !started {
+					a.PostToast(lookRefusalText(out))
 				} else {
 					a.PostToast("Looking around for " + b.Name)
 				}
 			})
 		},
 		OnSuggestion: func(b bots.Bot, id, action string) {
-			run(b.MachineID, id, "bots.suggestions."+action, map[string]any{"botId": b.ID, "suggestionId": id}, func(out map[string]any) {
-				if action == "start" && s.SelectedID == b.ID {
+			runWith(b.MachineID, id, "bots.suggestions."+action, map[string]any{"botId": b.ID, "suggestionId": id}, func(out map[string]any) {
+				if action != "start" {
+					return
+				}
+				// The words wait for this bot's chat, whichever bot is open now.
+				if ask, _ := out["ask"].(string); ask != "" {
+					s.Asks[b.ID] = ask
+				}
+				if s.SelectedID == b.ID {
 					a.botsMeta.editorSeq++
 					a.botsMeta.stashEditor()
 					s.ChatID = ""
-					s.AskFor = b.ID
-					s.PendingAsk, _ = out["ask"].(string)
 					s.Editing = ""
 					s.Tab = bots.TabChat
+				} else {
+					a.PostToast("Its message is waiting in " + b.Name + "’s chat.")
 				}
+			}, func(err error) string {
+				var rpcErr *orcarpc.RPCError
+				if errors.As(err, &rpcErr) && rpcErr.Code == "not_found" {
+					return "That suggestion is no longer listed."
+				}
+				return ""
 			})
 		},
 		OnDeleteChat: func(b bots.Bot, chatID string) {
@@ -352,4 +369,26 @@ func (a *App) openBotRoomOn(machineID, id, thread string, before int) {
 			})
 		})
 	}()
+}
+
+// lookRefusalText says, in words for the owner, why a look did not start.
+func lookRefusalText(out map[string]any) string {
+	switch reason, _ := out["refused"].(string); reason {
+	case "running":
+		return "Already looking around."
+	case "paused":
+		return "Turn the bot on to look around."
+	case "off":
+		return "Turn on Look around for this bot first."
+	case "unsupported":
+		if why, _ := out["reason"].(string); why != "" {
+			return why
+		}
+		return "Look around isn’t available for this agent yet."
+	case "now_limit":
+		return "You can ask for 3 looks a day for each bot. Try tomorrow."
+	case "daily_limit":
+		return "Today’s look limit is reached. Try tomorrow."
+	}
+	return "Could not start a look. Try again."
 }

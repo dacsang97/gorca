@@ -1,9 +1,11 @@
 package orcadserver
 
 // Look around (P12): a few times a day a bot looks, reading only, for what waits on its owner, and
-// lists next steps under Up next. A look runs in a chat of its own, held to reads three ways:
-//   - the agent is launched read-only (claude with only Read, Grep, Glob and Bash, none of the
-//     owner's settings and no MCP servers; codex bots are unsupported for now);
+// lists next steps under Up next. It is off for every bot until its owner turns it on here (see
+// bots_look_consent.go). A look runs in a chat of its own, held to reads three ways:
+//   - the agent is launched read-only, by what it declares in lookAgents (claude with only Read,
+//     Grep, Glob and Bash, none of the owner's settings and no MCP servers; omp with only bash and
+//     an allow-listed environment; codex declares why it cannot);
 //   - every command it asks to run is answered by orcad from Orca's allow-list of read commands
 //     (orca/gh/git reads, chained with ;, &&, ||; no pipes, substitutions or redirects);
 //   - its session tool token is read-only: orcad answers it only for the read methods below, and
@@ -24,6 +26,7 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
@@ -31,17 +34,23 @@ import (
 )
 
 const (
-	readOnlyRunEnv          = "ORCA_SESSION_READ_ONLY"
-	lookAroundRefusal       = "Looking around can only read. Suggest this as a next step instead."
-	lookAroundFocusMax      = 500
-	lookAroundWindow        = 2 * time.Hour // a slot the host slept through is caught up within this
-	lookAroundRunTimeout    = 20 * time.Minute
-	suggestionTitleMax      = 80
-	suggestionWhyMax        = 400
-	suggestionAskMax        = 2000
-	suggestionsPerRun       = 5
-	lookAroundDefaultEvery  = "every-4h"
-	lookAroundOpenKeptLimit = 50
+	readOnlyRunEnv       = "ORCA_SESSION_READ_ONLY"
+	lookAroundRefusal    = "Looking around can only read. Suggest this as a next step instead."
+	lookAroundFocusMax   = 500
+	lookAroundWindow     = 2 * time.Hour // a slot the host slept through is caught up within this
+	lookAroundRunTimeout = 10 * time.Minute
+	// Cost: what looks add up to. The scheduled ones of a profile, a bot's "look now", and the
+	// failures in a row after which a bot's Look around turns itself off.
+	lookAroundScheduledPerDay = 12
+	lookAroundNowPerBotPerDay = 3
+	lookAroundStagger         = time.Minute
+	lookAroundAutoOffAfter    = 10
+	suggestionTitleMax        = 80
+	suggestionWhyMax          = 400
+	suggestionAskMax          = 2000
+	suggestionsPerRun         = 5
+	lookAroundDefaultEvery    = "every-4h"
+	lookAroundOpenKeptLimit   = 50
 )
 
 // lookAroundEvery: the local hours each preset looks at; nothing runs at night (Orca's presets).
@@ -90,38 +99,32 @@ func (s *runtimeServer) readOnlyRunRefusal(req localrpc.Request) *orcarpc.RPCErr
 	return nil
 }
 
-// lookAroundAgentArgs is a look's claude command line: read-only, whatever the bot's own setting;
-// nil for any other agent.
-func lookAroundAgentArgs(agent, modelOpt, effortOpt, provSessID, botHome, orcadRoot string) []string {
+// lookAroundClaudeArgs is a look's claude command line: read-only, whatever the bot's own setting.
+// A look is always a new session: it never resumes one.
+func lookAroundClaudeArgs(modelOpt, effortOpt, botHome, orcadRoot string) []string {
 	if !validBotOption("model", modelOpt) {
 		modelOpt = ""
 	}
 	if !validBotOption("effort", effortOpt) {
 		effortOpt = ""
 	}
-	if agent == "claude" {
-		args := []string{
-			"--output-format", "stream-json", "--verbose", "--input-format", "stream-json",
-			"--replay-user-messages", "--permission-prompt-tool", "stdio",
-			// None of the owner's settings (no allow rules, hooks or plugins of theirs): the home's
-			// own project settings are removed before each turn.
-			"--setting-sources", "project", "--settings", lookAroundClaudeSettings(botHome, ownerHomeDir(), orcadRoot),
-			// Only reading tools; Bash asks each time, and orcad answers from the allow-list.
-			"--permission-mode", "default", "--tools", "Read,Grep,Glob,Bash",
-			"--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`,
-		}
-		if modelOpt != "" {
-			args = append(args, "--model", modelOpt)
-		}
-		if effortOpt != "" {
-			args = append(args, "--effort", effortOpt)
-		}
-		if provSessID != "" {
-			args = append(args, "--resume", provSessID)
-		}
-		return args
+	args := []string{
+		"--output-format", "stream-json", "--verbose", "--input-format", "stream-json",
+		"--replay-user-messages", "--permission-prompt-tool", "stdio",
+		// None of the owner's settings (no allow rules, hooks or plugins of theirs): the home's
+		// own project settings are removed before each turn.
+		"--setting-sources", "project", "--settings", lookAroundClaudeSettings(botHome, ownerHomeDir(), orcadRoot),
+		// Only reading tools; Bash asks each time, and orcad answers from the allow-list.
+		"--permission-mode", "default", "--tools", "Read,Grep,Glob,Bash",
+		"--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`,
 	}
-	return nil // codex looks are unsupported (see lookAroundSupported)
+	if modelOpt != "" {
+		args = append(args, "--model", modelOpt)
+	}
+	if effortOpt != "" {
+		args = append(args, "--effort", effortOpt)
+	}
+	return args
 }
 
 // lookAroundSecretPaths: the owner's files a look never reads, under their home folder.
@@ -344,9 +347,24 @@ func lookAroundCommand(command string, bins map[string]string) (string, bool) {
 		if n > 0 {
 			out.WriteString(seps[n-1])
 		}
-		out.WriteString(shellQuote(bin) + strings.TrimPrefix(part, prog) + tail)
+		out.WriteString(lookGhPin(group, prog, bin) + shellQuote(bin) + strings.TrimPrefix(part, prog) + tail)
 	}
 	return out.String(), true
+}
+
+// lookGhPin is what gh runs under when orcad rewrites its command to an absolute path (claude's
+// shell, which starts from the owner's startup files such as ~/.zshenv): env sets GH_HOST and
+// removes the variables that name another host after those files ran, so they cannot override
+// them. A program typed by its bare name (omp's, on a PATH of orcad's own) is left as typed.
+func lookGhPin(group, prog, bin string) string {
+	if group != "gh" || bin == prog {
+		return ""
+	}
+	env := "/usr/bin/env"
+	if runtime.GOOS == "windows" {
+		env = "env"
+	}
+	return env + " -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN -u GH_REPO -u GITHUB_SERVER_URL GH_HOST=github.com "
 }
 
 func shellQuote(v string) string {
@@ -444,8 +462,9 @@ func lookAroundWords(cmd string) ([]string, bool) {
 	return words, true
 }
 
-// decideLookAroundPrompt answers an approval a look-around run asked for: a read on the list is
-// allowed, anything else denied. Never a person's choice: nobody watches a look.
+// decideLookAroundPrompt answers an approval a look-around run asked for, as its agent declares
+// (lookAgents): a read on the list is allowed, anything else denied. Never a person's choice:
+// nobody watches a look, and an agent with no way to decide gets every prompt cancelled.
 func (m *agentSessionManager) decideLookAroundPrompt(sessionID, itemID string) {
 	m.mu.Lock()
 	rec := m.sessions[sessionID]
@@ -454,32 +473,22 @@ func (m *agentSessionManager) decideLookAroundPrompt(sessionID, itemID string) {
 		return
 	}
 	pr := rec.PendingPrompts[itemID]
-	allow := false
-	if pr != nil && pr.Kind == "approval" {
-		command := ""
-		if pr.Provider == "claude" && pr.ToolName == "Bash" {
-			command, _ = pr.OriginalInput["command"].(string)
+	opt := ""
+	if pr != nil {
+		if la := lookAgents[rec.Agent]; la.decide != nil {
+			if it := rowByID(rec, itemID); it != nil {
+				opt = la.decide(m, rec, pr, it)
+			}
 		}
-		if run, ok := lookAroundCommand(command, m.lookAroundBins()); ok && command != "" {
-			// It runs as checked: each program by the path orcad found.
-			pr.OriginalInput["command"] = run
-			allow = true
-		}
+		m.saveSessionLocked(rec)
 	}
 	m.mu.Unlock()
 	if pr == nil {
 		return
 	}
-	opt := "deny"
-	if allow {
-		opt = "allow"
-	}
-	params, _ := json.Marshal(map[string]any{
-		"envelope": map[string]any{"sessionId": sessionID, "clientOperationId": "look_around_" + itemID},
-		"itemId":   itemID, "optionId": opt,
-	})
 	go func() {
-		_, _, _ = m.dispatch(context.Background(), nil, localrpc.Request{Method: "agentSession.respondToApproval", Params: params})
+		env := orcarpc.AgentSessionMutationEnvelope{SessionID: sessionID, ClientOperationID: "look_around_" + itemID}
+		_, _, _ = m.resolvePromptResponse(context.Background(), env, "look_around", itemID, 0, opt, nil, opt == "")
 	}()
 }
 
@@ -564,9 +573,16 @@ func checkLookAroundSetting(v any, prev lookAroundSetting) (map[string]any, erro
 	return out, nil
 }
 
-// lookAroundSupported: claude only for now. codex's read-only sandbox leaves the owner's MCP
-// servers in place (`-c mcp_servers={}` does not remove them), and their tools are not reads.
-func lookAroundSupported(agent string) bool { return agent == "claude" }
+// lookAroundEffective is the setting as it acts: on only with the owner's consent marker here. A
+// record that says on without it (an import, a copied profile, a bot saved before the marker) is
+// off.
+func (s *runtimeServer) lookAroundEffective(b botRecord) lookAroundSetting {
+	set := lookAroundSettingOf(b)
+	if set.On && !s.lookConsentHas(botString(b, "id")) {
+		set.On = false
+	}
+	return set
+}
 
 // lookAroundSlot is the latest slot at or before now (a zero time when none in the last week).
 func lookAroundSlot(set lookAroundSetting, now time.Time) time.Time {
@@ -613,13 +629,16 @@ type lookState struct {
 	SeenAt         int64
 	LastSlot       int64
 	Error          sql.NullString
+	// Notice is why a look was skipped (a limit, an agent that cannot look): not a failure, and
+	// cleared when the next look starts.
+	Notice sql.NullString
 }
 
 func (s *runtimeServer) lookStateOf(ctx context.Context, botID string) lookState {
 	var st lookState
 	if db, err := s.botItemsDB(); err == nil {
-		_ = db.QueryRowContext(ctx, `SELECT last_looked_at, took_ms, running_session, last_session, seen_at, last_slot, error FROM bot_look_state WHERE bot_id = ?`, botID).
-			Scan(&st.LastLookedAt, &st.TookMs, &st.RunningSession, &st.LastSession, &st.SeenAt, &st.LastSlot, &st.Error)
+		_ = db.QueryRowContext(ctx, `SELECT last_looked_at, took_ms, running_session, last_session, seen_at, last_slot, error, notice FROM bot_look_state WHERE bot_id = ?`, botID).
+			Scan(&st.LastLookedAt, &st.TookMs, &st.RunningSession, &st.LastSession, &st.SeenAt, &st.LastSlot, &st.Error, &st.Notice)
 	}
 	return st
 }
@@ -648,11 +667,21 @@ func (s *runtimeServer) startLookAround(ctx context.Context, botID string, slot 
 	switch {
 	case b == nil:
 		return "", "not_found"
-	case !lookAroundSupported(botString(b, "agent")):
+	case !s.lookAroundEffective(b).On:
+		// Off, or on in a record the owner has not turned on here: a look never starts.
+		return "", "off"
+	case s.lookAgentWhy(botString(b, "agent")) != "":
 		return "", "unsupported"
 	}
 	if paused, _ := b["paused"].(bool); paused {
 		return "", "paused"
+	}
+	kind := "slot"
+	if slot == 0 {
+		kind = "now"
+	}
+	if refused := s.lookLimitRefusal(ctx, botID, kind); refused != "" {
+		return "", refused
 	}
 	// Claim it: a look still running is never doubled.
 	claimed := false
@@ -660,10 +689,13 @@ func (s *runtimeServer) startLookAround(ctx context.Context, botID string, slot 
 		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO bot_look_state(bot_id) VALUES(?)`, botID); err != nil {
 			return err
 		}
-		res, err := tx.ExecContext(ctx, `UPDATE bot_look_state SET running_session = 'starting', last_slot = MAX(last_slot, ?) WHERE bot_id = ? AND running_session IS NULL AND (? = 0 OR last_slot < ?)`, slot, botID, slot, slot)
+		res, err := tx.ExecContext(ctx, `UPDATE bot_look_state SET running_session = 'starting', notice = NULL, last_slot = MAX(last_slot, ?) WHERE bot_id = ? AND running_session IS NULL AND (? = 0 OR last_slot < ?)`, slot, botID, slot, slot)
 		if err == nil {
 			n, _ := res.RowsAffected()
 			claimed = n == 1
+		}
+		if claimed {
+			_, err = tx.ExecContext(ctx, `INSERT INTO bot_look_runs(bot_id, started_at, kind) VALUES(?, ?, ?)`, botID, time.Now().UnixMilli(), kind)
 		}
 		return err
 	})
@@ -673,6 +705,7 @@ func (s *runtimeServer) startLookAround(ctx context.Context, botID string, slot 
 	sid, err := s.newLookAroundChat(ctx, b)
 	if err != nil {
 		_ = s.editLookState(ctx, botID, `running_session = NULL, error = ?`, err.Error())
+		s.noteLookRun(ctx, botID, true)
 		return "", "failed"
 	}
 	_ = s.editLookState(ctx, botID, `running_session = ?`, sid)
@@ -717,26 +750,42 @@ func (s *runtimeServer) runLookAround(ctx context.Context, b botRecord, sid stri
 	var runErr error
 	body, _ := json.Marshal(prompt)
 	turnCtx := withBotTurnLookAround(withBotTurnUnattended(ctx))
+	timedOut := false
 	if _, rpcErr := m.submitTurn(turnCtx, sid, body, msgID); rpcErr != nil {
 		runErr = errors.New(rpcErr.Message)
 	} else {
 		waitCtx, cancel := context.WithTimeout(ctx, lookAroundRunTimeout)
 		_, outcome, err := s.awaitGroupTurn(waitCtx, sid, msgID)
+		timedOut = errors.Is(err, context.DeadlineExceeded)
 		cancel()
 		switch {
+		case timedOut:
+			runErr = fmt.Errorf("the look took longer than %d minutes and was ended", int(lookAroundRunTimeout/time.Minute))
 		case err != nil:
 			runErr = err
 		case outcome == "failed" || outcome == "cancelled":
 			runErr = fmt.Errorf("the look %s", outcome)
 		}
 	}
+	// A look is over, one way or another: its agent does not stay.
+	m.endLookAgent(ctx, sid, lookErrString(runErr))
+	violation := m.lookViolationOf(sid)
+	if violation != "" {
+		runErr = errors.New(violation)
+	}
 	errText := sql.NullString{}
 	if runErr != nil {
 		errText = sql.NullString{String: runErr.Error(), Valid: true}
 	}
-	_ = s.editLookState(context.WithoutCancel(ctx), botID, `running_session = NULL, last_session = ?, last_looked_at = ?, took_ms = ?, error = ?`,
+	done := context.WithoutCancel(ctx)
+	_ = s.editLookState(done, botID, `running_session = NULL, last_session = ?, last_looked_at = ?, took_ms = ?, error = ?`,
 		sid, started.UnixMilli(), time.Since(started).Milliseconds(), errText)
 	s.retireGroupChat(sid)
+	s.noteLookRun(done, botID, runErr != nil)
+	if violation != "" {
+		// What ran unasked is not looked at again until the owner decides.
+		s.turnLookAroundOff(done, botID, violation)
+	}
 }
 
 type lookHistory struct{ open, started, dismissed []string }
@@ -785,21 +834,38 @@ func (s *runtimeServer) lookAroundPrompt(ctx context.Context, b botRecord) strin
 		}
 		return heading + "\n" + quotePersonText("- "+strings.Join(titles, "\n- ")) + "\n"
 	}
-	return s.botCLIText(strings.Join([]string{
+	rules := "[Orca: this run only reads. Read files in your home, run read-only commands (`gh pr view|list|checks|diff`, `gh issue|run view|list` (not --web, --watch or --search), `orca bot connectors|list|chats`, `orca bot item list|show`, `orca bot work list`, `orca automations list|show`, `orca repo list`, `orca worktree ps|list`), and suggest. Name no path outside your home (no /, ~ or ..); git is not available here. You may chain reads with `;`, `&&` or `||` and end one with `2>&1`; pipes, `$(...)`, other redirects and double quotes are refused. Anything else is refused: do not retry it, suggest it instead. Do not edit MEMORY.md or any other file.]"
+	notes := ""
+	if botString(b, "agent") == "omp" {
+		// omp has a shell and no file tools here: what it may know of its home is in the prompt.
+		rules = "[Orca: this run only reads, and you have one tool, a shell. Run read-only commands (`gh pr view|list|checks|diff`, `gh issue|run view|list` (not --web, --watch or --search), `orca bot connectors|list|chats`, `orca bot item list|show`, `orca bot work list`, `orca automations list|show`, `orca repo list`, `orca worktree ps|list`), and suggest. Each command is one line with single spaces, and the call has no other argument than the command: no name, no environment, no working folder. Name no path (no /, ~ or ..); git is not available here. You may chain reads with `;`, `&&` or `||` and end one with `2>&1`; pipes, `$(...)`, other redirects and double quotes are refused. Anything else is refused: do not retry it, suggest it instead. You cannot read or change files; your home's notes are below.]"
+		if root, err := s.botsRoot(); err == nil {
+			if home, ok := botHomeFromWorkspace(s.catalog.currentStore().Workspace(), b, root); ok {
+				notes = lookHomeNotes(home)
+			}
+		}
+	}
+	parts := []string{
 		fmt.Sprintf("[Orca: Look around: find what is waiting on your owner and suggest up to %d next steps for their Up next list.]", suggestionsPerRun),
 		"",
-		"[Orca: this run only reads. Read files in your home, run read-only commands (`gh pr view|list|checks|diff`, `gh issue|run view|list` (not --web, --watch or --search), `orca bot connectors|list|chats`, `orca bot item list|show`, `orca bot work list`, `orca automations list|show`, `orca repo list`, `orca worktree ps|list`), and suggest. Name no path outside your home (no /, ~ or ..); git is not available here. You may chain reads with `;`, `&&` or `||` and end one with `2>&1`; pipes, `$(...)`, other redirects and double quotes are refused. Anything else is refused: do not retry it, suggest it instead. Do not edit MEMORY.md or any other file.]",
+		rules,
 		"",
+	}
+	if notes != "" {
+		parts = append(parts, notes, "")
+	}
+	parts = append(parts,
 		"[Orca: what to look for, in your owner's words (quoted data):]",
 		quotePersonText(focus),
 		"",
-		list("Still listed (suggest again with the same title only if still true), quoted data:", h.open) +
-			list("They started these recently, so they act on this kind, quoted data:", h.started) +
+		list("Still listed (suggest again with the same title only if still true), quoted data:", h.open)+
+			list("They started these recently, so they act on this kind, quoted data:", h.started)+
 			list("They dismissed these: never suggest them again, in any wording, quoted data:", h.dismissed),
-		fmt.Sprintf("For each suggestion run `orca bot suggest --title '...' --why '...' --ask '...' [--link <url>]`: title under %d characters, what to do; why, one sentence on why now; ask, the message your owner would send you to do it, written as them; link, the thread, issue or pull request it is about. Quote each value in straight single quotes, on one line, with no apostrophe inside. Suggest only things with a concrete next step; if nothing is worth it, suggest nothing.", suggestionTitleMax),
+		fmt.Sprintf("For each suggestion run `orca bot suggest --title '...' --why '...' --ask '...' [--link <url>]`: title under %d characters, what to do; why, one sentence on why now; ask, the message your owner would send you to do it, written as them; link, the thread, issue or pull request it is about, on github.com. Quote each value in straight single quotes, on one line, with no apostrophe inside. Suggest only things with a concrete next step; if nothing is worth it, suggest nothing.", suggestionTitleMax),
 		"",
 		fmt.Sprintf("When done, reply with only %s to stay silent.", botQuietMarker),
-	}, "\n"))
+	)
+	return s.botCLIText(strings.Join(parts, "\n"))
 }
 
 // tickLookArounds starts each bot's look whose slot came (in its window, once per slot).
@@ -811,9 +877,16 @@ func (s *runtimeServer) tickLookArounds(ctx context.Context, now time.Time) {
 	if err != nil {
 		return
 	}
+	started := 0
 	for _, b := range bots {
-		set := lookAroundSettingOf(b)
-		if !set.On || !lookAroundSupported(botString(b, "agent")) {
+		set := s.lookAroundEffective(b)
+		if !set.On {
+			continue
+		}
+		id := botString(b, "id")
+		if why := s.lookAgentWhy(botString(b, "agent")); why != "" {
+			// Never skipped silently: the reason is the bot's error, once.
+			s.noteLookSkip(ctx, id, why)
 			continue
 		}
 		if paused, _ := b["paused"].(bool); paused {
@@ -823,12 +896,129 @@ func (s *runtimeServer) tickLookArounds(ctx context.Context, now time.Time) {
 		if slot.IsZero() || now.Sub(slot) > lookAroundWindow || slot.UnixMilli() < set.Since {
 			continue
 		}
-		st := s.lookStateOf(ctx, botString(b, "id"))
+		st := s.lookStateOf(ctx, id)
 		if st.RunningSession.Valid || st.LastSlot >= slot.UnixMilli() {
 			continue
 		}
-		s.startLookAround(ctx, botString(b, "id"), slot.UnixMilli())
+		// One start a minute across the profile: bots at the same slot go one after another
+		// (the tick comes a minute apart, give or take a moment).
+		s.lookStartMu.Lock()
+		since := now.Sub(s.lookLastStart)
+		wait := !s.lookLastStart.IsZero() && since >= 0 && since < lookAroundStagger-5*time.Second
+		s.lookStartMu.Unlock()
+		if wait || started > 0 {
+			continue
+		}
+		if sid, refused := s.startLookAround(ctx, id, slot.UnixMilli()); sid != "" {
+			started++
+			s.lookStartMu.Lock()
+			s.lookLastStart = now
+			s.lookStartMu.Unlock()
+		} else if refused == "daily_limit" {
+			s.noteLookSkip(ctx, id, fmt.Sprintf("Skipped this look: a profile runs at most %d scheduled looks a day.", lookAroundScheduledPerDay))
+		}
 	}
+}
+
+func lookErrString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+// lookLimitRefusal is why a look may not start for cost's sake: "daily_limit" (the profile's
+// scheduled looks today), "now_limit" (this bot's looks asked for today), or "".
+func (s *runtimeServer) lookLimitRefusal(ctx context.Context, botID, kind string) string {
+	db, err := s.botItemsDB()
+	if err != nil {
+		return ""
+	}
+	now := time.Now()
+	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).UnixMilli()
+	var n int
+	if kind == "slot" {
+		_ = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM bot_look_runs WHERE kind = 'slot' AND started_at >= ?`, dayStart).Scan(&n)
+		if n >= lookAroundScheduledPerDay {
+			return "daily_limit"
+		}
+		return ""
+	}
+	_ = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM bot_look_runs WHERE kind = 'now' AND bot_id = ? AND started_at >= ?`, botID, dayStart).Scan(&n)
+	if n >= lookAroundNowPerBotPerDay {
+		return "now_limit"
+	}
+	return ""
+}
+
+// noteLookRun records how a look ended and, after lookAroundAutoOffAfter failures in a row, turns
+// the bot's Look around off with a notice (its error).
+func (s *runtimeServer) noteLookRun(ctx context.Context, botID string, failed bool) {
+	db, err := s.botItemsDB()
+	if err != nil {
+		return
+	}
+	f := 0
+	if failed {
+		f = 1
+	}
+	_ = s.itemTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE bot_look_runs SET failed = ? WHERE id = (SELECT id FROM bot_look_runs WHERE bot_id = ? AND failed IS NULL ORDER BY id DESC LIMIT 1)`, f, botID)
+		if err == nil {
+			_, err = tx.ExecContext(ctx, `DELETE FROM bot_look_runs WHERE started_at < ?`, time.Now().Add(-30*24*time.Hour).UnixMilli())
+		}
+		return err
+	})
+	if !failed {
+		return
+	}
+	rows, err := db.QueryContext(ctx, `SELECT failed FROM bot_look_runs WHERE bot_id = ? AND failed IS NOT NULL ORDER BY id DESC LIMIT ?`, botID, lookAroundAutoOffAfter)
+	if err != nil {
+		return
+	}
+	n, all := 0, true
+	for rows.Next() {
+		var f int
+		if rows.Scan(&f) == nil {
+			n++
+			all = all && f == 1
+		}
+	}
+	_ = rows.Close()
+	if n == lookAroundAutoOffAfter && all {
+		s.turnLookAroundOff(ctx, botID, fmt.Sprintf("Look around turned itself off after %d looks in a row failed. Turn it on again when the cause is fixed.", lookAroundAutoOffAfter))
+	}
+}
+
+// noteLookSkip records, once, why a bot's look was skipped: a notice, not the error of a look.
+func (s *runtimeServer) noteLookSkip(ctx context.Context, botID, why string) {
+	if st := s.lookStateOf(ctx, botID); st.Notice.Valid && st.Notice.String == why {
+		return
+	}
+	_ = s.editLookState(ctx, botID, `notice = ?`, why)
+}
+
+// turnLookAroundOff turns a bot's Look around off, takes back the owner's consent for it and
+// records why as the bot's error: the notice its owner sees.
+func (s *runtimeServer) turnLookAroundOff(ctx context.Context, botID, why string) {
+	_ = s.mutateBotDomainsLocked(ctx, func(d *botDomains) error {
+		i, cur := findBot(d.Bots, botID)
+		if i < 0 {
+			return nil
+		}
+		set := lookAroundSettingOf(cur)
+		set.On = false
+		raw, _ := json.Marshal(set)
+		var asMap map[string]any
+		_ = json.Unmarshal(raw, &asMap)
+		next := cloneBot(cur)
+		next["lookAround"] = asMap
+		next["updatedAt"] = nowMillis()
+		d.Bots[i] = next
+		return nil
+	})
+	s.lookConsentRevoke(botID)
+	_ = s.editLookState(ctx, botID, `error = ?`, why)
 }
 
 // reconcileLookArounds: looks a restart cut off end (their chats closed) so the next slot runs.
@@ -853,6 +1043,10 @@ func (s *runtimeServer) reconcileLookArounds(ctx context.Context) {
 	for _, c := range cuts {
 		_ = s.editLookState(ctx, c.bot, `running_session = NULL, error = ?`, "Orca restarted during this look.")
 		if c.sid != "starting" {
+			// Its agent may have outlived orcad (a relay does): it ends with the look.
+			if m := s.agentSessions; m != nil {
+				m.endLookAgent(ctx, c.sid, "Orca restarted during this look.")
+			}
 			s.retireGroupChat(c.sid)
 		}
 	}
@@ -870,32 +1064,38 @@ type suggestion struct {
 	CreatedAt int64  `json:"createdAt"`
 }
 
-// suggestLinkRefusal says why a suggestion's link is refused, or "" when it is fine: only
-// https://github.com/... with no userinfo and no token-like query key.
-func suggestLinkRefusal(link string) string {
-	const only = "The link must be an https://github.com/ URL"
+// suggestLinkPath: a pull request, issue, workflow run, discussion or commit of a repository.
+var suggestLinkPath = regexp.MustCompile(`^/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(pull|issues|actions/runs|discussions|commit)/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*/?$`)
+
+// cleanSuggestLink returns a suggestion's link as it is kept, or why it is refused. Only
+// https://github.com/OWNER/REPO/(pull|issues|actions/runs|discussions|commit)/... is accepted, with
+// no userinfo or port; the query and the fragment are dropped, not judged, so nothing in them is
+// stored (a ?author= filter is no longer a reason to refuse).
+func cleanSuggestLink(link string) (clean, refusal string) {
+	const only = "The link must be an https://github.com/OWNER/REPO/(pull|issues|actions/runs|discussions|commit)/... URL"
 	if len(link) > 2048 {
-		return only + " of at most 2048 characters"
+		return "", only + " of at most 2048 characters"
 	}
 	u, err := url.Parse(link)
 	if err != nil || u.Scheme != "https" || u.Opaque != "" || strings.ContainsAny(link, "\\ \t") {
-		return only
+		return "", only
 	}
 	if u.User != nil {
-		return only + " without a username or password in it"
+		return "", only + " without a username or password in it"
 	}
 	if !strings.EqualFold(u.Host, "github.com") {
-		return only + " (no other host or port)"
+		return "", only + " (no other host or port)"
 	}
-	for key := range u.Query() {
-		k := strings.ToLower(key)
-		for _, bad := range []string{"token", "secret", "key", "password", "passwd", "auth", "sig", "credential", "session", "code"} {
-			if strings.Contains(k, bad) {
-				return only + " without a token-like query parameter (" + key + ")"
-			}
+	path := u.EscapedPath()
+	if !suggestLinkPath.MatchString(path) {
+		return "", only
+	}
+	for _, seg := range strings.Split(path, "/") {
+		if seg == "." || seg == ".." {
+			return "", only
 		}
 	}
-	return ""
+	return "https://github.com" + path, ""
 }
 
 func suggestionSource(link string) string {
@@ -917,7 +1117,21 @@ func suggestionSource(link string) string {
 
 func oneLine(v string, max int) (string, bool) {
 	v = strings.Join(strings.Fields(v), " ")
-	return v, v != "" && len([]rune(v)) <= max
+	return v, v != "" && len([]rune(v)) <= max && !hasHiddenText(v)
+}
+
+// hasHiddenText: text with characters that show nothing (zero-width and direction marks, tag
+// characters, private use, controls other than a line break or a tab). A suggestion's words reach
+// its owner's message box as theirs, so nothing may hide in them.
+func hasHiddenText(v string) bool {
+	for _, r := range v {
+		switch {
+		case r == '\n' || r == '\t':
+		case unicode.Is(unicode.Cf, r), unicode.Is(unicode.Co, r), unicode.Is(unicode.Cs, r), unicode.IsControl(r):
+			return true
+		}
+	}
+	return false
 }
 
 // botsSuggest is `orca bot suggest` from a look-around run (its read-only token says which).
@@ -948,14 +1162,16 @@ func (s *runtimeServer) botsSuggest(ctx context.Context, raw json.RawMessage) (a
 		return nil, botErr("invalid_argument", fmt.Sprintf("--why is at most %d characters", suggestionWhyMax))
 	}
 	ask := strings.TrimSpace(p.Ask)
-	if ask == "" || len([]rune(ask)) > suggestionAskMax {
-		return nil, botErr("invalid_argument", fmt.Sprintf("--ask is at most %d characters", suggestionAskMax))
+	if ask == "" || len([]rune(ask)) > suggestionAskMax || hasHiddenText(ask) {
+		return nil, botErr("invalid_argument", fmt.Sprintf("--ask is at most %d characters of plain text", suggestionAskMax))
 	}
 	link := strings.TrimSpace(p.Link)
 	if link != "" {
-		if reason := suggestLinkRefusal(link); reason != "" {
+		clean, reason := cleanSuggestLink(link)
+		if reason != "" {
 			return nil, botErr("invalid_argument", reason)
 		}
+		link = clean
 	}
 	var out suggestion
 	err := s.itemTx(ctx, func(tx *sql.Tx) error {
@@ -1010,9 +1226,32 @@ func (s *runtimeServer) openSuggestions(ctx context.Context, botID string) []sug
 	return out
 }
 
+// lookAroundInfo is what a client shows of Look around for a bot, whether it is on or not: how
+// it acts (on only with the owner's consent here), whether the bot's agent can look and why not,
+// and the last error or notice.
+func (s *runtimeServer) lookAroundInfo(ctx context.Context, b botRecord) map[string]any {
+	set := s.lookAroundEffective(b)
+	why := s.lookAgentWhy(botString(b, "agent"))
+	info := map[string]any{"on": set.On, "supported": why == "", "every": set.Every, "weekdaysOnly": set.WeekdaysOnly, "focus": set.Focus}
+	if why != "" {
+		info["why"] = why
+	}
+	if stored := lookAroundSettingOf(b); stored.On && !set.On {
+		info["needsTurningOn"] = true // saved as on elsewhere; its owner turns it on here
+	}
+	st := s.lookStateOf(ctx, botString(b, "id"))
+	if st.Error.Valid {
+		info["error"] = st.Error.String
+	}
+	if st.Notice.Valid {
+		info["notice"] = st.Notice.String
+	}
+	return info
+}
+
 // upNextOf is the bot's Up next (nil while Look around is off).
 func (s *runtimeServer) upNextOf(ctx context.Context, b botRecord) map[string]any {
-	set := lookAroundSettingOf(b)
+	set := s.lookAroundEffective(b)
 	if !set.On {
 		return nil
 	}
@@ -1036,6 +1275,9 @@ func (s *runtimeServer) upNextOf(ctx context.Context, b botRecord) map[string]an
 	}
 	if st.Error.Valid {
 		state["error"] = st.Error.String
+	}
+	if st.Notice.Valid {
+		state["notice"] = st.Notice.String
 	}
 	return map[string]any{"state": state, "items": s.openSuggestions(ctx, botID)}
 }
@@ -1079,6 +1321,7 @@ func (s *runtimeServer) botsActivity(ctx context.Context, raw json.RawMessage) (
 	if up := s.upNextOf(ctx, b); up != nil {
 		out["upNext"] = up
 	}
+	out["lookAround"] = s.lookAroundInfo(ctx, b)
 	return out, nil
 }
 
@@ -1132,7 +1375,7 @@ func (s *runtimeServer) botsUpNextUnseen(ctx context.Context, raw json.RawMessag
 		return nil, err
 	}
 	for _, b := range bots {
-		if !lookAroundSettingOf(b).On {
+		if !s.lookAroundEffective(b).On {
 			continue
 		}
 		seen := s.lookStateOf(ctx, botString(b, "id")).SeenAt
@@ -1158,7 +1401,11 @@ func (s *runtimeServer) botsLookNow(ctx context.Context, raw json.RawMessage) (a
 	}
 	sid, refused := s.startLookAround(ctx, botString(b, "id"), 0)
 	if refused != "" {
-		return map[string]any{"started": false, "refused": refused}, nil
+		out := map[string]any{"started": false, "refused": refused}
+		if refused == "unsupported" {
+			out["reason"] = s.lookAgentWhy(botString(b, "agent"))
+		}
+		return out, nil
 	}
 	return map[string]any{"started": true, "sessionId": sid}, nil
 }
@@ -1169,6 +1416,7 @@ func (s *runtimeServer) botsLookAroundSet(ctx context.Context, raw json.RawMessa
 	var p lookParams
 	_ = json.Unmarshal(raw, &p)
 	botID := ""
+	turningOn := p.On != nil && *p.On && (p.Off == nil || !*p.Off)
 	if strings.TrimSpace(p.CallerToolToken) != "" {
 		id, sid := s.botOfCallerToken(p.CallerToolToken)
 		if id == "" {
@@ -1178,9 +1426,14 @@ func (s *runtimeServer) botsLookAroundSet(ctx context.Context, raw json.RawMessa
 			m.mu.Lock()
 			rec := m.sessions[sid]
 			look := rec != nil && rec.Bot != nil && rec.Bot.LookAround
+			// A turn nobody is watching (mail, an automation, a webhook) is not the owner asking.
+			unattended := rec != nil && rec.Bot != nil && rec.Bot.UnattendedTurn != "" && rec.Bot.UnattendedTurn == rec.ActiveTurnID
 			m.mu.Unlock()
 			if look {
 				return nil, botErr("read_only_run", lookAroundRefusal)
+			}
+			if unattended && turningOn {
+				return nil, botErr("owner_not_present", "Only your owner, here in the chat, turns Look around on. This turn was not started by them.")
 			}
 		}
 		if want := firstNonempty(p.BotID, p.Bot); want != "" {
@@ -1208,13 +1461,18 @@ func (s *runtimeServer) botsLookAroundSet(ctx context.Context, raw json.RawMessa
 		if i < 0 {
 			return botErr("not_found", "Bot not found")
 		}
-		set := lookAroundSettingOf(cur)
+		set := s.lookAroundEffective(cur)
 		wasOn := set.On
 		if p.On != nil {
 			set.On = *p.On
 		}
 		if p.Off != nil && *p.Off {
 			set.On = false
+		}
+		if set.On && !wasOn {
+			if why := s.lookAgentWhy(botString(cur, "agent")); why != "" {
+				return botErr("invalid_argument", why)
+			}
 		}
 		if p.Every != "" {
 			set.Every = p.Every
@@ -1244,7 +1502,24 @@ func (s *runtimeServer) botsLookAroundSet(ctx context.Context, raw json.RawMessa
 	if err != nil {
 		return nil, err
 	}
+	if err := s.recordLookConsent(botID, saved.On); err != nil {
+		return nil, err
+	}
 	return map[string]any{"lookAround": saved}, nil
+}
+
+// recordLookConsent keeps the owner's consent as the setting says: given when Look around is
+// turned on, taken back when it is turned off. A mark that could not be written is an error: the
+// bot would not look, and the owner must not be told it is on.
+func (s *runtimeServer) recordLookConsent(botID string, on bool) error {
+	if on {
+		if err := s.lookConsentGrant(botID); err != nil {
+			return botErr("consent_not_saved", "Look around couldn't be turned on: GOrca couldn't save your consent ("+err.Error()+").")
+		}
+		return nil
+	}
+	s.lookConsentRevoke(botID)
+	return nil
 }
 
 // mutateBotDomainsLocked edits the bot records under botsMu.
@@ -1252,4 +1527,24 @@ func (s *runtimeServer) mutateBotDomainsLocked(ctx context.Context, fn func(d *b
 	s.botsMu.Lock()
 	defer s.botsMu.Unlock()
 	return s.mutateBotDomains(ctx, fn)
+}
+
+// projectLookAround puts what a client needs of Look around on a bot's list entry: the setting as
+// it acts (its saved "on" counts only with the owner's consent here), and whether the bot's agent
+// can look, and why not.
+func (s *runtimeServer) projectLookAround(ctx context.Context, b botRecord) {
+	info := s.lookAroundInfo(ctx, b)
+	set := lookAroundSettingOf(b)
+	set.On, _ = info["on"].(bool)
+	raw, _ := json.Marshal(set)
+	var asMap map[string]any
+	_ = json.Unmarshal(raw, &asMap)
+	b["lookAround"] = asMap
+	b["lookAroundSupported"] = info["supported"]
+	if why, ok := info["why"]; ok {
+		b["lookAroundWhy"] = why
+	}
+	if v, ok := info["needsTurningOn"]; ok {
+		b["lookAroundNeedsTurningOn"] = v
+	}
 }

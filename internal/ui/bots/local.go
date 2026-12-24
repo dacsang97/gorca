@@ -109,7 +109,7 @@ type (
 )
 
 type (
-	Suggestion struct{ ID, Title, Why string }
+	Suggestion struct{ ID, Title, Why, Ask string }
 	Work       struct{ DispatchID, ChatID, TaskID, WorkerStatus, PR, Title string }
 	MemoryRow  struct {
 		At       int64
@@ -121,15 +121,18 @@ type (
 )
 
 type LocalState struct {
-	view                            sidebarView
-	order                           []string // the owner's own order of bots
-	layoutRead                      bool
-	Collapsed, ShowOlder            map[string]bool
-	Folded, SearchOpen              bool
-	NewBot                          *NewBotDraft
-	EditGroup                       Group
-	Schedule                        Schedule
-	PendingAsk, AskFor, OpenFailure string
+	view                 sidebarView
+	order                []string // the owner's own order of bots
+	layoutRead           bool
+	Collapsed, ShowOlder map[string]bool
+	Folded, SearchOpen   bool
+	NewBot               *NewBotDraft
+	EditGroup            Group
+	Schedule             Schedule
+	OpenFailure          string
+	// Asks are the words a suggestion's Start (or a template's first message) leaves in a bot's message
+	// box, by bot: they wait for the bot's chat to open, whichever bot is open when they are made.
+	Asks map[string]string
 
 	Search, Page, DraftName string
 

@@ -321,10 +321,15 @@ func (d *driver) tool(o *out, t *turn, u update) {
 	switch u.Status {
 	case "pending", "in_progress":
 		tool.Status = agentwire.ToolRunning
+		if u.Status == "in_progress" {
+			tool.Started = true
+		}
 	case "completed":
 		tool.Status = agentwire.ToolCompleted
+		tool.Started = true
 	case "failed":
 		tool.Status = agentwire.ToolFailed
+		tool.Started = true
 	}
 
 	if present(u.RawInput) {

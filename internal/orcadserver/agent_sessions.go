@@ -42,6 +42,8 @@ type relayLaunchSpec struct {
 	Cwd         string            `json:"cwd"`
 	Env         map[string]string `json:"env,omitempty"`
 	EnvToDelete []string          `json:"envToDelete,omitempty"`
+	// EnvExact: the child gets Env and nothing inherited from the worker (a look's omp).
+	EnvExact bool `json:"envExact,omitempty"`
 }
 
 type relayWorkerMeta struct {
@@ -84,7 +86,11 @@ func RunAgentRelayWorker(relayDir string) error {
 	if spec.Cwd != "" {
 		childCmd.Dir = spec.Cwd
 	}
-	childCmd.Env = buildMergedExecEnv(spec.Env, spec.EnvToDelete)
+	if spec.EnvExact {
+		childCmd.Env = buildExactEnv(spec.Env)
+	} else {
+		childCmd.Env = buildMergedExecEnv(spec.Env, spec.EnvToDelete)
+	}
 	orcad.HideConsoleWindow(childCmd)
 
 	stdinPipe, err := childCmd.StdinPipe()
@@ -280,6 +286,20 @@ func RunAgentRelayWorker(relayDir string) error {
 	return nil
 }
 
+// buildExactEnv is env as a process environment, sorted, with nothing else.
+func buildExactEnv(env map[string]string) []string {
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, k+"="+env[k])
+	}
+	return out
+}
+
 func buildMergedExecEnv(overrides map[string]string, toDelete []string) []string {
 	del := make(map[string]bool, len(toDelete))
 	for _, k := range toDelete {
@@ -347,11 +367,15 @@ type journalCursor struct {
 type pendingPromptState struct {
 	Provider, ToolName string
 	OriginalInput      map[string]any
-	ItemID             string `json:"itemId"`
-	Kind               string `json:"kind"`
-	RequestID          string `json:"requestId"`
-	Revision           int    `json:"revision"`
-	Resolved           bool   `json:"resolved"`
+	// ToolCallID and InputOK are kept for a look around's approvals: the call the provider asked
+	// about, and whether the tool's input arrived as a JSON object.
+	ToolCallID string `json:"toolCallId,omitempty"`
+	InputOK    bool   `json:"inputOk,omitempty"`
+	ItemID     string `json:"itemId"`
+	Kind       string `json:"kind"`
+	RequestID  string `json:"requestId"`
+	Revision   int    `json:"revision"`
+	Resolved   bool   `json:"resolved"`
 }
 
 type operationReceipt struct {

@@ -310,21 +310,7 @@ func (v *view) panelSections() {
 	})
 
 	suggestions := rx.DeriveDeep(func() []Suggestion { return slices.Clone(v.detail().Suggestions) })
-	claude := func() bool { return v.bot().Agent == "claude" }
-	ui.Show(func() bool { return claude() && v.bot().LookAroundOn || len(suggestions.Get()) > 0 }, func() {
-		theme.HDivider(p.BorderSubtle)
-		v.panelSection("Up next", func() int { return len(suggestions.Get()) }, func() {
-			ui.Show(func() bool { return claude() && cb.OnLookNow != nil }, func() {
-				v.panelIcon("Look around now", icons.Refresh, func() { cb.OnLookNow(v.bot()) })
-			})
-		}, func() {
-			ui.Show(func() bool { return len(suggestions.Get()) == 0 }, func() { v.panelNote("No suggestions yet.") })
-			ui.ForStore(suggestions, func(x Suggestion) string { return x.ID }, func(x *ui.Store[Suggestion]) {
-				id := x.Peek().ID
-				v.panelRow("suggestion-"+id, func() string { return x.Get().Title }, func() string { return x.Get().Why }, icons.Sparkles, func() { d.suggestion = id })
-			})
-		})
-	})
+	v.lookSection(suggestions)
 }
 
 // panelItems lists the bot's items of one status.

@@ -153,6 +153,7 @@ func TestSettingsPagesOfABot(t *testing.T) {
 	s := areaState()
 	b := s.Bots[0]
 	b.WorkspaceID = "folder:a"
+	b.LookAroundOn = true // the page shows its options for a bot that looks
 	s.Bots[0] = b
 	loads := 0
 	var renamed string

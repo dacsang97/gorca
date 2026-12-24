@@ -626,6 +626,9 @@ func scrubAndFinalizeStagedDatabase(ctx context.Context, stageDBPath string) err
 	if err := scrubMachineBoundSafeStorageBlobsTx(ctx, tx); err != nil {
 		return err
 	}
+	if err := scrubBotLookAroundTx(ctx, tx); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
@@ -758,6 +761,49 @@ func scrubMachineBoundSafeStorageBlobsTx(ctx context.Context, tx *sql.Tx) error 
 		}
 	}
 	return nil
+}
+
+// scrubBotLookAroundTx drops every bot's Look around setting from the staged `bots` domain: a
+// bot arriving from another profile (Orca's, or a GOrca one) is off until its owner turns Look
+// around on here. The domain is a list of records, or the older {"bots": [...]} form.
+func scrubBotLookAroundTx(ctx context.Context, tx *sql.Tx) error {
+	var rawPayload string
+	err := tx.QueryRowContext(ctx, `SELECT payload FROM profile_state_documents WHERE domain = 'bots'`).Scan(&rawPayload)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var parsed any
+	if uErr := json.Unmarshal([]byte(rawPayload), &parsed); uErr != nil {
+		return fmt.Errorf("profile: unmarshal bots for the Look around scrub: %w", uErr)
+	}
+	var list []any
+	switch node := parsed.(type) {
+	case []any:
+		list = node
+	case map[string]any:
+		list, _ = node["bots"].([]any)
+	}
+	changed := false
+	for _, rec := range list {
+		if m, ok := rec.(map[string]any); ok {
+			if _, has := m["lookAround"]; has {
+				delete(m, "lookAround")
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return nil
+	}
+	clean, mErr := json.Marshal(parsed)
+	if mErr != nil {
+		return mErr
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE profile_state_documents SET payload=?, content_hash=? WHERE domain='bots'`, string(clean), digest(clean))
+	return err
 }
 
 func scrubEncryptedFieldsRecursive(v any) (any, bool) {

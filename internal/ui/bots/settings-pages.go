@@ -190,24 +190,39 @@ func (v *view) computerPage() {
 func (v *view) lookPage() {
 	d, cb := v.prefs(), v.cb
 	set := func(key string, value any) { cb.OnLookOptions(v.bot(), map[string]any{key: value}) }
+	model := v.lookModel()
 	v.note("Use this agent’s allowance to look for useful next steps. These runs are read-only.")
 	v.inset("", func() {
 		v.prefRow(pref{icon: icons.Search, title: "Look around", control: v.lookSwitch()})
-		v.prefRow(pref{title: "Weekdays only", control: v.prefSwitch("Weekdays only", func(b Bot) bool { return b.WeekdaysOnly }, func(on bool) { set("weekdaysOnly", on) })})
 	})
-	v.inset("Frequency", func() {
-		for _, opt := range lookFrequencies {
-			v.choice(option{title: opt.name}, func() bool { return v.bot().LookAroundAt == opt.id }, func() { set("every", opt.id) })
-		}
+	ui.Show(func() bool { return model().Kind == lookUnavailable }, func() {
+		v.note(func() string { return model().Detail + ". " + model().Note })
 	})
-	v.note("Focus")
-	focus := v.read(func() string { return d.focus })
-	tooLong := func() bool { return utf8.RuneCountInString(focus()) > 500 }
-	v.input(focus, func(text string) { d.focus = text }, uikit.InputProps{Label: "Focus", Placeholder: "What should the bot look for?", Invalid: tooLong}).Key("focus")
-	v.action("save-focus", "Save focus", func() bool { return tooLong() || strings.TrimSpace(focus()) == v.bot().LookFocus }, func() { set("focus", strings.TrimSpace(d.focus)) })
-	ui.Show(func() bool { return v.bot().LookAroundOn }, func() {
-		busy := v.busy("look-now")
-		v.action("look-now", "Look now", func() bool { return busy() || v.bot().Paused }, func() { cb.OnLookNow(v.bot()) })
+	ui.Show(func() bool { return model().Kind == lookOff && model().Note != "" }, func() { v.note(func() string { return model().Note }) })
+	// The rest is for a bot that looks: when it is off, the switch and what it does are all there is.
+	ui.Show(func() bool { return v.bot().LookAroundOn && !v.bot().LookUnavailable }, func() {
+		v.inset("", func() {
+			v.prefRow(pref{title: "Weekdays only", control: v.prefSwitch("Weekdays only", func(b Bot) bool { return b.WeekdaysOnly }, func(on bool) { set("weekdaysOnly", on) })})
+		})
+		v.inset("Frequency", func() {
+			for _, opt := range lookFrequencies {
+				v.choice(option{title: opt.name, detail: lookHours(opt.id)}, func() bool { return v.bot().LookAroundAt == opt.id }, func() { set("every", opt.id) })
+			}
+		})
+		v.note("Focus")
+		focus := v.read(func() string { return d.focus })
+		tooLong := func() bool { return utf8.RuneCountInString(focus()) > 500 }
+		v.input(focus, func(text string) { d.focus = text }, uikit.InputProps{Label: "Focus", Placeholder: "What should the bot look for?", Invalid: tooLong}).Key("focus")
+		v.action("save-focus", "Save focus", func() bool { return tooLong() || strings.TrimSpace(focus()) == v.bot().LookFocus }, func() { set("focus", strings.TrimSpace(d.focus)) })
+		info := v.read(func() string {
+			return lookPageText(lookInfoLines(v.bot(), v.detail().Look, len(v.detail().Suggestions), time.Now()))
+		})
+		ui.Show(func() bool { return info() != "" }, func() { v.note(info) })
+		ui.Show(func() bool { return v.detail().Look.Error != "" }, func() {
+			ui.Text(func() string { return "Last look failed: " + v.detail().Look.Error }).Style(v.small(v.p.Warning))
+		})
+		v.note("Looks run while GOrca is running on this computer, up to 12 scheduled looks a day, and each uses this agent’s allowance.")
+		v.action("look-now", func() string { return choose(v.lookRunningNow(), "Looking around…", "Look now") }, v.lookNowWaits, func() { cb.OnLookNow(v.bot()) })
 	})
 }
 

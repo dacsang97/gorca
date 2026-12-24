@@ -105,6 +105,12 @@ func normalizeImportedBot(b botRecord) bool {
 			changed = true
 		}
 	}
+	// Orca has Look around on for a bot unless told otherwise; here it is off until its owner
+	// turns it on, so what Orca saved is not carried.
+	if _, ok := b["lookAround"]; ok {
+		delete(b, "lookAround")
+		changed = true
+	}
 	// A marker on a record that pointed elsewhere was not GOrca's; it goes with the rest.
 	if _, ok := b[botHomeOriginKey]; ok {
 		delete(b, botHomeOriginKey)

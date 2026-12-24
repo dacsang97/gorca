@@ -291,6 +291,9 @@ type Tool struct {
 	// Input is the call's arguments as the provider gave them, a JSON value.
 	Input  json.RawMessage
 	Status ToolStatus
+	// Started is set once the provider reports the call under way (or ended), whatever its status
+	// says: a call announced and waiting is not started.
+	Started bool
 	// Output is the result as text.
 	Output   string
 	ExitCode *int
@@ -335,10 +338,12 @@ const (
 
 // Prompt is a request the provider waits on. RequestID is unique in the chat.
 type Prompt struct {
-	Input     json.RawMessage
-	RequestID string
-	Kind      PromptKind
-	Title     string
+	Input json.RawMessage
+	// ToolCallID names the tool call an approval is about, when the provider says.
+	ToolCallID string
+	RequestID  string
+	Kind       PromptKind
+	Title      string
 	// Detail explains what is asked: the command, the path, the reason.
 	Detail string
 	// ToolName is the tool an approval is about.

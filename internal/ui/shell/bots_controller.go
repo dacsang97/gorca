@@ -73,7 +73,12 @@ type botsMeta struct {
 	// rereads are the bots about to be read so. Both belong to the UI thread.
 	chatsRead map[string]time.Time
 	rereads   map[string]bool
+	// lookPolls: bots whose running look has a reload on its way.
+	lookPolls sync.Map
 }
+
+// lookPollEvery is how often a bot is read while its look runs.
+const lookPollEvery = 4 * time.Second
 
 // sidebarLayoutSave is a layout and the client it was made on.
 type sidebarLayoutSave struct {
@@ -742,6 +747,7 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		if a.Bots.Apply(r) && r.LayoutRead {
 			a.botsMeta.layoutRead.Store(true)
 		}
+		a.pollLookRuns()
 		a.InvalidateViews()
 	})
 	// Publish the bot list first so a slow chat read never holds up the sidebar.
@@ -781,12 +787,7 @@ func (a *App) loadBotPage(b bots.Bot) *bots.Detail {
 		d.Memory = history.Rows
 	}
 	d.Chats, _ = a.botChatsOn(b.MachineID, b.ID)
-	var activity struct {
-		UpNext struct{ Items []bots.Suggestion }
-	}
-	if b.LookAroundOn && a.botsCallFor(b.MachineID, botsCallTimeout, "bots.activity", target, &activity) == nil {
-		d.Suggestions = activity.UpNext.Items
-	}
+	d.Look, d.Suggestions = a.loadLookAround(b)
 	var work struct{ Work []bots.Work }
 	if a.botsCallFor(b.MachineID, botsCallTimeout, "bots.work.list", target, &work) == nil {
 		d.Work = work.Work
@@ -822,6 +823,49 @@ func (a *App) loadBotPage(b bots.Bot) *bots.Detail {
 		d.Hooks = hooks.Hooks
 	}
 	return d
+}
+
+// loadLookAround reads what a bot's Look around is doing and its suggestions. A failed read is a
+// state of its own, not an empty list.
+func (a *App) loadLookAround(b bots.Bot) (bots.LookState, []bots.Suggestion) {
+	var activity struct {
+		UpNext *struct {
+			Items []bots.Suggestion
+			State struct {
+				Running                      bool
+				LastLookedAt, TookMs, NextAt int64
+				Error, Notice                string
+			}
+		}
+		LookAround struct{ Error string }
+	}
+	if err := a.botsCallFor(b.MachineID, botsCallTimeout, "bots.activity", map[string]any{"botId": b.ID}, &activity); err != nil {
+		return bots.LookState{Failed: true}, nil
+	}
+	l := bots.LookState{Read: true, Error: activity.LookAround.Error}
+	if up := activity.UpNext; up != nil {
+		st := up.State
+		l.Running, l.LastLookedAt, l.TookMs, l.NextAt, l.Error, l.Notice = st.Running, st.LastLookedAt, st.TookMs, st.NextAt, st.Error, st.Notice
+		return l, up.Items
+	}
+	return l, nil
+}
+
+// pollLookRuns reads a bot again every few seconds while its look is under way, so its end and its
+// suggestions show at once and not at the next minute's reload. One timer per bot.
+func (a *App) pollLookRuns() {
+	for id, d := range a.Bots.Details {
+		if d == nil || !d.Look.Running {
+			continue
+		}
+		if _, busy := a.botsMeta.lookPolls.LoadOrStore(id, struct{}{}); busy {
+			continue
+		}
+		time.AfterFunc(lookPollEvery, func() {
+			a.botsMeta.lookPolls.Delete(id)
+			a.refreshBots(false, id)
+		})
+	}
 }
 
 // loadBotsSharedOn reads the automations (sorted by bot) and the webhook listener on one machine.
@@ -898,10 +942,16 @@ func (a *App) deleteWebhook(hookID string) {
 // botsDo runs an owner action off the UI thread, then reloads bot's page (every bot's when bot is
 // empty); a failure is a toast.
 func (a *App) botsDo(what, bot, busyKey string, timeout time.Duration, method string, params any, after func(out map[string]any)) {
-	a.botsDoFor(a.botMachineID(bot), what, bot, busyKey, timeout, method, params, after)
+	a.botsDoWith(a.botMachineID(bot), what, bot, busyKey, timeout, method, params, after, nil)
 }
 
 func (a *App) botsDoFor(machineID, what, bot, busyKey string, timeout time.Duration, method string, params any, after func(out map[string]any)) {
+	a.botsDoWith(machineID, what, bot, busyKey, timeout, method, params, after, nil)
+}
+
+// botsDoWith is botsDoFor with a say in what a failure tells the owner: failed may return the whole
+// toast, or "" to keep the usual "<what> failed: <error>".
+func (a *App) botsDoWith(machineID, what, bot, busyKey string, timeout time.Duration, method string, params any, after func(out map[string]any), failed func(error) string) {
 	go func() {
 		var out map[string]any
 		err := a.botsCallFor(machineID, timeout, method, params, &out)
@@ -911,7 +961,13 @@ func (a *App) botsDoFor(machineID, what, bot, busyKey string, timeout time.Durat
 			}
 			if err != nil {
 				a.Bots.ActionError = err.Error()
-				a.PostToast(what + " failed: " + err.Error())
+				text := what + " failed: " + err.Error()
+				if failed != nil {
+					if own := failed(err); own != "" {
+						text = own
+					}
+				}
+				a.PostToast(text)
 			} else if after != nil {
 				after(out)
 			}
@@ -1407,9 +1463,8 @@ func (a *App) renderBotSession(b bots.Bot, sess *chatpane.SessionState, pal them
 			a.botsMeta.focusNewBot = ""
 			sess.FocusComposer()
 		}
-		if a.Bots.AskFor == b.ID && a.Bots.PendingAsk != "" {
-			ask := a.Bots.PendingAsk
-			a.Bots.AskFor, a.Bots.PendingAsk = "", ""
+		if ask := a.Bots.Asks[b.ID]; ask != "" {
+			delete(a.Bots.Asks, b.ID)
 			sess.AddDraft(ask)
 		}
 	})

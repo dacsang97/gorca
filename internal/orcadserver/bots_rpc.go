@@ -536,6 +536,7 @@ func (s *runtimeServer) botsList(ctx context.Context, enabled bool) (any, *orcar
 		if st := botHomeStatus(folders, b, root); st != "" {
 			b["status"] = st
 		}
+		s.projectLookAround(ctx, b)
 		// What the bot is for comes from its SOUL.md, as in Orca.
 		b["specialty"] = botSpecialty(ws, b, root)
 		redacted := redactSensitiveRPCValue(b)
@@ -1000,7 +1001,7 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 				}
 			}
 		case "lookAround":
-			set, err := checkLookAroundSetting(v, lookAroundSettingOf(cur))
+			set, err := checkLookAroundSetting(v, s.lookAroundEffective(cur))
 			if err != nil {
 				return nil, err
 			}
@@ -1055,6 +1056,28 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 			}
 		}
 	}
+	// Look around follows what the bot's agent can do: it is not turned on for an agent that
+	// cannot look, and a bot switched to one stops looking, with the reason as its notice.
+	turnedOffWhy := ""
+	_, lookGiven := p.Updates["lookAround"]
+	if lookGiven || agentGiven {
+		wasOn := s.lookAroundEffective(cur).On
+		if why := s.lookAgentWhy(botString(next, "agent")); why != "" {
+			if set := lookAroundSettingOf(next); set.On {
+				if lookGiven && !wasOn {
+					return nil, botErr("invalid_argument", why)
+				}
+				set.On = false
+				raw, _ := json.Marshal(set)
+				var asMap map[string]any
+				_ = json.Unmarshal(raw, &asMap)
+				next["lookAround"] = asMap
+				if wasOn {
+					turnedOffWhy = "Look around turned off: " + why
+				}
+			}
+		}
+	}
 	for _, field := range [...]string{"avatar", "avatarColor", "avatarOutfit"} {
 		if botString(next, field) != botString(cur, field) {
 			next["avatarRevision"] = botAvatarRevision(cur) + 1
@@ -1088,6 +1111,22 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 	if err != nil {
 		return nil, err
 	}
+	var consentErr error // told to the owner once the rest of the update is done
+	if lookGiven || turnedOffWhy != "" {
+		// Consent follows what the owner asked for here, never a setting that was already saved.
+		on := lookGiven && lookAroundSettingOf(next).On
+		consentErr = s.recordLookConsent(id, on)
+		if turnedOffWhy != "" {
+			why := turnedOffWhy
+			prev := afterUnlock
+			afterUnlock = func() {
+				if prev != nil {
+					prev()
+				}
+				_ = s.editLookState(context.WithoutCancel(ctx), id, `error = ?`, why)
+			}
+		}
+	}
 	if home, ok := botHomeFromWorkspace(s.catalog.currentStore().Workspace(), next, root); ok {
 		if err := writeBotHome(root, home, next, nil); err != nil {
 			return nil, err
@@ -1100,7 +1139,11 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 	agentChanged := agent != botString(cur, "agent")
 	modeChanged := botPermissionModeOf(next) != botPermissionModeOf(cur)
 	if agentChanged || modeChanged {
+		prev := afterUnlock
 		afterUnlock = func() {
+			if prev != nil {
+				prev()
+			}
 			ctx := context.WithoutCancel(ctx)
 			if modeChanged {
 				s.syncBotPermission(ctx, id, "")
@@ -1111,6 +1154,9 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 				s.syncBotAutomationsAgent(ctx, id, agent)
 			}
 		}
+	}
+	if consentErr != nil {
+		return nil, consentErr
 	}
 	return map[string]any{"bot": redactSensitiveRPCValue(next)}, nil
 }
@@ -1174,6 +1220,7 @@ func (s *runtimeServer) botsDelete(ctx context.Context, raw json.RawMessage) (an
 		s.dropBotTools(context.WithoutCancel(ctx), id)
 		_ = s.forgetBotDiscord(context.WithoutCancel(ctx), id)
 		s.botToolsState().cancelFlows(id, "")
+		s.lookConsentRevoke(id)
 	}
 	// The record is gone first, so a failed removal leaves a stray folder, never a bot without one.
 	if p.DeleteFolder && hasHome {
@@ -1249,6 +1296,8 @@ func (s *runtimeServer) botsImportOrca(ctx context.Context, raw json.RawMessage)
 	}
 	next := cloneBot(cur)
 	delete(next, "status")
+	// Orca's Look around setting is not carried: it is off here until its owner turns it on.
+	delete(next, "lookAround")
 	next[botHomeOriginKey] = "gorca"
 	next["paused"] = true
 	next["updatedAt"] = nowMillis()

@@ -66,6 +66,12 @@ func (v *view) suggestionPage(id string) {
 	v.panelScroll(id, func() {
 		v.panelTitle(func() string { return x().Title })
 		ui.Text(func() string { return x().Why }).Style(style.FontSize(theme.FontBase), style.TextColor(v.p.TextSecondary)).Selectable()
+		// What Start would put in the message box, shown before it does.
+		ui.Show(func() bool { return x().Ask != "" }, func() {
+			v.inset("Start sends this to the bot", func() {
+				ui.Text(func() string { return x().Ask }).Style(style.Padding(theme.Space2), style.FontSize(theme.FontBase), style.TextColor(v.p.TextPrimary)).Selectable()
+			})
+		})
 		ui.Row().Style(style.Gap(theme.Space2)).Children(func() {
 			v.suggestionActions(id, func() bool { return v.bot().Paused })
 		})
