@@ -1,6 +1,8 @@
 package orcad
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -185,5 +187,53 @@ func TestActivateRuntimeImageKeepsStablePathAcrossUpdates(t *testing.T) {
 	}
 	if rolled != wantPath || RuntimeImageDigest(profile, rolled) != d1 {
 		t.Fatalf("rollback failed: path=%q digest=%q", rolled, RuntimeImageDigest(profile, rolled))
+	}
+}
+
+func TestUpdateRestartRecordsTheReplacedDesktop(t *testing.T) {
+	profile := t.TempDir()
+	source := filepath.Join(t.TempDir(), "gorcad")
+	if err := os.WriteFile(source, []byte("updated release"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	digest, err := fileSHA256Hex(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	image, err := stageRuntimeImage(profile, source, digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := activateRuntimeImage(profile, image, digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The app that made the previous image has since been replaced by an update.
+	stale := []byte(`{"path":"/old/GOrca","dev":1,"ino":1}`)
+	if err := WritePrivateFileAtomic(filepath.Join(filepath.Dir(current), DesktopSourceFile), stale); err != nil {
+		t.Fatal(err)
+	}
+
+	stop := errors.New("stop before launch")
+	s := NewSupervisor(SupervisorOptions{
+		UserDataDir:           profile,
+		GoCompanion:           source,
+		RequireSignedManifest: true,
+		Probe:                 func(context.Context, *RuntimeMetadata) error { return errors.New("not running") },
+		ResolveHelpers:        func(context.Context) (NativeOrcadBundle, error) { return NativeOrcadBundle{}, stop },
+	})
+	if _, err := s.StartRuntimeImage(context.Background(), digest); !errors.Is(err, stop) {
+		t.Fatalf("restart from the staged image: %v", err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := FileIDOf(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := ReadDesktopSource(current); !ok || got != want {
+		t.Fatalf("recorded desktop = %v (%v), want the running one %v", got, ok, want)
 	}
 }
