@@ -65,6 +65,9 @@ func (s *runtimeServer) botWorkStartInProgress(dispatchID string) bool {
 func (s *runtimeServer) recordBotWorkStarting(ctx context.Context, botID, chatID, dispatchID string) error {
 	s.setBotWorkStarting(dispatchID, true)
 	err := s.itemTx(ctx, func(tx *sql.Tx) error {
+		if belongs, openChat := s.botChatOf(botID, chatID); !belongs || !openChat {
+			return botErr("bot_chat_closed", "The bot chat is closed")
+		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO bot_work(dispatch_id, bot_id, chat_id, status, created_at) VALUES(?,?,?,'starting',?)`,
 			dispatchID, botID, chatID, time.Now().UnixMilli())
 		return err

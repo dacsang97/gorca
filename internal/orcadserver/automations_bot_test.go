@@ -896,6 +896,141 @@ func TestBotRunAlreadyRunBehindABusyLaneIsFollowedWithoutTheLane(t *testing.T) {
 	}
 }
 
+func TestFinishedNewChatAutomationRunsRetireUnlessHoldingWork(t *testing.T) {
+	e := newMailEnv(t)
+	id := e.mustAuto(t, "automation.create", map[string]any{
+		"name": "PR Hook", "prompt": "Review PR.", "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+		"bot": map[string]any{"botId": e.alpha, "runsIn": "new", "resultsTo": "none"},
+	})["automation"].(map[string]any)["id"].(string)
+
+	db, err := e.srv.botItemsDB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		itemChat       = "sess_auto_open_item"
+		workerChat     = "sess_auto_open_worker"
+		ownerChat      = "sess_auto_owner_talk"
+		forkedChat     = "sess_auto_owner_fork"
+		manualSideChat = "sess_manual_side_chat"
+	)
+	e.m.mu.Lock()
+	for i := range botOpenChatsMax - 5 {
+		sid := fmt.Sprintf("sess_legacy_auto_%02d", i)
+		title := fmt.Sprintf("PR Hook #%d", i+1)
+		e.m.sessions[sid] = &persistedAgentSession{
+			SessionID: sid, Title: title, Status: "idle",
+			Items: []*agentRenderItem{{ID: fmt.Sprintf("auto_legacy_%02d", i), Kind: "user", Text: "old"}},
+			Bot:   &botSessionState{BotID: e.alpha},
+		}
+	}
+	e.m.sessions[manualSideChat] = &persistedAgentSession{
+		SessionID: manualSideChat, Title: "Manual side job", Status: "idle",
+		Items: []*agentRenderItem{{ID: "auto_manual_bound", Kind: "user", Text: "bound run"}},
+		Bot:   &botSessionState{BotID: e.alpha},
+	}
+	e.m.sessions[itemChat] = &persistedAgentSession{
+		SessionID: itemChat, Status: "idle",
+		Items: []*agentRenderItem{{ID: "auto_item", Kind: "user", Text: "item"}},
+		Bot:   &botSessionState{BotID: e.alpha, AutomationRun: true},
+	}
+	e.m.sessions[workerChat] = &persistedAgentSession{
+		SessionID: workerChat, Status: "idle",
+		Items: []*agentRenderItem{{ID: "auto_worker", Kind: "user", Text: "worker"}},
+		Bot:   &botSessionState{BotID: e.alpha, AutomationRun: true},
+	}
+	e.m.sessions[ownerChat] = &persistedAgentSession{
+		SessionID: ownerChat, Status: "idle",
+		Items: []*agentRenderItem{
+			{ID: "auto_owner", Kind: "user", Text: "run"},
+			{ID: "msg_owner_followup", Kind: "user", Text: "follow up"},
+		},
+		Bot: &botSessionState{BotID: e.alpha, AutomationRun: true},
+	}
+	e.m.sessions[forkedChat] = &persistedAgentSession{
+		SessionID:  forkedChat,
+		Status:     "idle",
+		ForkedFrom: &sessionForkOrigin{SessionID: "sess_legacy_auto_00", ThroughItemID: "asst_1"},
+		Items:      []*agentRenderItem{{ID: "auto_forked_seed", Kind: "user", Text: "seed"}},
+		Bot:        &botSessionState{BotID: e.alpha},
+	}
+	e.m.mu.Unlock()
+
+	now := time.Now().UnixMilli()
+	for i := range botOpenChatsMax - 5 {
+		sid := fmt.Sprintf("sess_legacy_auto_%02d", i)
+		e.saveRun(t, AutomationRun{
+			ID: fmt.Sprintf("legacy_%02d", i), AutomationID: id, Title: fmt.Sprintf("PR Hook #%d", i+1),
+			Status: "completed", Trigger: "event", SessionKind: "chat", ChatSessionID: &sid, ScheduledFor: now, CreatedAt: now,
+		})
+	}
+	if _, err := db.Exec(`INSERT INTO items(uid, number, owner_bot_id, chat_id, source, title, status, version, last_event_id, last_activity_at, created_at, updated_at)
+		VALUES('it_1', 1, ?, ?, 'bot', 'Track PR', 'working', 1, 1, ?, ?, ?)`, e.alpha, itemChat, now, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO bot_work(dispatch_id, bot_id, chat_id, status, created_at)
+		VALUES('disp_1', ?, ?, 'running', ?)`, e.alpha, workerChat, now); err != nil {
+		t.Fatal(err)
+	}
+
+	var finishedChats []string
+	for i := range 4 {
+		e.runNow(t, id)
+		var sid string
+		waitFor(t, "new chat turn", func() bool {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			n := 0
+			for _, s := range e.sends {
+				if strings.Contains(s.text, "Review PR.") {
+					n++
+					sid = s.sid
+				}
+			}
+			return n == i+1
+		})
+		e.waitRunStatus(t, id, "dispatched")
+		e.claude(sid, claudeInit, claudeResult("LGTM", fmt.Sprintf("u_%d", i)))
+		e.waitRunStatus(t, id, "completed")
+		waitFor(t, "finished run chat retired", func() bool {
+			rec := e.session(sid)
+			return rec.Bot != nil && rec.Bot.Retired && rec.TabClosed
+		})
+		finishedChats = append(finishedChats, sid)
+	}
+
+	for _, sid := range finishedChats {
+		rec := e.session(sid)
+		if rec.Bot == nil || !rec.Bot.Retired || !rec.TabClosed || len(rec.Items) == 0 {
+			t.Fatalf("finished run chat %s was not retired with history intact: %+v", sid, rec)
+		}
+	}
+	for _, protected := range []string{itemChat, workerChat, ownerChat, forkedChat, manualSideChat} {
+		rec := e.session(protected)
+		if rec.Bot == nil || rec.Bot.Retired || rec.TabClosed {
+			t.Fatalf("protected chat %s retired early: %+v", protected, rec)
+		}
+	}
+
+	if _, err := db.Exec(`UPDATE items SET status = 'done', closed_at = ? WHERE uid = 'it_1'`, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE bot_work SET status = 'closed', closed_at = ? WHERE dispatch_id = 'disp_1'`, now); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.reclaimFinishedBotAutomationChats(context.Background(), e.alpha)
+	for _, released := range []string{itemChat, workerChat} {
+		if rec := e.session(released); rec.Bot == nil || !rec.Bot.Retired || !rec.TabClosed {
+			t.Fatalf("chat %s stayed open after work closed: %+v", released, rec)
+		}
+	}
+	for _, stayed := range []string{ownerChat, forkedChat, manualSideChat} {
+		if rec := e.session(stayed); rec.Bot == nil || rec.Bot.Retired {
+			t.Fatalf("protected chat %s retired: %+v", stayed, rec)
+		}
+	}
+}
+
 func runsOf(e *mailEnv, t *testing.T, id string) []AutomationRun {
 	_, runs := e.savedAutomations(t)
 	var out []AutomationRun

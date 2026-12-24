@@ -555,3 +555,76 @@ func TestCloudWebhookDesktopDelivery(t *testing.T) {
 		t.Fatal("missing payload")
 	}
 }
+
+func TestWebhookCallRecordsUnavailableWhenBotRunSkipsBeforeDispatch(t *testing.T) {
+	e := newMailEnv(t)
+	t.Cleanup(func() { e.settle() })
+	out := e.mustAuto(t, "automation.create", map[string]any{
+		"name": "PR Review", "prompt": "Review PR.", "on": []string{"webhook.call"},
+		"bot": map[string]any{"botId": e.alpha, "runsIn": "new", "resultsTo": "chat"}, "callerToolToken": "tt_alpha",
+	})
+	id := out["automation"].(map[string]any)["id"].(string)
+	hook := e.automation(t, id).webhookTrigger().hookID()
+	sec, _ := e.srv.webhookSecret(hook)
+
+	e.m.mu.Lock()
+	for i := range botOpenChatsMax {
+		sid := fmt.Sprintf("sess_user_open_%02d", i)
+		e.m.sessions[sid] = &persistedAgentSession{SessionID: sid, Bot: &botSessionState{BotID: e.alpha}}
+	}
+	e.m.mu.Unlock()
+
+	srv := httptest.NewServer(e.srv.webhookHandler(true))
+	defer srv.Close()
+	body := []byte(`{"action":"opened","number":330}`)
+	if r := post(t, srv.URL+"/hooks/"+hook, body, webhookSignatureHeader, webhookSign(sec.Secret, body, time.Now())); r != http.StatusAccepted {
+		t.Fatalf("signed call: %d", r)
+	}
+	e.waitRunStatus(t, id, "skipped_unavailable")
+
+	var firstCallID string
+	waitFor(t, "webhook call marked unavailable", func() bool {
+		calls := e.mustCallWebhooks(t, "webhooks.calls", map[string]any{"hookId": hook, "callerToolToken": "tt_alpha"})["calls"].([]any)
+		if len(calls) == 0 {
+			return false
+		}
+		c := calls[0].(map[string]any)
+		firstCallID, _ = c["callId"].(string)
+		reason, _ := c["reason"].(string)
+		return c["state"] == "unavailable" && strings.Contains(reason, "open chats")
+	})
+
+	// Free open chats, accept a Cloud call as started, disable the automation, and verify a Cloud
+	// replay does not overwrite the recorded started outcome with unavailable.
+	e.m.mu.Lock()
+	for i := range botOpenChatsMax {
+		delete(e.m.sessions, fmt.Sprintf("sess_user_open_%02d", i))
+	}
+	e.m.mu.Unlock()
+	desktop, _, _ := e.withDesktop(t)
+	app := peerCtx(t, desktop)
+	profile := e.srv.catalog.currentStore().ActiveProfileID()
+	cloudCallID := "call_" + randomAlnum(20)
+	deliverParams := map[string]any{
+		"profileId": profile, "botId": e.alpha, "hookId": hook, "automationId": id,
+		"callId": cloudCallID, "receivedAt": time.Now().UnixMilli(), "body": map[string]any{"action": "opened"},
+	}
+	if got, err := e.local(t, app, "webhooks.cloudDeliver", deliverParams); err != nil || got["state"] != "started" {
+		t.Fatalf("cloudDeliver: %v %v", got, err)
+	}
+	e.mustAuto(t, "automation.update", map[string]any{"id": id, "updates": map[string]any{"enabled": false}})
+	if got, err := e.local(t, app, "webhooks.cloudDeliver", deliverParams); err != nil || got["state"] != "unavailable" {
+		t.Fatalf("cloudDeliver after disable: %v %v", got, err)
+	}
+	calls := e.mustCallWebhooks(t, "webhooks.calls", map[string]any{"hookId": hook, "callerToolToken": "tt_alpha"})["calls"].([]any)
+	byID := map[string]map[string]any{}
+	for _, item := range calls {
+		row := item.(map[string]any)
+		if cid, ok := row["callId"].(string); ok {
+			byID[cid] = row
+		}
+	}
+	if byID[cloudCallID]["state"] != "started" || byID[firstCallID]["state"] != "unavailable" {
+		t.Fatalf("replay overwrote recorded call states: %+v", byID)
+	}
+}

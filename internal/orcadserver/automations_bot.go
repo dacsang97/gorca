@@ -13,6 +13,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -255,6 +257,8 @@ func (s *runtimeServer) botAutomationCaller(fields map[string]json.RawMessage, b
 	return sid, nil
 }
 
+var errBotTargetChatClosed = errors.New("bot target chat closed")
+
 // botChatOf: sid is one of botID's chats, and whether it is still open.
 func (s *runtimeServer) botChatOf(botID, sid string) (belongs, open bool) {
 	m := s.agentSessions
@@ -267,7 +271,7 @@ func (s *runtimeServer) botChatOf(botID, sid string) (belongs, open bool) {
 	if rec == nil || rec.Bot == nil || rec.Bot.BotID != botID {
 		return false, false
 	}
-	return true, !rec.Bot.Retired
+	return true, !rec.Bot.Retired && !rec.Bot.Retiring
 }
 
 // resolveAutomationBot is the bot a target names, by id or name.
@@ -579,9 +583,17 @@ func (svc *AutomationService) handleBotCreate(ctx context.Context, principal *pa
 		if n >= botAutomationsMax {
 			return nil, nil, false, false, errBotAutomationsFull
 		}
+		if ct := created.botTarget(); ct != nil && ct.Chat != nil && !ct.Chat.HomeIfGone {
+			if belongs, open := s.botChatOf(ct.BotID, ct.Chat.SessionID); !belongs || !open {
+				return nil, nil, false, false, errBotTargetChatClosed
+			}
+		}
 		return append(autos, created), runs, true, false, nil
 	})
 	svc.mu.Unlock()
+	if errors.Is(err, errBotTargetChatClosed) {
+		return nil, rpcError("invalid_argument", svc.s.botCLIText("That chat is not an open chat of this bot; `orca bot chats` lists them"))
+	}
 	if errors.Is(err, errBotAutomationsFull) {
 		return nil, rpcError("limit_reached", fmt.Sprintf(svc.s.botCLIText("A bot has at most %d automations; remove one first (`orca automations list`)."), botAutomationsMax))
 	}
@@ -797,12 +809,24 @@ func (svc *AutomationService) handleBotUpdate(ctx context.Context, principal *pa
 	if err := mutateAutomationsInStore(ctx, store, store.ActiveProfileID(), true, false, func(cur []Automation, runs []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
 		for i := range cur {
 			if cur[i].ID == id {
+				curChat := ""
+				if ct := cur[i].botTarget(); ct != nil && ct.Chat != nil && !ct.Chat.HomeIfGone {
+					curChat = ct.Chat.SessionID
+				}
+				if nt := next.botTarget(); nt != nil && nt.Chat != nil && !nt.Chat.HomeIfGone && nt.Chat.SessionID != curChat {
+					if belongs, open := s.botChatOf(nt.BotID, nt.Chat.SessionID); !belongs || !open {
+						return nil, nil, false, false, errBotTargetChatClosed
+					}
+				}
 				cur[i] = next
 				return cur, runs, true, false, nil
 			}
 		}
 		return nil, nil, false, false, errors.New("automation not found")
 	}); err != nil {
+		if errors.Is(err, errBotTargetChatClosed) {
+			return nil, rpcError("invalid_argument", svc.s.botCLIText("That chat is not an open chat of this bot; `orca bot chats` lists them"))
+		}
 		return nil, rpcError("runtime_error", err.Error())
 	}
 	s.emitAutomationsChanged(toChangeSelector(AutomationListItemSelector{Kind: "self"}), "mutation")
@@ -1039,9 +1063,10 @@ func botRunPrompt(auto Automation, run AutomationRun, now time.Time, cli string)
 
 // botRunChat is the chat a run goes to, opening a new one or the Home Chat as its target says.
 // A chat a person chose that is closed fails the run; one Orca chose falls back to the Home Chat.
-func (s *runtimeServer) botRunChat(ctx context.Context, b botRecord, t automationBotTarget, title string) (string, error) {
+func (s *runtimeServer) botRunChat(ctx context.Context, b botRecord, t automationBotTarget, title, runID string) (string, error) {
 	botID := botString(b, "id")
 	if t.RunsIn == "new" {
+		s.reclaimFinishedBotAutomationChats(ctx, botID)
 		if open := s.openBotChatCount(botID); open >= botOpenChatsMax {
 			return "", botErr("bot_chats_limit", fmt.Sprintf("The bot already has %d open chats, so this run's new chat was not opened; close some, or run it in a chat.", open))
 		}
@@ -1051,7 +1076,20 @@ func (s *runtimeServer) botRunChat(ctx context.Context, b botRecord, t automatio
 		if err != nil {
 			return "", err
 		}
-		return s.createBotChatLocked(ctx, cur, false, "", firstNonempty(title, "Automation"))
+		sid, err := s.createBotChatLocked(ctx, cur, false, "", firstNonempty(title, "Automation"))
+		if err != nil {
+			return "", err
+		}
+		if m := s.agentSessions; m != nil {
+			m.mu.Lock()
+			if rec := m.sessions[sid]; rec != nil && rec.Bot != nil {
+				rec.Bot.AutomationRun = true
+				rec.Bot.ActiveAutomationRunID = runID
+				_ = m.saveSessionLocked(rec)
+			}
+			m.mu.Unlock()
+		}
+		return sid, nil
 	}
 	if t.Chat != nil {
 		if _, open := s.botChatOf(botID, t.Chat.SessionID); open {
@@ -1162,11 +1200,13 @@ func (svc *AutomationService) executeBotRun(runCtx context.Context, store *profi
 	skip := func(msg string) {
 		run.Status, run.Error = "skipped_unavailable", &msg
 		_ = svc.foldOrSaveCompletedSkip(runCtx, store, profileID, run)
+		s.settleWebhookCallBeforeDispatch(context.Background(), run, "unavailable", msg)
 		s.emitAutomationsChanged(toChangeSelector(sel), "run")
 	}
 	fail := func(msg string) {
 		run.Status, run.Error = "dispatch_failed", &msg
 		save(run)
+		s.settleWebhookCallBeforeDispatch(context.Background(), run, "failed", msg)
 		svc.notifyRunOutcome(auto, run)
 	}
 	t := auto.botTarget()
@@ -1187,7 +1227,7 @@ func (svc *AutomationService) executeBotRun(runCtx context.Context, store *profi
 		skip(botString(b, "name") + " is paused.")
 		return
 	}
-	sid, err := s.botRunChat(runCtx, b, *t, run.Title)
+	sid, err := s.botRunChat(runCtx, b, *t, run.Title, run.ID)
 	if err != nil {
 		if e := botsRPCError(err); e.Code == "bot_chats_limit" {
 			skip(e.Message)
@@ -1211,9 +1251,17 @@ func (svc *AutomationService) executeBotRun(runCtx context.Context, store *profi
 			// Held: a wait tries again shortly; the owner hears the chat is capped.
 			s.noteBotMailCapped(sid)
 			skip("Held: the chat ran too many unattended turns in the last hour; it runs once your owner answers there or the hour passes.")
+			if t.RunsIn == "new" {
+				s.clearBotChatActiveAutomationRun(sid, run.ID)
+				s.retireFinishedBotAutomationChat(context.Background(), t.BotID, sid)
+			}
 			return
 		}
 		fail(botsRPCError(err).Message)
+		if t.RunsIn == "new" {
+			s.clearBotChatActiveAutomationRun(sid, run.ID)
+			s.retireFinishedBotAutomationChat(context.Background(), t.BotID, sid)
+		}
 		return
 	}
 	go s.broadcastSessionTabsUpdated(wsID)
@@ -1255,6 +1303,8 @@ func (svc *AutomationService) finishBotRun(runCtx context.Context, store *profil
 		}
 	}
 	_ = svc.saveRunMutation(context.Background(), store, profileID, final)
+	s.clearBotChatActiveAutomationRun(sid, run.ID)
+	s.retireFinishedBotAutomationChat(context.Background(), t.BotID, sid)
 	s.emitAutomationsChanged(toChangeSelector(AutomationListItemSelector{Kind: "self"}), "run")
 	if final.Status == "dispatch_failed" && final.ErrorCode != "runCancelled" {
 		svc.notifyRunOutcome(auto, final)
@@ -1449,8 +1499,18 @@ func (s *runtimeServer) tellBotOwnerWaitDropped(ctx context.Context, auto Automa
 func (svc *AutomationService) reconcileStrandedBotRun(ctx context.Context, store *profile.Store, profileID string, auto Automation, r AutomationRun) {
 	m := svc.s.agentSessions
 	interrupt := func(msg string) {
+		beforeDispatch := r.DispatchedAt == nil
 		r.Status, r.Error, r.ErrorCode = "dispatch_failed", &msg, botRunInterrupted
 		_ = svc.saveRunMutation(ctx, store, profileID, r)
+		if beforeDispatch {
+			svc.s.settleWebhookCallBeforeDispatch(ctx, r, "failed", msg)
+		}
+		if r.ChatSessionID != nil && *r.ChatSessionID != "" {
+			svc.s.clearBotChatActiveAutomationRun(*r.ChatSessionID, r.ID)
+			if t := auto.botTarget(); t != nil {
+				svc.s.retireFinishedBotAutomationChat(ctx, t.BotID, *r.ChatSessionID)
+			}
+		}
 		svc.s.emitAutomationsChanged(toChangeSelector(AutomationListItemSelector{Kind: "self"}), "run")
 	}
 	if m == nil || r.ChatSessionID == nil || *r.ChatSessionID == "" {
@@ -1489,6 +1549,9 @@ func (svc *AutomationService) reconcileStrandedBotRun(ctx context.Context, store
 			return
 		}
 	}
+	if t := auto.botTarget(); t != nil && t.RunsIn == "new" {
+		svc.s.setBotChatActiveAutomationRun(*r.ChatSessionID, r.ID)
+	}
 	go func() {
 		defer func() {
 			runCancel()
@@ -1516,4 +1579,352 @@ func (r AutomationRun) webhookEvent() map[string]any {
 		return nil
 	}
 	return e
+}
+
+func hasAnyUserTurnLocked(rec *persistedAgentSession) bool {
+	for _, it := range rec.Items {
+		if it != nil && it.Kind == "user" {
+			return true
+		}
+	}
+	return false
+}
+
+func hasOnlyAutomationUserTurnsLocked(rec *persistedAgentSession) bool {
+	sawAuto := false
+	for _, it := range rec.Items {
+		if it == nil || it.Kind != "user" {
+			continue
+		}
+		if !strings.HasPrefix(it.ID, "auto_") {
+			return false
+		}
+		sawAuto = true
+	}
+	return sawAuto
+}
+
+func (s *runtimeServer) setBotChatActiveAutomationRun(sid, runID string) {
+	m := s.agentSessions
+	if m == nil || sid == "" || runID == "" {
+		return
+	}
+	m.mu.Lock()
+	if rec := m.sessions[sid]; rec != nil && rec.Bot != nil && rec.Bot.ActiveAutomationRunID == "" {
+		rec.Bot.ActiveAutomationRunID = runID
+	}
+	m.mu.Unlock()
+}
+
+func (s *runtimeServer) clearBotChatActiveAutomationRun(sid, runID string) {
+	m := s.agentSessions
+	if m == nil || sid == "" {
+		return
+	}
+	m.mu.Lock()
+	if rec := m.sessions[sid]; rec != nil && rec.Bot != nil && (runID == "" || rec.Bot.ActiveAutomationRunID == runID) {
+		rec.Bot.ActiveAutomationRunID = ""
+	}
+	m.mu.Unlock()
+}
+
+// isRetirableAutomationChatLocked reports whether rec is an idle, non-forked, run-owned side chat
+// with no active automation reservation, person/mail conversation, pending prompt or queued message.
+// Callers hold m.mu.
+func isRetirableAutomationChatLocked(rec *persistedAgentSession) bool {
+	if rec == nil || rec.ForkedFrom != nil || rec.Bot == nil || rec.Bot.Home || rec.Bot.Retired || rec.Bot.Retiring || rec.Bot.GroupID != "" || rec.Bot.LookAround || rec.Bot.ActiveAutomationRunID != "" {
+		return false
+	}
+	if rec.Status == "running" || rec.AwaitingTurnEnd || rec.queuedDispatches > 0 || len(rec.QueuedMessages) > 0 || rec.asksOwner() || rec.Bot.Stopping {
+		return false
+	}
+	if hasOnlyAutomationUserTurnsLocked(rec) {
+		return true
+	}
+	return rec.Bot.AutomationRun && !hasAnyUserTurnLocked(rec)
+}
+
+func (s *runtimeServer) botItemsDBIfPresent() (*sql.DB, bool, error) {
+	if s.catalog.state == nil {
+		return nil, false, nil
+	}
+	p := &s.catalog.state.botItems
+	p.mu.Lock()
+	openDB := p.db
+	p.mu.Unlock()
+	if openDB == nil {
+		root, err := s.botsRoot()
+		if err != nil {
+			return nil, false, nil
+		}
+		if _, err := os.Stat(filepath.Join(filepath.Dir(root), "bots.db")); os.IsNotExist(err) {
+			return nil, false, nil
+		}
+	}
+	db, err := s.botItemsDB()
+	if err != nil {
+		return nil, true, err
+	}
+	return db, true, nil
+}
+
+// busyBotAutomationChatIDs collects side chat session IDs of botID that still hold an active run,
+// a chat-bound automation/wait, pending mail, an open item, or an open background worker, plus
+// runTitlesByChat mapping final run chat IDs to the run title botRunChat opened them with.
+// Returns ok=false on store/DB read failure so retirement fails closed.
+func (s *runtimeServer) busyBotAutomationChatIDs(ctx context.Context, botID string) (map[string]bool, map[string]string, bool) {
+	store := s.catalog.currentStore()
+	if store == nil {
+		return nil, nil, false
+	}
+	autos, runs, err := loadAutomationSnapshotFromStore(ctx, store)
+	if err != nil {
+		return nil, nil, false
+	}
+	busy := make(map[string]bool)
+	runTitlesByChat := make(map[string]string)
+	for _, a := range autos {
+		if bt := a.botTarget(); bt != nil && bt.BotID == botID && bt.Chat != nil && bt.Chat.SessionID != "" {
+			busy[bt.Chat.SessionID] = true
+		}
+	}
+	for _, r := range runs {
+		if r.ChatSessionID == nil || *r.ChatSessionID == "" {
+			continue
+		}
+		if !IsFinalAutomationRunStatus(r.Status) {
+			busy[*r.ChatSessionID] = true
+		} else if r.Title != "" {
+			runTitlesByChat[*r.ChatSessionID] = r.Title
+		}
+	}
+	if h := s.orchestration; h != nil {
+		h.mu.Lock()
+		for mbox, msgs := range h.pendingMailLocked(time.Now()) {
+			if len(msgs) > 0 && strings.HasPrefix(mbox, botMailboxPrefix) {
+				busy[strings.TrimPrefix(mbox, botMailboxPrefix)] = true
+			}
+		}
+		h.mu.Unlock()
+	}
+	db, present, err := s.botItemsDBIfPresent()
+	if err != nil {
+		return nil, nil, false
+	}
+	if present && db != nil {
+		for _, q := range []string{
+			`SELECT DISTINCT chat_id FROM items WHERE owner_bot_id = ? AND chat_id != '' AND status NOT IN ('done', 'canceled')`,
+			`SELECT DISTINCT chat_id FROM bot_work WHERE bot_id = ? AND chat_id != '' AND closed_at IS NULL`,
+		} {
+			rows, qErr := db.QueryContext(ctx, q, botID)
+			if qErr != nil {
+				return nil, nil, false
+			}
+			for rows.Next() {
+				var cid string
+				if rows.Scan(&cid) != nil {
+					_ = rows.Close()
+					return nil, nil, false
+				}
+				if cid != "" {
+					busy[cid] = true
+				}
+			}
+			if rows.Err() != nil {
+				_ = rows.Close()
+				return nil, nil, false
+			}
+			_ = rows.Close()
+		}
+	}
+	return busy, runTitlesByChat, true
+}
+
+func legacyChatMatchesFinishedRunLocked(rec *persistedAgentSession, runTitlesByChat map[string]string) bool {
+	if rec == nil || rec.Bot == nil {
+		return false
+	}
+	if rec.Bot.AutomationRun {
+		return true
+	}
+	title := runTitlesByChat[rec.SessionID]
+	return title != "" && rec.Title == title
+}
+
+// retireBotAutomationSession performs a two-phase retirement under turnMu: it first sets the
+// non-persisted Retiring fence and detaches any session tool token in memory (blocking new
+// chat-bound automations, items, mail routing and CLI writes without polluting durable session
+// state if reveal saves concurrently), re-verifies external obligations, and sets durable
+// Retired/TabClosed flags only on commit.
+func (s *runtimeServer) retireBotAutomationSession(ctx context.Context, botID, sid string) bool {
+	m := s.agentSessions
+	if m == nil || !isValidSafeIdentifier(sid) {
+		return false
+	}
+	turnMu := m.sessionTurnMutex(sid)
+	turnMu.Lock()
+
+	var (
+		target          *persistedAgentSession
+		prevToken       string
+		prevTokenEnv    map[string]string
+		hadPrevTokenEnv bool
+		wtID            string
+		retired         bool
+	)
+	m.mu.Lock()
+	if rec := m.sessions[sid]; isRetirableAutomationChatLocked(rec) && rec.Bot.BotID == botID {
+		target = rec
+		prevToken = rec.ToolToken
+		if prevToken != "" {
+			prevTokenEnv, hadPrevTokenEnv = m.toolTokens[prevToken]
+			delete(m.toolTokens, prevToken)
+			rec.ToolToken = ""
+		}
+		rec.Bot.Retiring = true
+	}
+	m.mu.Unlock()
+
+	if target == nil {
+		turnMu.Unlock()
+		return false
+	}
+
+	busy, runTitles, readOK := s.busyBotAutomationChatIDs(ctx, botID)
+	s.tabLifecycleMu.Lock()
+	m.mu.Lock()
+	if m.sessions[sid] == target && target.Bot != nil {
+		target.Bot.Retiring = false
+		if !readOK || busy[sid] || !legacyChatMatchesFinishedRunLocked(target, runTitles) || target.Status == "running" || target.AwaitingTurnEnd || target.queuedDispatches > 0 || len(target.QueuedMessages) > 0 || target.asksOwner() || target.Bot.Stopping {
+			target.ToolToken = prevToken
+			if prevToken != "" && hadPrevTokenEnv {
+				m.toolTokens[prevToken] = prevTokenEnv
+			}
+		} else {
+			prevRetired, prevTabClosed := target.Bot.Retired, target.TabClosed
+			target.Bot.Retired = true
+			target.TabClosed = true
+			if err := m.saveSessionLocked(target); err != nil {
+				target.Bot.Retired, target.TabClosed, target.ToolToken = prevRetired, prevTabClosed, prevToken
+				if prevToken != "" && hadPrevTokenEnv {
+					m.toolTokens[prevToken] = prevTokenEnv
+				}
+			} else {
+				target.DriverState = nil
+				delete(m.drivers, sid)
+				wtID = target.WorktreeID
+				retired = true
+			}
+		}
+	}
+	m.mu.Unlock()
+	s.tabLifecycleMu.Unlock()
+
+	if retired {
+		m.stopRelayTailer(sid)
+		if m.relayRoot != "" {
+			relayDir := filepath.Join(m.relayRoot, sid)
+			if filepath.Dir(relayDir) == m.relayRoot {
+				killRelayAndChild(ctx, relayDir)
+			}
+		}
+	} else {
+		if h := s.orchestration; h != nil {
+			mbox := sessionMailbox(sid)
+			h.mu.Lock()
+			hasMail := len(h.pendingMailLocked(time.Now())[mbox]) > 0
+			h.mu.Unlock()
+			if hasMail {
+				go s.deliverSessionMail(context.Background(), mbox)
+			}
+		}
+	}
+	turnMu.Unlock()
+	if !retired {
+		return false
+	}
+	if wtID != "" {
+		s.broadcastSessionTabsUpdated(wtID)
+	}
+	if h := s.orchestration; h != nil {
+		mbox := sessionMailbox(sid)
+		h.mu.Lock()
+		hasMail := len(h.pendingMailLocked(time.Now())[mbox]) > 0
+		h.mu.Unlock()
+		if hasMail {
+			go s.deliverSessionMail(context.Background(), mbox)
+		}
+	}
+	return true
+}
+
+func (s *runtimeServer) retireFinishedBotAutomationChat(ctx context.Context, botID, sid string) bool {
+	m := s.agentSessions
+	if m == nil || botID == "" || sid == "" {
+		return false
+	}
+	m.mu.Lock()
+	rec := m.sessions[sid]
+	ok := isRetirableAutomationChatLocked(rec) && rec.Bot.BotID == botID
+	m.mu.Unlock()
+	if !ok {
+		return false
+	}
+	busy, _, readOK := s.busyBotAutomationChatIDs(ctx, botID)
+	if !readOK || busy[sid] {
+		return false
+	}
+	return s.retireBotAutomationSession(ctx, botID, sid)
+}
+
+func (s *runtimeServer) reclaimFinishedBotAutomationChats(ctx context.Context, botID string) int {
+	m := s.agentSessions
+	if m == nil || botID == "" {
+		return 0
+	}
+	var candidates []string
+	m.mu.Lock()
+	for sid, rec := range m.sessions {
+		if isRetirableAutomationChatLocked(rec) && rec.Bot.BotID == botID {
+			candidates = append(candidates, sid)
+		}
+	}
+	m.mu.Unlock()
+	if len(candidates) == 0 {
+		return 0
+	}
+	busy, _, ok := s.busyBotAutomationChatIDs(ctx, botID)
+	if !ok {
+		return 0
+	}
+	retired := 0
+	for _, sid := range candidates {
+		if !busy[sid] && s.retireBotAutomationSession(ctx, botID, sid) {
+			retired++
+		}
+	}
+	return retired
+}
+
+func (s *runtimeServer) reclaimAllFinishedBotAutomationChats(ctx context.Context) {
+	m := s.agentSessions
+	if m == nil {
+		return
+	}
+	var bots []string
+	seen := map[string]bool{}
+	m.mu.Lock()
+	for _, rec := range m.sessions {
+		if isRetirableAutomationChatLocked(rec) && !seen[rec.Bot.BotID] {
+			seen[rec.Bot.BotID] = true
+			bots = append(bots, rec.Bot.BotID)
+		}
+	}
+	m.mu.Unlock()
+	for _, botID := range bots {
+		if ctx.Err() != nil {
+			return
+		}
+		s.reclaimFinishedBotAutomationChats(ctx, botID)
+	}
 }

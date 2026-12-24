@@ -128,10 +128,14 @@ func (s *runtimeServer) deliverSessionMail(ctx context.Context, mailbox string) 
 	rec := m.sessions[sid]
 	var botID string
 	retired := false
+	retiring := false
 	if rec != nil && rec.Bot != nil {
-		botID, retired = rec.Bot.BotID, rec.Bot.Retired
+		botID, retired, retiring = rec.Bot.BotID, rec.Bot.Retired, rec.Bot.Retiring
 	}
 	m.mu.Unlock()
+	if retiring {
+		return "queued"
+	}
 
 	h.mu.Lock()
 	pending := h.pendingMailLocked(time.Now())[mailbox]
@@ -628,6 +632,9 @@ func (s *runtimeServer) allowNewBotChat(ctx context.Context, want, from string) 
 	}
 	if botID == "" {
 		return nil // resolution reports it
+	}
+	if s.openBotChatCount(botID) >= botOpenChatsMax {
+		s.reclaimFinishedBotAutomationChats(ctx, botID)
 	}
 	if open := s.openBotChatCount(botID); open >= botOpenChatsMax {
 		return rpcError("bot_chats_limit", fmt.Sprintf("This bot already has %d open chats; send to its Home Chat or an existing chat", open))

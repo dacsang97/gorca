@@ -503,7 +503,10 @@ func (s *runtimeServer) takeWebhookCall(ctx context.Context, row webhookRow, bod
 }
 
 func (s *runtimeServer) processWebhookCall(ctx context.Context, row webhookRow, call webhookCall, profile string) (string, string, *webhookError) {
+	ctx = context.WithoutCancel(ctx)
 	callID, sample, body := call.CallID, call.Sample, call.Body
+	unlock := s.webhooks().lockCall(callID)
+	defer unlock()
 	auto, rule, ok := s.webhookAutomation(ctx, row)
 	switch {
 	case !ok:
@@ -533,17 +536,26 @@ func (s *runtimeServer) processWebhookCall(ctx context.Context, row webhookRow, 
 			ev["subject"] = subject
 		}
 		raw, _ := json.Marshal(ev)
-		var runID string
-		if profile != "" {
-			runID = s.startBoundEventRun(ctx, auto, raw, profile, callID)
-		} else {
-			runID = s.startEventRun(ctx, auto, raw)
+		targetRunID := callID
+		if profile == "" {
+			targetRunID = newAutomationUUID()
 		}
+		call.State, call.RunID = "pending", targetRunID
+		inserted := s.recordWebhookCall(ctx, call)
+		staged := !inserted && s.stageWebhookCallRetry(ctx, callID, targetRunID)
+		runID := s.startBoundEventRun(ctx, auto, raw, profile, targetRunID)
 		if runID == "" {
-			call.State, call.Reason = "unavailable", "Its automation's runs are full or its wait already ran."
+			call.State, call.RunID, call.Reason = "unavailable", "", "Its automation's runs are full or its wait already ran."
+			if inserted || staged {
+				s.updateWebhookCallOutcome(ctx, callID, targetRunID, call.State, "", call.Reason)
+			}
 		} else {
 			call.State, call.RunID = "started", runID
+			if inserted || staged {
+				s.markWebhookCallStarted(ctx, callID, runID)
+			}
 		}
+		return callID, call.State, nil
 	}
 	s.recordWebhookCall(ctx, call)
 	return callID, call.State, nil
