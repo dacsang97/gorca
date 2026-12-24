@@ -35,6 +35,7 @@ const (
 	// teardown; queries that follow belong to the exiting program.
 	terminalTeardownWindow = 500 * time.Millisecond
 	terminalQueryTTL       = 10 * time.Second
+	pendingCPRTimeout      = 250 * time.Millisecond
 	maxPendingQueries      = 64
 	maxQueryScanTail       = 64
 )
@@ -259,6 +260,180 @@ func allDigitsOrSemicolons(b []byte) bool {
 	return true
 }
 
+// oscColorBeforeCPR reports whether data (continued from tail) contains an
+// OSC 10/11 color query before a CSI 6n cursor-position query. Libraries such
+// as termenv (used by gh) send "\x1b]11;?\x1b\\\x1b[6n" and stop reading as
+// soon as CPR returns; holding CPR until OSC 11 is answered keeps both replies
+// in order and prevents late OSC 11 replies from leaking into prompts or shells.
+func oscColorBeforeCPR(data, tail []byte) bool {
+	buf := data
+	if len(tail) > 0 {
+		buf = make([]byte, 0, len(tail)+len(data))
+		buf = append(buf, tail...)
+		buf = append(buf, data...)
+	}
+	sawOSCColor := false
+	for i := 0; i < len(buf); {
+		if buf[i] != 0x1b || i+1 >= len(buf) {
+			i++
+			continue
+		}
+		switch buf[i+1] {
+		case '[':
+			j := i + 2
+			for j < len(buf) && !csiFinishedOrCancelled(buf[j]) {
+				j++
+			}
+			if j >= len(buf) {
+				return false
+			}
+			if buf[j] == 'n' && bytes.Equal(buf[i+2:j], []byte("6")) && sawOSCColor {
+				return true
+			}
+			if buf[j] == 0x1b {
+				i = j
+			} else {
+				i = j + 1
+			}
+		case ']':
+			j := i + 2
+			terminated := false
+			bodyEnd := -1
+			for j < len(buf) {
+				if buf[j] == 0x07 {
+					bodyEnd, j, terminated = j, j+1, true
+					break
+				}
+				if buf[j] == 0x1b {
+					if j+1 >= len(buf) {
+						return false
+					}
+					if buf[j+1] == '\\' {
+						bodyEnd, j, terminated = j, j+2, true
+					}
+					break
+				}
+				j++
+			}
+			if terminated {
+				body := buf[i+2 : bodyEnd]
+				if bytes.Equal(body, []byte("10;?")) || bytes.Equal(body, []byte("11;?")) {
+					sawOSCColor = true
+				}
+				i = j
+				continue
+			}
+			if j < len(buf) && buf[j] == 0x1b {
+				i = j
+				continue
+			}
+			return false
+		default:
+			i += 2
+		}
+	}
+	return false
+}
+
+func (s *workerSession) queryTailSnapshot() []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return bytes.Clone(s.queryTail)
+}
+
+func (s *workerSession) hasLivePendingQuery(kind terminalQueryKind, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hasLivePendingQueryLocked(kind, now)
+}
+
+func (s *workerSession) hasLivePendingQueryLocked(kind terminalQueryKind, now time.Time) bool {
+	s.prunePendingQueriesLocked(now)
+	for _, q := range s.pendingQueries {
+		if q.kind == kind && !q.askerExited {
+			return true
+		}
+	}
+	return false
+}
+
+func (w *daemonWorker) holdCursorReply(sess *workerSession, reply []byte, askerFg int32) {
+	sess.mu.Lock()
+	if sess.pendingCPRTimer != nil {
+		sess.pendingCPRTimer.Stop()
+		sess.pendingCPRTimer = nil
+	}
+	sess.pendingCPRGen++
+	gen := sess.pendingCPRGen
+	if sess.pendingCPRFg == askerFg && len(sess.pendingCPR) > 0 {
+		sess.pendingCPR = append(sess.pendingCPR, reply...)
+	} else {
+		sess.pendingCPR = bytes.Clone(reply)
+		sess.pendingCPRFg = askerFg
+	}
+	sess.pendingCPRTimer = time.AfterFunc(pendingCPRTimeout, func() {
+		w.expirePendingCPR(sess, gen)
+	})
+	sess.mu.Unlock()
+}
+
+func (w *daemonWorker) expirePendingCPR(sess *workerSession, gen uint64) {
+	sess.mu.Lock()
+	if !sess.alive || sess.pendingCPRGen != gen || len(sess.pendingCPR) == 0 {
+		sess.mu.Unlock()
+		return
+	}
+	data := sess.pendingCPR
+	fg := sess.pendingCPRFg
+	sess.pendingCPR = nil
+	sess.pendingCPRFg = 0
+	sess.pendingCPRTimer = nil
+	sess.pendingCPRGen++
+	// Once the CPR sentinel is sent, the asking program stops waiting for
+	// OSC 10/11 replies; drop any late replies so they cannot leak into
+	// interactive prompts or the shell.
+	for i := range sess.pendingQueries {
+		if sess.pendingQueries[i].kind == queryOSCColor && sess.pendingQueries[i].askerFg == fg {
+			sess.pendingQueries[i].askerExited = true
+		}
+	}
+	sess.mu.Unlock()
+	w.writeCursorReply(sess, data, fg)
+}
+
+func (w *daemonWorker) flushPendingCPRIfReady(sess *workerSession, now time.Time) {
+	sess.mu.Lock()
+	if len(sess.pendingCPR) == 0 || sess.hasLivePendingQueryLocked(queryOSCColor, now) {
+		sess.mu.Unlock()
+		return
+	}
+	data := sess.pendingCPR
+	fg := sess.pendingCPRFg
+	sess.pendingCPR = nil
+	sess.pendingCPRFg = 0
+	if sess.pendingCPRTimer != nil {
+		sess.pendingCPRTimer.Stop()
+		sess.pendingCPRTimer = nil
+	}
+	sess.pendingCPRGen++
+	sess.mu.Unlock()
+	w.writeCursorReply(sess, data, fg)
+}
+
+func (w *daemonWorker) writeCursorReply(sess *workerSession, data []byte, askerFg int32) {
+	if len(data) == 0 || w.bridge == nil {
+		return
+	}
+	if askerFg > 0 {
+		if !w.terminalAskerPresent(sess, askerFg) {
+			return
+		}
+		_ = w.bridge.WriteFenced(sess.ptyID, askerFg, data)
+		return
+	}
+	_ = w.bridge.Write(sess.ptyID, data)
+}
+
 func (s *workerSession) recordPTYQueries(data []byte, askerFg int32, askerExited bool) {
 	s.mu.Lock()
 	queries, tail := scanTerminalQueries(data, s.queryTail)
@@ -331,8 +506,12 @@ func (w *daemonWorker) writeTerminalInput(sess *workerSession, data string) erro
 	}
 	planned := make([]plannedReply, 0, len(tokens))
 	needGrace := false
+	sawOSCColor := false
 	now := time.Now()
 	for _, tok := range tokens {
+		if tok.kind == queryOSCColor {
+			sawOSCColor = true
+		}
 		entry, found := sess.takePendingQuery(tok.kind, now)
 		if !found {
 			planned = append(planned, plannedReply{token: tok})
@@ -368,6 +547,9 @@ func (w *daemonWorker) writeTerminalInput(sess *workerSession, data string) erro
 				return err
 			}
 		}
+	}
+	if sawOSCColor {
+		w.flushPendingCPRIfReady(sess, now)
 	}
 	return nil
 }

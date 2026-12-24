@@ -364,6 +364,39 @@ func TestLandingPreflightToolStatus(t *testing.T) {
 			}
 		})
 	}
+	t.Run("login shell PATH", func(t *testing.T) {
+		guiDir := t.TempDir()
+		shellDir := t.TempDir()
+		t.Setenv("PATH", guiDir)
+		if err := os.WriteFile(filepath.Join(shellDir, "gh"), []byte("#!/bin/sh\n[ \"$1 $2\" = 'auth status' ] || exit 2\nexit 0\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		loginShellEnv.mu.Lock()
+		loginShellEnv.read = func() map[string]string { return map[string]string{"PATH": shellDir} }
+		loginShellEnv.env, loginShellEnv.readAt = nil, time.Time{}
+		loginShellEnv.mu.Unlock()
+		t.Cleanup(func() {
+			loginShellEnv.mu.Lock()
+			loginShellEnv.read, loginShellEnv.env, loginShellEnv.readAt = nil, nil, time.Time{}
+			loginShellEnv.mu.Unlock()
+		})
+		out, rpcErr := s.dispatch(t.Context(), nil, localrpc.Request{Method: "preflight.check"})
+		if rpcErr != nil {
+			t.Fatal(rpcErr)
+		}
+		var status struct {
+			GH *struct{ Installed, Authenticated bool }
+		}
+		if err := json.Unmarshal(mustJSON(out), &status); err != nil {
+			t.Fatal(err)
+		}
+		if status.GH == nil || !status.GH.Installed || !status.GH.Authenticated {
+			t.Fatalf("preflight.check missed gh on login shell PATH: %s", mustJSON(out))
+		}
+		if got := ghExecutablePath(); got != filepath.Join(shellDir, "gh") {
+			t.Fatalf("ghExecutablePath() = %q, want %q", got, filepath.Join(shellDir, "gh"))
+		}
+	})
 }
 
 func TestSleepRefusesUnverifiedTerminalTeardown(t *testing.T) {
