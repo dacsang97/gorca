@@ -58,6 +58,9 @@ type Callbacks struct {
 	// OnPickFiles opens the system's file picker for the chat; what is chosen comes back
 	// through AttachPicked. Nil hides the composer's Attach file.
 	OnPickFiles func(sessionID string)
+	// ReadPicture reads a picture a message carries from the chat's host, by its path there. It is
+	// called off the UI thread. Nil shows pictures by name.
+	ReadPicture func(path string) ([]byte, error)
 	// RenderFork makes the Fork action under a bot's finished reply, when the host offers it.
 	// it is followed: it returns the reply as the journal holds it now.
 	RenderFork func(sessionID string, it func() *orcarpc.ChatItem, p theme.Palette)
@@ -112,6 +115,8 @@ type view struct {
 	older func(list *ui.ListElement[string, string], atTop func() bool)
 	// actionsShown keeps every reply's actions shown, rather than on hover.
 	actionsShown bool
+
+	viewer *pictureViewer
 }
 
 // follow copies the chat into what the views read, now and after every change of it.
@@ -195,7 +200,7 @@ func Render(s *SessionState, cb Callbacks) {
 		})
 		return
 	}
-	v := &view{s: s, cb: cb, p: p, c: ui.Current(), day: ui.NewSignal(0)}
+	v := &view{s: s, cb: cb, p: p, c: ui.Current(), day: ui.NewSignal(0), viewer: &pictureViewer{}}
 	// Everything below reads the copies made here, so this comes first.
 	v.follow()
 	v.tickAtMidnight()
@@ -205,22 +210,32 @@ func Render(s *SessionState, cb Callbacks) {
 
 	v.root = ui.Column().Style(fill)
 	v.root.OnKey(v.paneKey)
+	dropTarget := v.takeFileDrops()
+	v.root.Children(func() {
+		v.renderTimeline()
+		v.renderComposer()
+		dropTarget()
+		v.renderPictureViewer()
+		v.attachContextMenu()
+	})
+}
+
+// takeFileDrops attaches files dropped on the pane; target makes the cover that says so while
+// they are over it.
+func (v *view) takeFileDrops() (target func()) {
 	dropping := ui.NewSignal(false)
 	v.root.OnFileDragOver(dropping.Set)
 	// Without a drop handler the pane does not offer to take files.
 	ui.Watch(v.takesFiles.Get, func(takes, _ bool) {
 		if takes {
-			v.root.OnFileDrop(s.attachPaths)
+			v.root.OnFileDrop(v.s.attachPaths)
 		} else {
 			v.root.OnFileDrop(nil)
 		}
 	})
-	v.root.Children(func() {
-		v.renderTimeline()
-		v.renderComposer()
-		ui.Show(func() bool { return dropping.Get() && v.takesFiles.Get() }, func() { renderDropTarget(p) })
-		v.attachContextMenu()
-	})
+	return func() {
+		ui.Show(func() bool { return dropping.Get() && v.takesFiles.Get() }, func() { renderDropTarget(v.p) })
+	}
 }
 
 // memos makes what the parts of the pane share.

@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -229,11 +228,7 @@ var lookAroundReadCommands = map[string][][]string{
 	},
 }
 
-var (
-	lookOrcaRefused = regexp.MustCompile(`^--(join|download|out|offer|environment|pairing-code)`)
-	lookGhRefused   = regexp.MustCompile(`^--(method|input|field|raw-field|web|watch|search)`)
-	lookGhShort     = regexp.MustCompile(`^-[^-]*[XfFwS]`)
-)
+var lookOrcaRefused = regexp.MustCompile(`^--(join|download|out|offer|environment|pairing-code)`)
 
 // lookAroundOutsidePath: an argument (or a flag's value) naming a path outside the folder the
 // command runs in: absolute, from a home folder, or climbing out.
@@ -254,14 +249,9 @@ func lookAroundOutsidePath(w string) bool {
 }
 
 func lookAroundArgRefused(prog, w string) bool {
-	if lookAroundOutsidePath(w) {
-		return true
-	}
 	switch prog {
 	case "orca":
 		return lookOrcaRefused.MatchString(w)
-	case "gh":
-		return lookGhRefused.MatchString(w) || lookGhShort.MatchString(w)
 	}
 	return true
 }
@@ -344,9 +334,12 @@ func lookAroundCommand(command string, bins map[string]string) (string, bool) {
 			return "", false
 		}
 		for _, w := range args[matched:] {
-			if lookAroundArgRefused(group, w) {
+			if lookAroundOutsidePath(w) || group == "orca" && lookAroundArgRefused(group, w) {
 				return "", false
 			}
+		}
+		if group == "gh" && !lookGhArgsOK(strings.Join(args[:matched], " "), args[matched:]) {
+			return "", false
 		}
 		if n > 0 {
 			out.WriteString(seps[n-1])
@@ -363,10 +356,10 @@ func shellQuote(v string) string {
 	return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'"
 }
 
-// lookAroundGhPath finds gh as orcad's own PATH has it. Tests replace it.
+// lookAroundGhPath finds gh from orcad's PATH or the user's login shell PATH. Tests replace it.
 var lookAroundGhPath = func() string {
-	p, err := exec.LookPath("gh")
-	if err != nil {
+	p := ghExecutablePath()
+	if p == "" {
 		return ""
 	}
 	abs, err := filepath.Abs(p)
@@ -877,6 +870,34 @@ type suggestion struct {
 	CreatedAt int64  `json:"createdAt"`
 }
 
+// suggestLinkRefusal says why a suggestion's link is refused, or "" when it is fine: only
+// https://github.com/... with no userinfo and no token-like query key.
+func suggestLinkRefusal(link string) string {
+	const only = "The link must be an https://github.com/ URL"
+	if len(link) > 2048 {
+		return only + " of at most 2048 characters"
+	}
+	u, err := url.Parse(link)
+	if err != nil || u.Scheme != "https" || u.Opaque != "" || strings.ContainsAny(link, "\\ \t") {
+		return only
+	}
+	if u.User != nil {
+		return only + " without a username or password in it"
+	}
+	if !strings.EqualFold(u.Host, "github.com") {
+		return only + " (no other host or port)"
+	}
+	for key := range u.Query() {
+		k := strings.ToLower(key)
+		for _, bad := range []string{"token", "secret", "key", "password", "passwd", "auth", "sig", "credential", "session", "code"} {
+			if strings.Contains(k, bad) {
+				return only + " without a token-like query parameter (" + key + ")"
+			}
+		}
+	}
+	return ""
+}
+
 func suggestionSource(link string) string {
 	u, err := url.Parse(link)
 	if err != nil {
@@ -932,8 +953,8 @@ func (s *runtimeServer) botsSuggest(ctx context.Context, raw json.RawMessage) (a
 	}
 	link := strings.TrimSpace(p.Link)
 	if link != "" {
-		if u, err := url.Parse(link); err != nil || (u.Scheme != "http" && u.Scheme != "https") || len(link) > 2048 {
-			return nil, botErr("invalid_argument", "The link must be an http(s) URL")
+		if reason := suggestLinkRefusal(link); reason != "" {
+			return nil, botErr("invalid_argument", reason)
 		}
 	}
 	var out suggestion
