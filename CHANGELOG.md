@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.26.1](https://github.com/dacsang97/gorca/compare/v0.26.0...v0.26.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **bots:** aggregate and route bots across connected machines ([#309](https://github.com/dacsang97/gorca/issues/309)) ([e8ea2b0](https://github.com/dacsang97/gorca/commit/e8ea2b004e1f738ef5a911fe80aecfa7254ec782))
+* **orcad:** recognise the desktop after an update restart ([#307](https://github.com/dacsang97/gorca/issues/307)) ([dc7f780](https://github.com/dacsang97/gorca/commit/dc7f780dc53e819c7c93963702daf4d23426f097))
+* **worktrees:** treat non-branch HEAD refs as detached ([#306](https://github.com/dacsang97/gorca/issues/306)) ([9c277dd](https://github.com/dacsang97/gorca/commit/9c277ddf598ac75ddce03590cc3f4c36ece94fbf)), refs [#305](https://github.com/dacsang97/gorca/issues/305)
+
 ## [0.26.0](https://github.com/dacsang97/gorca/compare/v0.25.0...v0.26.0) (2026-12-24)
 
 
