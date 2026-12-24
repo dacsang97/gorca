@@ -667,6 +667,10 @@ func (m *agentSessionManager) spawnRelay(
 	for k, v := range launch.Env {
 		extraEnv[k] = v
 	}
+	var lookScrub []string
+	if readOnly {
+		lookScrub = lookAroundScrubEnv(extraEnv)
+	}
 	for k, v := range spawnExtraEnv(readOnly, m, opts.Cwd) {
 		extraEnv[k] = v
 	}
@@ -695,7 +699,7 @@ func (m *agentSessionManager) spawnRelay(
 		Args:        launch.Args,
 		Cwd:         opts.Cwd,
 		Env:         childEnv,
-		EnvToDelete: envToDelete,
+		EnvToDelete: append(envToDelete, lookScrub...),
 	})
 	if err := orcad.WritePrivateFileAtomic(filepath.Join(relayDir, "launch.json"), specBytes); err != nil {
 		return err

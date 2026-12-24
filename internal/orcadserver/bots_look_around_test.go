@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -507,5 +508,140 @@ func TestLookAroundUsesTheSessionCLI(t *testing.T) {
 	}
 	if text := botCLIText("run `orca bot suggest --title x`", s.cliCommandName()); text != "run `gorca-dev bot suggest --title x`" {
 		t.Fatalf("prompt text: %q", text)
+	}
+}
+
+// A look's gh reaches github.com only: repo values and URLs naming any other host are refused in
+// every spelling, unknown flags are refused, and ordinary github.com reads still run.
+func TestLookAroundGhStaysOnGitHub(t *testing.T) {
+	for cmd, want := range map[string]bool{
+		// Other hosts.
+		"gh pr view https://x.evil.example/a/b/pull/1":          false,
+		"gh pr view http://github.com/a/b/pull/1":               false,
+		"gh pr view https://github.com.evil.example/a/b/pull/1": false,
+		"gh pr view https://evil.example/github.com/a/b/pull/1": false,
+		"gh pr view https://github.com:8443/a/b/pull/1":         false,
+		"gh pr view https://user@github.com/a/b/pull/1":         false,
+		"gh pr view https://github.com@evil.example/a/b/pull/1": false,
+		"gh pr view https://user:pw@github.com/a/b/pull/1":      false,
+		"gh pr view ftp://github.com/a/b/pull/1":                false,
+		"gh pr view HTTPS://x.evil.example/a/b/pull/1":          false,
+		"gh pr view 1 -R evil.example/a/b":                      false,
+		"gh pr view 1 -Revil.example/a/b":                       false,
+		"gh pr view 1 -R=evil.example/a/b":                      false,
+		"gh pr view 1 --repo evil.example/a/b":                  false,
+		"gh pr view 1 --repo=evil.example/a/b":                  false,
+		"gh pr view 1 --repo=https://evil.example/a/b":          false,
+		"gh pr view 1 --repo=github.com.evil.example/a/b":       false,
+		"gh pr view 1 -R github.com:443/a/b":                    false,
+		"gh pr list -R evil.example/a/b":                        false,
+		"gh issue list --repo=evil.example/a/b":                 false,
+		"gh run list -Revil.example/a/b":                        false,
+		"gh pr view 1 -cRevil.example/a/b":                      false,
+		"gh pr view 1 --repo":                                   false,
+		"gh pr view 1 -R":                                       false,
+		"gh pr view 1 -R x":                                     false,
+		// Unknown or writing flags, and extra selectors.
+		"gh pr view 1 --hostname evil.example": false,
+		"gh pr view 1 --unknown":               false,
+		"gh pr view 1 -Z":                      false,
+		"gh pr view 1 2":                       false,
+		"gh pr list 1":                         false,
+		"gh pr view 1 --":                      false,
+		"gh pr list --web":                     false,
+		"gh pr list --search x":                false,
+		"gh pr checks 1 --watch":               false,
+		"gh run view 1 --web":                  false,
+		// github.com reads keep working.
+		"gh pr view 12":                                     true,
+		"gh pr view feature-x":                              true,
+		"gh pr view feature/x":                              true,
+		"gh pr view fork:feature":                           true,
+		"gh pr view https://github.com/acme/web/pull/12":    true,
+		"gh pr view https://GitHub.com/acme/web/pull/12":    true,
+		"gh pr view 12 -R acme/web":                         true,
+		"gh pr view 12 -Racme/web":                          true,
+		"gh pr view 12 --repo acme/web":                     true,
+		"gh pr view 12 --repo=acme/web":                     true,
+		"gh pr view 12 --repo github.com/acme/web":          true,
+		"gh pr view 12 --repo=https://github.com/acme/web":  true,
+		"gh pr view 12 -c --json title,body -q .title":      true,
+		"gh pr view 12 -R acme/web --comments":              true,
+		"gh pr list -R acme/web -s open -L 5 --json number": true,
+		"gh pr list -A octocat -l bug -dL5":                 true,
+		"gh pr checks 12 --repo acme/web --required 2>&1":   true,
+		"gh pr diff 12 --name-only":                         true,
+		"gh issue view 3 -R acme/web":                       true,
+		"gh issue list --repo=acme/web --label bug":         true,
+		"gh run view 99 -R acme/web --log-failed":           true,
+		"gh run list -R acme/web -b main -L 3":              true,
+	} {
+		if got := lookAroundAllows(cmd); got != want {
+			t.Errorf("%q: allowed=%v, want %v", cmd, got, want)
+		}
+	}
+}
+
+// A look's environment pins gh to github.com and drops what could name another host.
+func TestLookAroundEnvPinsGitHub(t *testing.T) {
+	e := newMailEnv(t)
+	env := spawnExtraEnv(true, e.m, "/bots/alpha")
+	if env["GH_HOST"] != "github.com" || env["GIT_DIR"] != os.DevNull {
+		t.Fatalf("look env: %v", env)
+	}
+	if _, ok := spawnExtraEnv(false, e.m, "/bots/alpha")["GH_HOST"]; ok {
+		t.Fatal("a bot chat's env pins GH_HOST")
+	}
+	inherited := map[string]string{
+		"GH_ENTERPRISE_TOKEN": "x", "GITHUB_ENTERPRISE_TOKEN": "y", "GH_REPO": "evil.example/a/b",
+		"GH_HOST": "evil.example", "GITHUB_SERVER_URL": "https://evil.example", "gh_repo": "z", "EDITOR": "vi",
+	}
+	del := lookAroundScrubEnv(inherited)
+	for _, k := range []string{"GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_REPO", "GITHUB_SERVER_URL"} {
+		if _, ok := inherited[k]; ok {
+			t.Errorf("%s kept", k)
+		}
+		if !slices.Contains(del, k) {
+			t.Errorf("%s not deleted from the inherited env", k)
+		}
+	}
+	if _, ok := inherited["gh_repo"]; ok || inherited["EDITOR"] != "vi" {
+		t.Fatalf("scrubbed env: %v", inherited)
+	}
+	// GH_HOST from the shell is overridden by the look's own.
+	for k, v := range spawnExtraEnv(true, e.m, "/bots/alpha") {
+		inherited[k] = v
+	}
+	if inherited["GH_HOST"] != "github.com" {
+		t.Fatalf("GH_HOST: %q", inherited["GH_HOST"])
+	}
+}
+
+func TestSuggestLinkRefusal(t *testing.T) {
+	for link, ok := range map[string]bool{
+		"https://github.com/acme/web/pull/12":             true,
+		"https://github.com/acme/web/issues?q=is%3Aopen":  true,
+		"http://github.com/acme/web":                      false,
+		"https://evil.example/acme/web":                   false,
+		"https://x.github.com/acme/web":                   false,
+		"https://github.com.evil.example/a":               false,
+		"https://github.com:8443/a":                       false,
+		"https://user@github.com/a":                       false,
+		"https://user:pw@github.com/a":                    false,
+		"https://github.com@evil.example/a":               false,
+		"https://github.com/a?token=abc":                  false,
+		"https://github.com/a?access_token=abc":           false,
+		"https://github.com/a?X-Amz-Signature=abc&key=1":  false,
+		"javascript:alert(1)":                             false,
+		"ftp://github.com/a":                              false,
+		"https://github.com/" + strings.Repeat("a", 2100): false,
+	} {
+		reason := suggestLinkRefusal(link)
+		if (reason == "") != ok {
+			t.Errorf("%q: reason %q, ok want %v", link, reason, ok)
+		}
+		if !ok && !strings.Contains(reason, "github.com") {
+			t.Errorf("%q: reason %q does not say what is allowed", link, reason)
+		}
 	}
 }
