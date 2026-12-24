@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.27.0](https://github.com/dacsang97/gorca/compare/v0.26.1...v0.27.0) (2026-12-24)
+
+
+### Features
+
+* **bots:** align preamble, on-demand guides, and webhook call files with Orca ([#319](https://github.com/dacsang97/gorca/issues/319)) ([856c531](https://github.com/dacsang97/gorca/commit/856c53171c3228eef1784216ee51d6c51a59d74e))
+* **bots:** apply Full access live without a second confirmation and show who needs you ([#325](https://github.com/dacsang97/gorca/issues/325)) ([35af7cb](https://github.com/dacsang97/gorca/commit/35af7cbd5cf10546f1607ebb926db2d81432cdc7))
+* **bots:** record non-reactive automation results as passive Home Chat notes ([#321](https://github.com/dacsang97/gorca/issues/321)) ([887fec7](https://github.com/dacsang97/gorca/commit/887fec76eb7dc38c96b47a46a5535466e381767c))
+* **bots:** send images in group chats and show thumbnails ([#315](https://github.com/dacsang97/gorca/issues/315)) ([0e35af8](https://github.com/dacsang97/gorca/commit/0e35af8f4e304543d3f7107d10adca1298d8a1db))
+* **ui:** surface webhook triggers in Automations and enrich Bot Webhooks settings ([#317](https://github.com/dacsang97/gorca/issues/317)) ([abe8d8b](https://github.com/dacsang97/gorca/commit/abe8d8b7bd579abc6073927565dd917e7f8fa8ac))
+
+
+### Bug Fixes
+
+* **bots:** keep Look around's GitHub access on github.com ([#310](https://github.com/dacsang97/gorca/issues/310)) ([714812c](https://github.com/dacsang97/gorca/commit/714812cdabfe85d54adf1737c6ceb9328313502d))
+* **cloud:** retry webhook sync after a failed initial sync ([#312](https://github.com/dacsang97/gorca/issues/312)) ([c721c7d](https://github.com/dacsang97/gorca/commit/c721c7d33d2fcce5a8daef5863a73523f2d7a8d6))
+* **gh:** order OSC 11 before CPR sentinel and resolve gh from login shell PATH ([#314](https://github.com/dacsang97/gorca/issues/314)) ([a19fe41](https://github.com/dacsang97/gorca/commit/a19fe417d9758b4624bfe36a7f9a76515d6572d1))
+
 ## [0.26.1](https://github.com/dacsang97/gorca/compare/v0.26.0...v0.26.1) (2026-12-24)
 
 
