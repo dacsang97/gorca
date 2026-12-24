@@ -2481,6 +2481,7 @@ func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Reque
 		if _, stderr, err := runGitCommand(ctx, repo.Path, 30*time.Second, gitArgs...); err != nil {
 			return nil, rpcError("runtime_error", firstNonempty(strings.TrimSpace(string(stderr)), err.Error())), true
 		}
+		includeRes, hasInclude := applyWorktreeInclude(ctx, repo.Path, wtPath)
 		c.noteWorkspaceMutated()
 		normPath := wtPath
 		if resolved, rErr := filepath.EvalSymlinks(wtPath); rErr == nil {
@@ -2506,7 +2507,11 @@ func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Reque
 				}
 			}
 		}
-		return map[string]any{"worktree": wtInfo}, nil, true
+		resp := map[string]any{"worktree": wtInfo}
+		if hasInclude && includeRes != nil && !includeRes.empty() {
+			resp["worktreeInclude"] = includeRes
+		}
+		return resp, nil, true
 
 	case "worktree.rm":
 		if store == nil {
