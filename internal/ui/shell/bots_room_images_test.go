@@ -112,6 +112,83 @@ func testGroupPostUploadsItsImages(t *testing.T, machineID string) {
 	}
 }
 
+// The thumbnails of a bot's chat and of a group are read from the machine the bot or group is on.
+func TestThumbnailsAreReadFromTheChatsMachine(t *testing.T) {
+	const file = "/store/u1/shot.png"
+	for _, group := range []bool{false, true} {
+		name := "bot"
+		if group {
+			name = "group"
+		}
+		t.Run(name, func(t *testing.T) {
+			app := sampleBotsApp(t)
+			read := make(chan string, 8)
+			app.client = newTestLocalClient(t, func(_ context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
+				if strings.HasPrefix(req.Method, "agentSessionAttachment.") {
+					t.Errorf("%s went to the open machine", req.Method)
+				}
+				return nil, nil
+			})
+			app.botClients = map[string]*orcarpc.Client{"m2": newTestLocalClient(t, func(_ context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
+				if req.Method == "agentSessionAttachment.read" {
+					read <- string(req.Params)
+				}
+				return nil, nil
+			})}
+			queued := make(chan func(), 64)
+			app.PostUI = func(fn func()) { queued <- fn }
+			if group {
+				g := bots.Group{ID: "g1", Name: "Platform", MachineID: "m2", Members: []bots.GroupMember{{BotID: "b1", SessionID: "sess_alpha"}}}
+				post := bots.Message{ID: "p1", Images: []struct{ Path string }{{file}}}
+				post.Author.Kind = "owner"
+				app.Bots.Groups = []bots.Group{g}
+				app.Bots.EnterRoom(g.ID, "")
+				app.Bots.Room = bots.Room{Group: g, Messages: []bots.Message{post}}
+			} else {
+				all := slices.Clone(app.Bots.Bots)
+				all[0].MachineID = "m2"
+				app.Bots.SetBots(all)
+				app.Bots.SelectedID = "b1"
+				sess := chatpane.NewSessionState("sess_alpha", "ws1", "claude")
+				app.Chats["sess_alpha"] = sess
+				frames := make(chan json.RawMessage, 1)
+				frames <- json.RawMessage(`{"type":"snapshot","sessionId":"sess_alpha","fence":3,"page":{"sessionId":"sess_alpha","epoch":"e1","hasOlder":false,"working":false,"queuedMessages":[],
+					"items":[{"itemId":"u1","revision":1,"sequence":1,"observedAt":1001,"body":{"kind":"message","role":"user","blocks":[{"type":"image-ref","path":"` + file + `"}]}}]}}`)
+				applied := make(chan struct{}, 8)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				go sess.Follow(ctx, chatpane.Stream{
+					Subscribe: func(context.Context) (<-chan json.RawMessage, func(context.Context), error) { return frames, nil, nil },
+					Changed:   func() { applied <- struct{}{} },
+				})
+				select {
+				case <-applied:
+				case <-time.After(5 * time.Second):
+					t.Fatal("the chat was not read")
+				}
+			}
+			tt := newAppTester(app, app.View, 1500, 900)
+			for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+				for len(queued) > 0 {
+					(<-queued)()
+				}
+				tt.changed()
+				select {
+				case params := <-read:
+					if !strings.Contains(params, file) {
+						t.Fatalf("read %s", params)
+					}
+					return
+				default:
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("no thumbnail was read: %q", tt.Texts())
+				}
+			}
+		})
+	}
+}
+
 // A picture over the host's preview limit is read in chunks, of one version of the file.
 func TestReadChatPictureFallsBackToChunks(t *testing.T) {
 	want := strings.Repeat("picture ", 100_000)
