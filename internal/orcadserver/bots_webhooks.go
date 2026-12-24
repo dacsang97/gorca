@@ -240,9 +240,11 @@ type webhookState struct {
 	loaded  bool
 
 	// The listener's life (bots_webhook_listener.go): lmu guards only these.
-	lmu       sync.Mutex
-	server    *webhookServer
-	listenErr string // why the listener could not start, for the card and the owner
+	lmu          sync.Mutex
+	server       *webhookServer
+	listenErr    string            // why the listener could not start, for the card and the owner
+	cloudProfile string            // profile cloudURLs belongs to
+	cloudURLs    map[string]string // public HTTPS Cloud URLs by local hook ID (no keys)
 
 	// Rate limits and replays, under their own lock so calls never wait on the listener's life.
 	rmu      sync.Mutex

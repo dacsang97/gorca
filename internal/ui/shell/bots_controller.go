@@ -1301,7 +1301,10 @@ func (a *App) renderBotSession(b bots.Bot, sess *chatpane.SessionState, pal them
 		cur := bot()
 		return chatpane.Context{Machine: a.botMachineName(cur.MachineID), Folder: cur.Name, FolderPath: a.botWorkspacePath(cur)}
 	}
-	cb.OnPickFiles = a.pickChatFiles
+	cb.OnPickFiles = func(id string) {
+		a.pickChatFiles(func() *chatpane.SessionState { return a.chatSession(id) })
+	}
+	cb.ReadPicture = func(path string) ([]byte, error) { return a.readChatPicture(b.MachineID, path) }
 	cb.RenderFork = a.renderBotFork(b)
 	cb.RenderBarStart = func(p theme.Palette, enabled func() bool) {
 		bots.RenderPermissionPicker(a.Bots, b, enabled, sess.TurnPermissionMode, p, func(mode string) { a.setBotPermission(bot(), mode) })

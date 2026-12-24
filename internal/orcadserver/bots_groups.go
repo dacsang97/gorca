@@ -111,16 +111,18 @@ type botGroupTurn struct {
 }
 
 type botGroupMessage struct {
-	ID        string         `json:"id"`
-	GroupID   string         `json:"groupId"`
-	ThreadID  string         `json:"threadId,omitempty"`
-	Sequence  int            `json:"sequence"`
-	Author    botGroupAuthor `json:"author"`
-	Text      string         `json:"text"`
-	FollowUps string         `json:"followUps,omitempty"`
-	CreatedAt int64          `json:"createdAt"`
-	Mentioned bool           `json:"mentioned,omitempty"`
-	Turns     []botGroupTurn `json:"turns"`
+	ID       string         `json:"id"`
+	GroupID  string         `json:"groupId"`
+	ThreadID string         `json:"threadId,omitempty"`
+	Sequence int            `json:"sequence"`
+	Author   botGroupAuthor `json:"author"`
+	Text     string         `json:"text"`
+	// Images are the pictures the owner attached, in the chat attachment store (Orca's images).
+	Images    []botGroupImage `json:"images,omitempty"`
+	FollowUps string          `json:"followUps,omitempty"`
+	CreatedAt int64           `json:"createdAt"`
+	Mentioned bool            `json:"mentioned,omitempty"`
+	Turns     []botGroupTurn  `json:"turns"`
 	// GOrca: where serving the post stands (pending, serving, done, stopped, interrupted).
 	ServeState string `json:"serveState,omitempty"`
 	// PausedAfter is how many hand-offs ran when a cap refused the next one (Orca's
@@ -541,7 +543,7 @@ func (s *runtimeServer) serveGroupPost(ctx context.Context, groupID, threadID, m
 			s.setPostState(ctx, messageID, endState(q, messageID))
 			return
 		}
-		reply := s.runGroupTurn(ctx, q, g, threadID, messageID, cur.mem, cur.handedBy, names, bots)
+		reply := s.runGroupTurn(ctx, q, g, threadID, post, cur.mem, cur.handedBy, names, bots)
 		if reply == "" {
 			continue
 		}
@@ -602,15 +604,27 @@ func groupContextFor(msgs []botGroupMessage, mem botGroupMember) string {
 			}
 		}
 	}
+	type image struct {
+		Name string `json:"name"`
+		Path string `json:"path"`
+	}
 	type line struct {
 		Author botGroupAuthor `json:"author"`
 		Text   string         `json:"text"`
+		Images []image        `json:"images,omitempty"`
 	}
 	lines := []line{}
 	start := max(seen, 0)
 	for i, m := range msgs[start:] {
 		if !(seen != -1 && i == 0) {
-			lines = append(lines, line{Author: m.Author, Text: m.Text})
+			said := line{Author: m.Author, Text: m.Text}
+			for _, img := range m.Images {
+				said.Images = append(said.Images, image{img.Name, img.Path})
+			}
+			if said.Text == "" && len(said.Images) > 0 {
+				said.Text = "(Attached images only.)"
+			}
+			lines = append(lines, said)
 		}
 		for _, t := range m.Turns {
 			if t.BotID == mem.BotID {
@@ -658,8 +672,10 @@ func groupTurnText(g botGroup, threadTitle, botName string, memberNames []string
 }
 
 // runGroupTurn serves one member's turn for a post and returns its reply ("" for none). handedBy
-// is the bot that handed it the post ("" when it answers the owner's post).
-func (s *runtimeServer) runGroupTurn(ctx context.Context, q *botGroupRoomQueue, g botGroup, threadID, messageID string, mem botGroupMember, handedBy string, names map[string]string, bots []botRecord) string {
+// is the bot that handed it the post ("" when it answers the owner's post). Either way the turn
+// carries the post's images.
+func (s *runtimeServer) runGroupTurn(ctx context.Context, q *botGroupRoomQueue, g botGroup, threadID string, post botGroupMessage, mem botGroupMember, handedBy string, names map[string]string, bots []botRecord) string {
+	messageID := post.ID
 	m := s.agentSessions
 	if m == nil {
 		return ""
@@ -719,7 +735,7 @@ func (s *runtimeServer) runGroupTurn(ctx context.Context, q *botGroupRoomQueue, 
 	}
 	text := groupTurnText(g, title, names[mem.BotID], memberNames, names[handedBy], groupContextFor(msgs, mem))
 	started := time.Now()
-	if err := m.deliverGroupTurn(ctx, mem.SessionID, text, msgID, handedBy != ""); err != nil {
+	if err := m.deliverGroupTurn(ctx, mem.SessionID, text, imagePaths(post.Images), msgID, handedBy != ""); err != nil {
 		if errors.Is(err, errBotChatCapped) {
 			s.noteBotMailCapped(mem.SessionID)
 			return fail("Held: the member's chat ran too many hand-off turns in the last hour without its owner.")
@@ -770,7 +786,7 @@ func (s *runtimeServer) runGroupTurn(ctx context.Context, q *botGroupRoomQueue, 
 // deliverGroupTurn puts a member's turn in its chat, or queues it behind the turn running there.
 // A hand-off turn (a bot asking) counts toward the chat's unattended turns an hour and is held at
 // the cap; the turn for the owner's post is a person's: it starts the count over.
-func (m *agentSessionManager) deliverGroupTurn(ctx context.Context, sid, text, msgID string, handoff bool) error {
+func (m *agentSessionManager) deliverGroupTurn(ctx context.Context, sid, text string, paths []string, msgID string, handoff bool) error {
 	turnMu := m.sessionTurnMutex(sid)
 	turnMu.Lock()
 	defer turnMu.Unlock()
@@ -793,19 +809,18 @@ func (m *agentSessionManager) deliverGroupTurn(ctx context.Context, sid, text, m
 		}
 	}
 	if rec.Status == "running" || rec.AwaitingTurnEnd {
-		rec.QueuedMessages = append(rec.QueuedMessages, queuedUserMessage{MessageID: msgID, Text: text, State: "waiting", Unattended: true, Group: true, GroupHandoff: handoff})
+		rec.QueuedMessages = append(rec.QueuedMessages, queuedUserMessage{MessageID: msgID, Text: text, Paths: paths, State: "waiting", Unattended: true, Group: true, GroupHandoff: handoff})
 		rec.Sequence++
 		err := m.saveSessionLocked(rec)
 		m.mu.Unlock()
 		return err
 	}
 	m.mu.Unlock()
-	body, _ := json.Marshal(text)
 	turnCtx := withBotTurnGroup(withBotTurnUnattended(ctx))
 	if handoff {
 		turnCtx = withBotTurnGroupHandoff(turnCtx)
 	}
-	if _, rpcErr := m.submitTurnHeld(turnCtx, sid, body, msgID); rpcErr != nil {
+	if _, rpcErr := m.submitTurnHeld(turnCtx, sid, turnBody(text, paths), msgID); rpcErr != nil {
 		return botErr(rpcErr.Code, rpcErr.Message)
 	}
 	return nil
@@ -980,7 +995,7 @@ func latestGroupWords(msgs []botGroupMessage) *botGroupLatest {
 			}
 		}
 		if m.Author.Kind != "bot" {
-			return said("", m.Text, m.CreatedAt)
+			return said("", groupPostWords(m.Text, m.Images), m.CreatedAt)
 		}
 	}
 	if len(msgs) == 0 {
@@ -1036,10 +1051,7 @@ func (s *runtimeServer) groupRead(ctx context.Context, p botGroupParams) (any, e
 
 func (s *runtimeServer) groupSend(ctx context.Context, p botGroupParams) (any, error) {
 	text := strings.TrimSpace(p.Text)
-	if len(p.Images) > 0 {
-		return nil, botErr("invalid_argument", "Group posts take text only in GOrca for now")
-	}
-	if text == "" {
+	if text == "" && len(p.Images) == 0 {
 		return nil, botErr("invalid_argument", "Message text or image is required.")
 	}
 	if len(text) > botGroupTextMax {
@@ -1047,6 +1059,10 @@ func (s *runtimeServer) groupSend(ctx context.Context, p botGroupParams) (any, e
 	}
 	if !regexp.MustCompile(`^[0-9a-fA-F-]{36}$`).MatchString(p.MessageID) {
 		return nil, botErr("invalid_argument", "messageId is a UUID")
+	}
+	images, err := s.admitGroupImages(p.Images)
+	if err != nil {
+		return nil, err
 	}
 	var bots []botRecord
 	if strings.Contains(text, "@") {
@@ -1057,7 +1073,7 @@ func (s *runtimeServer) groupSend(ctx context.Context, p botGroupParams) (any, e
 	}
 	var saved botGroupMessage
 	fresh := false
-	err := s.itemTx(ctx, func(tx *sql.Tx) error {
+	err = s.itemTx(ctx, func(tx *sql.Tx) error {
 		var rec string
 		if tx.QueryRowContext(ctx, `SELECT record FROM bot_group_messages WHERE id = ?`, p.MessageID).Scan(&rec) == nil {
 			// A resend of the same post: served again only if it never finished (a restart cut it off).
@@ -1101,14 +1117,14 @@ func (s *runtimeServer) groupSend(ctx context.Context, p botGroupParams) (any, e
 		_ = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(sequence), 0) FROM bot_group_messages WHERE group_id = ? AND thread_id = ?`, p.GroupID, p.ThreadID).Scan(&seq)
 		saved = botGroupMessage{
 			ID: p.MessageID, GroupID: p.GroupID, ThreadID: p.ThreadID, Sequence: seq + 1,
-			Author: botGroupAuthor{Kind: "owner"}, Text: text, FollowUps: p.FollowUps,
+			Author: botGroupAuthor{Kind: "owner"}, Text: text, Images: images, FollowUps: p.FollowUps,
 			CreatedAt: time.Now().UnixMilli(), Turns: []botGroupTurn{}, ServeState: "pending",
 		}
 		// A thread is named by its first post until someone names it.
 		if p.ThreadID != "" && seq == 0 {
 			for i := range g.Threads {
 				if g.Threads[i].ID == p.ThreadID && g.Threads[i].Title == "" {
-					g.Threads[i].Title = truncateUTF8(strings.Join(strings.Fields(text), " "), botGroupThreadTitleMax)
+					g.Threads[i].Title = truncateUTF8(strings.Join(strings.Fields(groupPostWords(text, images)), " "), botGroupThreadTitleMax)
 					if err := saveBotGroupTx(ctx, tx, g); err != nil {
 						return err
 					}

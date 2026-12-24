@@ -5,6 +5,7 @@ import (
 	"math"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
@@ -22,6 +23,8 @@ type AttachmentState struct {
 	mu     sync.Mutex
 	err    string
 	upload *attachmentUpload
+	// thumbnail is the picture's, once read. Only the UI thread touches it.
+	thumbnail *ui.Bitmap
 }
 
 // attachmentUpload is a finished upload: on which host and chat, of which content, and the path
@@ -77,6 +80,19 @@ func (a *AttachmentState) SetUploaded(host, session, sum, path string) {
 // attach adds files to the next message in the order given, up to the limit. It reports how
 // many did not fit, and says so above the composer.
 func (s *SessionState) attach(files ...PendingAttachment) int {
+	if s.picturesOnly {
+		var refused []string
+		files = slices.DeleteFunc(slices.Clone(files), func(f PendingAttachment) bool {
+			if isPicture(f.Name) {
+				return false
+			}
+			refused = append(refused, f.Name)
+			return true
+		})
+		if len(refused) > 0 {
+			s.noteLocally("Group chats take PNG, JPEG, GIF and WebP images. Not attached: " + strings.Join(refused, ", "))
+		}
+	}
 	room := max(attachmentLimit-len(s.attachments), 0)
 	took := min(room, len(files))
 	for _, f := range files[:took] {
@@ -164,19 +180,24 @@ func (v *view) renderAttachments() {
 		at    int
 	}
 	ui.Show(func() bool { return len(chips.Get()) > 0 }, func() {
-		ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Wrap(true)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Wrap(true), style.Align(style.Center)).Children(func() {
 			ui.For(chips, func(chip attachmentChip) key { return key{chip.state, chip.at} }, func(chip attachmentChip) {
+				place := func() int {
+					if chip.state == nil {
+						return chip.at
+					}
+					return slices.IndexFunc(s.attachments, func(a PendingAttachment) bool { return a.State == chip.state })
+				}
+				remove := func() { s.removeAttachment(place()) }
+				if at := place(); isPicture(chip.name) && at >= 0 && at < len(s.attachments) {
+					v.renderDraftPicture(s.attachments[at], chip.err, remove)
+					return
+				}
 				glyph, label := icons.Paperclip, chip.name
 				if chip.err != "" {
 					glyph, label = icons.CircleX, chip.name+": "+chip.err
 				}
-				uikit.Tag(label, v.p, uikit.TagProps{Outlined: true, Icon: glyph, Closable: true, OnClose: func() {
-					at := chip.at
-					if chip.state != nil {
-						at = slices.IndexFunc(s.attachments, func(a PendingAttachment) bool { return a.State == chip.state })
-					}
-					s.removeAttachment(at)
-				}})
+				uikit.Tag(label, v.p, uikit.TagProps{Outlined: true, Icon: glyph, Closable: true, OnClose: remove})
 			})
 		})
 	})
@@ -189,9 +210,13 @@ func (v *view) renderAttachButton() {
 	if v.cb.OnPickFiles == nil {
 		return
 	}
+	name := "Attach file"
+	if s.picturesOnly {
+		name = "Attach image"
+	}
 	// An icon alone, as the bar's other controls crowd its one line.
 	uikit.Button("", v.p, uikit.ButtonProps{
-		Variant: uikit.BtnGhost, Size: theme.SizeSM, Icon: icons.Plus, Label: "Attach file", Tooltip: "Attach file",
+		Variant: uikit.BtnGhost, Size: theme.SizeSM, Icon: icons.Plus, Label: name, Tooltip: name,
 		Disabled: follow(s, func() bool { return !s.f.takesFiles || len(s.attachments) >= attachmentLimit }).Get,
 	}).Style(style.NoShrink(true)).KeepFocus().OnClick(func() { v.cb.OnPickFiles(s.SessionID) })
 }

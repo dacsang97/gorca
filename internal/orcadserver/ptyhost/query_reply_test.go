@@ -335,3 +335,53 @@ func TestWorkerDropsCodexExitReplyAndStaleRelease(t *testing.T) {
 		t.Fatalf("post-exit ctrl-c = %q, want forwarded", got)
 	}
 }
+
+func TestWorkerOrdersOSC11BeforeCPRSentinel(t *testing.T) {
+	const ghPgid int32 = 200
+	t.Run("same read holds CPR until OSC 11 reply", func(t *testing.T) {
+		w, _, backend := newGatedWorker(t, ghPgid)
+		w.onPtyData(1, ghPgid, []byte("\x1b]11;?\x1b\\\x1b[6n"))
+		if got := backend.take(); got != "" {
+			t.Fatalf("CPR arrived before OSC 11 reply: %q", got)
+		}
+		workerWrite(t, w, "\x1b]11;rgb:2828/2c2c/3434\x1b\\")
+		want := "\x1b]11;rgb:2828/2c2c/3434\x1b\\\x1b[1;1R"
+		if got := backend.take(); got != want {
+			t.Fatalf("replies = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("split read holds CPR until OSC 11 reply", func(t *testing.T) {
+		w, _, backend := newGatedWorker(t, ghPgid)
+		w.onPtyData(1, ghPgid, []byte("\x1b]11;?\x1b\\"))
+		w.onPtyData(1, ghPgid, []byte("\x1b[6n"))
+		if got := backend.take(); got != "" {
+			t.Fatalf("split CPR arrived before OSC 11 reply: %q", got)
+		}
+		workerWrite(t, w, "\x1b]11;rgb:2828/2c2c/3434\x1b\\")
+		want := "\x1b]11;rgb:2828/2c2c/3434\x1b\\\x1b[1;1R"
+		if got := backend.take(); got != want {
+			t.Fatalf("replies = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("timeout flushes CPR and drops late OSC 11 reply", func(t *testing.T) {
+		w, _, backend := newGatedWorker(t, ghPgid)
+		w.onPtyData(1, ghPgid, []byte("\x1b]11;?\x1b\\\x1b[6n"))
+		deadline := time.Now().Add(pendingCPRTimeout + 250*time.Millisecond)
+		var got string
+		for time.Now().Before(deadline) {
+			if got = backend.take(); got != "" {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if got != "\x1b[1;1R" {
+			t.Fatalf("timeout flush = %q, want CPR %q", got, "\x1b[1;1R")
+		}
+		workerWrite(t, w, "\x1b]11;rgb:2828/2c2c/3434\x1b\\")
+		if late := backend.take(); late != "" {
+			t.Fatalf("late OSC 11 reply after CPR sentinel = %q, want dropped", late)
+		}
+	})
+}

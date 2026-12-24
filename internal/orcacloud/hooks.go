@@ -41,17 +41,21 @@ type localCaller interface {
 
 type bridge struct {
 	connector
-	local      localCaller
-	path       string
-	hooks      map[string]Hook
-	targets    map[string]orcarpc.CloudWebhookTarget
-	tombstoned map[string]bool
-	revision   int64
-	inventory  [32]byte
-	version    string
+	local         localCaller
+	path          string
+	hooks         map[string]Hook
+	targets       map[string]orcarpc.CloudWebhookTarget
+	tombstoned    map[string]bool
+	publishedURLs map[string]string
+	revision      int64
+	inventory     [32]byte
+	version       string
 }
 
-var hookID = regexp.MustCompile(`^wh_[A-Za-z0-9]{16}$`)
+var (
+	hookID         = regexp.MustCompile(`^wh_[A-Za-z0-9]{16}$`)
+	errWebhookGone = errors.New("Webhook no longer exists.")
+)
 
 func (c *Client) newBridge(local localCaller, version string) (*bridge, error) {
 	s, err := c.read()
@@ -91,11 +95,36 @@ func (b *bridge) persist() error {
 	return orcad.WritePrivateFileAtomic(b.path, data)
 }
 
-func (b *bridge) syncTargets(ctx context.Context, add string) error {
+func (b *bridge) cloudURLs() map[string]string {
+	out := make(map[string]string, len(b.hooks))
+	for id, h := range b.hooks {
+		out[id] = h.URL
+	}
+	return out
+}
+
+func (b *bridge) publishCloudURLs(ctx context.Context) error {
+	urls := b.cloudURLs()
+	if maps.Equal(urls, b.publishedURLs) {
+		return nil
+	}
 	var snapshot struct{ Targets []orcarpc.CloudWebhookTarget }
-	if err := b.local.Call(ctx, "webhooks.cloudTargets", map[string]string{"profileId": b.client.profile}, &snapshot); err != nil {
+	req := map[string]any{"profileId": b.client.profile, "cloudUrls": urls}
+	if err := b.local.Call(ctx, "webhooks.cloudTargets", req, &snapshot); err != nil {
 		return err
 	}
+	b.publishedURLs = urls
+	return nil
+}
+
+func (b *bridge) syncTargets(ctx context.Context, add string) error {
+	urls := b.cloudURLs()
+	var snapshot struct{ Targets []orcarpc.CloudWebhookTarget }
+	req := map[string]any{"profileId": b.client.profile, "cloudUrls": urls}
+	if err := b.local.Call(ctx, "webhooks.cloudTargets", req, &snapshot); err != nil {
+		return err
+	}
+	b.publishedURLs = urls
 	b.targets = map[string]orcarpc.CloudWebhookTarget{}
 	for _, t := range snapshot.Targets {
 		h, linked := b.hooks[t.HookID]
@@ -115,7 +144,7 @@ func (b *bridge) syncTargets(ctx context.Context, add string) error {
 	}
 	if add != "" && add != "*" {
 		if _, ok := b.targets[add]; !ok {
-			return errors.New("Webhook no longer exists.")
+			return errWebhookGone
 		}
 	}
 	if len(b.targets) == 0 {
@@ -168,7 +197,7 @@ func (b *bridge) syncTargets(ctx context.Context, add string) error {
 			return err
 		}
 	}
-	return nil
+	return b.publishCloudURLs(ctx)
 }
 
 func (b *bridge) callWithHelloRetry(ctx context.Context, method, path string, body, out any) error {
@@ -332,7 +361,11 @@ func (b *bridge) apply(ctx context.Context, a HookAction) (hookActionResult, err
 	}
 	switch a.Action {
 	case "remove":
-		return hookActionResult{}, b.remove(ctx, a.LocalID, h)
+		if err := b.remove(ctx, a.LocalID, h); err != nil {
+			return hookActionResult{}, err
+		}
+		_ = b.publishCloudURLs(ctx)
+		return hookActionResult{}, nil
 	case "copy", "copy-url":
 		var answer struct{ Key string }
 		err := b.call(ctx, "POST", "webhooks/"+h.HookID+"/reveal", map[string]int{"v": 1}, &answer)
@@ -360,27 +393,52 @@ var cloudKey = regexp.MustCompile(`^orcawh_[A-Za-z0-9_-]{43}$`)
 // RunWebhooks serializes inventory changes with polling. A UI action interrupts
 // only the held poll, never a delivery that is already starting a run.
 func (c *Client) RunWebhooks(ctx context.Context, local localCaller, version string, actions <-chan HookAction, notify func(HookStatus)) {
+	c.runWebhooks(ctx, local, version, actions, notify, 15*time.Second)
+}
+
+func (c *Client) runWebhooks(ctx context.Context, local localCaller, version string, actions <-chan HookAction, notify func(HookStatus), retryDelay time.Duration) {
 	b, err := c.newBridge(local, version)
 	if err != nil {
 		notify(HookStatus{Err: err, Finished: true})
 		return
 	}
 	var action HookAction
-	initialSync := true
+	pendingSync := "*"
 	for ctx.Err() == nil {
 		var res hookActionResult
 		acted := action.Action != ""
 		if acted {
 			res, err = b.apply(ctx, action)
+			switch action.Action {
+			case "sync":
+				if err == nil {
+					pendingSync = ""
+				} else {
+					pendingSync = "*"
+				}
+			case "enable":
+				switch {
+				case err == nil && pendingSync == action.LocalID:
+					pendingSync = ""
+				case err != nil && errors.Is(err, errWebhookGone):
+					if pendingSync == action.LocalID {
+						pendingSync = ""
+					}
+				case err != nil && pendingSync == "":
+					pendingSync = action.LocalID
+				}
+			}
 			action = HookAction{}
-		} else if initialSync {
-			err = b.syncTargets(ctx, "*")
+		} else if pendingSync != "" {
+			err = b.syncTargets(ctx, pendingSync)
+			if err == nil || errors.Is(err, errWebhookGone) {
+				pendingSync = ""
+			}
 		} else if len(b.hooks) > 0 {
 			err = b.syncTargets(ctx, "")
 		} else {
 			err = nil
 		}
-		initialSync = false
 		notify(HookStatus{Hooks: maps.Clone(b.hooks), Err: err, CopyKey: res.copyKey, CopyURL: res.copyURL, SampleSent: res.sampleSent, ActionDone: acted})
 		if errors.Is(err, errExpired) {
 			notify(HookStatus{Err: err, Finished: true})
@@ -415,7 +473,7 @@ func (c *Client) RunWebhooks(ctx context.Context, local localCaller, version str
 		}
 		var tick <-chan time.Time
 		if err != nil {
-			tick = time.After(15 * time.Second)
+			tick = time.After(retryDelay)
 		} else if len(b.hooks) > 0 {
 			tick = time.After(time.Second)
 		}

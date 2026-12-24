@@ -2230,9 +2230,9 @@ func (s *runtimeServer) dispatchPreflightDomain(ctx context.Context, req localrp
 		return agents, nil, true
 	case "preflight.check":
 		_, gitErr := exec.LookPath("git")
-		gh, ghErr := exec.LookPath("gh")
+		gh := ghExecutablePath()
 		authenticated := false
-		if ghErr == nil {
+		if gh != "" {
 			probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(probeCtx, gh, "auth", "status")
@@ -2241,7 +2241,7 @@ func (s *runtimeServer) dispatchPreflightDomain(ctx context.Context, req localrp
 		}
 		return map[string]any{
 			"git": map[string]bool{"installed": gitErr == nil},
-			"gh":  map[string]bool{"installed": ghErr == nil, "authenticated": authenticated},
+			"gh":  map[string]bool{"installed": gh != "", "authenticated": authenticated},
 		}, nil, true
 	case "preflight.detectRemoteWindowsTerminalCapabilities":
 		pwshAvail := orcad.ResolvePwshPath() != ""

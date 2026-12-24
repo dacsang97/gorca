@@ -3,6 +3,8 @@ package orcadserver
 import (
 	"context"
 	"encoding/json"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
@@ -18,6 +20,17 @@ func (s *runtimeServer) desktopWebhooks(ctx context.Context, method string, raw 
 		return nil, botErr("invalid_argument", "The active profile changed")
 	}
 	if method == "webhooks.cloudTargets" {
+		var cp struct {
+			CloudURLs map[string]string `json:"cloudUrls"`
+		}
+		if err := json.Unmarshal(raw, &cp); err != nil {
+			return nil, botErr("invalid_argument", "Invalid Cloud webhook URLs")
+		}
+		if cp.CloudURLs != nil {
+			if err := s.setWebhookCloudURLs(p.ProfileID, cp.CloudURLs); err != nil {
+				return nil, err
+			}
+		}
 		bots, err := s.normalizedBots(ctx)
 		if err != nil {
 			return nil, err
@@ -58,4 +71,43 @@ func (s *runtimeServer) desktopWebhooks(ctx context.Context, method string, raw 
 	}
 	_, state, _ := s.processWebhookCall(ctx, row, call, p.ProfileID)
 	return map[string]any{"state": state}, nil
+}
+
+func validCloudWebhookURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	return strings.HasPrefix(u.Path, "/hooks/") && webhookHookIDText.MatchString(strings.TrimPrefix(u.Path, "/hooks/"))
+}
+
+func (s *runtimeServer) setWebhookCloudURLs(profile string, urls map[string]string) error {
+	clean := make(map[string]string, len(urls))
+	for localID, rawURL := range urls {
+		if !webhookHookIDText.MatchString(localID) || !validCloudWebhookURL(rawURL) {
+			return botErr("invalid_argument", "Invalid Cloud webhook URL")
+		}
+		clean[localID] = rawURL
+	}
+	w := s.webhooks()
+	w.lmu.Lock()
+	w.cloudProfile = profile
+	w.cloudURLs = clean
+	w.lmu.Unlock()
+	return nil
+}
+
+func (s *runtimeServer) webhookCloudURL(hookID string) string {
+	store := s.catalog.currentStore()
+	if store == nil {
+		return ""
+	}
+	profile := store.ActiveProfileID()
+	w := s.webhooks()
+	w.lmu.Lock()
+	defer w.lmu.Unlock()
+	if w.cloudProfile != profile {
+		return ""
+	}
+	return w.cloudURLs[hookID]
 }
