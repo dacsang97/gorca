@@ -416,6 +416,20 @@ func (d *driver) SwitchMode(o agentwire.Options) []string {
 
 func (d *driver) RunningMode() string { return d.st.Launch.BotMode }
 
+func (d *driver) Covered() []agentwire.Answer {
+	t := d.st.Turn
+	if t == nil || t.Interrupted || d.st.Want.Permission != agentwire.PermissionFullAccess {
+		return nil
+	}
+	var out []agentwire.Answer
+	for _, p := range t.Prompts {
+		if p.Allow != "" {
+			out = append(out, agentwire.Answer{RequestID: p.RequestID, OptionID: p.Allow})
+		}
+	}
+	return out
+}
+
 func (d *driver) Exited(stderrTail string) []agentwire.Event {
 	st := &d.st
 	var res out

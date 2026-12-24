@@ -39,6 +39,8 @@ type prompt struct {
 	// Suggestions are the permission updates the CLI offers to remember.
 	Suggestions []json.RawMessage `json:"suggestions,omitempty"`
 	Questions   []askedQuestion   `json:"questions,omitempty"`
+	// Covered says Full access allows the request.
+	Covered bool `json:"covered,omitempty"`
 }
 
 // askedQuestion ties a question id to the text the CLI keys its answer by.
@@ -193,7 +195,8 @@ func (d *driver) canUseTool(requestID string, req canUseTool) ([]agentwire.Event
 	default:
 		// The skip flag makes the CLI ask only what it must; the rest of its
 		// requests are formalities under full access.
-		if d.s.FullAccess && !req.RequiresUserInteraction {
+		p.Covered = !req.RequiresUserInteraction
+		if d.s.FullAccess && p.Covered {
 			return nil, []string{p.allow(p.Input, nil)}
 		}
 		p.Suggestions = req.PermissionSuggestions

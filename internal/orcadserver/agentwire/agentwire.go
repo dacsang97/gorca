@@ -126,8 +126,11 @@ type Driver interface {
 type ModeSwitcher interface {
 	// SwitchMode returns the frames that move the process to the BotMode and
 	// Permission of o; none when it is there or on its way, or cannot go there.
-	// Requests the provider already made keep waiting for the user.
+	// Requests the provider already made stay open; Covered answers them.
 	SwitchMode(o Options) []string
+	// Covered are the answers Full access gives to the approvals still open,
+	// while the process runs in it. Questions and plans are never among them.
+	Covered() []Answer
 	// RunningMode is the BotMode the process runs in now, which follows
 	// SwitchMode once the provider took the change.
 	RunningMode() string

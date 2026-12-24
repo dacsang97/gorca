@@ -250,10 +250,36 @@ func TestBotModeReachesTheRunningTurn(t *testing.T) {
 	t.Run("claude", func(t *testing.T) {
 		c := open(t, "claude")
 		c.send(t, context.Background(), c.sid, "go")
+		needsReply := func() bool {
+			chats := c.mustCall(t, "bots.chats", map[string]any{"botId": c.id})["chats"].([]any)
+			return chats[0].(map[string]any)["needsReply"] == true
+		}
+		c.claude(c.sid,
+			`{"type":"control_request","request_id":"bash","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"t1"}}`,
+			`{"type":"control_request","request_id":"plan","request":{"subtype":"can_use_tool","tool_name":"ExitPlanMode","input":{"plan":"p"},"tool_use_id":"t2"}}`)
+		resolutions := func() string {
+			c.m.mu.Lock()
+			defer c.m.mu.Unlock()
+			var out []string
+			for _, it := range c.m.sessions[c.sid].Items {
+				if it.Kind == rowApproval {
+					out = append(out, it.Resolution)
+				}
+			}
+			return strings.Join(out, ",")
+		}
 		setMode(t, c, "full-access")
 		wantTold(t, c, "default") // until Claude answers
+		if got := resolutions(); got != "," || !needsReply() {
+			t.Fatalf("before Claude is in full access: %q", got)
+		}
 		c.claude(c.sid, `{"type":"control_response","response":{"subtype":"success","request_id":"`+asked(t, c)+`"}}`)
 		wantTold(t, c, "full-access")
+		// The open tool approval is allowed; the plan is still the owner's.
+		waitFor(t, "the open approval allowed", func() bool { return resolutions() == "allow," })
+		if !needsReply() {
+			t.Fatal("the plan no longer waits")
+		}
 		c.m.mu.Lock()
 		c.m.sessions[c.sid].Status, c.m.sessions[c.sid].AwaitingTurnEnd = "idle", false
 		c.m.mu.Unlock()

@@ -300,6 +300,19 @@ func (d *driver) SwitchMode(o agentwire.Options) []string {
 
 func (d *driver) RunningMode() string { return d.s.BotMode }
 
+func (d *driver) Covered() []agentwire.Answer {
+	if !d.s.FullAccess {
+		return nil
+	}
+	var out []agentwire.Answer
+	for _, p := range d.s.Prompts {
+		if p.Covered {
+			out = append(out, agentwire.Answer{RequestID: p.RequestID, OptionID: optionAllow})
+		}
+	}
+	return out
+}
+
 // modeSwitched settles a SwitchMode the CLI answered. The CLI answers in the
 // order asked, so a request after it was made in the mode it names.
 func (d *driver) modeSwitched(sw modeSwitch, r controlResponse) []agentwire.Event {

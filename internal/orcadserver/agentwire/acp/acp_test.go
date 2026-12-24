@@ -1236,12 +1236,26 @@ func TestBotModeSwitchesMidTurn(t *testing.T) {
 	if sw.RunningMode() != "full-access" || h.d.Stale(full) {
 		t.Fatal("the raise did not hold")
 	}
+	if got := sw.Covered(); len(got) != 1 || got[0].RequestID != first || got[0].OptionID != "allow_once" {
+		t.Fatalf("Full access covers %+v of what was open", got)
+	}
+	sw.SwitchMode(ask)
+	if got := sw.Covered(); got != nil {
+		t.Fatalf("covers %+v while asking", got)
+	}
 	if h.d.Answer(agentwire.Answer{RequestID: first, OptionID: "reject_once"}) == nil {
 		t.Fatal("the request made before the raise was settled")
 	}
-	sw.SwitchMode(ask)
 	events, _ = h.apply(ompAsk(2, "call_read"))
 	wantKinds(t, events, agentwire.PromptOpened)
+
+	// A request that is not for one of the bot's tools stays the owner's.
+	other := running(t, OMP, ask)
+	other.apply(ompAsk(0, "call_unknown"))
+	other.d.(agentwire.ModeSwitcher).SwitchMode(full)
+	if got := other.d.(agentwire.ModeSwitcher).Covered(); got != nil {
+		t.Fatalf("covers an unknown tool: %+v", got)
+	}
 
 	sw.SwitchMode(plan)
 	if sw.RunningMode() != "default" || !h.d.Stale(plan) {

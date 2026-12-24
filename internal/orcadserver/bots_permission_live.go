@@ -8,7 +8,8 @@ package orcadserver
 //     a process launched for it, hence claudeBypassLaterFlag;
 //   - Codex fixes a turn's approval and sandbox policy when the turn starts. Its running turn ends
 //     in the mode it began with; the chat tells which one (turnPermissionMode).
-// An approval already on screen stays the owner's to answer.
+// Once a turn runs in Full access, the approvals it already has on screen are allowed too, those
+// Full access would not have asked about; Orca leaves them to the owner. Questions and plans stay.
 
 import (
 	"context"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcadserver/agentwire"
+	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
 // botWirePermission is what a bot's mode asks of its agent.
@@ -79,7 +81,7 @@ func (s *runtimeServer) syncBotPermission(ctx context.Context, botID, only strin
 
 // noteTurnModeLocked records the mode a bot's process runs in now, and says whether it changed.
 // Callers hold the driver's lock and the manager's.
-func noteTurnModeLocked(rec *persistedAgentSession, drv agentwire.Driver) bool {
+func (m *agentSessionManager) noteTurnModeLocked(rec *persistedAgentSession, drv agentwire.Driver) bool {
 	sw, ok := drv.(agentwire.ModeSwitcher)
 	if !ok || rec.Bot == nil || rec.Bot.TurnPermissionMode == "" {
 		return false
@@ -89,7 +91,31 @@ func noteTurnModeLocked(rec *persistedAgentSession, drv agentwire.Driver) bool {
 		return false
 	}
 	rec.Bot.TurnPermissionMode = mode
+	if mode == botFullAccess {
+		go m.allowOpenApprovals(rec.SessionID)
+	}
 	return true
+}
+
+// allowOpenApprovals answers the approvals a bot's turn was waiting on when it came to run in Full
+// access. Holding permissionSync, it is done before a later change of mode goes out.
+func (m *agentSessionManager) allowOpenApprovals(sessionID string) {
+	m.permissionSync.Lock()
+	defer m.permissionSync.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), relayWriteTimeout)
+	defer cancel()
+	var answers []agentwire.Answer
+	_ = m.drive(ctx, sessionID, func(d agentwire.Driver) []string {
+		if sw, ok := d.(agentwire.ModeSwitcher); ok {
+			answers = sw.Covered()
+		}
+		return nil
+	})
+	for _, a := range answers {
+		env := orcarpc.AgentSessionMutationEnvelope{SessionID: sessionID, ClientOperationID: "full_access_" + a.RequestID}
+		// One the owner answered meanwhile is refused.
+		_, _, _ = m.resolvePromptResponse(ctx, env, "", a.RequestID, 0, a.OptionID, nil, false)
+	}
 }
 
 // claudeBypassLaterFlag lets a Claude process that starts asking be switched to Full access while

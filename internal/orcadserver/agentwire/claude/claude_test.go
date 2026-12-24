@@ -878,12 +878,16 @@ func TestSwitchModeMidTurn(t *testing.T) {
 	if sw.SwitchMode(full) != nil {
 		t.Fatal("asked twice for one mode")
 	}
-	if !asks("r1") || sw.RunningMode() != "default" {
+	h.feed(strings.Replace(request("must"), `"subtype":"can_use_tool"`, `"subtype":"can_use_tool","requires_user_interaction":true`, 1))
+	if !asks("r1") || sw.RunningMode() != "default" || sw.Covered() != nil {
 		t.Fatal("ran unasked before the CLI answered")
 	}
 	answer(id, "success")
 	if sw.RunningMode() != "full-access" || asks("r2") || h.d.Stale(full) {
 		t.Fatal("not in full access after the CLI answered")
+	}
+	if got := sw.Covered(); len(got) != 1 || got[0].RequestID != "r1" || got[0].OptionID != "allow" {
+		t.Fatalf("Full access covers %+v of what was open", got)
 	}
 	if h.d.Answer(agentwire.Answer{RequestID: "r1", OptionID: "deny"}) == nil {
 		t.Fatal("the request made before the raise was settled")

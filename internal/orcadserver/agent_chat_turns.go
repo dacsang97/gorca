@@ -76,7 +76,7 @@ func (m *agentSessionManager) drive(ctx context.Context, sessionID string, fn fu
 		// Stored before the frames go out: a daemon that restarts right
 		// after must know what its provider was asked.
 		rec.DriverState = state
-		if noteTurnModeLocked(rec, ld.drv) {
+		if m.noteTurnModeLocked(rec, ld.drv) {
 			rec.Sequence++
 			m.markStateDirtyLocked(sessionID)
 			m.publishLocked(sessionID)
@@ -946,7 +946,7 @@ func (m *agentSessionManager) applyRelayLine(sessionID string, line []byte, endO
 		rec.DriverState = state
 	}
 	fx := m.reduceEventsLocked(rec, events, live)
-	if held && m.drivers[sessionID] == ld && noteTurnModeLocked(rec, ld.drv) {
+	if held && m.drivers[sessionID] == ld && m.noteTurnModeLocked(rec, ld.drv) {
 		m.markStateDirtyLocked(sessionID)
 		fx.changed, fx.urgent = true, true
 	}
