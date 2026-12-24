@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.26.0](https://github.com/dacsang97/gorca/compare/v0.25.0...v0.26.0) (2026-12-24)
+
+
+### Features
+
+* **orcadserver:** opt-in .worktreeinclude copy on worktree creation ([#300](https://github.com/dacsang97/gorca/issues/300)) ([69e6308](https://github.com/dacsang97/gorca/commit/69e63081c3038cb25d2e70450bca57db3917e366))
+* support Linux (Ubuntu) for the desktop, tests and packaging ([#302](https://github.com/dacsang97/gorca/issues/302)) ([3b67766](https://github.com/dacsang97/gorca/commit/3b67766e218d3dc60bcc8ce8408e5339960519ad))
+
+
+### Bug Fixes
+
+* **bots:** reattach restored bot chats, guard bot home removal, and repoll on machine switch ([#301](https://github.com/dacsang97/gorca/issues/301)) ([68774e1](https://github.com/dacsang97/gorca/commit/68774e12eb859b5f38e70fb16a41e163f6276c5c))
+* **bots:** streamline Cloud-only webhook connector UX and error feedback ([#304](https://github.com/dacsang97/gorca/issues/304)) ([1f61a51](https://github.com/dacsang97/gorca/commit/1f61a51d3c7c9bf328acf1195f794a5fc25d5c95))
+
 ## [0.25.0](https://github.com/dacsang97/gorca/compare/v0.24.1...v0.25.0) (2026-12-24)
 
 
