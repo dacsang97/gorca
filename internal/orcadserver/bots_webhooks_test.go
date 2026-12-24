@@ -440,6 +440,34 @@ func TestCloudWebhookDesktopDelivery(t *testing.T) {
 	if len(targets) != 1 || targets[0].(map[string]any)["HookID"] != hook {
 		t.Fatal(snapshot)
 	}
+	cloudURL := "https://hooks.orca.dev/hooks/wh_0000000000000099"
+	for _, bad := range []string{
+		"http://hooks.orca.dev/hooks/wh_0000000000000099",
+		"https://hooks.orca.dev/hooks/wh_0000000000000099?k=secret",
+		"https://hooks.orca.dev/hooks/wh_0000000000000099/orcawh_secret",
+		"https://user:pass@hooks.orca.dev/hooks/wh_0000000000000099",
+	} {
+		if _, err := e.local(t, app, "webhooks.cloudTargets", map[string]any{"profileId": profile, "cloudUrls": map[string]string{hook: bad}}); err == nil || err.Code != "invalid_argument" {
+			t.Fatalf("accepted invalid cloud URL %q: %v", bad, err)
+		}
+	}
+	if _, err := e.local(t, app, "webhooks.cloudTargets", map[string]any{"profileId": profile, "cloudUrls": map[string]string{hook: cloudURL}}); err != nil {
+		t.Fatal(err)
+	}
+	if card := e.mustCallWebhooks(t, "webhooks.card", map[string]any{"hookId": hook}); card["url"] != cloudURL || card["state"] != "live" {
+		t.Fatalf("expected cloud URL %q on card, got %v", cloudURL, card)
+	}
+	list := e.mustCallWebhooks(t, "webhooks.list", map[string]any{"botId": e.alpha})
+	if got := list["hooks"].([]any)[0].(map[string]any)["url"]; got != cloudURL {
+		t.Fatalf("expected cloud URL %q on list, got %v", cloudURL, got)
+	}
+	// Empty map clears the published Cloud URL and falls back to the local listener URL.
+	if _, err := e.local(t, app, "webhooks.cloudTargets", map[string]any{"profileId": profile, "cloudUrls": map[string]string{}}); err != nil {
+		t.Fatal(err)
+	}
+	if card := e.mustCallWebhooks(t, "webhooks.card", map[string]any{"hookId": hook}); card["url"] == cloudURL {
+		t.Fatalf("stale cloud URL remained after clear: %v", card)
+	}
 	params = map[string]any{"profileId": profile, "botId": e.alpha, "hookId": hook, "automationId": id, "callId": "call_" + randomAlnum(20), "receivedAt": time.Now().UnixMilli(), "body": map[string]string{"service": "api"}}
 	if _, err := e.local(t, context.Background(), "webhooks.cloudDeliver", params); err == nil || err.Code != "forbidden" {
 		t.Fatal("non-desktop delivery", err)
