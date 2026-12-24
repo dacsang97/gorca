@@ -53,13 +53,17 @@ type workerSession struct {
 	exited        chan struct{} // Lazily installed under daemonWorker.mu for a fenced kill.
 	resume        *resumePane
 
-	mu             sync.Mutex
-	spawned        bool
-	alive          bool
-	exitSent       bool
-	pendingQueries []pendingTerminalQuery
-	queryTail      []byte
-	teardownUntil  time.Time
+	mu              sync.Mutex
+	spawned         bool
+	alive           bool
+	exitSent        bool
+	pendingQueries  []pendingTerminalQuery
+	queryTail       []byte
+	pendingCPR      []byte
+	pendingCPRFg    int32
+	pendingCPRGen   uint64
+	pendingCPRTimer *time.Timer
+	teardownUntil   time.Time
 }
 
 // SGR motion with no buttons held (35 plus any Shift, Alt and Ctrl bits).
@@ -522,14 +526,24 @@ func (w *daemonWorker) onPtyData(ptyID uint32, fgPgid int32, data []byte) {
 	sess.teardownUntil = teardownUntil
 	sess.mu.Unlock()
 	replyExited := askerExited || modeReset || now.Before(teardownUntil)
+	queryTailBefore := sess.queryTailSnapshot()
+	deferCPR := hasStreams && len(cursorReplies) != 0 && !replyExited &&
+		(sess.hasLivePendingQuery(queryOSCColor, now) || oscColorBeforeCPR(data, queryTailBefore))
 	sess.recordPTYQueries(data, askerFg, replyExited)
+	if !hasStreams && w.bridge != nil {
+		w.deliverUnattachedReplies(sess, answerUnattachedQueries(output), askerFg, replyExited)
+	}
 	if len(cursorReplies) != 0 && w.bridge != nil && !replyExited {
-		// Reply before publishing output. A slow or second viewer must
-		// never send a cursor report into the shell that takes over later.
-		if askerFg > 0 {
-			_ = w.bridge.WriteFenced(ptyID, askerFg, cursorReplies)
+		if deferCPR {
+			w.holdCursorReply(sess, cursorReplies, askerFg)
 		} else {
-			_ = w.bridge.Write(ptyID, cursorReplies)
+			// Reply before publishing output. A slow or second viewer must
+			// never send a cursor report into the shell that takes over later.
+			if askerFg > 0 {
+				_ = w.bridge.WriteFenced(ptyID, askerFg, cursorReplies)
+			} else {
+				_ = w.bridge.Write(ptyID, cursorReplies)
+			}
 		}
 	}
 	if statusQuery && w.bridge != nil && !replyExited {
@@ -538,9 +552,6 @@ func (w *daemonWorker) onPtyData(ptyID uint32, fgPgid int32, data []byte) {
 		} else {
 			_ = w.bridge.Write(ptyID, []byte(programStatusQueryReply))
 		}
-	}
-	if !hasStreams && w.bridge != nil {
-		w.deliverUnattachedReplies(sess, answerUnattachedQueries(output), askerFg, replyExited)
 	}
 	w.broadcastDataFrame(sess.sessionID, seq, output)
 	if titleChanged || statusChanged || fgChanged {
@@ -590,6 +601,13 @@ func (w *daemonWorker) onPtyEvent(evt BridgeEvent) {
 	sess.exitSent = true
 	sess.pendingQueries = nil
 	sess.queryTail = nil
+	if sess.pendingCPRTimer != nil {
+		sess.pendingCPRTimer.Stop()
+		sess.pendingCPRTimer = nil
+	}
+	sess.pendingCPR = nil
+	sess.pendingCPRFg = 0
+	sess.pendingCPRGen++
 	sess.mu.Unlock()
 	if !alreadySent {
 		w.broadcastFrameLocked(encodeWorkerBinaryExitFrame(sess.sessionID, evt.ExitCode, evt.Signal, cause.Closed))

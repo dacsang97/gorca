@@ -13,7 +13,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
+	"testing"
 	"time"
 )
 
@@ -332,13 +335,48 @@ func (s *runtimeServer) linkWorkerToItem(ctx context.Context, botID, sid, item, 
 	})
 }
 
+// resolveHostExecutable finds bin in the daemon PATH, then the login shell
+// PATH, and finally standard Homebrew directories on macOS (outside tests)
+// when launched from a GUI app with a minimal PATH.
+func resolveHostExecutable(bin string) string {
+	if p, err := exec.LookPath(bin); err == nil {
+		return p
+	}
+	if p := lookPathIn(bin, loginShellEnv.get()["PATH"]); p != "" {
+		return p
+	}
+	if runtime.GOOS == "darwin" && !testing.Testing() {
+		for _, dir := range []string{"/opt/homebrew/bin", "/usr/local/bin"} {
+			if p := lookPathIn(bin, dir); p != "" {
+				if abs, err := filepath.Abs(p); err == nil {
+					return abs
+				}
+				return p
+			}
+		}
+	}
+	return ""
+}
+
+func ghExecutablePath() string {
+	return resolveHostExecutable("gh")
+}
+
 // runGH runs the host's gh with the given arguments.
 func runGH(ctx context.Context, args ...string) (string, error) {
-	out, err := exec.CommandContext(ctx, "gh", args...).Output()
+	gh := ghExecutablePath()
+	if gh == "" {
+		gh = "gh"
+	}
+	out, err := exec.CommandContext(ctx, gh, args...).Output()
 	return string(out), err
 }
 
 // ghCommand is the host's gh with the given arguments, for callers that set its folder.
 func ghCommand(ctx context.Context, args ...string) *exec.Cmd {
-	return exec.CommandContext(ctx, "gh", args...)
+	gh := ghExecutablePath()
+	if gh == "" {
+		gh = "gh"
+	}
+	return exec.CommandContext(ctx, gh, args...)
 }

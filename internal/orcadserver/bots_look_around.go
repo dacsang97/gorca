@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -363,10 +362,10 @@ func shellQuote(v string) string {
 	return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'"
 }
 
-// lookAroundGhPath finds gh as orcad's own PATH has it. Tests replace it.
+// lookAroundGhPath finds gh from orcad's PATH or the user's login shell PATH. Tests replace it.
 var lookAroundGhPath = func() string {
-	p, err := exec.LookPath("gh")
-	if err != nil {
+	p := ghExecutablePath()
+	if p == "" {
 		return ""
 	}
 	abs, err := filepath.Abs(p)
