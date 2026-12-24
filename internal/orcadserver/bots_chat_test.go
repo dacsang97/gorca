@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1056,6 +1057,183 @@ func TestBotSkillMarkerlessMigrationNeedsOwnerWhenContentsDiverge(t *testing.T) 
 	}
 	if text, err := os.ReadFile(filepath.Join(backup, "SKILL.md")); err != nil || string(text) != string(legacy) {
 		t.Fatalf("legacy backup changed: %q %v", text, err)
+	}
+}
+
+// publishedSkillProfile publishes the "triage" skill for each bot, then returns
+// the bots folder of a copy of the profile made without hard links.
+func publishedSkillProfile(t *testing.T, bots ...string) string {
+	t.Helper()
+	profile := t.TempDir()
+	root := filepath.Join(profile, "bots")
+	for _, bot := range bots {
+		for rel, text := range map[string]string{
+			"SKILL.md":          "---\nname: triage\ndescription: triage\n---\noriginal\n",
+			"references/one.md": "one",
+		} {
+			path := filepath.Join(root, bot, "skills", "triage", rel)
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, _, err := syncBotSkills(root, filepath.Join(root, bot), bot); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restored := t.TempDir()
+	if err := os.CopyFS(restored, os.DirFS(profile)); err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(restored, "bots")
+}
+
+func TestBotSkillCopySurvivesProfileCopyWithoutHardLinks(t *testing.T) {
+	for _, change := range []string{"unchanged", "source edited", "source deleted"} {
+		t.Run(change, func(t *testing.T) {
+			root := publishedSkillProfile(t, "bot")
+			home := filepath.Join(root, "bot")
+			source := filepath.Join(home, "skills", "triage")
+			sync := func() {
+				t.Helper()
+				if _, _, err := syncBotSkills(root, home, "bot"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			edit := func(text string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(source, "references", "one.md"), []byte(text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := func(text string) {
+				t.Helper()
+				for _, agent := range []string{".claude", ".agents"} {
+					got, err := os.ReadFile(filepath.Join(home, agent, "skills", "triage", "references", "one.md"))
+					if string(got) != text || (err != nil && (text != "" || !os.IsNotExist(err))) {
+						t.Fatalf("%s copy = %q, %v; want %q", agent, got, err, text)
+					}
+				}
+			}
+			switch change {
+			case "unchanged":
+				sync()
+				want("one")
+				// Still updatable afterwards.
+				edit("two")
+				sync()
+				want("two")
+			case "source edited":
+				edit("two")
+				sync()
+				want("two")
+				// The republished copy stays ours.
+				edit("three")
+				sync()
+				want("three")
+			case "source deleted":
+				if err := os.RemoveAll(source); err != nil {
+					t.Fatal(err)
+				}
+				sync()
+				want("")
+			}
+		})
+	}
+}
+
+func TestBotSkillUnlinkedCopyNeedsCompleteProof(t *testing.T) {
+	snapshot := func(t *testing.T, dir string) map[string]string {
+		t.Helper()
+		out := map[string]string{}
+		err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			if entry.Type()&os.ModeSymlink != 0 {
+				out[path], err = os.Readlink(path)
+				return err
+			}
+			data, err := os.ReadFile(path)
+			out[path] = string(data)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	write := func(t *testing.T, path, text string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(t *testing.T, path string) string {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	// dir is the agent copy, gen its generation in the record store.
+	cases := map[string]func(t *testing.T, root, agent, dir, gen string){
+		"edited copy": func(t *testing.T, _, _, dir, _ string) {
+			write(t, filepath.Join(dir, "references", "one.md"), "mine")
+		},
+		"extra file": func(t *testing.T, _, _, dir, _ string) {
+			write(t, filepath.Join(dir, "notes.md"), "mine")
+		},
+		"symlink": func(t *testing.T, root, _, dir, _ string) {
+			path := filepath.Join(dir, "references", "one.md")
+			same := filepath.Join(root, "same.md")
+			write(t, same, "one")
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(same, path); err != nil {
+				t.Skipf("symlink unavailable: %v", err)
+			}
+		},
+		"another bot's generation": func(t *testing.T, root, agent, dir, _ string) {
+			write(t, filepath.Join(dir, botSkillAnchor), read(t, filepath.Join(root, "other", agent, "skills", "triage", botSkillAnchor)))
+		},
+		"forged marker": func(t *testing.T, _, _, dir, _ string) {
+			write(t, filepath.Join(dir, botSkillAnchor), strings.Repeat("a", 32))
+		},
+		"foreign anchor": func(t *testing.T, _, _, _, gen string) {
+			write(t, filepath.Join(gen, "anchor"), strings.Repeat("a", 32))
+		},
+		"missing receipt": func(t *testing.T, _, _, _, gen string) {
+			if err := os.Remove(filepath.Join(gen, "receipt.json")); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	for label, damage := range cases {
+		for _, agent := range []string{".claude", ".agents"} {
+			t.Run(label+"/"+agent, func(t *testing.T) {
+				root := publishedSkillProfile(t, "bot", "other")
+				home := filepath.Join(root, "bot")
+				dir := filepath.Join(home, agent, "skills", "triage")
+				store := filepath.Join(filepath.Dir(root), botSkillStoreDir, fmt.Sprintf("%x", sha256.Sum256([]byte("bot"))), strings.TrimPrefix(agent, "."))
+				damage(t, root, agent, dir, filepath.Join(store, read(t, filepath.Join(dir, botSkillAnchor))))
+				// A deleted source makes sync want to remove the copy.
+				if err := os.RemoveAll(filepath.Join(home, "skills", "triage")); err != nil {
+					t.Fatal(err)
+				}
+				before := snapshot(t, dir)
+				if _, _, err := syncBotSkills(root, home, "bot"); err == nil {
+					t.Fatal("unproven copy was taken back")
+				}
+				if after := snapshot(t, dir); !maps.Equal(before, after) {
+					t.Fatalf("unproven copy changed: %q -> %q", before, after)
+				}
+			})
+		}
 	}
 }
 
