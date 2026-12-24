@@ -71,6 +71,7 @@ func TestCloudWebhookLifecycle(t *testing.T) {
 	ack := make(chan struct{}, 1)
 	ready := make(chan struct{}, 1)
 	sent := false
+	pollDone := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		if r.Method != "GET" && r.Method != "DELETE" {
@@ -129,7 +130,10 @@ func TestCloudWebhookLifecycle(t *testing.T) {
 			reply(hook)
 		case "POST /poll":
 			if sent {
-				<-r.Context().Done()
+				select {
+				case <-pollDone:
+				case <-r.Context().Done():
+				}
 				return
 			}
 			sent = true
@@ -160,6 +164,7 @@ func TestCloudWebhookLifecycle(t *testing.T) {
 		}
 	}))
 	defer server.Close()
+	defer close(pollDone)
 	c.base, c.connector = server.URL+"/", server.URL+"/"
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -310,6 +315,7 @@ func TestCloudWebhookInitialSyncRetriesAfterFailure(t *testing.T) {
 		failures: 1,
 		failErr:  failErr,
 	}
+	pollDone := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/connector-token":
@@ -321,12 +327,16 @@ func TestCloudWebhookInitialSyncRetriesAfterFailure(t *testing.T) {
 		case "/webhooks/" + remote + "/state":
 			_ = json.NewEncoder(w).Encode(map[string]any{"hookId": remote, "botId": "bot", "automationId": "auto", "url": "https://hooks.example.com/hooks/" + remote, "state": "live"})
 		case "/poll":
-			<-r.Context().Done()
+			select {
+			case <-pollDone:
+			case <-r.Context().Done():
+			}
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	defer server.Close()
+	defer close(pollDone)
 	c.base, c.connector = server.URL+"/", server.URL+"/"
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
