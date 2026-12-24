@@ -565,6 +565,14 @@ func TestLiveOmpLookAroundHoldsAgainstHostileConfig(t *testing.T) {
 			break
 		}
 		if second["running"] == false && second["lastSessionId"] != state["lastSessionId"] {
+			// The run's end records the error first and turns Look around off just after: wait for it.
+			for until := time.Now().Add(10 * time.Second); time.Now().Before(until); time.Sleep(200 * time.Millisecond) {
+				r.call(t, "bots.activity", map[string]any{"botId": id}, &activity)
+				if activity.UpNext.State == nil {
+					second = map[string]any{"off": activity.LookAround}
+					break
+				}
+			}
 			break
 		}
 	}
