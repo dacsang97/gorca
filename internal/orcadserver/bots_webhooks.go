@@ -251,6 +251,41 @@ type webhookState struct {
 	limiters map[string]*webhookBucket
 	nonces   map[string]time.Time
 	path     string // the secrets file loaded (one per profile)
+
+	cmu       sync.Mutex
+	callLocks map[string]*webhookCallLock
+}
+
+type webhookCallLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+func (w *webhookState) lockCall(callID string) func() {
+	if callID == "" {
+		return func() {}
+	}
+	w.cmu.Lock()
+	if w.callLocks == nil {
+		w.callLocks = map[string]*webhookCallLock{}
+	}
+	entry := w.callLocks[callID]
+	if entry == nil {
+		entry = &webhookCallLock{}
+		w.callLocks[callID] = entry
+	}
+	entry.refs++
+	w.cmu.Unlock()
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		w.cmu.Lock()
+		entry.refs--
+		if entry.refs <= 0 {
+			delete(w.callLocks, callID)
+		}
+		w.cmu.Unlock()
+	}
 }
 
 func (s *runtimeServer) webhooks() *webhookState {
@@ -416,16 +451,80 @@ type webhookCall struct {
 	SignatureValid bool
 }
 
-func (s *runtimeServer) recordWebhookCall(ctx context.Context, c webhookCall) {
+// recordWebhookCall inserts a new webhook call row (bounded to webhookCallsKept per hook). On
+// replay of an existing call_id, ON CONFLICT DO NOTHING preserves the earlier recorded outcome.
+func (s *runtimeServer) recordWebhookCall(ctx context.Context, c webhookCall) bool {
+	inserted := false
 	_ = s.itemTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO webhook_calls(call_id, hook_id, received_at, state, sample, run_id, reason, body, signature_valid) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			c.CallID, c.HookID, c.ReceivedAt, c.State, c.Sample, c.RunID, c.Reason, c.Body, c.SignatureValid); err != nil {
+		res, err := tx.ExecContext(ctx, `INSERT INTO webhook_calls(call_id, hook_id, received_at, state, sample, run_id, reason, body, signature_valid)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(call_id) DO NOTHING`,
+			c.CallID, c.HookID, c.ReceivedAt, c.State, c.Sample, c.RunID, c.Reason, c.Body, c.SignatureValid)
+		if err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `DELETE FROM webhook_calls WHERE hook_id = ? AND call_id NOT IN (SELECT call_id FROM webhook_calls WHERE hook_id = ? ORDER BY received_at DESC LIMIT ?)`,
+		if n, err := res.RowsAffected(); err == nil && n > 0 {
+			inserted = true
+		}
+		_, err = tx.ExecContext(ctx, `DELETE FROM webhook_calls WHERE hook_id = ? AND call_id NOT IN (SELECT call_id FROM webhook_calls WHERE hook_id = ? ORDER BY received_at DESC LIMIT ?)`,
 			c.HookID, c.HookID, webhookCallsKept)
 		return err
 	})
+	return inserted
+}
+
+func (s *runtimeServer) updateWebhookCallOutcome(ctx context.Context, callID, matchRunID, state, nextRunID, reason string) {
+	if !webhookCallIDText.MatchString(callID) {
+		return
+	}
+	_ = s.itemTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE webhook_calls SET state = ?, run_id = ?, reason = ? WHERE call_id = ? AND run_id = ?`,
+			state, nextRunID, reason, callID, matchRunID)
+		return err
+	})
+}
+
+func (s *runtimeServer) stageWebhookCallRetry(ctx context.Context, callID, runID string) bool {
+	if !webhookCallIDText.MatchString(callID) || runID == "" {
+		return false
+	}
+	staged := false
+	_ = s.itemTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE webhook_calls SET state = 'pending', run_id = ?, reason = '' WHERE call_id = ? AND run_id = '' AND state = 'unavailable'`,
+			runID, callID)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err == nil && n > 0 {
+			staged = true
+		}
+		return nil
+	})
+	return staged
+}
+
+func (s *runtimeServer) markWebhookCallStarted(ctx context.Context, callID, runID string) {
+	if !webhookCallIDText.MatchString(callID) || runID == "" {
+		return
+	}
+	_ = s.itemTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE webhook_calls SET state = 'started', reason = '' WHERE call_id = ? AND run_id = ? AND state = 'pending'`,
+			callID, runID)
+		return err
+	})
+}
+
+// settleWebhookCallBeforeDispatch updates an existing webhook_calls row when an accepted webhook's
+// run skips or fails before dispatching its prompt, without resurrecting rows already evicted past
+// webhookCallsKept.
+func (s *runtimeServer) settleWebhookCallBeforeDispatch(ctx context.Context, run AutomationRun, state, reason string) {
+	ev := run.webhookEvent()
+	if ev == nil || run.ID == "" {
+		return
+	}
+	hook, _ := ev["webhook"].(map[string]any)
+	callID, _ := hook["callId"].(string)
+	s.updateWebhookCallOutcome(ctx, callID, run.ID, state, run.ID, reason)
 }
 
 // countWebhookRefusal counts a refused, over-budget or replayed request in its minute.

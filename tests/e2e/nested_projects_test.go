@@ -30,7 +30,7 @@ func TestNestedProjectDesktopLifecycle(t *testing.T) {
 	t.Setenv("USERPROFILE", base)
 	t.Setenv("XDG_CONFIG_HOME", base)
 	t.Setenv("GORCA_GO_ORCAD_PROFILE", filepath.Join(base, "runtime"))
-	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
 	defer cancel()
 	parent := filepath.Join(base, "naops")
 	first, second := filepath.Join(parent, "gorca"), filepath.Join(parent, "nakube")

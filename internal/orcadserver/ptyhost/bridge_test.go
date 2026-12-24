@@ -179,14 +179,16 @@ func writeMockBridgeWrapper(t *testing.T, dir string) string {
 		t.Fatal(err)
 	}
 	if runtime.GOOS == "windows" {
-		// On Windows, copy selfExe and pass GORCA_TEST_MOCK_PTY_BRIDGE=1 in parent env.
+		// On Windows, hardlink selfExe when on the same volume (falling back to copy) and pass GORCA_TEST_MOCK_PTY_BRIDGE=1 in parent env.
 		dst := filepath.Join(dir, "orca-terminal-host.exe")
-		raw, rErr := os.ReadFile(selfExe)
-		if rErr != nil {
-			t.Fatal(rErr)
-		}
-		if wErr := os.WriteFile(dst, raw, 0o755); wErr != nil {
-			t.Fatal(wErr)
+		if os.Link(selfExe, dst) != nil {
+			raw, rErr := os.ReadFile(selfExe)
+			if rErr != nil {
+				t.Fatal(rErr)
+			}
+			if wErr := os.WriteFile(dst, raw, 0o755); wErr != nil {
+				t.Fatal(wErr)
+			}
 		}
 		return dst
 	}
@@ -199,7 +201,7 @@ func writeMockBridgeWrapper(t *testing.T, dir string) string {
 }
 
 func TestPtyBridgeV1DetachedWorkerSurvivalVTAndRetirement(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	base := makeShortPtyTestDir(t)

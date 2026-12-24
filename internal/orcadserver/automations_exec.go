@@ -113,6 +113,7 @@ func (svc *AutomationService) reconcileStrandedRuns(ctx context.Context, profile
 			return svc.observeRecoveredPTY(execCtx, profileID, auto, run, handle, paneKey, normAgent)
 		})
 	}
+	svc.s.reclaimAllFinishedBotAutomationChats(ctx)
 }
 
 func automationRecoveryString(value *string) string {

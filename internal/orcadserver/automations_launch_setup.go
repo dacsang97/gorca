@@ -4,14 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 	"unicode"
 
-	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcadserver/paired"
 )
 
@@ -494,26 +491,41 @@ func isSameOrSubpath(root, target string) bool {
 }
 
 // ValidateAutomationBaseBranch verifies `baseBranch` is non-flag-like (`!strings.HasPrefix("-", ...)`)
-// and satisfies `git check-ref-format --branch`.
-func ValidateAutomationBaseBranch(ctx context.Context, baseBranch string) (string, error) {
+// and satisfies Git branch ref-format rules without spawning a `git` subprocess.
+func ValidateAutomationBaseBranch(_ context.Context, baseBranch string) (string, error) {
 	trimmed := strings.TrimSpace(baseBranch)
 	if trimmed == "" {
 		return "", nil
 	}
-	if !isSafeGitRefOrArg(trimmed) || strings.ContainsAny(trimmed, " \t\r\n~^:?*[\\") || strings.Contains(trimmed, "..") || strings.HasSuffix(trimmed, ".lock") || strings.HasSuffix(trimmed, "/") || strings.HasPrefix(trimmed, "/") {
+	if !isValidGitBranchName(trimmed) {
 		return "", fmt.Errorf("Invalid base branch %q.", baseBranch)
 	}
-	if _, lookErr := exec.LookPath("git"); lookErr == nil {
-		cCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(cCtx, "git", "check-ref-format", "--branch", trimmed)
-		orcad.HideConsoleWindow(cmd)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			_ = out
-			return "", fmt.Errorf("Invalid base branch %q.", baseBranch)
+	return trimmed, nil
+}
+
+func isValidGitBranchName(name string) bool {
+	if !isSafeGitRefOrArg(name) || name == "@" ||
+		strings.HasPrefix(name, "/") || strings.HasSuffix(name, "/") || strings.HasSuffix(name, ".") ||
+		strings.Contains(name, "..") || strings.Contains(name, "@{") {
+		return false
+	}
+	for i := range len(name) {
+		c := name[i]
+		if c <= 0x20 || c == 0x7f || strings.IndexByte("~^:?*[\\", c) >= 0 {
+			return false
 		}
 	}
-	return trimmed, nil
+	for rem := name; ; {
+		comp, rest, hasSlash := strings.Cut(rem, "/")
+		if comp == "" || strings.HasPrefix(comp, ".") || strings.HasSuffix(comp, ".lock") {
+			return false
+		}
+		if !hasSlash {
+			break
+		}
+		rem = rest
+	}
+	return true
 }
 
 // ApplyAndValidateLaunchSetup resolves and validates `surface`, `extraAgentArgs`, `launchSetupPatch`,

@@ -143,6 +143,12 @@ func (svc *AutomationService) performCancelRun(
 	if err := svc.saveRunMutation(ctx, store, profileID, run); err != nil {
 		return nil, rpcError("runtime_error", err.Error())
 	}
+	if run.ChatSessionID != nil && *run.ChatSessionID != "" {
+		svc.s.clearBotChatActiveAutomationRun(*run.ChatSessionID, run.ID)
+		if t := auto.botTarget(); t != nil {
+			svc.s.retireFinishedBotAutomationChat(ctx, t.BotID, *run.ChatSessionID)
+		}
+	}
 	sel := svc.projectItemSelector(ctx, auto)
 	svc.s.emitAutomationsChanged(toChangeSelector(sel), "run")
 	return &run, nil

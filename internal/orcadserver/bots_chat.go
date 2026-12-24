@@ -54,6 +54,11 @@ type botSessionState struct {
 	LookDenied  []string `json:"lookDenied,omitempty"`
 	// LookViolation: why such a look was ended.
 	LookViolation string `json:"lookViolation,omitempty"`
+	// AutomationRun: a side chat opened for an automation with runsIn "new"; retired once its run
+	// finishes and it owes no open item, live worker, prompt or queued turn.
+	AutomationRun         bool   `json:"automationRun,omitempty"`
+	ActiveAutomationRunID string `json:"-"`
+	Retiring              bool   `json:"-"`
 	// ToolsHash: the bot's tools as its live agent started with them (P13); another means restart.
 	ToolsHash string `json:"toolsHash,omitempty"`
 	// GroupID, GroupThreadID: a group member chat, serving that room (P10).

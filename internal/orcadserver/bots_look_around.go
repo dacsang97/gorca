@@ -709,10 +709,14 @@ func (s *runtimeServer) startLookAround(ctx context.Context, botID string, slot 
 		return "", "failed"
 	}
 	_ = s.editLookState(ctx, botID, `running_session = ?`, sid)
+	runCtx := s.runCtx
+	if runCtx == nil {
+		runCtx = context.Background()
+	}
 	s.botWork.Add(1)
 	go func() {
 		defer s.botWork.Done()
-		s.runLookAround(context.Background(), b, sid)
+		s.runLookAround(runCtx, b, sid)
 	}()
 	return sid, ""
 }
@@ -768,8 +772,18 @@ func (s *runtimeServer) runLookAround(ctx context.Context, b botRecord, sid stri
 		}
 	}
 	// A look is over, one way or another: its agent does not stay.
-	m.endLookAgent(ctx, sid, lookErrString(runErr))
 	violation := m.lookViolationOf(sid)
+	if ctx.Err() != nil && !timedOut && violation == "" {
+		done := context.WithoutCancel(ctx)
+		m.endLookAgent(done, sid, "Orca restarted during this look.")
+		s.retireGroupChat(sid)
+		_ = s.editLookState(done, botID, `running_session = NULL, error = ?`, "Orca restarted during this look.")
+		return
+	}
+	m.endLookAgent(ctx, sid, lookErrString(runErr))
+	if violation == "" {
+		violation = m.lookViolationOf(sid)
+	}
 	if violation != "" {
 		runErr = errors.New(violation)
 	}
@@ -778,14 +792,15 @@ func (s *runtimeServer) runLookAround(ctx context.Context, b botRecord, sid stri
 		errText = sql.NullString{String: runErr.Error(), Valid: true}
 	}
 	done := context.WithoutCancel(ctx)
-	_ = s.editLookState(done, botID, `running_session = NULL, last_session = ?, last_looked_at = ?, took_ms = ?, error = ?`,
-		sid, started.UnixMilli(), time.Since(started).Milliseconds(), errText)
 	s.retireGroupChat(sid)
+	_ = s.editLookState(done, botID, `last_session = ?, took_ms = ?, error = ?`,
+		sid, time.Since(started).Milliseconds(), errText)
 	s.noteLookRun(done, botID, runErr != nil)
 	if violation != "" {
 		// What ran unasked is not looked at again until the owner decides.
 		s.turnLookAroundOff(done, botID, violation)
 	}
+	_ = s.editLookState(done, botID, `running_session = NULL, last_looked_at = ?`, started.UnixMilli())
 }
 
 type lookHistory struct{ open, started, dismissed []string }

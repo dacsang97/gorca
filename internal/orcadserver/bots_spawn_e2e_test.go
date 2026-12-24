@@ -75,6 +75,12 @@ func startE2ERuntime(t *testing.T, claudeTurn string) *e2eRuntime {
 	t.Cleanup(func() {
 		cancel()
 		<-done
+		dirs, _ := filepath.Glob(filepath.Join(root, "chat-relay", "sess_*"))
+		for _, dir := range dirs {
+			stop, release := context.WithTimeout(context.Background(), 2*time.Second)
+			killRelayAndChild(stop, dir)
+			release()
+		}
 	})
 	select {
 	case <-ready:
