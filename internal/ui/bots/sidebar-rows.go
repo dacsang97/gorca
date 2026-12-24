@@ -211,7 +211,7 @@ func (v *view) deleteChat(botID string) func(chatID string) {
 }
 
 // chatRow is a chat of a list. preview adds the first line of its last answer. del deletes the
-// chat, from the row's menu and after a confirmation under the row; the Home Chat is never
+// chat, from the menu its ··· button or a right click opens and after a confirmation under the row; the Home Chat is never
 // offered, as that is where the bot's mail and connectors land.
 func (v *view) chatRow(row func() chatRow, ago clock, preview bool, open func(), del func(chatID string)) {
 	p := v.p
@@ -242,6 +242,11 @@ func (v *view) chatRow(row func() chatRow, ago clock, preview bool, open func(),
 		Style(fill, style.Height(24), style.Padding(0, 6), style.Radius(theme.RadiusSM), style.Cursor(style.CursorPointer), v.hoverFill(),
 			style.When(func() bool { return row().active }, active, style.Hover(active))).
 		OnClick(func() { v.change(open) })
+	// The row's actions show while the pointer or the focus is on it, and for as
+	// long as their menu is open.
+	over, menuOpen := ui.NewSignal(false), ui.NewSignal(false)
+	b.OnHover(over.Set)
+	offered := func() bool { return !row().home && (over.Get() || b.Focused() || menuOpen.Get()) }
 	if del != nil {
 		b.ContextMenu(func(m *ui.Menu) {
 			m.Item("Open").OnClick(func() { v.change(open) })
@@ -261,6 +266,21 @@ func (v *view) chatRow(row func() chatRow, ago clock, preview bool, open func(),
 				ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(p.TextPrimary)).Tooltip("Unread")
 			})
 			v.age(ago, func() int64 { return row().at })
+			if del != nil {
+				ui.Show(offered, func() {
+					lit := style.Background(p.FillSecondary)
+					menu := ui.MenuBase(menuOpen)
+					menu.Trigger.Key("chat-actions-"+id).Label(func() string { return "Chat actions for " + row().label }).Tooltip("Chat actions").
+						Style(square(20), style.NoShrink(true), style.Radius(theme.RadiusXS), style.Align(style.Center), style.Justify(style.Center),
+							style.Cursor(style.CursorPointer), style.Hover(lit), style.When(menuOpen.Get, lit)).
+						Children(func() { ui.Icon(icons.MoreHorizontal).Style(square(14), style.TextColor(p.TextSecondary)) })
+					menu.Popup(func(panel ui.Element) {
+						uikit.StyleMenuPopup(panel, 0, p)
+						uikit.MenuRow(menu, icons.ExternalLink, "Open", "", false, nil, p).OnClick(func() { v.change(open) })
+						uikit.MenuRow(menu, icons.Trash, "Delete chat", "", true, nil, p).OnClick(func() { v.change(func() { v.s.Confirm = confirm }) })
+					})
+				})
+			}
 		})
 		if preview {
 			ui.Show(answered, func() {

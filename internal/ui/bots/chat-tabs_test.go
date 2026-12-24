@@ -84,16 +84,38 @@ func TestBotChatTabsListEveryChatAndStayClosed(t *testing.T) {
 	}
 }
 
-// A chat is deleted from the panel's list after a confirmation; the Home Chat offers no delete.
+// A chat's ··· button shows on the row under the pointer and opens its menu, which deletes the
+// chat after a confirmation; the Home Chat offers no delete.
 func TestPanelChatsDeleteAChatAfterConfirming(t *testing.T) {
 	s, b := chatTabsState()
 	var deleted []string
 	tt := mountBot(t, s, Callbacks{Palette: theme.Dark, OnDeleteChat: func(_ Bot, id string) { deleted = append(deleted, id) }}, b.ID, (*view).panelChats, 380, 700)
 	click := clicker(t, tt)
-	if err := tt.Click("Delete chat Home"); err == nil {
+	hover := func(label string) {
+		t.Helper()
+		if err := tt.Hover(label); err != nil {
+			t.Fatal(err, tt.Texts())
+		}
+		settle(tt)
+	}
+	const actions = "Chat actions for Fix the build"
+	if _, shown := tt.Find(actions); shown {
+		t.Fatal("a row the pointer is not on shows its actions")
+	}
+	hover("Home chat")
+	if _, shown := tt.Find("Chat actions for Home chat"); shown {
 		t.Fatal("the Home Chat offers Delete")
 	}
-	click("Delete chat Fix the build")
+	remove := func() {
+		t.Helper()
+		hover("Fix the build")
+		click(actions)
+		if !tt.HasExactText("Open") {
+			t.Fatalf("chat actions: %v", tt.Texts())
+		}
+		click("Delete chat")
+	}
+	remove()
 	if !tt.HasText("Delete this chat?") || len(deleted) != 0 {
 		t.Fatalf("delete ran without a confirmation: %v %v", deleted, tt.Texts())
 	}
@@ -101,7 +123,7 @@ func TestPanelChatsDeleteAChatAfterConfirming(t *testing.T) {
 	if tt.HasText("Delete this chat?") || len(deleted) != 0 {
 		t.Fatalf("cancel: %v %v", deleted, tt.Texts())
 	}
-	click("Delete chat Fix the build")
+	remove()
 	click("Delete")
 	if !slices.Equal(deleted, []string{"older"}) || tt.HasText("Delete this chat?") {
 		t.Fatalf("deleted %v: %v", deleted, tt.Texts())
