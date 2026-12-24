@@ -446,7 +446,7 @@ func TestBotQuietMarker(t *testing.T) {
 // `orca`) and one GOrca's CLI has; the preamble must not mention features later phases bring.
 func TestBotPreambleNamesOnlyRealCommands(t *testing.T) {
 	specs := orcacli.CommandSpecs()
-	want := strings.Count(strings.Join(botPreambleTools(), "\n")+strings.Join(botPreambleRules("claude", "bot_1", false), "\n"), "`orca ")
+	want := strings.Count(botDelegationRule("claude")+"\n"+strings.Join(botPreambleTools(), "\n")+"\n"+strings.Join(botPreambleRules("claude", "bot_1", false), "\n")+"\n"+strings.Join(botPreambleGuides(), "\n"), "`orca ")
 	for _, cli := range []string{"gorca", "gorca-dev"} {
 		text := strings.Join([]string{
 			buildBotPreamble(botRulesBody("Bot", "bot_1", "claude", cli, false), "# Bot", "- a fact"),
