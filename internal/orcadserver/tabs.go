@@ -2154,6 +2154,12 @@ func (c catalog) createTerminalTabWithFallbackTitle(ctx context.Context, rawPara
 		}, nil
 	}
 
+	// Read before the new terminal is live: it would be shown in a group too.
+	var shownGroups []orcarpc.SessionTabGroup
+	if p.SplitDirection != "" {
+		shownGroups = c.selectedTabsSnapshot(ctx, wt).TabGroups
+	}
+
 	// Spawn a live PTY immediately when the runtime's native terminal host is running!
 	var spawned orcarpc.TerminalInfo
 	if c.server != nil && c.server.terminal != nil && c.server.terminal.host != nil {
@@ -2178,7 +2184,7 @@ func (c catalog) createTerminalTabWithFallbackTitle(ctx context.Context, rawPara
 		if p.SplitDirection == "" {
 			groupID = ensureWorktreeGroup(sess, wt, p.TargetGroupID, tabID, makeActive)
 		} else {
-			if err := splitTerminalGroup(sess, wt, p.AfterTabID, tabID, p.SplitDirection); err != nil {
+			if err := splitTerminalGroup(sess, wt, p.AfterTabID, tabID, p.SplitDirection, shownGroups); err != nil {
 				return nil, err
 			}
 			groupID = tabID
@@ -2802,13 +2808,34 @@ func ensureWorktreeGroup(sess map[string]json.RawMessage, wt, targetGroupID, new
 	return wtGroups[chosenIdx].ID
 }
 
-func splitTerminalGroup(sess map[string]json.RawMessage, wt, sourceTabID, newID, direction string) error {
+// splitTerminalGroup opens a group for newID beside the one holding sourceTabID.
+// shown is the groups the workspace's snapshot lists: a chat, or a terminal made
+// outside a tab, is saved in no group and only shown in one.
+func splitTerminalGroup(sess map[string]json.RawMessage, wt, sourceTabID, newID, direction string, shown []orcarpc.SessionTabGroup) error {
 	var groups map[string][]profile.SessionTabGroup
 	_ = json.Unmarshal(sess["tabGroups"], &groups)
+	if groups == nil {
+		groups = make(map[string][]profile.SessionTabGroup)
+	}
 	var target string
 	for _, group := range groups[wt] {
 		if slicesContainsStr(group.TabOrder, sourceTabID) {
 			target = group.ID
+			break
+		}
+	}
+	if target == "" {
+		for _, group := range shown {
+			if !slicesContainsStr(group.TabOrder, sourceTabID) {
+				continue
+			}
+			target = group.ID
+			// A group the host only made up for the snapshot is saved as shown,
+			// so the layout has a group to keep beside the new one.
+			if !slices.ContainsFunc(groups[wt], func(saved profile.SessionTabGroup) bool { return saved.ID == target }) {
+				active := group.ActiveTabID
+				groups[wt] = append(groups[wt], profile.SessionTabGroup{ID: target, WorktreeID: wt, ActiveTabID: &active, TabOrder: slices.Clone(group.TabOrder)})
+			}
 			break
 		}
 	}
@@ -2821,8 +2848,8 @@ func splitTerminalGroup(sess map[string]json.RawMessage, wt, sourceTabID, newID,
 		layouts = make(map[string]profile.SessionTabGroupLayout)
 	}
 	root, ok := layouts[wt]
-	if !ok && len(groups[wt]) == 1 {
-		root = profile.SessionTabGroupLayout{Type: "leaf", GroupID: groups[wt][0].ID}
+	if !ok && (len(groups[wt]) == 1 || len(shown) == 1) {
+		root = profile.SessionTabGroupLayout{Type: "leaf", GroupID: target}
 	}
 	var split func(*profile.SessionTabGroupLayout) bool
 	split = func(node *profile.SessionTabGroupLayout) bool {
