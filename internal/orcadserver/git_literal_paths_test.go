@@ -85,6 +85,36 @@ func TestGitDiffPreservesPOSIXBackslashes(t *testing.T) {
 	}
 }
 
+func TestGitDiffPDFWithoutNUL(t *testing.T) {
+	srv, repo := setupAutomationTestServer(t, "absent")
+	for _, tc := range []struct{ path, content, kind string }{
+		{"report.PDF", "\n%PDF-1.7\n1 0 obj\nendobj\n%%EOF\n", "binary"},
+		{"report.txt", "%PDF-1.7\n", "text"},
+		{"notes.pdf", "plain text\n", "text"},
+	} {
+		if err := os.WriteFile(filepath.Join(repo, tc.path), []byte(tc.content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, staged := range []bool{false, true} {
+			if staged {
+				cmd := exec.Command("git", "add", "--", tc.path)
+				cmd.Dir = repo
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("git add: %v: %s", err, out)
+				}
+			}
+			params, _ := json.Marshal(map[string]any{
+				"worktree": "repo-1::" + repo, "filePath": tc.path, "staged": staged,
+			})
+			out, rpcErr, handled := srv.catalog.dispatchGitExtra(t.Context(), nil, localrpc.Request{Method: "git.diff", Params: params})
+			got, ok := out.(map[string]any)
+			if !handled || rpcErr != nil || !ok || got["kind"] != tc.kind {
+				t.Fatalf("%s staged=%t: got %v, error %v; want %s", tc.path, staged, out, rpcErr, tc.kind)
+			}
+		}
+	}
+}
+
 func TestGitDiffStagedRenameWithoutOldPath(t *testing.T) {
 	srv, repo := setupAutomationTestServer(t, "absent")
 	const oldPath, newPath, addedPath = "[old name].txt", "[new name].txt", "added.txt"
