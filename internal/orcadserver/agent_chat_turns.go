@@ -443,9 +443,11 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 		if !validStoredBotPermissionMode(opts.BotMode) {
 			opts.BotMode = "default"
 		}
+		rec.Bot.TurnPermissionMode = opts.BotMode
 		if rec.Bot.LookAround {
 			// A look around only reads, whatever the bot may do in its own chats.
 			opts.BotMode = "default"
+			rec.Bot.TurnPermissionMode = ""
 		}
 		opts.Permission = agentwire.PermissionAsk
 		switch {

@@ -221,3 +221,34 @@ func TestBotTurnTakesTheModeOfTheRecord(t *testing.T) {
 		t.Fatalf("a look around ran with %q", got)
 	}
 }
+
+// A chat's frames name the mode its running turn started with, which a change to the bot leaves be.
+func TestBotChatTellsTheRunningTurnsMode(t *testing.T) {
+	e := newBotChatEnv(t)
+	id := e.mustCall(t, "bots.create", map[string]any{"name": "Turner"})["bot"].(map[string]any)["id"].(string)
+	sid := e.mustCall(t, "bots.chat.open", map[string]any{"botId": id})["sessionId"].(string)
+	fakeOwnerDialog(t, func(string, string) error { return nil })
+	setMode := func(mode string) {
+		t.Helper()
+		if _, rpcErr := e.callAs(t, &paired.Principal{Scope: "mobile"}, "bots.update", map[string]any{"botId": id, "updates": map[string]any{"permissionMode": mode}}); rpcErr != nil {
+			t.Fatal(rpcErr)
+		}
+	}
+	told := func() any {
+		e.m.mu.Lock()
+		defer e.m.mu.Unlock()
+		return agentSessionHistoryPageLocked(e.m.sessions[sid], "tail", nil, journalHistoryInitialLimit)["turnPermissionMode"]
+	}
+	setMode("full-access")
+	e.send(t, context.Background(), sid, "go")
+	setMode("default")
+	if got := told(); got != botFullAccess {
+		t.Fatalf("running turn tells %v", got)
+	}
+	e.m.mu.Lock()
+	e.m.sessions[sid].Status, e.m.sessions[sid].AwaitingTurnEnd = "idle", false
+	e.m.mu.Unlock()
+	if got := told(); got != nil {
+		t.Fatalf("between turns it tells %v", got)
+	}
+}

@@ -2,6 +2,8 @@ package bots
 
 import (
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/ui/rx"
@@ -46,7 +48,7 @@ func TestPermissionPickerInTheComposer(t *testing.T) {
 	b := Bot{ID: "a", Name: "Scout", Agent: "omp", PermissionMode: "default"}
 	var picked string
 	tt := ui.NewTester(func() {
-		RenderPermissionPicker(s, b, rx.Const(true), theme.Light, func(m string) { picked = m })
+		RenderPermissionPicker(s, b, rx.Const(true), nil, theme.Light, func(m string) { picked = m })
 	}, 480, 420)
 	tt.Frame()
 	if err := tt.Click("Permissions for Scout: Ask for approval"); err != nil {
@@ -69,6 +71,43 @@ func TestPermissionPickerInTheComposer(t *testing.T) {
 	tt.Frame()
 	if _, ok := tt.Find("Permissions for Scout: Ask for approval (asking for Full access)"); !ok {
 		t.Fatal("no waiting state", tt.Texts())
+	}
+	checkReactive(t, tt)
+}
+
+// While the bot's mode differs from the one the running turn started with, the control says when
+// the new one applies: after a raise and after a lowering, until the turn ends or they match.
+func TestPermissionPickerSaysWhenTheNewModeApplies(t *testing.T) {
+	s := NewState()
+	s.SetBots([]Bot{{ID: "a", Name: "Scout", Agent: "omp", PermissionMode: "default"}})
+	running := ui.NewSignal("")
+	tt := ui.NewTester(func() {
+		RenderPermissionPicker(s, s.Bots[0], rx.Const(true), running.Get, theme.Light, func(string) {})
+	}, 480, 120)
+	set := func(mode, turn string) {
+		s.Bots[0].PermissionMode = mode
+		s.Rev.Touch()
+		running.Set(turn)
+		tt.Frame()
+	}
+	for _, tc := range []struct{ mode, turn, notice, label string }{
+		{"default", "", "", "Permissions for Scout: Ask for approval"},
+		{FullAccess, "default", "Full access from next turn", "Permissions for Scout: Full access from next turn (this turn: Ask for approval)"},
+		{"default", FullAccess, "Ask for approval from next turn", "Permissions for Scout: Ask for approval from next turn (this turn: Full access)"},
+		{"default", "default", "", "Permissions for Scout: Ask for approval"},
+		{FullAccess, "default", "Full access from next turn", "Permissions for Scout: Full access from next turn (this turn: Ask for approval)"},
+		{FullAccess, "", "", "Permissions for Scout: Full access"},
+	} {
+		set(tc.mode, tc.turn)
+		if _, ok := tt.Find(tc.label); !ok {
+			t.Fatalf("%+v: no control %q", tc, tt.Texts())
+		}
+		shown := slices.DeleteFunc(tt.Texts(), func(text string) bool {
+			return !strings.HasSuffix(text, " from next turn")
+		})
+		if got := strings.Join(shown, "|"); got != tc.notice {
+			t.Fatalf("%+v: notice %q", tc, got)
+		}
 	}
 	checkReactive(t, tt)
 }

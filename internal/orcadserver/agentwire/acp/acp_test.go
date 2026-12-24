@@ -1215,3 +1215,86 @@ func TestBotFullAccessApprovesOnlyItsTools(t *testing.T) {
 		}
 	}
 }
+
+// ompAsk is omp's general approval request: the call's id and input, no kind and no name.
+func ompAsk(id int, call string) string {
+	return fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"session/request_permission","params":{"sessionId":"%s","toolCall":{"toolCallId":%q,"status":"pending","rawInput":{"path":"a"}},"options":[{"optionId":"allow_once","name":"Allow once","kind":"allow_once"},{"optionId":"reject_once","name":"Reject","kind":"reject_once"}]}}`, id, ompSession, call)
+}
+
+func ompCall(call, fields string) string {
+	return fmt.Sprintf(`{"sessionUpdate":"tool_call","toolCallId":%q,"status":"pending",%s}`, call, fields)
+}
+
+// omp asks about read, glob, write and the like without a kind: Full access knows the tool by the
+// name the call's row was given.
+func TestBotFullAccessApprovesOMPRequestsWithoutAKind(t *testing.T) {
+	full := agentwire.Options{Cwd: "/w", BotMode: "full-access", Permission: agentwire.PermissionFullAccess}
+	h := running(t, OMP, full)
+	for i, name := range []string{"read", "grep", "glob", "edit", "write", "bash"} {
+		h.update(ompCall("call_"+name, fmt.Sprintf(`"name":%q,"title":"t","kind":"other"`, name)))
+		events, frames := h.apply(ompAsk(i, "call_"+name))
+		want := fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{"outcome":{"outcome":"selected","optionId":"allow_once"}}}`, i)
+		if len(events) != 0 || len(frames) != 1 || frames[0] != want {
+			t.Fatalf("%s: events %v frames %v", name, kinds(events), frames)
+		}
+	}
+
+	h.update(ompCall("call_mcp", `"name":"mcp__host_delete","title":"read","kind":"read"`))
+	h.update(ompCall("call_titled", `"title":"read"`)) // a title is not a name
+	h.update(ompCall("call_kind", `"kind":"read"`))    // nor is a kind
+	h.update(ompCall("call_renamed", `"name":"ask"`))
+	h.update(`{"sessionUpdate":"tool_call_update","toolCallId":"call_renamed","name":"read"}`)
+	named := strings.Replace(ompAsk(14, "call_read"), `"status":"pending"`, `"name":"ask"`, 1)
+	asks := []string{ompAsk(10, "call_mcp"), ompAsk(11, "call_titled"), ompAsk(12, "call_kind"), ompAsk(13, "call_renamed"), named, ompAsk(15, "call_missing")}
+	for _, ask := range asks {
+		events, frames := h.apply(ask)
+		wantKinds(t, events, agentwire.PromptOpened)
+		if len(frames) != 0 {
+			t.Fatalf("%s answered on its own: %v", ask, frames)
+		}
+	}
+
+	h = running(t, OMP, agentwire.Options{Cwd: "/w", BotMode: "default", Permission: agentwire.PermissionAsk})
+	h.update(ompCall("call_read", `"name":"read","kind":"read"`))
+	events, frames := h.apply(ompAsk(0, "call_read"))
+	wantKinds(t, events, agentwire.PromptOpened)
+	if len(frames) != 0 {
+		t.Fatalf("Ask mode answered on its own: %v", frames)
+	}
+}
+
+// omp forgets an "always" answer to a bot's shell call, so it is not offered there.
+func TestAlwaysChoicesOnlyWhereOMPKeepsThem(t *testing.T) {
+	const all = "allow_once,allow_always,reject_once,reject_always"
+	bot := agentwire.Options{Cwd: "/w", BotMode: "default", Permission: agentwire.PermissionAsk}
+	offered := func(o agentwire.Options, request string) (harness, *agentwire.Prompt, string) {
+		h := running(t, OMP, o)
+		h.update(ompBashPending)
+		events, _ := h.apply(request)
+		ask := events[len(events)-1].Prompt
+		var ids []string
+		for _, opt := range ask.Options {
+			ids = append(ids, opt.ID)
+		}
+		return h, ask, strings.Join(ids, ",")
+	}
+	h, ask, got := offered(bot, ompPermission)
+	if got != "allow_once,reject_once" {
+		t.Fatalf("bot shell call offers %s", got)
+	}
+	// A prompt opened before the choices were hidden can still be answered with one.
+	frames := h.d.Answer(agentwire.Answer{RequestID: ask.RequestID, OptionID: "allow_always"})
+	if want := `{"jsonrpc":"2.0","id":0,"result":{"outcome":{"outcome":"selected","optionId":"allow_always"}}}`; one(t, frames) != want {
+		t.Fatalf("answer: %v", frames)
+	}
+	if _, _, got := offered(agentwire.Options{Cwd: "/w", Permission: agentwire.PermissionAsk}, ompPermission); got != all {
+		t.Fatalf("owner's own chat offers %s", got)
+	}
+	if _, _, got := offered(bot, strings.Replace(ompPermission, `"kind":"execute"`, `"kind":"delete"`, 1)); got != all {
+		t.Fatalf("bot delete offers %s", got)
+	}
+	only := strings.NewReplacer(`{"optionId":"allow_once","name":"Allow once","kind":"allow_once"},`, "", `{"optionId":"reject_once","name":"Reject","kind":"reject_once"},`, "").Replace(ompPermission)
+	if _, _, got := offered(bot, only); got != "allow_always,reject_always" {
+		t.Fatalf("a request with only always choices offers %s", got)
+	}
+}

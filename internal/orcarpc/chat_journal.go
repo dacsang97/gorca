@@ -212,6 +212,9 @@ type ChatPage struct {
 	HasOlder          bool                `json:"hasOlder"`
 	Working           *bool               `json:"working"`
 	QueuedMessages    []ChatQueuedMessage `json:"queuedMessages"`
+	// TurnPermissionMode is the bot mode the running turn started with; absent between turns,
+	// for other chats and from an older host.
+	TurnPermissionMode string `json:"turnPermissionMode,omitempty"`
 	// ContextUsage is absent from a host that does not measure it.
 	ContextUsage *ChatContextUsage `json:"contextUsage,omitempty"`
 }
@@ -231,6 +234,8 @@ type chatFrame struct {
 	Agent             string               `json:"agent"`
 	ProviderSessionID string               `json:"providerSessionId"`
 	StagedTarget      *ChatTarget          `json:"stagedTarget"`
+	// TurnPermissionMode is as ChatPage's, in every batch of a running bot turn.
+	TurnPermissionMode string `json:"turnPermissionMode"`
 	// ContextUsage is absent (an older host), null (no reading for now) or a reading.
 	ContextUsage json.RawMessage `json:"contextUsage"`
 	// Error is set on an `end` frame of a stream the host refused or failed.
@@ -244,6 +249,8 @@ type ChatJournal struct {
 	Fence int
 	// Working says the agent is busy with a turn.
 	Working bool
+	// TurnPermissionMode is the bot mode that turn started with, when the host says.
+	TurnPermissionMode string
 	// HasOlder says rows older than the ones held can be paged in.
 	HasOlder bool
 	Queued   []ChatQueuedMessage
@@ -313,6 +320,7 @@ func (j *ChatJournal) Apply(raw json.RawMessage) bool {
 		j.HasOlder = page.HasOlder
 		j.Agent, j.StagedTarget = page.Agent, page.StagedTarget
 		j.ProviderSessionID = page.ProviderSessionID
+		j.TurnPermissionMode = page.TurnPermissionMode
 		j.Ended, j.EndReason = false, ""
 		for i := range page.Items {
 			j.put(&page.Items[i])
@@ -350,6 +358,7 @@ func (j *ChatJournal) Apply(raw json.RawMessage) bool {
 		if frame.ProviderSessionID != "" {
 			j.ProviderSessionID = frame.ProviderSessionID
 		}
+		j.TurnPermissionMode = frame.TurnPermissionMode
 		for _, id := range batch.RemovedItemIDs {
 			j.remove(id)
 			j.appends.Remove(id)

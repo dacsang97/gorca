@@ -201,3 +201,17 @@ func TestChatJournalKeepsTheNewestContextReading(t *testing.T) {
 		t.Fatal("a snapshot without a reading kept the old one")
 	}
 }
+
+// The running turn's bot mode is the latest frame's, and none once a frame names none.
+func TestChatJournalFollowsTheTurnPermissionMode(t *testing.T) {
+	var j ChatJournal
+	apply := func(frame, want string) {
+		t.Helper()
+		if !j.Apply(json.RawMessage(frame)) || j.TurnPermissionMode != want {
+			t.Fatalf("after %s: %q, want %q", frame, j.TurnPermissionMode, want)
+		}
+	}
+	apply(`{"type":"snapshot","page":{"epoch":"e","items":[],"working":true,"turnPermissionMode":"full-access"}}`, "full-access")
+	apply(`{"type":"batch","working":true,"turnPermissionMode":"default","batch":{"cursor":{"epoch":"e","sequence":1},"items":[]}}`, "default")
+	apply(`{"type":"batch","working":false,"batch":{"cursor":{"epoch":"e","sequence":2},"items":[]}}`, "")
+}

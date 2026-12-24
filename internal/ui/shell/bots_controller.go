@@ -890,7 +890,7 @@ func (a *App) renderBotSession(b bots.Bot, sess *chatpane.SessionState, pal them
 	cb.OnPickFiles = a.pickChatFiles
 	cb.RenderFork = a.renderBotFork(b)
 	cb.RenderBarStart = func(p theme.Palette, enabled func() bool) {
-		bots.RenderPermissionPicker(a.Bots, b, enabled, p, func(mode string) { a.setBotPermission(bot(), mode) })
+		bots.RenderPermissionPicker(a.Bots, b, enabled, sess.TurnPermissionMode, p, func(mode string) { a.setBotPermission(bot(), mode) })
 	}
 	cb.OnRetryKickoff = func(string) {
 		a.botsDo("Trying again", b.ID, "retry-kickoff", botsCallTimeout, "bots.kickoff.retry", map[string]any{"botId": b.ID}, nil)
