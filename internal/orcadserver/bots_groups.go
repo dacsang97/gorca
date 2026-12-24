@@ -9,6 +9,7 @@ package orcadserver
 // to or changes a group.
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -886,7 +887,7 @@ func (s *runtimeServer) dispatchBotGroups(ctx context.Context, req localrpc.Requ
 		return nil, err
 	}
 	var p botGroupParams
-	if json.Unmarshal(req.Params, &p) != nil {
+	if len(bytes.TrimSpace(req.Params)) > 0 && json.Unmarshal(req.Params, &p) != nil {
 		return nil, botErr("invalid_argument", "Invalid group parameters")
 	}
 	switch req.Method {

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcad"
+	"github.com/dacsang97/gorca/internal/orcadserver/workspace"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"go.yaml.in/yaml/v3"
 )
@@ -1077,16 +1078,57 @@ func (m *agentSessionManager) botChatLive(sessionID string) bool {
 	return rec != nil && rec.Bot != nil && !rec.Bot.Retired
 }
 
-// reattachBotChat undoes a workspace tab close that detached a bot's chat (older builds listed
-// bot chats in Activity, whose close did that), so the chat counts as open again.
-func (m *agentSessionManager) reattachBotChat(sessionID string) {
+// reattachBotChatsToHome reattaches a bot's live home/side chats to its current home folder
+// workspace and clears tab/workspace detachment flags left by older tab closes or a restored home.
+// Empty sessionID checks every non-retired, non-group, non-look-around chat owned by b.
+func (s *runtimeServer) reattachBotChatsToHome(ctx context.Context, b botRecord, sessionID string) {
+	m := s.agentSessions
+	if m == nil || b == nil {
+		return
+	}
+	root, err := s.botsRoot()
+	if err != nil {
+		return
+	}
+	homePath, ok := botHomeFromWorkspace(s.catalog.currentStore().Workspace(), b, root)
+	if !ok {
+		return
+	}
+	botID := botString(b, "id")
+	wtID := "folder:" + botString(b, "folderWorkspaceId")
+	if w, rpcErr := s.catalog.resolveWorktree(ctx, wtID); rpcErr == nil {
+		wtID = w.ID
+	}
+	changed := false
+	s.tabLifecycleMu.Lock()
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if rec := m.sessions[sessionID]; rec != nil && rec.Bot != nil && rec.TabClosed && !rec.WorkspaceRemoved {
-		rec.TabClosed = false
-		if m.saveSessionLocked(rec) != nil {
-			rec.TabClosed = true
+	for _, rec := range m.sessions {
+		if rec == nil || rec.Bot == nil || rec.Bot.BotID != botID || rec.Bot.Retired || rec.Bot.GroupID != "" || rec.Bot.LookAround {
+			continue
 		}
+		if sessionID != "" && rec.SessionID != sessionID {
+			continue
+		}
+		if !rec.TabClosed && !rec.WorkspaceRemoved && workspace.WorktreeIDsEqual(rec.WorktreeID, wtID) && samePath(rec.WorktreePath, homePath) {
+			continue
+		}
+		prevWT, prevPath := rec.WorktreeID, rec.WorktreePath
+		prevClosed, prevRemoved := rec.TabClosed, rec.WorkspaceRemoved
+		rec.WorktreeID = wtID
+		rec.WorktreePath = homePath
+		rec.TabClosed = false
+		rec.WorkspaceRemoved = false
+		if m.saveSessionLocked(rec) != nil {
+			rec.WorktreeID, rec.WorktreePath = prevWT, prevPath
+			rec.TabClosed, rec.WorkspaceRemoved = prevClosed, prevRemoved
+			continue
+		}
+		changed = true
+	}
+	m.mu.Unlock()
+	s.tabLifecycleMu.Unlock()
+	if changed {
+		s.broadcastSessionTabsUpdated(wtID)
 	}
 }
 
@@ -1149,7 +1191,7 @@ func (s *runtimeServer) ensureBotHomeChat(ctx context.Context, botID string) (st
 		return "", false, err
 	}
 	if cur := botString(b, "chatSessionId"); cur != "" && s.agentSessions != nil && s.agentSessions.botChatLive(cur) {
-		s.agentSessions.reattachBotChat(cur)
+		s.reattachBotChatsToHome(ctx, b, "")
 		return cur, false, nil
 	}
 	sid, err := s.createBotChatLocked(ctx, b, true, "", "")
@@ -1400,6 +1442,7 @@ func (s *runtimeServer) botsChatsOpen(ctx context.Context, raw json.RawMessage) 
 		belongs := rec != nil && rec.Bot != nil && rec.Bot.BotID == botString(b, "id")
 		m.mu.Unlock()
 		if belongs {
+			s.reattachBotChatsToHome(ctx, b, chat)
 			return map[string]any{"sessionId": chat, "botId": b["id"]}, nil
 		}
 	}

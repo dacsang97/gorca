@@ -1338,10 +1338,12 @@ func (s *runtimeServer) botsHomeRestore(ctx context.Context, raw json.RawMessage
 		if err != nil {
 			return nil, err
 		}
+		s.reattachBotChatsToHome(ctx, next, "")
 		return map[string]any{"bot": redactSensitiveRPCValue(next), "restored": "existing"}, nil
 	}
 	if err := s.homeAndSaveBotLocked(ctx, root, next, nil, false); err != nil {
 		return nil, err
 	}
+	s.reattachBotChatsToHome(ctx, next, "")
 	return map[string]any{"bot": redactSensitiveRPCValue(next), "restored": "new"}, nil
 }

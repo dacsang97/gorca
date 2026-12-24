@@ -430,3 +430,17 @@ func TestGroupEveryoneIsTheOwnersAlone(t *testing.T) {
 		t.Fatalf("an ambiguous @everyone: %v", err)
 	}
 }
+
+func TestBotGroupsListAcceptsEmptyParams(t *testing.T) {
+	e := newMailEnv(t)
+	phone := &paired.Principal{DeviceID: "phone", Scope: "mobile"}
+	for _, raw := range []json.RawMessage{nil, json.RawMessage{}, json.RawMessage("   "), json.RawMessage("null"), json.RawMessage("{}")} {
+		out, rpcErr, handled := e.srv.dispatchBotsDomain(withRPCPrincipal(t.Context(), phone), reqOf("bots.groups.list", raw))
+		if !handled || rpcErr != nil {
+			t.Fatalf("params=%q: handled=%v err=%+v", string(raw), handled, rpcErr)
+		}
+		if _, ok := out.(map[string]any)["groups"]; !ok {
+			t.Fatalf("params=%q: missing groups key in %#v", string(raw), out)
+		}
+	}
+}

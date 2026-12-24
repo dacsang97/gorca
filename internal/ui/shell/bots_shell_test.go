@@ -822,3 +822,18 @@ func TestRemoteClientShowsBotsAndResetsOnSwitch(t *testing.T) {
 		t.Fatal("stale in-flight refresh overwrote reset bots state")
 	}
 }
+
+func TestPollBotsMetaRepollsAfterMachineSwitchDuringFlight(t *testing.T) {
+	app := sampleBotsApp(t)
+	app.client = &orcarpc.Client{}
+	app.botsMeta.layoutRead.Store(true)
+	app.botsMeta.polling.Store(true)
+	app.resetBotsForMachine()
+	if app.botsMeta.layoutRead.Load() {
+		t.Fatal("resetBotsForMachine left layoutRead=true")
+	}
+	app.pollBotsMeta(false)
+	if !app.botsMeta.repoll.Load() {
+		t.Fatal("pollBotsMeta did not schedule repoll while outgoing poll was in flight")
+	}
+}
