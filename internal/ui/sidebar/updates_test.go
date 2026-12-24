@@ -45,7 +45,8 @@ func newBusySidebar(t *testing.T, activity bool) *busySidebar {
 	b.tester = newTester(t, func() {
 		Render(b.State, nil, Callbacks{
 			Palette: theme.Dark, Snap: func() state.Snapshot { return b.snap },
-			RailVisible: rx.Const(true), OnCloseAgent: func(*state.AgentItem) {}, OnWorkspaceAction: func(string, state.Worktree, string) {},
+			// Activity beside the app rail is the inbox; these rows are the grouped list's.
+			RailVisible: rx.Const(!activity), OnCloseAgent: func(*state.AgentItem) {}, OnWorkspaceAction: func(string, state.Worktree, string) {},
 		})
 	}, 280, 1600)
 	b.tester.Frame()

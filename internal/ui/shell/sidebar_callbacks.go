@@ -82,8 +82,17 @@ func (a *App) sidebarCallbacks(p theme.Palette) sidebar.Callbacks {
 		})
 	}
 	return sidebar.Callbacks{
-		Snap:       a.snapshot,
-		BotHomes:   func() map[string]bool { a.rev.Track(); return a.botHomeIDs() },
+		Snap:     a.snapshot,
+		BotHomes: func() map[string]bool { a.rev.Track(); return a.botHomeIDs() },
+		BotOf: func(machineID, worktreeID string) *sidebar.BotMark {
+			a.rev.Track()
+			b := a.botOfWorkspace(machineID, worktreeID)
+			if b == nil {
+				return nil
+			}
+			bot := *b
+			return &sidebar.BotMark{Name: bot.Name, Face: func(size float32) { bots.RenderFace(a.Bots, bot, size, p) }}
+		},
 		RenderBots: renderBots,
 		ShowBots: func() bool {
 			return true
@@ -176,7 +185,11 @@ func (a *App) sidebarCallbacks(p theme.Palette) sidebar.Callbacks {
 				return c.RepoSetBadgeColor(ctx, repoID, color)
 			})
 		},
-		OnJumpToAgent:        a.jumpToAgent,
+		OnJumpToAgent: func(ag *state.AgentItem) {
+			if !a.openBotAgent(ag) {
+				a.jumpToAgent(ag)
+			}
+		},
 		OnPeekAgent:          a.peekAgent,
 		OnSetAgentUnread:     a.setAgentUnread,
 		OnCloseAgent:         a.closeAgent,

@@ -601,6 +601,7 @@ func TestTerminalMenuRenamesAndClosesClickedTab(t *testing.T) {
 	agentsView := newAppTester(app, func() {
 		cb := app.sidebarCallbacks(theme.Dark)
 		cb.Snap = func() state.Snapshot { return snap }
+		cb.RailVisible = func() bool { return false } // the grouped list also shows agents that run
 		sidebar.RenderFull(app.Sidebar, cb)
 	}, 260, 600)
 	if !agentsView.HasText("Build shell") || !agentsView.HasText("Live agent title") {

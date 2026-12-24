@@ -16,7 +16,10 @@ type Callbacks struct {
 	Snap func() state.Snapshot
 	// Machines lists every machine; none shows Snap as one machine.
 	Machines func() []MachineCatalog
+	// BotHomes holds the bots' home workspaces of every machine, by BotHomeKey. BotOf is the bot
+	// whose home a workspace is, nil for any other workspace.
 	BotHomes func() map[string]bool
+	BotOf    func(machineID, worktreeID string) *BotMark
 	// RenderBots makes the Bots section above Projects, once per mount; nil when this window never
 	// shows bots. ShowBots reports whether the section shows now; nil is always.
 	// BotsFolded reports that section folded to its header.

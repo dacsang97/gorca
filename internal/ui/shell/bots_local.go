@@ -236,6 +236,25 @@ func (a *App) localBotActions() bots.LocalActions {
 				}
 			})
 		},
+		OnDeleteChat: func(b bots.Bot, chatID string) {
+			run(b.MachineID, "delete-chat-"+chatID, "agentSession.delete", map[string]any{"sessionId": chatID}, func(out map[string]any) {
+				// An Orca host answers a refusal as a result; a chat already gone is deleted.
+				if reason, _ := out["reason"].(string); out["outcome"] == "refused" && reason != "not-found" {
+					text := map[string]string{
+						"group":   "A group room's chat can't be deleted",
+						"home":    "A managed agent's Home Chat can't be deleted",
+						"workers": "An orchestration still waits on this chat",
+					}[reason]
+					if text == "" {
+						text = "Couldn't delete the chat"
+					}
+					a.PostToast(text)
+					return
+				}
+				s.ForgetChat(b.ID, chatID)
+				a.PostToast("Chat deleted")
+			})
+		},
 		OnStopWorker: func(b bots.Bot, w bots.Work) {
 			run(b.MachineID, "stop-"+w.DispatchID, "orchestration.workerStop", map[string]any{"dispatch": w.DispatchID}, nil)
 		},

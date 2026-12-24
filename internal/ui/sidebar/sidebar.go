@@ -45,6 +45,8 @@ func RenderDialogs(s *State, cb Callbacks) {
 type section struct {
 	list   searchKind
 	search searchKind
+	// inbox shows Activity as the inbox of a window with the app rail, as Orca does.
+	inbox bool
 }
 
 func (v *view) section() section {
@@ -54,7 +56,7 @@ func (v *view) section() section {
 	case v.s.ThreadsSelected && get(v.cb.ThreadsEnabled):
 		at.list = searchThreads
 	case v.s.Activity:
-		at.list = searchActivity
+		at.list, at.inbox = searchActivity, get(v.cb.RailVisible)
 	}
 	return at
 }
@@ -75,11 +77,18 @@ func (v *view) full() {
 				search(func() int { return len(l.model.Peek().order) }, l.openTarget)
 				l.render()
 			case searchActivity:
-				l := v.newAgentList(focused.Get, func() state.Snapshot {
+				shown := func() state.Snapshot {
 					d := v.data.Get()
 					shown, _ := st.activityAgents(d.snap, d.machines, v.cb)
 					return shown
-				})
+				}
+				if at.inbox {
+					l := v.newInboxList(focused.Get, shown)
+					search(func() int { return len(l.model.Peek().order) }, l.openTarget)
+					l.render()
+					break
+				}
+				l := v.newAgentList(focused.Get, shown)
 				search(func() int { return len(l.model.Peek().targets) }, l.openTarget)
 				l.render()
 			default:

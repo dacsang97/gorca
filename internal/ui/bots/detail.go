@@ -1,6 +1,7 @@
 package bots
 
 import (
+	"cmp"
 	"path"
 	"slices"
 	"strings"
@@ -157,16 +158,11 @@ func (v *view) leaf() splittree.Node {
 	s, d, b := v.s, &v.s.Panel, v.bot()
 	s.Rev.Track()
 	leaf := splittree.Node{PaneID: "bot-" + b.ID, Tabs: []splittree.Tab{{ID: v.homeTab(), Kind: splittree.TabChat, Title: "Home", SessionID: b.ChatSessionID, Agent: b.Agent}}}
-	chats := s.Detail(b.ID).Chats
-	for _, id := range d.open {
-		ch := Chat{ID: id, Agent: b.Agent}
-		if i := slices.IndexFunc(chats, func(row Chat) bool { return row.ID == id }); i >= 0 {
-			ch = chats[i]
-		}
-		if id == s.ChatID {
+	for _, ch := range v.chatTabs() {
+		if ch.ID == s.ChatID {
 			leaf.ActiveTab = len(leaf.Tabs)
 		}
-		leaf.Tabs = append(leaf.Tabs, splittree.Tab{ID: id, Kind: splittree.TabChat, SessionID: id, Title: chatLabel(b, ch), Agent: ch.Agent})
+		leaf.Tabs = append(leaf.Tabs, splittree.Tab{ID: ch.ID, Kind: splittree.TabChat, SessionID: ch.ID, Title: chatLabel(b, ch), Agent: ch.Agent})
 	}
 	for _, file := range d.files {
 		if file == s.Editing {
@@ -182,6 +178,44 @@ func (v *view) leaf() splittree.Node {
 	return leaf
 }
 
+// chatTabs are the bot's chats that have a tab after Home: every chat it lists, oldest first so
+// a tab keeps its place while chats come and go, then a chat just opened that the list does not
+// hold yet. A chat whose tab was closed here has none until it shows again.
+func (v *view) chatTabs() []Chat {
+	s, d, b := v.s, &v.s.Panel, v.bot()
+	var tabs []Chat
+	for _, ch := range s.Detail(b.ID).Chats {
+		if !ch.Home && ch.listed() {
+			tabs = append(tabs, ch)
+		}
+	}
+	slices.SortStableFunc(tabs, func(a, b Chat) int {
+		if a.CreatedAt != b.CreatedAt {
+			return cmp.Compare(a.CreatedAt, b.CreatedAt)
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	for _, id := range d.open {
+		if !slices.ContainsFunc(tabs, func(ch Chat) bool { return ch.ID == id }) {
+			tabs = append(tabs, Chat{ID: id, Agent: b.Agent})
+		}
+	}
+	return slices.DeleteFunc(tabs, func(ch Chat) bool { return s.closedTabs[ch.ID] && ch.ID != s.ChatID })
+}
+
+// ForgetChat drops a chat that is gone for good: its tab, and the page if it shows the chat.
+func (s *State) ForgetChat(botID, chatID string) {
+	s.Panel.open = slices.DeleteFunc(s.Panel.open, func(id string) bool { return id == chatID })
+	delete(s.closedTabs, chatID)
+	if d := s.Details[botID]; d != nil {
+		d.Chats = slices.DeleteFunc(slices.Clone(d.Chats), func(ch Chat) bool { return ch.ID == chatID })
+	}
+	if s.SelectedID == botID && s.ChatID == chatID {
+		s.ChatID = ""
+	}
+	s.Rev.Touch()
+}
+
 // keepOpen gives what shows a tab, which stays after another one shows.
 func (v *view) keepOpen(tabs *[]string, shown func() string) {
 	ui.Watch(v.read(shown), func(id, _ string) {
@@ -194,6 +228,8 @@ func (v *view) keepOpen(tabs *[]string, shown func() string) {
 func (v *view) tabs() {
 	s, d, cb := v.s, &v.s.Panel, v.cb
 	v.keepOpen(&d.open, func() string { return s.ChatID })
+	// A chat that shows again has its tab again.
+	ui.Watch(v.read(func() string { return s.ChatID }), func(id, _ string) { delete(s.closedTabs, id) })
 	v.keepOpen(&d.files, func() string { return s.Editing })
 	at := func(i int) splittree.Tab {
 		if tabs := ui.Untrack(v.leaf).Tabs; i >= 0 && i < len(tabs) {
@@ -237,6 +273,10 @@ func (v *view) tabs() {
 					}
 				case tab.Kind == splittree.TabChat && tab.ID != v.homeTab():
 					d.open = slices.DeleteFunc(d.open, func(id string) bool { return id == tab.ID })
+					if s.closedTabs == nil {
+						s.closedTabs = map[string]bool{}
+					}
+					s.closedTabs[tab.ID] = true
 					if s.ChatID == tab.ID {
 						s.ChatID = ""
 					}

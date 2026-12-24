@@ -977,3 +977,29 @@ func TestStartAtLoginIsOfferedOnlyWhereTheSystemHasIt(t *testing.T) {
 		t.Fatalf("a refused change did not stay off and say why (on=%v): %v", on, tester.Texts())
 	}
 }
+
+func TestMachinesOfferRemoveForAnUnusableLinkOnlyInGOrcasOwnCatalog(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		s := NewState()
+		s.ActiveTab, s.SavedRemotes = TabHosts, []orcarpc.SavedRemoteSummary{{ID: "laptop", Name: "Laptop", Unavailable: "This link needs an Orca-managed transport"}}
+		var removed string
+		tester := newTester(t, false, func() {
+			Render(s, rx.Const(state.RuntimeStatus{Connected: true}), theme.Colors, Callbacks{
+				SharedRemoteCatalog: rx.Const(shared), OnRemoveRemote: func(id string) { removed = id },
+			})
+		}, 820, 620)
+		err := tester.Click("Remove machine Laptop")
+		if shared {
+			if err == nil {
+				t.Fatal("offered to remove a link that Orca Desktop manages in a shared catalog")
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tester.Click("Remove machine"); err != nil || removed != "laptop" {
+			t.Fatalf("removed %q: %v", removed, err)
+		}
+	}
+}

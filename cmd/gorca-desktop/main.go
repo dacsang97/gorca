@@ -281,7 +281,12 @@ func main() {
 		if err != nil {
 			return err
 		}
-		if err := orcarpc.RemoveSavedRemote(root, id); err != nil {
+		remove := orcarpc.RemoveSavedRemote
+		if goProfile != "" {
+			// GOrca's own catalog: a link it cannot use, imported from Orca, has no other owner here.
+			remove = orcarpc.ForgetSavedRemote
+		}
+		if err := remove(root, id); err != nil {
 			return err
 		}
 		cache.drop(id, nil)

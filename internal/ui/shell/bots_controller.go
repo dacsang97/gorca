@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/apprail"
 	"github.com/dacsang97/gorca/internal/ui/bots"
 	"github.com/dacsang97/gorca/internal/ui/chatpane"
@@ -376,9 +377,8 @@ func (a *App) writeSidebarLayouts() {
 	}
 }
 
-// pollBotsMeta keeps the rail's Bots entry current (shown when bots are on; a dot when one needs
-// the owner), off the UI thread. On the Bots screen it reloads everything once a minute; off it,
-// only the sidebar list and its chats, and rarely: the dot then shows what was last loaded.
+// pollBotsMeta keeps the sidebar's Bots section current, off the UI thread. On the Bots screen it
+// reloads everything once a minute; off it, only the sidebar list and its chats, and rarely.
 func (a *App) pollBotsMeta(onScreen bool) {
 	m := &a.botsMeta
 	if a.Client() == nil && a.ConnectMachine == nil {
@@ -473,6 +473,41 @@ func (a *App) botMachineTargets() []botMachineTarget {
 		targets = append(targets, botMachineTarget{id: activeID, name: a.botMachineName(activeID), active: true})
 	}
 	return targets
+}
+
+// botMachineOrder is the saved machines in the order the app lists them, then any other machine
+// that answered: the order the merged bot list keeps, so a machine dropping out moves nothing.
+func (a *App) botMachineOrder(read map[string]bool) []string {
+	var order []string
+	seen := map[string]bool{}
+	for _, m := range a.knownMachineIDsAndNames() {
+		order, seen[m.id] = append(order, m.id), true
+	}
+	for id := range read {
+		if !seen[id] {
+			order = append(order, id)
+		}
+	}
+	return order
+}
+
+// keepUnreadMachines is fresh, plus what prev holds of the machines in order that were not read
+// this time, grouped by machine in that order. A machine that is no longer saved loses its rows.
+func keepUnreadMachines[T any](prev, fresh []T, machineOf func(T) string, read map[string]bool, order []string) []T {
+	by := make(map[string][]T, len(order))
+	for _, item := range fresh {
+		by[machineOf(item)] = append(by[machineOf(item)], item)
+	}
+	for _, item := range prev {
+		if id := machineOf(item); !read[id] {
+			by[id] = append(by[id], item)
+		}
+	}
+	var out []T
+	for _, id := range order {
+		out = append(out, by[id]...)
+	}
+	return out
 }
 
 func (a *App) reloadBots(showLoading bool, only string, pages bool) {
@@ -598,6 +633,7 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		allAutos    map[string][]bots.Automation
 		listener    *bots.Listener
 		sidebarBots []bots.Bot
+		read        = map[string]bool{} // the machines that answered this time
 	)
 	for _, res := range results {
 		if res.err != nil {
@@ -613,6 +649,7 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 			continue
 		}
 		succeeded++
+		read[res.target.id] = true
 		if res.botsEnabled || len(res.bots) > 0 {
 			anyEnabled = true
 		}
@@ -682,8 +719,21 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		if seq <= a.Bots.Applied {
 			return
 		}
+		// A machine that did not answer keeps the bots it last listed, as Orca keeps an offline
+		// host's: the list must not shrink to the machines that happen to be reachable now.
+		order := a.botMachineOrder(read)
+		kept := keepUnreadMachines(a.Bots.Bots, nil, func(b bots.Bot) string { return b.MachineID }, read, order)
+		for _, b := range kept {
+			if r.Automations != nil {
+				if d := a.Bots.Details[b.ID]; d != nil {
+					r.Automations[b.ID] = d.Automations
+				}
+			}
+		}
+		r.Bots = keepUnreadMachines(a.Bots.Bots, r.Bots, func(b bots.Bot) string { return b.MachineID }, read, order)
+		anyEnabled = anyEnabled || len(kept) > 0
 		a.botsMeta.enabled.Store(anyEnabled)
-		a.Bots.Groups = allGroups
+		a.Bots.Groups = keepUnreadMachines(a.Bots.Groups, allGroups, func(g bots.Group) string { return g.MachineID }, read, order)
 		a.Bots.Loading, a.Bots.Err, a.Bots.Unavailable = false, "", ""
 		if !anyEnabled {
 			a.Bots.Unavailable = "Bots are disabled for this profile."
@@ -843,18 +893,6 @@ func (a *App) deleteWebhook(hookID string) {
 		a.syncCloudWebhooks()
 		a.PostToast("Webhook deleted")
 	})
-}
-
-func (a *App) botsAttention() bool {
-	if a.Bots == nil {
-		return false
-	}
-	for _, b := range a.Bots.Bots {
-		if a.Bots.NeedsYou(b.ID)+a.Bots.PendingTools(b.ID) > 0 {
-			return true
-		}
-	}
-	return false
 }
 
 // botsDo runs an owner action off the UI thread, then reloads bot's page (every bot's when bot is
@@ -1174,24 +1212,65 @@ func (a *App) selectBot(id string) {
 	a.InvalidateViews()
 }
 
-// Bot homes still back file and chat operations, but have their own sidebar rows.
+// Bot homes still back file and chat operations, but have their own sidebar rows. The homes are
+// those of every machine's bots, keyed by sidebar.BotHomeKey.
 func (a *App) botHomeIDs() map[string]bool {
 	if a.Bots == nil || !a.botsMeta.enabled.Load() {
 		return nil
 	}
-	activeID := a.currentActiveMachineID()
 	homes := make(map[string]bool, len(a.Bots.Bots)+len(a.Bots.Groups))
 	for _, b := range a.Bots.Bots {
-		if b.WorkspaceID != "" && b.MachineID == activeID {
-			homes[b.WorkspaceID] = true
+		if b.WorkspaceID != "" {
+			homes[sidebar.BotHomeKey(b.MachineID, b.WorkspaceID)] = true
 		}
 	}
 	for _, g := range a.Bots.Groups {
-		if g.FolderWorkspaceID != "" && g.MachineID == activeID {
-			homes["folder:"+strings.TrimPrefix(g.FolderWorkspaceID, "folder:")] = true
+		if g.FolderWorkspaceID != "" {
+			homes[sidebar.BotHomeKey(g.MachineID, "folder:"+strings.TrimPrefix(g.FolderWorkspaceID, "folder:"))] = true
 		}
 	}
 	return homes
+}
+
+// botOfWorkspace is the bot whose home a workspace of a machine is, nil for any other workspace.
+func (a *App) botOfWorkspace(machineID, worktreeID string) *bots.Bot {
+	if a.Bots == nil || worktreeID == "" {
+		return nil
+	}
+	for i := range a.Bots.Bots {
+		if b := &a.Bots.Bots[i]; b.MachineID == machineID && b.WorkspaceID == worktreeID {
+			return b
+		}
+	}
+	return nil
+}
+
+// openBotAgent shows an agent that runs in a bot's home as that bot's chat in Bots, where a
+// bot's chats live, and one that runs in a group's folder as that group's room. It reports false
+// for an agent of any other workspace.
+func (a *App) openBotAgent(ag *state.AgentItem) bool {
+	if b := a.botOfWorkspace(ag.MachineID, ag.WorktreeID); b != nil {
+		id, home := b.ID, b.ChatSessionID
+		a.selectBot(id)
+		// The chat may be newer than the list last read; its tab shows without it.
+		if ag.SessionID != "" && ag.SessionID != home {
+			a.Bots.ChatID = ag.SessionID
+			go a.refreshBots(false, id)
+		}
+		a.SetActiveSection(apprail.SectionBots)
+		return true
+	}
+	if a.Bots == nil || ag.WorktreeID == "" {
+		return false
+	}
+	for _, g := range a.Bots.Groups {
+		if g.MachineID == ag.MachineID && g.FolderWorkspaceID != "" && "folder:"+strings.TrimPrefix(g.FolderWorkspaceID, "folder:") == ag.WorktreeID {
+			a.openBotRoom(g.ID, "", 0)
+			a.SetActiveSection(apprail.SectionBots)
+			return true
+		}
+	}
+	return false
 }
 
 // renderBotChat is the bot's Home Chat in the shell's chat pane, opened on first view.

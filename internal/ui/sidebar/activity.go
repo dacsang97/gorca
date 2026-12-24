@@ -28,6 +28,9 @@ type Preferences struct {
 	// BotsFolded the whole Bots list (the Bots area keeps it; the app saves it here).
 	BotsHeight                 float32
 	ProjectsFolded, BotsFolded bool
+	// ActivityCleared is when each agent's row was cleared from the Activity inbox, in Unix
+	// milliseconds by attention key: the row stays away until the agent's state changes again.
+	ActivityCleared map[string]int64 `json:",omitempty"`
 }
 
 type Scope struct {
@@ -68,15 +71,30 @@ func (f Scope) hides(w state.Worktree) bool {
 	return f.HideCLI && w.CreatedByCLI || f.HideOther && w.OtherClient
 }
 
-func HasAttention(snap state.Snapshot, machines []MachineCatalog) bool {
-	needs := func(a *state.AgentItem) bool {
-		return a.RolledUrgency == state.UrgencyBlocked || a.Unread || a.RolledUnread
+// BotHomeKey names a bot's home workspace on its machine, as Callbacks.BotHomes keys it.
+func BotHomeKey(machineID, workspaceID string) string { return agentMachineKey(machineID, workspaceID) }
+
+func agentFailed(a *state.AgentItem) bool { return a.Status == "failed" || a.Status == "error" }
+
+// botsOwnWork reports whether a is a bot's chat with nothing in it for the owner: a bot's running
+// and finished turns are its own work, shown in Bots. What it asks, and a failure, are not.
+func botsOwnWork(a *state.AgentItem, machineID string, botHomes map[string]bool) bool {
+	return botHomes[agentMachineKey(machineID, a.WorktreeID)] && a.RolledUrgency != state.UrgencyBlocked && !agentFailed(a)
+}
+
+// HasAttention reports whether Activity holds something for the owner: an agent that waits on
+// them, or a turn they have not read.
+func HasAttention(snap state.Snapshot, machines []MachineCatalog, botHomes map[string]bool) bool {
+	needs := func(machineID string) func(a *state.AgentItem) bool {
+		return func(a *state.AgentItem) bool {
+			return (a.RolledUrgency == state.UrgencyBlocked || a.Unread || a.RolledUnread) && !botsOwnWork(a, machineID, botHomes)
+		}
 	}
 	if len(machines) == 0 {
-		return slices.ContainsFunc(snap.Agents, needs)
+		return slices.ContainsFunc(snap.Agents, needs(""))
 	}
 	for _, m := range machines {
-		if (m.Active || machineOnline(m)) && slices.ContainsFunc(m.Agents, needs) {
+		if (m.Active || machineOnline(m)) && slices.ContainsFunc(m.Agents, needs(m.ID)) {
 			return true
 		}
 	}
@@ -91,7 +109,7 @@ func (s *State) activitySnapshot(snap state.Snapshot, cb Callbacks) state.Snapsh
 // activityAgents narrows the agents to those Activity shows. exempt is the
 // focused agent when it shows only because it is focused.
 func (s *State) activityAgents(snap state.Snapshot, all []MachineCatalog, cb Callbacks) (shown state.Snapshot, exempt *state.AgentItem) {
-	botHomes := get(cb.BotHomes)
+	botHomes, inbox := get(cb.BotHomes), get(cb.RailVisible)
 	scope := s.ActivityScope.resolved(all)
 	query := newProjectFilter(s.activityQuery, false, false)
 	machines := scopedMachines(s.ActivityMachines, all)
@@ -113,9 +131,9 @@ func (s *State) activityAgents(snap state.Snapshot, all []MachineCatalog, cb Cal
 			projects[proj.ID] = proj.Name
 		}
 		for _, a := range m.Agents {
-			if m.ID == "" && botHomes[a.WorktreeID] {
-				// A bot's chats live in Bots, which opens and closes them; here a row's close
-				// would detach the bot's Home Chat like a workspace tab.
+			if home := botHomes[agentMachineKey(m.ID, a.WorktreeID)]; home && (!inbox || botsOwnWork(a, m.ID, botHomes)) {
+				// A bot's chats live in Bots, on whichever machine the bot runs. The inbox still
+				// lists what a bot asks of the owner, and a failure only they can fix.
 				continue
 			}
 			wt := byID[a.WorktreeID]
@@ -125,7 +143,7 @@ func (s *State) activityAgents(snap state.Snapshot, all []MachineCatalog, cb Cal
 				}
 				exempt = a
 			}
-			failed := a.Status == "failed" || a.Status == "error"
+			failed := agentFailed(a)
 			if s.UnreadOnly && !a.RolledUnread && !a.Unread && a.RolledUrgency != state.UrgencyBlocked && !failed {
 				continue
 			}

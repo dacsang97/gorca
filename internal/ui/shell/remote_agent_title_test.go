@@ -87,6 +87,7 @@ func TestRemoteAgentSidebarTitleConsistentBeforeAndAfterClick(t *testing.T) {
 		return newAppTester(app, func() {
 			cb := app.sidebarCallbacks(theme.Dark)
 			cb.Snap = func() state.Snapshot { return snap }
+			cb.RailVisible = func() bool { return false } // the grouped list also shows agents that run
 			sidebar.RenderFull(app.Sidebar, cb)
 		}, 300, 700)
 	}

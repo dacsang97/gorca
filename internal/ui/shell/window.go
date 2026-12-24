@@ -117,13 +117,11 @@ func (a *App) renderRail(p theme.Palette) {
 			a.Automations.Rev.Track()
 			return a.Automations.HasAttention()
 		},
-		ShowBots:       func() bool { a.rev.Track(); return a.botsMeta.enabled.Load() },
-		BotsAttention:  func() bool { a.rev.Track(); a.Bots.Rev.Track(); return a.botsAttention() },
 		PairedMobiles:  func() int { return a.snapshot().Runtime.PairedMobiles },
 		ActivityActive: func() bool { a.Sidebar.Rev.Track(); return a.Sidebar.Activity },
 		ActivityAttention: func() bool {
 			snap := a.snapshot()
-			return sidebar.HasAttention(snap, a.machineCatalogsForSidebar(snap))
+			return sidebar.HasAttention(snap, a.machineCatalogsForSidebar(snap), a.botHomeIDs())
 		},
 		OnSelectActivity: func() {
 			if a.Sidebar.Activity && a.currentSection() == apprail.SectionWorkspaces && !a.Layout.SidebarCollapsed {
@@ -145,7 +143,6 @@ func (a *App) renderRail(p theme.Palette) {
 			section, _ := apprail.HandleAutomationsClick(a.Layout.SidebarCollapsed)
 			a.SetActiveSection(section)
 		},
-		OnSelectBots:   func() { a.SetActiveSection(apprail.SectionBots) },
 		OnOpenPairing:  a.openPairing,
 		OnOpenSettings: a.openSettings,
 	})

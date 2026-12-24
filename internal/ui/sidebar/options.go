@@ -63,7 +63,7 @@ func (v *view) options() {
 	ui.Show(func() bool { return !v.railVisible() }, func() {
 		needsYou := ui.NewMemo(func() bool {
 			d := v.data.Get()
-			return !st.Activity && HasAttention(d.snap, d.machines)
+			return !st.Activity && HasAttention(d.snap, d.machines, get(v.cb.BotHomes))
 		})
 		uikit.ActionIcon(icons.Bell, p, uikit.ActionIconProps{BoxSize: 22, GlyphSize: 14, TitleFunc: track(v, func() string {
 			if st.Activity {
@@ -203,6 +203,9 @@ func (v *view) optionRows() {
 	ui.Show(track(v, st.FilterActive), func() {
 		scopeRow("Reset filters", "Reset filters", icons.Close, nil, false, p).OnClick(func() { st.resetFilters(cb) })
 	})
+	if st.Activity && get(cb.RailVisible) {
+		return // the inbox is one flat list: nothing to group or fold
+	}
 	popoverDivider(p)
 	link("Group by", icons.Layers)
 	if !st.Activity {
