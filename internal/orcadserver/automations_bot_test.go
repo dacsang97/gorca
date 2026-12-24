@@ -293,15 +293,26 @@ func TestBotAutomationInANewChatSendsItsResultToTheHomeChat(t *testing.T) {
 	}
 	h := e.srv.orchestration
 	h.mu.Lock()
-	var results []string
+	var mailResults []string
 	for _, m := range h.state.Messages {
 		if m.Type == "automation_result" && m.To == sessionMailbox(e.alphaHome) {
-			results = append(results, m.Body)
+			mailResults = append(mailResults, m.Body)
 		}
 	}
 	h.mu.Unlock()
-	if len(results) != 1 || results[0] != "Digest: all quiet." {
-		t.Fatalf("results to the Home Chat (a quiet run sends none): %q", results)
+	if len(mailResults) != 0 {
+		t.Fatalf("non-reactive run should not send waking automation_result mail: %q", mailResults)
+	}
+	e.m.mu.Lock()
+	var notes []string
+	for _, it := range e.m.sessions[e.alphaHome].Items {
+		if it.Kind == rowAutomationResult && it.AutomationResult != nil {
+			notes = append(notes, it.AutomationResult.Result)
+		}
+	}
+	e.m.mu.Unlock()
+	if len(notes) != 1 || notes[0] != "Digest: all quiet." {
+		t.Fatalf("passive notes in the Home Chat (a quiet run leaves none): %q", notes)
 	}
 }
 
@@ -820,7 +831,7 @@ func TestBotAutomationResultReachesACappedHomeChat(t *testing.T) {
 	e := newMailEnv(t)
 	id := e.mustAuto(t, "automation.create", map[string]any{
 		"name": "Digest", "prompt": "Write the digest.", "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
-		"bot": map[string]any{"botId": e.alpha, "runsIn": "new", "resultsTo": "chat"},
+		"bot": map[string]any{"botId": e.alpha, "runsIn": "new", "resultsTo": "chat", "letBotReact": true},
 	})["automation"].(map[string]any)["id"].(string)
 	e.m.mu.Lock()
 	now := time.Now().UnixMilli()
