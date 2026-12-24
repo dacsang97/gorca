@@ -26,7 +26,6 @@ type Callbacks struct {
 	RenderBots       func()
 	ShowBots         func() bool
 	BotsFolded       func() bool
-	ThreadsEnabled   func() bool
 	CanRestartDaemon func() bool
 	// Active agent identity for the currently focused pane/tab on the active machine.
 	ActiveTerminalHandle func() string
@@ -43,9 +42,13 @@ type Callbacks struct {
 	MachineTerminalTitle func(machineID, handle, provider string) string
 	TerminalSummary      func(machineID, handle string) string // owner-local last assistant text
 	// LoadThreads returns the threads known now and whether more are loading.
-	// The sidebar calls it after each change while Threads shows, never from a
+	// The sidebar calls it after each change while Projects shows, never from a
 	// binding, so it may start a load.
 	LoadThreads func([]MachineCatalog) ([]Thread, bool)
+	// OnStartThread starts a chat in a workspace of a machine and opens it. An empty workspace is
+	// the machine's Home, and an empty machine the active one. StartingThread reports one on its way.
+	OnStartThread  func(machineID, worktreeID string)
+	StartingThread func() bool
 
 	OnOpenPalette     func()
 	OnBrowseProject   func()

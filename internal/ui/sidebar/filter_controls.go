@@ -17,24 +17,17 @@ type searchKind uint8
 const (
 	searchProjects searchKind = iota
 	searchActivity
-	searchThreads
 )
 
 func (k searchKind) label() string {
-	switch k {
-	case searchActivity:
+	if k == searchActivity {
 		return "Search activity"
-	case searchThreads:
-		return "Search threads"
 	}
 	return "Search projects and workspaces"
 }
 
 func (s *State) searches() searchKind {
-	switch {
-	case s.ThreadsSelected:
-		return searchThreads
-	case s.Activity:
+	if s.Activity {
 		return searchActivity
 	}
 	return searchProjects

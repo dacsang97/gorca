@@ -22,7 +22,11 @@ type Preferences struct {
 	HideSleeping, IncludeSleepingMain, HideDefault, HideDetached   bool
 	UnreadOnly, HideChildren, HideSearch, ShowIdleAgents, Detailed bool
 	AgentSortMode, Status, ProjectSort                             string
-	ThreadsSelected                                                bool
+	// ThreadsFolded hides the Threads list under its header. ThreadsHeight caps the section's
+	// height in DIPs once its seam with Projects was dragged; 0 is the content-sized default.
+	ThreadsFolded bool
+	ThreadsHeight float32
+	ThreadDisplay ThreadDisplay
 	// BotsHeight caps the Bots section's height in DIPs once its seam with Projects was dragged;
 	// 0 is the default content-sized share. ProjectsFolded hides the whole Projects list, and
 	// BotsFolded the whole Bots list (the Bots area keeps it; the app saves it here).

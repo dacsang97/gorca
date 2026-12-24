@@ -155,7 +155,7 @@ const (
 
 var (
 	sectionFolded = style.Of(fillWidth, style.NoShrink(true))
-	// It grows from no size into what Bots leaves, as flex-1 does: a full-column height here
+	// It grows from no size into what Bots and Threads leave, as flex-1 does: a full-column height here
 	// would make flex shrink squeeze Bots below the height its seam was dragged to. Its
 	// minimum makes the Bots section above shrink first when the column runs short.
 	sectionBelowBots = style.Of(fillWidth, style.Grow(1), style.MinHeight(sectionHeaderHeight+projectsMinListHeight))
@@ -168,7 +168,7 @@ func (l *projectList) render() {
 		switch {
 		case l.projectsFolded():
 			return sectionFolded
-		case l.botsShown():
+		case l.botsShown() || l.cb.LoadThreads != nil:
 			return sectionBelowBots
 		}
 		return sectionAlone

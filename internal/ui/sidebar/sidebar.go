@@ -52,10 +52,7 @@ type section struct {
 func (v *view) section() section {
 	v.s.Rev.Track()
 	at := section{search: v.s.searches()}
-	switch {
-	case v.s.ThreadsSelected && get(v.cb.ThreadsEnabled):
-		at.list = searchThreads
-	case v.s.Activity:
+	if v.s.Activity {
 		at.list, at.inbox = searchActivity, get(v.cb.RailVisible)
 	}
 	return at
@@ -72,10 +69,6 @@ func (v *view) full() {
 				ui.Show(track(v, func() bool { return !st.Activity || !st.HideSearch }), func() { v.searchRow(at.search, focused, targets, open) })
 			}
 			switch at.list {
-			case searchThreads:
-				l := v.newThreadList(focused.Get)
-				search(func() int { return len(l.model.Peek().order) }, l.openTarget)
-				l.render()
 			case searchActivity:
 				shown := func() state.Snapshot {
 					d := v.data.Get()
@@ -96,6 +89,9 @@ func (v *view) full() {
 				search(func() int { return len(l.model.Peek().targets) }, l.openTarget)
 				ui.Show(v.botsShown, v.botsSplit)
 				l.render()
+				if v.cb.LoadThreads != nil {
+					v.newThreadList().render()
+				}
 			}
 		})
 		theme.HDivider(p.BorderSubtle)
@@ -104,7 +100,7 @@ func (v *view) full() {
 }
 
 func (v *view) titleBar() {
-	st, p, cb := v.s, v.p, v.cb
+	p, cb := v.p, v.cb
 	ui.Row().Style(fillWidth, style.Height(theme.HeaderH), style.PaddingRight(5), style.PaddingLeft(func() float32 {
 		switch {
 		case runtime.GOOS != "darwin":
@@ -118,18 +114,6 @@ func (v *view) titleBar() {
 			ui.Text("GOrca").Style(style.FontSize(theme.FontBase), weight(theme.WeightSemibold), style.TextColor(p.TextPrimary), style.SingleLine(true), style.NoShrink(true))
 		}
 		ui.Box().Style(grow)
-		ui.Show(track(v, func() bool { return get(cb.ThreadsEnabled) }), func() {
-			uikit.ActionIcon(icons.MessageSquare, p, uikit.ActionIconProps{
-				BoxSize: theme.ControlSM, GlyphSize: 15, Title: "Threads",
-				Active: track(v, func() bool { return st.ThreadsSelected }), Tooltip: "Show or hide Threads",
-			}).OnClick(func() {
-				selected := !st.ThreadsSelected
-				st.SetActivity(false)
-				st.ThreadsSelected = selected
-				st.Rev.Touch()
-				saveOptions(cb)
-			})
-		})
 		uikit.ActionIcon(icons.PanelLeftClose, p, uikit.ActionIconProps{BoxSize: theme.ControlSM, GlyphSize: 16, Title: "Toggle sidebar", Tooltip: "Fold sidebar (⌘B)"}).
 			OnClick(func() { run(cb.OnToggleCollapse) })
 	})
@@ -138,7 +122,7 @@ func (v *view) titleBar() {
 func (v *view) footer() {
 	p, cb := v.p, v.cb
 	ui.Row().Style(fillWidth, style.Height(theme.FooterH), style.PaddingX(5), style.Gap(4), style.Align(style.Center), style.NoShrink(true), style.Background(p.BgSidebar)).Children(func() {
-		ui.Show(track(v, func() bool { return v.s.ThreadsSelected }), func() { ui.Box().Style(style.Grow(1)) }, v.scopeButton)
+		v.scopeButton()
 		if cb.LoadResources != nil {
 			v.resourceManager()
 		}

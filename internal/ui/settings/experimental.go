@@ -9,18 +9,6 @@ import (
 
 func (v *view) experimentalPage() {
 	s, p := v.s, v.p
-	uikit.SectionGroup("Sidebar", "", p, func() {
-		uikit.SettingRow("Threads", "Browse agent conversations across workspaces and reopen chats from session history.", nil, p, func() {
-			on, changed := choice(v, func() bool { return s.ExperimentalThreads }, func(on bool) {
-				s.ExperimentalThreads = on
-				if v.cb.OnChangeExperimentalThreads != nil {
-					v.cb.OnChangeExperimentalThreads(on)
-				}
-			})
-			uikit.Switch(on, p, uikit.SwitchProps{Label: "Show Threads in the sidebar", ShowState: true, OnChange: changed})
-		})
-	})
-
 	supported := orcad.ProgramResumeSupported()
 	profile := ui.NewMemo(func() string { return v.rt.Get().UserDataDir })
 	// The setting is a file: it is read as the page opens and after a change.

@@ -130,13 +130,6 @@ func (a *App) renderSettings(p theme.Palette) {
 			a.saveAppPreferences()
 			a.InvalidateViews()
 		},
-		OnChangeExperimentalThreads: func(enabled bool) {
-			if !enabled {
-				a.Sidebar.ThreadsSelected = false
-			}
-			a.saveAppPreferences()
-			a.InvalidateViews()
-		},
 		LaunchAtLogin:             launchAtLogin,
 		OnChangeLaunchAtLogin:     changeLaunchAtLogin,
 		OnAddSSH:                  func(target orcarpc.SSHTarget) { go a.addSSHTarget(target) },

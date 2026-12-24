@@ -25,7 +25,6 @@ type appPreferences struct {
 	// saved link and the remote machine keep their own names.
 	MachineNames             map[string]string `json:"machineNames,omitempty"`
 	ShowAppRail              *bool             `json:"showAppRail,omitempty"`
-	ExperimentalThreads      bool              `json:"experimentalThreads,omitempty"`
 	HideAutomationWorkspaces *bool             `json:"hideAutomationWorkspaces,omitempty"`
 }
 
@@ -64,10 +63,6 @@ func (a *App) LoadAppPreferences() {
 			a.Bots.Folded = prefs.Sidebar.BotsFolded
 		}
 	}
-	a.settings.ExperimentalThreads = prefs.ExperimentalThreads
-	if !prefs.ExperimentalThreads && a.Sidebar != nil {
-		a.Sidebar.ThreadsSelected = false
-	}
 	if prefs.HideAutomationWorkspaces != nil && a.Sidebar != nil {
 		a.Sidebar.HideAutomationWorkspaces = *prefs.HideAutomationWorkspaces
 	}
@@ -93,7 +88,6 @@ func (a *App) saveAppPreferences() {
 		FontSize:                 a.settings.FontSize,
 		MachineNames:             a.machineNamesSnapshot(),
 		ShowAppRail:              &showRail,
-		ExperimentalThreads:      a.settings.ExperimentalThreads,
 		HideAutomationWorkspaces: &hideAuto,
 	}, "", "  ")
 	if err != nil {

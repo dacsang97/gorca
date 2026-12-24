@@ -172,6 +172,23 @@ func (c *Client) RepoAdd(ctx context.Context, path string) (*RepoInfo, error) {
 	return &wrapped.Repo, nil
 }
 
+// ThreadHome returns the workspace ID of the host's Home, the folder where a
+// thread starts outside any project, creating it the first time.
+func (c *Client) ThreadHome(ctx context.Context) (string, error) {
+	var wrapped struct {
+		Folder struct {
+			ID string `json:"id"`
+		} `json:"folder"`
+	}
+	if err := c.Call(ctx, "folderWorkspace.create", map[string]any{"projectGroupId": "orca:thread-home"}, &wrapped); err != nil {
+		return "", err
+	}
+	if wrapped.Folder.ID == "" {
+		return "", errors.New("the host did not return Home")
+	}
+	return "folder:" + wrapped.Folder.ID, nil
+}
+
 func (c *Client) RepoRemove(ctx context.Context, repoID string) error {
 	return c.Call(ctx, "repo.rm", map[string]any{"repo": repoID}, nil)
 }
