@@ -1712,18 +1712,21 @@ func (s *runtimeServer) busyBotAutomationChatIDs(ctx context.Context, botID stri
 		return nil, nil, false
 	}
 	if present && db != nil {
+		s.itemsMu.Lock()
 		for _, q := range []string{
 			`SELECT DISTINCT chat_id FROM items WHERE owner_bot_id = ? AND chat_id != '' AND status NOT IN ('done', 'canceled')`,
 			`SELECT DISTINCT chat_id FROM bot_work WHERE bot_id = ? AND chat_id != '' AND closed_at IS NULL`,
 		} {
 			rows, qErr := db.QueryContext(ctx, q, botID)
 			if qErr != nil {
+				s.itemsMu.Unlock()
 				return nil, nil, false
 			}
 			for rows.Next() {
 				var cid string
 				if rows.Scan(&cid) != nil {
 					_ = rows.Close()
+					s.itemsMu.Unlock()
 					return nil, nil, false
 				}
 				if cid != "" {
@@ -1732,10 +1735,12 @@ func (s *runtimeServer) busyBotAutomationChatIDs(ctx context.Context, botID stri
 			}
 			if rows.Err() != nil {
 				_ = rows.Close()
+				s.itemsMu.Unlock()
 				return nil, nil, false
 			}
 			_ = rows.Close()
 		}
+		s.itemsMu.Unlock()
 	}
 	return busy, runTitlesByChat, true
 }

@@ -535,11 +535,13 @@ func (s *runtimeServer) itemsAdd(ctx context.Context, raw json.RawMessage) (any,
 		}
 	}
 	chat := sid
+	explicitChat := false
 	if c := strings.TrimSpace(p.Chat); c != "" && c != "here" {
 		if s.botOfChat(c) != botID {
 			return nil, botErr("invalid_argument", "--chat must be one of this bot's chats")
 		}
 		chat = c
+		explicitChat = chat != sid
 	}
 	if len(stringList(p.Link)) > itemLinksPerCall {
 		return nil, botErr("invalid_argument", fmt.Sprintf("At most %d links at once", itemLinksPerCall))
@@ -555,8 +557,10 @@ func (s *runtimeServer) itemsAdd(ctx context.Context, raw json.RawMessage) (any,
 	actor := itemActor{Kind: "bot", BotID: botID, SessionID: sid}
 	var it botItem
 	err = s.itemTx(ctx, func(tx *sql.Tx) error {
-		if belongs, openChat := s.botChatOf(botID, chat); !belongs || !openChat {
-			return botErr("invalid_argument", "--chat must be an open chat of this bot")
+		if explicitChat {
+			if belongs, openChat := s.botChatOf(botID, chat); !belongs || !openChat {
+				return botErr("invalid_argument", "--chat must be an open chat of this bot")
+			}
 		}
 		var open int
 		_ = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM items WHERE owner_bot_id = ? AND status NOT IN ('done','canceled')`, botID).Scan(&open)
