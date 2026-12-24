@@ -342,6 +342,11 @@ func (c SavedRemoteCatalog) Summaries() []SavedRemoteSummary {
 }
 
 // Resolve returns the validated direct WebSocket parameters for `id`, or an error if missing/unavailable.
+// has reports whether the catalog lists id, usable or not.
+func (c SavedRemoteCatalog) has(id string) bool {
+	return slices.ContainsFunc(c.entries, func(r savedRemote) bool { return r.summary.ID == id })
+}
+
 func (c SavedRemoteCatalog) Resolve(id string) (ResolvedRemoteEnvironment, error) {
 	id = strings.TrimPrefix(id, "id:")
 	for _, remote := range c.entries {

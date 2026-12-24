@@ -956,9 +956,25 @@ func TestReloadBotsAggregatesLocalAndConnectedRemoteMachines(t *testing.T) {
 		t.Fatalf("expected remote group stamped with Mac Mini 1, got %+v", app.Bots.Groups)
 	}
 	homes := app.botHomeIDs()
-	if !homes["folder:ws-local"] || homes["folder:ws-samwise"] {
-		t.Fatalf("botHomeIDs should only include active machine workspaces: %+v", homes)
+	if !homes["folder:ws-local"] || homes["folder:ws-samwise"] || !homes[sidebar.BotHomeKey("mini-1", "folder:ws-samwise")] {
+		t.Fatalf("botHomeIDs should hold every machine's bot homes under their own machine: %+v", homes)
 	}
+
+	// A machine that stops answering keeps the bots and groups it last listed.
+	app.mu.Lock()
+	mini := app.machineCatalogs["mini-1"]
+	mini.Status = "Offline"
+	app.machineCatalogs["mini-1"] = mini
+	app.mu.Unlock()
+	app.refreshBotsList()
+	drainUI()
+	if len(app.Bots.Bots) != 3 || len(app.Bots.Groups) != 1 || app.Bots.Unavailable != "" {
+		t.Fatalf("an offline machine lost its bots: %d bots, %d groups, unavailable=%q", len(app.Bots.Bots), len(app.Bots.Groups), app.Bots.Unavailable)
+	}
+	mini.Status = ""
+	app.mu.Lock()
+	app.machineCatalogs["mini-1"] = mini
+	app.mu.Unlock()
 
 	// Remote bot actions route to Mac Mini 1, not This computer.
 	app.botsCallbacks(theme.Dark).LocalActions.OnNewChat(samwise)

@@ -213,3 +213,35 @@ func TestDialTailnetWithHostFallbackReachesHostServer(t *testing.T) {
 		t.Fatalf("unexpected fallback connection state: attempts=%d runtimeID=%q", embeddedAttempts, cl.RuntimeID)
 	}
 }
+
+func TestForgetSavedRemoteRemovesAManagedLinkAndItsSidecarEntry(t *testing.T) {
+	root := t.TempDir()
+	registry := `{"version":1,"environments":[` +
+		`{"id":"laptop","name":"Laptop","createdAt":1,"pairingRevision":1,"connectionDependency":"ssh-tunnel","preferredEndpointId":"ws","endpoints":[]},` +
+		`{"id":"desk","name":"Desk","createdAt":1,"pairingRevision":1,"connectionDependency":"ssh-tunnel","preferredEndpointId":"ws","endpoints":[]}]}`
+	sidecar := `{"version":1,"entries":{"laptop":{"binding":{"createdAt":1,"pairingRevision":1,"preferredEndpointId":"ws"},"orcadDeployment":{}},"desk":{"binding":{"createdAt":1,"pairingRevision":1,"preferredEndpointId":"ws"}}}}`
+	for name, value := range map[string]string{"orca-environments.json": registry, "orca-environment-sidecar.json": sidecar} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := orcarpc.RemoveSavedRemote(root, "laptop"); err == nil {
+		t.Fatal("a link Orca manages was removed from a catalog that may be shared with it")
+	}
+	if err := orcarpc.ForgetSavedRemote(root, "laptop"); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"orca-environments.json", "orca-environment-sidecar.json"} {
+		raw, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil || bytes.Contains(raw, []byte(`"laptop"`)) || !bytes.Contains(raw, []byte(`"desk"`)) {
+			t.Fatalf("%s after forgetting laptop: %s (%v)", name, raw, err)
+		}
+	}
+	catalog, err := orcarpc.ReadSavedRemoteCatalog(root)
+	if rows := catalog.Summaries(); err != nil || len(rows) != 1 || rows[0].ID != "desk" {
+		t.Fatalf("catalog after forgetting laptop: %+v (%v)", rows, err)
+	}
+	if err := orcarpc.ForgetSavedRemote(root, "laptop"); err == nil {
+		t.Fatal("forgetting an unknown machine reported success")
+	}
+}

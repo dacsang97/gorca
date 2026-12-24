@@ -1078,6 +1078,23 @@ func (m *agentSessionManager) botChatLive(sessionID string) bool {
 	return rec != nil && rec.Bot != nil && !rec.Bot.Retired
 }
 
+// botChatDeleteRefusal is why a bot's chat may not be deleted, nil when it may: a live Home Chat
+// is where the bot's mail and connectors land, and a group member chat is the room's.
+func (m *agentSessionManager) botChatDeleteRefusal(sessionID string) *orcarpc.RPCError {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec := m.sessions[sessionID]
+	switch {
+	case rec == nil || rec.Bot == nil || rec.Bot.Retired:
+		return nil
+	case rec.Bot.GroupID != "":
+		return rpcError("chat_delete_group", "A group room's chat can't be deleted")
+	case rec.Bot.Home:
+		return rpcError("chat_delete_home", "A managed agent's Home Chat can't be deleted")
+	}
+	return nil
+}
+
 // reattachBotChatsToHome reattaches a bot's live home/side chats to its current home folder
 // workspace and clears tab/workspace detachment flags left by older tab closes or a restored home.
 // Empty sessionID checks every non-retired, non-group, non-look-around chat owned by b.

@@ -11,7 +11,7 @@ type Chat struct {
 	Unseen, NeedsReply                bool
 	LastAnswer                        string
 	ID, Title, Agent, Status, LastAsk string
-	UpdatedAt                         int64
+	CreatedAt, UpdatedAt              int64
 	Home, Closed                      bool
 	// GroupID is the room a member chat belongs to; such a chat is not one of the bot's own.
 	GroupID string
@@ -111,7 +111,10 @@ type LocalState struct {
 	Groups                                          []Group
 	Room                                            Room
 	GroupID, ThreadID, ChatID, Confirm, ActionError string
-	Drafts                                          map[string]string
+	// closedTabs are the chats whose tab the owner closed on a bot's page, by chat ID. They
+	// outlive a visit to another bot; opening a chat again brings its tab back.
+	closedTabs map[string]bool
+	Drafts     map[string]string
 	// picks are the bots picked in a draft, by its key.
 	picks map[string]*uikit.MentionPicks
 }
@@ -139,6 +142,8 @@ type LocalActions struct {
 	OnThread         func(Group)
 	OnSuggestion     func(Bot, string, string)
 	OnStopWorker     func(Bot, Work)
+	// OnDeleteChat deletes one of the bot's chats for good; never its Home Chat.
+	OnDeleteChat func(b Bot, chatID string)
 }
 
 func (s *State) openPage(name string) {

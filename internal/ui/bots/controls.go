@@ -244,6 +244,12 @@ func (v *view) botFace(get func() face, size float32) ui.Element {
 	})).Children(func() { v.picture(get, size, size*0.53, v.p.TextSecondary) })
 }
 
+// RenderFace draws a bot's round face outside the Bots area, such as on its Activity row.
+func RenderFace(s *State, b Bot, size float32, p theme.Palette) {
+	v := newView(s, Callbacks{Palette: p})
+	v.botFace(func() face { return faceOf(b) }, size).Style(style.Radius(size / 2))
+}
+
 // clock moves the ages a list shows, for as long as the list does.
 type clock struct{ passed *ui.Signal[int] }
 

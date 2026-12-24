@@ -158,7 +158,7 @@ func (v *view) botChats(row func() botRow, ago clock) {
 	list := func(get func(botRow) []chatRow) {
 		chats := ui.NewMemoFunc(func() []chatRow { return get(row()) }, slices.Equal)
 		ui.ForStore(chats, func(ch chatRow) string { return ch.id }, func(ch *ui.Store[chatRow]) {
-			v.chatRow(ch.Get, ago, false, func() { v.openChat(id, ch.Peek().id, ch.Peek().home) })
+			v.chatRow(ch.Get, ago, false, func() { v.openChat(id, ch.Peek().id, ch.Peek().home) }, v.deleteChat(id))
 		})
 	}
 	ui.Column().Style(fill, style.Padding(0, 0, 0, 12), style.Gap(4)).Children(func() {
@@ -183,9 +183,43 @@ func (v *view) botChats(row func() botRow, ago clock) {
 	})
 }
 
-// chatRow is a chat of a list. preview adds the first line of its last answer.
-func (v *view) chatRow(row func() chatRow, ago clock, preview bool, open func()) {
+// deleteChat is the bot's chat rows' way to delete a chat, nil where chats cannot be deleted.
+func (v *view) deleteChat(botID string) func(chatID string) {
+	if v.cb.OnDeleteChat == nil {
+		return nil
+	}
+	return func(chatID string) {
+		if b := v.s.byID(botID); b != nil {
+			v.cb.OnDeleteChat(*b, chatID)
+		}
+	}
+}
+
+// chatRow is a chat of a list. preview adds the first line of its last answer. del deletes the
+// chat, from the row's menu and after a confirmation under the row; the Home Chat is never
+// offered, as that is where the bot's mail and connectors land.
+func (v *view) chatRow(row func() chatRow, ago clock, preview bool, open func(), del func(chatID string)) {
 	p := v.p
+	id := ui.Untrack(row).id
+	confirm := "delete-chat-" + id
+	defer func() {
+		if del == nil {
+			return
+		}
+		ui.Show(v.read(func() bool { return v.s.Confirm == confirm }), func() {
+			ui.Row().Key("confirm-"+id).Style(fill, style.Align(style.Center), style.Gap(4), style.Padding(0, 6)).Children(func() {
+				ui.Text("Delete this chat?").Style(grow, v.small(p.TextSecondary), oneLine)
+				v.action("keep-chat-"+id, "Cancel", nil, func() { v.s.Confirm = "" })
+				uikit.Button("Delete", p, uikit.ButtonProps{Variant: uikit.BtnDanger, Size: theme.SizeSM}).
+					Key("delete-chat-" + id).OnClick(func() {
+					v.change(func() {
+						v.s.Confirm = ""
+						del(id)
+					})
+				})
+			})
+		})
+	}()
 	label := func() string { return row().label }
 	answered := func() bool { return preview && row().answer != "" }
 	active := style.Background(p.BgActive)
@@ -193,6 +227,14 @@ func (v *view) chatRow(row func() chatRow, ago clock, preview bool, open func())
 		Style(fill, style.Height(24), style.Padding(0, 6), style.Radius(theme.RadiusSM), style.Cursor(style.CursorPointer), v.hoverFill(),
 			style.When(func() bool { return row().active }, active, style.Hover(active))).
 		OnClick(func() { v.change(open) })
+	if del != nil {
+		b.ContextMenu(func(m *ui.Menu) {
+			m.Item("Open").OnClick(func() { v.change(open) })
+			if !row().home {
+				m.Item("Delete chat…").OnClick(func() { v.change(func() { v.s.Confirm = confirm }) })
+			}
+		})
+	}
 	if preview {
 		b.Style(style.When(answered, style.Height(46), style.Direction(style.Vertical), style.Align(style.Start), style.Gap(theme.Space1)))
 	}

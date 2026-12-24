@@ -44,6 +44,9 @@ func (a *App) Refresh() {
 	if !a.migrationRequired() {
 		a.Sidebar.SyncMachineScope(a.Layout, a.Layout.SidebarMachineScope)
 		a.pollBotsMeta(a.currentSection() == apprail.SectionBots)
+		if a.Sidebar.PruneActivityCleared(a.machineCatalogsForSidebar(snap)) {
+			a.saveAppPreferences()
+		}
 	}
 	a.syncVisibleTerminals()
 	a.cancelOtherBotPermissions(a.Bots.PanelBotID(), a.botsMeta.responder)

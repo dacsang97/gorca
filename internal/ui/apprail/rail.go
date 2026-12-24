@@ -33,8 +33,6 @@ type Props struct {
 	OnSelectAutomations               func()
 	OnOpenPairing                     func()
 	OnOpenSettings                    func()
-	ShowBots, BotsAttention           func() bool
-	OnSelectBots                      func()
 }
 
 // HandleWorkspacesClick computes the next section and `SidebarCollapsed` state when the user clicks
@@ -113,13 +111,6 @@ func Render(props Props) {
 						active: on(SectionAutomations), dot: props.AutomationsAttention, dotColor: p.Warning,
 						tooltip: either(props.AutomationsAttention, "Scheduled Automations · Run needs attention", "Scheduled Automations"),
 					})
-					ui.Show(func() bool { return rx.On(props.ShowBots) }, func() {
-						railButton(p, icons.Bot, button{
-							title: "Bots", box: theme.ControlMD, onClick: props.OnSelectBots,
-							active: on(SectionBots), dot: props.BotsAttention, dotColor: p.Warning,
-							tooltip: either(props.BotsAttention, "Bots · A bot needs you", "Bots"),
-						})
-					})
 				})
 
 				ui.Box().Style(s.Grow(1), s.Width(s.Fill))
@@ -149,7 +140,6 @@ func Render(props Props) {
 type button struct {
 	title    string
 	tooltip  func() string
-	box      float32 // theme.ControlSM when 0
 	active   func() bool
 	dot      func() bool
 	dotColor s.Color
@@ -157,11 +147,8 @@ type button struct {
 }
 
 func railButton(p theme.Palette, icon *ui.SVG, b button) {
-	if b.box == 0 {
-		b.box = theme.ControlSM
-	}
 	el := uikit.ActionIcon(icon, p, uikit.ActionIconProps{
-		BoxSize: b.box, GlyphSize: 15, Title: b.title, TooltipRight: true, Active: b.active,
+		BoxSize: theme.ControlSM, GlyphSize: 15, Title: b.title, TooltipRight: true, Active: b.active,
 		Dot: func() s.Color {
 			if rx.On(b.dot) {
 				return b.dotColor

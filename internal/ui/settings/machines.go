@@ -248,7 +248,9 @@ func (v *view) runtimeMachineRow(id string, item func() machine, icon *ui.SVG) {
 				}).Label(named("Rename machine ")).OnClick(func() { s.beginMachineRename(id) })
 			}
 			if cb.OnRemoveRemote != nil {
-				ui.Show(func() bool { return !item().unavailable }, func() {
+				// A link GOrca cannot use still goes from a catalog of its own; in one shared with Orca
+				// Desktop it is Orca's to remove.
+				ui.Show(func() bool { return !item().unavailable || !rx.On(cb.SharedRemoteCatalog) }, func() {
 					uikit.Button("Remove…", p, uikit.ButtonProps{
 						Size: theme.SizeSM, Disabled: follow(v, func() bool { return s.RemoteBusy || s.SwitchingMachine }),
 						Tooltip: "Remove the saved link.",

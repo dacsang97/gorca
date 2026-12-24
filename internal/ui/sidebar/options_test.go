@@ -116,7 +116,8 @@ func TestRailActivityFiltersAndReset(t *testing.T) {
 		t.Fatal(tester.Texts())
 	}
 	click("Clear all filters")
-	if !tester.HasText("Run tests") || !tester.HasText("Broken build") || s.FilterActive() {
+	// The inbox never lists work that merely runs.
+	if tester.HasText("Run tests") || !tester.HasText("Finished") || !tester.HasText("Broken build") || s.FilterActive() {
 		t.Fatal(tester.Texts())
 	}
 }

@@ -1520,6 +1520,14 @@ func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) ma
 			if st != "idle" {
 				updAt = max(updAt, (nowSessMS/60_000)*60_000)
 			}
+			since := rec.UpdatedAt
+			if st == "idle" {
+				// A chat at rest says how its last turn ended, as a terminal agent does, so
+				// what it finished or failed reaches Activity.
+				if state, at := lastTurnOutcome(rec); state != "" {
+					st, since = state, at
+				}
+			}
 			convName := orcarpc.ConversationTitleOrEmpty(rec.Title, rec.Agent)
 			extraRows = append(extraRows, agentRow{
 				wtID: rec.WorktreeID,
@@ -1530,7 +1538,7 @@ func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) ma
 					State:               st,
 					AgentType:           rec.Agent,
 					ConversationName:    convName,
-					StateStartedAt:      rec.UpdatedAt,
+					StateStartedAt:      since,
 					UpdatedAt:           updAt,
 					StructuredHostOwned: true,
 				},
@@ -3064,6 +3072,11 @@ func (s *runtimeServer) dispatchAgentSessionRemaining(ctx context.Context, princ
 			return nil, rpcError("invalid_argument", "Invalid sessionId"), true
 		}
 		if s.agentSessions != nil && p.SessionID != "" {
+			if req.Method == "agentSession.delete" {
+				if refusal := s.agentSessions.botChatDeleteRefusal(p.SessionID); refusal != nil {
+					return nil, refusal, true
+				}
+			}
 			s.agentSessions.closeOrDeleteSession(ctx, p.SessionID, req.Method == "agentSession.delete")
 		}
 		return map[string]any{"ok": true}, nil, true

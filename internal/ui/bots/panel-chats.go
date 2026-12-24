@@ -84,7 +84,18 @@ func (v *view) panelChats() {
 			})
 			ui.ForStore(chats, func(ch panelChat) string { return ch.chat.id }, func(row *ui.Store[panelChat]) {
 				chat := func() chatRow { return row.Get().chat }
-				v.chatRow(chat, ago, true, func() { v.openChat(v.botID, chat().id, chat().home) })
+				id := row.Peek().chat.id
+				del := v.deleteChat(v.botID)
+				ui.Row().Key("chat-box-"+id).Group().Style(fill, style.Align(style.Start), style.Gap(2)).Children(func() {
+					ui.Column().Style(grow).Children(func() {
+						v.chatRow(chat, ago, true, func() { v.openChat(v.botID, chat().id, chat().home) }, del)
+					})
+					// The Home Chat stays: it is where the bot's mail and connectors land.
+					ui.Show(func() bool { return del != nil && !chat().home }, func() {
+						uikit.ActionIcon(icons.Trash, v.p, uikit.ActionIconProps{TitleFunc: func() string { return "Delete chat " + chat().label }, Tooltip: "Delete chat", BoxSize: 24, GlyphSize: 13}).
+							Key("chat-delete-" + id).OnClick(func() { v.change(func() { s.Confirm = "delete-chat-" + id }) })
+					})
+				})
 				ui.Show(func() bool { return len(row.Get().workers) > 0 }, func() {
 					ui.Column().Key("workers-"+row.Peek().chat.id).Style(fill, style.Padding(0, 0, 0, theme.Space4)).Children(func() {
 						ui.For(func() []Work { return row.Get().workers }, workKey, v.worker)

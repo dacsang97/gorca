@@ -81,9 +81,9 @@ func (v *view) projectsModel() projectsModel {
 	}
 	for i := range machines {
 		m := &machines[i]
-		if m.ID == "" && len(botHomes) > 0 {
+		if len(botHomes) > 0 {
 			visible := *m
-			visible.Spaces = slices.DeleteFunc(slices.Clone(m.Spaces), func(w state.Worktree) bool { return botHomes[w.ID] })
+			visible.Spaces = slices.DeleteFunc(slices.Clone(m.Spaces), func(w state.Worktree) bool { return botHomes[agentMachineKey(m.ID, w.ID)] })
 			m = &visible
 		}
 		children, shown, all := st.workspaceRows(m, d.snap.HostFilter, f)

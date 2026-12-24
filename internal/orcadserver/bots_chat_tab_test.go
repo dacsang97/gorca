@@ -149,3 +149,51 @@ func TestDirectRemovalOfBotAndGroupHomeWorkspaceIsRefused(t *testing.T) {
 		t.Fatalf("folderWorkspace.delete on group home: got %+v, want invalid_argument", rpcErr)
 	}
 }
+
+// A bot's side chat can be deleted for good; its live Home Chat cannot.
+func TestDeletingABotChatSparesItsHome(t *testing.T) {
+	e := newBotChatEnv(t)
+	id := e.mustCall(t, "bots.create", map[string]any{"name": "Scout"})["bot"].(map[string]any)["id"].(string)
+	home := e.mustCall(t, "bots.chat.open", map[string]any{"botId": id})["sessionId"].(string)
+	side := e.mustCall(t, "bots.session.start", map[string]any{"botId": id})["sessionId"].(string)
+	del := func(session string) string {
+		_, err := e.srv.dispatch(t.Context(), nil, localrpc.Request{Method: "agentSession.delete", Params: mustJSON(map[string]string{"sessionId": session})})
+		if err == nil {
+			return ""
+		}
+		return err.Code
+	}
+	if code := del(home); code != "chat_delete_home" || !e.session(home).Bot.Home {
+		t.Fatalf("deleting the Home Chat: code %q", code)
+	}
+	if code := del(side); code != "" {
+		t.Fatalf("deleting a side chat was refused: %s", code)
+	}
+	chats, _ := json.Marshal(e.mustCall(t, "bots.chats", map[string]any{"botId": id, "all": true})["chats"])
+	if strings.Contains(string(chats), side) || !strings.Contains(string(chats), home) {
+		t.Fatalf("chats after the delete: %s", chats)
+	}
+}
+
+// A chat at rest reports how its newest turn ended, so a finished or failed turn reaches Activity.
+func TestLastTurnOutcomeIsTheNewestReceipt(t *testing.T) {
+	rec := &persistedAgentSession{}
+	if state, _ := lastTurnOutcome(rec); state != "" {
+		t.Fatalf("a chat that ran no turn reports %q", state)
+	}
+	rec.TurnReceipts = map[string]agentTurnCompletionReceipt{
+		"a": {Status: "failed", FinishedAt: 10},
+		"b": {Status: "completed", FinishedAt: 30},
+	}
+	if state, at := lastTurnOutcome(rec); state != "done" || at != 30 {
+		t.Fatalf("outcome %q at %d", state, at)
+	}
+	rec.TurnReceipts["c"] = agentTurnCompletionReceipt{Status: "failed", FinishedAt: 40}
+	if state, at := lastTurnOutcome(rec); state != "failed" || at != 40 {
+		t.Fatalf("outcome %q at %d", state, at)
+	}
+	rec.TurnReceipts["d"] = agentTurnCompletionReceipt{Status: "cancelled", FinishedAt: 50}
+	if state, _ := lastTurnOutcome(rec); state != "" {
+		t.Fatalf("a cancelled turn reports %q", state)
+	}
+}

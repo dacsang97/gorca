@@ -399,6 +399,24 @@ type agentTurnCompletionReceipt struct {
 	FinishedAt int64               `json:"finishedAt"`
 }
 
+// lastTurnOutcome is the agent state a chat at rest reports for its newest finished turn, and
+// when that turn ended: "done", "failed", or "" for a cancelled turn or a chat that ran none.
+func lastTurnOutcome(rec *persistedAgentSession) (state string, at int64) {
+	var last agentTurnCompletionReceipt
+	for _, r := range rec.TurnReceipts {
+		if r.FinishedAt > last.FinishedAt {
+			last = r
+		}
+	}
+	switch last.Status {
+	case "completed":
+		return "done", last.FinishedAt
+	case "failed":
+		return "failed", last.FinishedAt
+	}
+	return "", 0
+}
+
 // sessionSchema is the stored form of a chat. Records of an earlier schema
 // are converted when they load.
 const sessionSchema = 2
