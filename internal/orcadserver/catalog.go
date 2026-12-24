@@ -751,11 +751,10 @@ func parseGitWorktrees(repo orcarpc.RepoInfo, data []byte, ws profile.Workspace,
 			if row.IsMainWorktree {
 				row.DisplayName = repo.Label()
 			} else if row.Branch != "" {
-				row.DisplayName = strings.TrimPrefix(row.Branch, "refs/heads/")
+				row.DisplayName = row.Branch
 			} else {
 				row.DisplayName = filepath.Base(row.Path)
 			}
-			row.Branch = strings.TrimPrefix(row.Branch, "refs/heads/")
 			row.Active = workspace.WorktreeIDsEqual(row.ID, activeWT)
 			applyWorktreeMeta(&row, ws)
 			out = append(out, row)
@@ -785,7 +784,9 @@ func parseGitWorktrees(repo orcarpc.RepoInfo, data []byte, ws profile.Workspace,
 		case "HEAD":
 			row.Head = string(value)
 		case "branch":
-			row.Branch = string(value)
+			if name, ok := bytes.CutPrefix(value, []byte("refs/heads/")); ok {
+				row.Branch = string(name)
+			}
 		case "bare":
 			bare = true
 		case "prunable":
