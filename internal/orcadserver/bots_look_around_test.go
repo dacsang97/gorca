@@ -423,10 +423,9 @@ func TestLookAroundRunSuggestsAndTheOwnerActs(t *testing.T) {
 		t.Fatalf("a dismissed suggestion again: %v", err)
 	}
 
-	// A codex bot's look is refused.
-	e.mustCall(t, "bots.update", map[string]any{"botId": e.beta, "updates": map[string]any{"agent": "codex"}})
-	if out := e.mustCall(t, "bots.lookAround.lookNow", map[string]any{"botId": e.beta}); out["refused"] != "unsupported" {
-		t.Fatalf("codex: %+v", out)
+	// A bot with Look around off is not looked for, whatever its agent.
+	if out := e.mustCall(t, "bots.lookAround.lookNow", map[string]any{"botId": e.beta}); out["refused"] != "off" {
+		t.Fatalf("a bot that is off: %+v", out)
 	}
 
 	// Turned off: no Up next, no looks.
@@ -578,6 +577,10 @@ func TestLookAroundGhStaysOnGitHub(t *testing.T) {
 	} {
 		if got := lookAroundAllows(cmd); got != want {
 			t.Errorf("%q: allowed=%v, want %v", cmd, got, want)
+		}
+		// The same answer for claude (programs by the absolute path orcad found).
+		if _, ok := lookAroundCommand(cmd, map[string]string{"gorca": "/opt/gorca", "gh": "/opt/gh"}); ok != want {
+			t.Errorf("%q (claude's paths): allowed=%v, want %v", cmd, ok, want)
 		}
 	}
 }

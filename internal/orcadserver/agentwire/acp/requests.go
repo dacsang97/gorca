@@ -190,6 +190,7 @@ func (d *driver) permission(o *out, m message) {
 		input = agyInput(input)
 	}
 	ask.ToolName = tc.Name
+	ask.ToolCallID = tc.ToolCallID
 	if antigravity && tc.Kind == "execute" {
 		ask.ToolName = "execute"
 	}
@@ -201,6 +202,9 @@ func (d *driver) permission(o *out, m message) {
 		}
 	}
 	ask.ToolName = label(ask.ToolName, tc.Kind)
+	if present(input) {
+		ask.Input = input
+	}
 	ask.Detail = permissionDetail(input, tc.Content)
 	// GOrca's prompt rules make omp ask about every bot shell call and drop an "always" answer to
 	// one, so such a choice is not offered where a "once" one stands in for it. pr.Options keeps

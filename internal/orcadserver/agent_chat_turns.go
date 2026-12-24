@@ -658,6 +658,14 @@ func (m *agentSessionManager) spawnRelay(
 	botID := botIDOf(rec)
 	m.toolTokens[toolTok] = toolTokenEnv(rec, sessionID, wtID)
 	m.mu.Unlock()
+	var look *lookLaunched
+	if readOnly {
+		if opts.BotMode == "" {
+			return errors.New("a look around runs only as a bot chat")
+		}
+		// A look never resumes: whatever session an agent holds is not one it may reopen.
+		opts.ResumeID = ""
+	}
 	if opts.BotMode != "" {
 		agent := spec.id
 		args := relayAgentArgs(agent, opts.Model, opts.Effort, opts.BotMode, opts.AddDirs, opts.ResumeID, true, opts.Cwd)
@@ -675,7 +683,7 @@ func (m *agentSessionManager) spawnRelay(
 			}
 			m.mu.Unlock()
 		}
-		if agent == "omp" {
+		if agent == "omp" && !readOnly {
 			extra, oErr := m.ompLaunchExtra(relayDir)
 			if oErr != nil {
 				return oErr
@@ -689,9 +697,11 @@ func (m *agentSessionManager) spawnRelay(
 			}
 		}
 		if readOnly {
-			if args = lookAroundAgentArgs(agent, opts.Model, opts.Effort, opts.ResumeID, opts.Cwd, m.server.root); args == nil {
-				return fmt.Errorf("look around runs on claude bots for now")
+			l, lErr := m.lookAroundLaunch(agent, binPath, opts, relayDir)
+			if lErr != nil {
+				return lErr
 			}
+			look, args = &l, l.Args
 		}
 		launch.Args = args
 	}
@@ -725,6 +735,12 @@ func (m *agentSessionManager) spawnRelay(
 		ExtraEnv:          extraEnv,
 	})
 
+	exactEnv := false
+	if look != nil && look.IsolatedEnv {
+		// The agent gets only the variables a look needs, and a PATH of orcad's own folder.
+		childEnv = lookAroundIsolatedEnv(childEnv, look.PathDir, look.Home)
+		exactEnv = true
+	}
 	specBytes, _ := json.Marshal(relayLaunchSpec{
 		SessionID:   sessionID,
 		Provider:    spec.id,
@@ -733,6 +749,7 @@ func (m *agentSessionManager) spawnRelay(
 		Cwd:         opts.Cwd,
 		Env:         childEnv,
 		EnvToDelete: append(envToDelete, lookScrub...),
+		EnvExact:    exactEnv,
 	})
 	if err := orcad.WritePrivateFileAtomic(filepath.Join(relayDir, "launch.json"), specBytes); err != nil {
 		return err
@@ -992,6 +1009,8 @@ type reduceEffects struct {
 	dismiss []string
 	// retire ends the provider process, which can no longer be talked to.
 	retire bool
+	// lookViolation: a look around's tool ran without orcad's allow; the look ends.
+	lookViolation string
 }
 
 // rowByID finds a row from the end, where live rows are.
@@ -1086,6 +1105,9 @@ func (m *agentSessionManager) reduceEventsLocked(rec *persistedAgentSession, eve
 			if m.upsertRowLocked(rec, ev.Item, now, touch) {
 				fx.urgent = true
 			}
+			if why := lookToolViolationLocked(rec, ev.Item); why != "" && fx.lookViolation == "" {
+				fx.lookViolation = why
+			}
 
 		case agentwire.PromptOpened:
 			p := ev.Prompt
@@ -1131,7 +1153,8 @@ func (m *agentSessionManager) reduceEventsLocked(rec *persistedAgentSession, eve
 				pr := rec.PendingPrompts[itemID]
 				pr.Provider = rec.Agent
 				pr.ToolName = p.ToolName
-				_ = json.Unmarshal(p.Input, &pr.OriginalInput)
+				pr.ToolCallID = p.ToolCallID
+				pr.InputOK = json.Unmarshal(p.Input, &pr.OriginalInput) == nil && pr.OriginalInput != nil
 			}
 			touch(it)
 			fx.urgent = true
@@ -1470,6 +1493,9 @@ func (m *agentSessionManager) settleLocked(rec *persistedAgentSession, fx reduce
 // afterReduce runs what a reduction asked for that must not hold the lock.
 func (m *agentSessionManager) afterReduce(rec *persistedAgentSession, fx reduceEffects) {
 	sid := rec.SessionID
+	if fx.lookViolation != "" {
+		m.endLookForViolation(sid, fx.lookViolation)
+	}
 	for _, id := range fx.botPrompts {
 		m.onBotPromptOpened(sid, id)
 	}

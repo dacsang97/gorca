@@ -203,6 +203,16 @@ var botItemsMigrations = []string{
 		added_at INTEGER NOT NULL,
 		PRIMARY KEY (bot_id, name)
 	);`,
+	// 10: each look around that started (when, scheduled or asked for, and whether it failed): the
+	// daily limits and the run of failures that turns a bot's Look around off count these.
+	`CREATE TABLE IF NOT EXISTS bot_look_runs (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		bot_id TEXT NOT NULL,
+		started_at INTEGER NOT NULL,
+		kind TEXT NOT NULL CHECK(kind IN ('slot','now')),
+		failed INTEGER
+	);
+	CREATE INDEX IF NOT EXISTS idx_bot_look_runs_bot ON bot_look_runs(bot_id, started_at DESC);`,
 }
 
 // botItemsGoSteps run with the migration of the same index, in its transaction, for what SQLite

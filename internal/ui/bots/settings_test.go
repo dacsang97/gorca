@@ -62,10 +62,11 @@ func TestBotSettingsPanel(t *testing.T) {
 	if agent != "omp" {
 		t.Fatal(agent)
 	}
-	b = BotFromRecord(map[string]any{"id": "b", "agent": "codex"})
+	b = BotFromRecord(map[string]any{"id": "b", "agent": "codex", "lookAroundSupported": false, "lookAroundWhy": "Codex can’t look around yet."})
 	s.Rev.Touch()
 	tt.Frame()
-	if tt.HasText("Memory upkeep") || tt.HasText("Look around") {
+	// Memory upkeep is claude's; Look around is shown for every agent, with why it is off for this one.
+	if tt.HasText("Memory upkeep") || !tt.HasText("Look around") || !tt.HasText("Not available for Codex") {
 		t.Fatal(tt.Texts())
 	}
 	checkReactive(t, tt)

@@ -64,7 +64,7 @@ func (v *view) settingsRoot() {
 			},
 		)
 	})
-	ui.Show(func() bool { return v.bot().Agent == "claude" }, func() { v.inset("Schedule", v.scheduleRows) })
+	v.inset("Schedule", v.scheduleRows)
 	v.inset("Items", func() {
 		v.prefRow(pref{icon: icons.Clock, title: "Stale after", control: func() {
 			options := make([]uikit.Option[string], len(staleDays))
@@ -120,10 +120,20 @@ func (v *view) settingsRoot() {
 	})
 }
 
-// scheduleRows are what the bot does by itself.
+// scheduleRows are what the bot does by itself. Memory upkeep runs on claude only; Look around is
+// shown for every agent, with why it is off where the agent cannot look.
 func (v *view) scheduleRows() {
-	v.divided(func() {
+	model := v.lookModel()
+	look := func() {
 		v.prefRow(pref{icon: icons.Search, title: "Look around", open: v.openPreferences("Look around"), control: v.lookSwitch(), value: func() string {
+			switch m := model(); m.Kind {
+			case lookUnavailable:
+				return m.Detail
+			case lookRunning:
+				return "Looking…"
+			case lookFailed:
+				return "Failed"
+			}
 			if b := v.bot(); b.LookAroundOn {
 				for _, opt := range lookFrequencies {
 					if b.LookAroundAt == opt.id {
@@ -133,16 +143,24 @@ func (v *view) scheduleRows() {
 			}
 			return ""
 		}})
-	}, func() {
+	}
+	upkeep := func() {
 		v.prefRow(pref{icon: icons.Clock, title: "Memory upkeep", open: v.openPreferences("Memory upkeep"), control: v.upkeepSwitch(), value: func() string {
 			b := v.bot()
 			return choose(b.TidyUpOn, b.TidyAt, "")
 		}})
-	})
+	}
+	ui.Show(func() bool { return v.bot().Agent == "claude" }, func() { v.divided(look, upkeep) }, func() { v.divided(look) })
 }
 
 func (v *view) lookSwitch() func() {
-	return v.prefSwitch("Look around", func(b Bot) bool { return b.LookAroundOn }, func(on bool) { v.cb.OnLookAround(v.bot(), on) })
+	return func() {
+		v.toggle(func() bool { return v.bot().LookAroundOn }, func(on bool) { v.cb.OnLookAround(v.bot(), on) }, uikit.SwitchProps{
+			Label: "Toggle Look around", Size: theme.SizeSM,
+			// An agent that cannot look cannot be switched on; one saved as on can be switched off.
+			Disabled: func() bool { b := v.bot(); return b.LookUnavailable && !b.LookAroundOn },
+		}).Key("toggle-Look around")
+	}
 }
 
 func (v *view) upkeepSwitch() func() {

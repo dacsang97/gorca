@@ -48,6 +48,12 @@ type botSessionState struct {
 	FirstRunTurn string `json:"firstRunTurn,omitempty"`
 	// LookAround: a look-around run's chat (P12): it runs read-only, and its tool token too.
 	LookAround bool `json:"lookAround,omitempty"`
+	// LookAllowed and LookDenied: the tool calls of a look around that orcad answered allow once
+	// or reject once; a call that runs without the first, or after the second, ends the look.
+	LookAllowed []string `json:"lookAllowed,omitempty"`
+	LookDenied  []string `json:"lookDenied,omitempty"`
+	// LookViolation: why such a look was ended.
+	LookViolation string `json:"lookViolation,omitempty"`
 	// ToolsHash: the bot's tools as its live agent started with them (P13); another means restart.
 	ToolsHash string `json:"toolsHash,omitempty"`
 	// GroupID, GroupThreadID: a group member chat, serving that room (P10).

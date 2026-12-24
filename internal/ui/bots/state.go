@@ -49,6 +49,9 @@ type Bot struct {
 	WeekdaysOnly                         bool
 	LookAroundOn                         bool
 	LookAroundAt                         string
+	LookUnavailable                      bool   // the bot's agent cannot look around
+	LookWhy                              string // why it cannot
+	LookNeedsTurningOn                   bool   // saved as on elsewhere: its owner turns it on here
 	ItemsStale                           string // days a planned item may sit untouched: "3", "7" (default), "14", "30" or "never"
 	WorkspaceID                          string // the bot home's folder workspace, as orcad names workspaces ("folder:<id>")
 	ProjectID                            string // the registered project the bot is bound to, "" for none
@@ -98,6 +101,12 @@ func BotFromRecord(r map[string]any) Bot {
 	b.Folder = str("folder")
 	b.TidyUpOn, b.TidyEvery, b.TidyAt = true, "night", "03:00"
 	b.LookAroundAt, b.WeekdaysOnly = "every-4h", true
+	// An orcad that does not say whether the agent can look is taken as able to.
+	if v, ok := r["lookAroundSupported"].(bool); ok {
+		b.LookUnavailable = !v
+	}
+	b.LookWhy = str("lookAroundWhy")
+	b.LookNeedsTurningOn, _ = r["lookAroundNeedsTurningOn"].(bool)
 	b.ItemsStale = "7"
 	switch v := r["itemsStale"].(type) {
 	case float64:
@@ -228,6 +237,7 @@ type Automation struct {
 
 // Detail is what the selected bot's page shows, loaded from orcad.
 type Detail struct {
+	Look        LookState
 	Memory      []MemoryRow
 	Chats       []Chat
 	Suggestions []Suggestion
@@ -269,7 +279,7 @@ type State struct {
 }
 
 func NewState() *State {
-	return &State{Panel: newDetailPanel(), LocalState: LocalState{Drafts: map[string]string{}}, IsDesktop: true, KeysShownAt: map[string]time.Time{}, Details: map[string]*Detail{}, Busy: map[string]bool{}, Revealed: map[string]string{}, NewKeys: map[string]string{}, PrecheckDrafts: map[string]string{}}
+	return &State{Panel: newDetailPanel(), LocalState: LocalState{Drafts: map[string]string{}, Asks: map[string]string{}}, IsDesktop: true, KeysShownAt: map[string]time.Time{}, Details: map[string]*Detail{}, Busy: map[string]bool{}, Revealed: map[string]string{}, NewKeys: map[string]string{}, PrecheckDrafts: map[string]string{}}
 }
 
 func (s *State) Selected() *Bot { return s.byID(s.SelectedID) }
@@ -416,6 +426,7 @@ func (s *State) Apply(r Refresh) bool {
 		}
 		if nd := r.Details[b.ID]; nd != nil {
 			d.Memory = nd.Memory
+			d.Look = nd.Look
 			d.Chats, d.Suggestions, d.Work = nd.Chats, nd.Suggestions, nd.Work
 			d.Items, d.Tools, d.Hooks = nd.Items, nd.Tools, nd.Hooks
 			d.Inherited, d.HostServers, d.ToolsError = nd.Inherited, nd.HostServers, nd.ToolsError
@@ -433,3 +444,14 @@ func (s *State) Apply(r Refresh) bool {
 }
 
 func strOf(m map[string]any, k string) string { v, _ := m[k].(string); return v }
+
+// LookState is what a bot's Look around is doing, as orcad's activity answer says.
+type LookState struct {
+	Read    bool // the answer was read
+	Failed  bool // reading it failed: nothing is known, which is not the same as nothing to show
+	Running bool
+	// Times are Unix milliseconds; zero means never or none.
+	LastLookedAt, TookMs, NextAt int64
+	// Error is what went wrong on the last look, or why Look around turned itself off.
+	Error string
+}

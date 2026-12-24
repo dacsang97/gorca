@@ -1351,3 +1351,70 @@ func TestAlwaysChoicesOnlyWhereOMPKeepsThem(t *testing.T) {
 		t.Fatalf("a request with only always choices offers %s", got)
 	}
 }
+
+// omp's approval of a read, glob or grep names nothing: no name, no kind, no title. A look's
+// decider needs the call's id and its input; the driver takes the input from the request, else from
+// the call's row, and the name from the row.
+func TestPermissionCarriesTheCallsIdAndInput(t *testing.T) {
+	ask := func(id int, call, toolCall string) string {
+		return fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"session/request_permission","params":{"sessionId":"%s","toolCall":{"toolCallId":%q%s},"options":[{"optionId":"allow_once","name":"Allow once","kind":"allow_once"},{"optionId":"reject_once","name":"Reject","kind":"reject_once"}]}}`, id, ompSession, call, toolCall)
+	}
+	prompt := func(t *testing.T, events []agentwire.Event) *agentwire.Prompt {
+		t.Helper()
+		wantKinds(t, events, agentwire.PromptOpened)
+		return events[0].Prompt
+	}
+	t.Run("a request with no name and no kind", func(t *testing.T) {
+		h := running(t, OMP, agentwire.Options{Cwd: "/w", BotMode: "default"})
+		events, _ := h.apply(ask(1, "c1", `,"rawInput":{"path":"a.md"}`))
+		p := prompt(t, events)
+		if p.ToolCallID != "c1" || string(p.Input) != `{"path":"a.md"}` || p.ToolName != "" {
+			t.Fatalf("%+v name=%q input=%s", p, p.ToolName, p.Input)
+		}
+	})
+	t.Run("the name and input from the call's row", func(t *testing.T) {
+		h := running(t, OMP, agentwire.Options{Cwd: "/w", BotMode: "default"})
+		h.update(ompCall("c2", `"name":"bash","title":"t","kind":"execute","rawInput":{"command":"gh pr view 1"}`))
+		events, _ := h.apply(ask(2, "c2", ``))
+		p := prompt(t, events)
+		if p.ToolCallID != "c2" || p.ToolName != "bash" || string(p.Input) != `{"command":"gh pr view 1"}` {
+			t.Fatalf("%+v name=%q input=%s", p, p.ToolName, p.Input)
+		}
+	})
+	t.Run("no row and no input", func(t *testing.T) {
+		h := running(t, OMP, agentwire.Options{Cwd: "/w", BotMode: "default"})
+		events, _ := h.apply(ask(3, "c3", ``))
+		p := prompt(t, events)
+		if len(p.Input) != 0 || p.ToolName != "" {
+			t.Fatalf("an input from nowhere: %+v", p)
+		}
+	})
+	t.Run("input that is not an object", func(t *testing.T) {
+		h := running(t, OMP, agentwire.Options{Cwd: "/w", BotMode: "default"})
+		events, _ := h.apply(ask(4, "c4", `,"rawInput":"gh pr view 1"`))
+		p := prompt(t, events)
+		var in map[string]any
+		if json.Unmarshal(p.Input, &in) == nil {
+			t.Fatalf("a string became an object: %s", p.Input)
+		}
+	})
+}
+
+// A call is not started while it only waits for its answer, and is once omp says it is under way.
+func TestToolStartedMeansUnderWay(t *testing.T) {
+	h := running(t, OMP, agentwire.Options{Cwd: "/w", BotMode: "default"})
+	events, _ := h.update(ompBashPending)
+	if events[0].Item.Tool.Started {
+		t.Fatal("a call waiting for its approval is started")
+	}
+	events, _ = h.update(`{"sessionUpdate":"tool_call_update","toolCallId":"` + bashCall + `","status":"in_progress"}`)
+	if !events[0].Item.Tool.Started {
+		t.Fatal("an in_progress call is not started")
+	}
+	h2 := running(t, OMP, agentwire.Options{Cwd: "/w", BotMode: "default"})
+	h2.update(ompBashPending)
+	events, _ = h2.update(`{"sessionUpdate":"tool_call_update","toolCallId":"` + bashCall + `","status":"failed"}`)
+	if !events[0].Item.Tool.Started {
+		t.Fatal("a failed call is not started")
+	}
+}

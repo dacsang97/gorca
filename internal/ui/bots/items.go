@@ -45,7 +45,12 @@ func (v *view) items() {
 func (v *view) itemRows() {
 	suggestions := rx.DeriveDeep(func() []Suggestion { return slices.Clone(v.detail().Suggestions) })
 	ui.For(suggestions, func(x Suggestion) string { return x.ID }, func(x Suggestion) {
-		uikit.SettingRow(x.Title, x.Why, nil, v.p, func() { v.suggestionActions(x.ID, nil) })
+		uikit.SettingRow(x.Title, x.Why, nil, v.p, func() {
+			if x.Ask != "" {
+				ui.Text("Start sends: " + x.Ask).Style(v.small(v.p.TextSecondary)).Selectable()
+			}
+			v.suggestionActions(x.ID, nil)
+		})
 	})
 	work := rx.DeriveDeep(func() []Work { return slices.Clone(v.detail().Work) })
 	ui.For(work, func(w Work) string { return w.DispatchID }, func(w Work) {
