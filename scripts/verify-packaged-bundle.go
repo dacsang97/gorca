@@ -92,7 +92,7 @@ func verifyDeb(debPath, desktopDigest string) error {
 	if control["Package"] != "gorca" || control["Architecture"] != "amd64" || control["Version"] != version {
 		return fmt.Errorf("control names %q %q %q, want gorca %s amd64", control["Package"], control["Version"], control["Architecture"], version)
 	}
-	for _, dep := range []string{"libgtk-4-1 (>= 4.14)", "libwebkitgtk-6.0-4", "zenity | kdialog"} {
+	for _, dep := range []string{"libgtk-4-1 (>= 4.14)", "libwebkitgtk-6.0-4", "zenity"} {
 		if !hasDepend(control["Depends"], dep) {
 			return fmt.Errorf("Depends %q does not include %q", control["Depends"], dep)
 		}

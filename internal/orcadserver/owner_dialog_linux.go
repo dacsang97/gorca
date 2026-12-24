@@ -5,7 +5,6 @@ package orcadserver
 import (
 	"context"
 	"errors"
-	"html"
 	"log"
 	"os"
 	"os/exec"
@@ -13,12 +12,12 @@ import (
 	"strings"
 )
 
-// linuxDialogPrograms are the programs orcad shows its confirmation with, in order of preference.
-// They are looked up at these absolute paths only (never through $PATH), and only when root owns
-// them: a program an unprivileged user could have put there must not decide a confirmation.
-// Tests replace both.
+// linuxDialogProgram is the program orcad shows its confirmation with. It is looked up at this
+// absolute path only (never through $PATH), and only when root owns it: a program an unprivileged
+// user could have put there must not decide a confirmation. kdialog is not used: it cannot make
+// Cancel the default, and it rewrites backslashes in the text it shows. Tests replace both.
 var (
-	linuxDialogPrograms  = []string{"/usr/bin/zenity", "/usr/bin/kdialog"}
+	linuxDialogProgram   = "/usr/bin/zenity"
 	trustedDialogProgram = rootsDialogProgram
 )
 
@@ -32,10 +31,11 @@ func rootsDialogProgram(program string) bool {
 // ownerDialogTimeoutSeconds is how long the box waits for an answer. orcad's own ctx ends the box too.
 const ownerDialogTimeoutSeconds = "120"
 
-// nativeOwnerDialog shows the confirmation in a zenity or kdialog box with Allow and Cancel (the
-// default). It fails closed: only a box the owner answered Allow gives nil. With no graphical
-// session, no trusted program to draw the box, or a box that could not be shown, the answer is
-// no (errNoOwnerDialog or errOwnerDeclined) and the action is done on a paired phone instead.
+// nativeOwnerDialog shows the confirmation in a zenity box with Allow and Cancel (the default).
+// Only a box the owner answered Allow gives nil. errNoOwnerDialog means there is no graphical
+// session or no trusted zenity, which a headless server's pairing takes as consent
+// (pairingOfferConsent). Everything else, a box that failed, crashed or was killed included, is
+// errOwnerDeclined: any program of the same user can make the box fail.
 //
 // Nothing checks who pressed Allow: X11 lets any program of the same user send input to any
 // window, so a program running as the user could press it; a Wayland compositor does not. The
@@ -44,60 +44,25 @@ func nativeOwnerDialog(ctx context.Context, title, detail string) error {
 	if os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
 		return errNoOwnerDialog
 	}
-	for _, program := range linuxDialogPrograms {
-		if !trustedDialogProgram(program) {
-			continue
-		}
-		args, ok := ownerDialogArgs(filepath.Base(program), title, detail)
-		if !ok {
-			continue
-		}
-		return runOwnerDialog(ctx, program, args)
+	if !trustedDialogProgram(linuxDialogProgram) {
+		log.Printf("orcad: owner confirmation could not be shown: no trusted zenity is installed")
+		return errNoOwnerDialog
 	}
-	log.Printf("orcad: owner confirmation could not be shown: no trusted zenity or kdialog is installed")
-	return errNoOwnerDialog
-}
-
-// ownerDialogArgs is the command line asking the question with the named program, which has
-// Allow and Cancel buttons, Cancel being the default. The detail is shown as plain text.
-func ownerDialogArgs(program, title, detail string) ([]string, bool) {
-	switch program {
-	case "zenity":
-		return []string{
-			"--question", "--no-markup", "--default-cancel", "--width=480", "--timeout=" + ownerDialogTimeoutSeconds,
-			"--ok-label=Allow", "--cancel-label=Cancel",
-			"--title=" + title, "--text=" + detail,
-		}, true
-	case "kdialog":
-		// kdialog reads its text as rich text: escape it, and keep its line breaks.
-		text := `<p style="white-space: pre-wrap">` + html.EscapeString(detail) + `</p>`
-		return []string{
-			"--title", title, "--yes-label", "Allow", "--no-label", "Cancel", "--defaultno", "--yesno", text,
-		}, true
-	}
-	return nil, false
-}
-
-func runOwnerDialog(ctx context.Context, program string, args []string) error {
-	cmd := exec.CommandContext(ctx, program, args...)
+	cmd := exec.CommandContext(ctx, linuxDialogProgram,
+		"--question", "--no-markup", "--default-cancel", "--width=480", "--timeout="+ownerDialogTimeoutSeconds,
+		"--ok-label=Allow", "--cancel-label=Cancel",
+		"--title="+title, "--text="+detail)
 	cmd.Env = ownerDialogEnv()
 	err := cmd.Run()
-	switch {
-	case err == nil:
+	if err == nil {
 		return nil
-	case ctx.Err() != nil:
-		return errOwnerDeclined
 	}
+	// zenity exits 1 for Cancel or a closed box, and 5 for its timeout.
 	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		// Both programs answer no with status 1 (and zenity a timeout with 5). A program that
-		// cannot open the display fails with a status of its own: that is no answer, and no.
-		if code := exit.ExitCode(); code == 1 || code == 5 {
-			return errOwnerDeclined
-		}
+	if ctx.Err() == nil && (!errors.As(err, &exit) || exit.ExitCode() != 1 && exit.ExitCode() != 5) {
+		log.Printf("orcad: owner confirmation ended without an answer: %v", err)
 	}
-	log.Printf("orcad: owner confirmation could not be shown: %v", err)
-	return errNoOwnerDialog
+	return errOwnerDeclined
 }
 
 // ownerDialogEnv is what the box needs to reach the session, and nothing else orcad was given

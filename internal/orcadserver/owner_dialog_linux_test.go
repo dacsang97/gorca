@@ -13,24 +13,20 @@ import (
 	"time"
 )
 
-// fakeDialog installs a script named like a dialog program, answering with exit status code
-// (after delaying it when sleep is set), and records its arguments one per line in the returned file.
-func fakeDialog(t *testing.T, name string, code int, sleep string) (argsFile string) {
+// fakeDialog installs a script in place of zenity that ends with the shell command end, and
+// records its arguments one per line in the returned file.
+func fakeDialog(t *testing.T, end string) (argsFile string) {
 	t.Helper()
 	dir := t.TempDir()
 	argsFile = filepath.Join(dir, "args")
-	script := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> " + argsFile + "; done\n"
-	if sleep != "" {
-		script += "sleep " + sleep + "\n"
-	}
-	script += "exit " + string(rune('0'+code)) + "\n"
-	program := filepath.Join(dir, name)
+	script := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> " + argsFile + "; done\n" + end + "\n"
+	program := filepath.Join(dir, "zenity")
 	if err := os.WriteFile(program, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	oldPrograms, oldTrusted := linuxDialogPrograms, trustedDialogProgram
-	linuxDialogPrograms, trustedDialogProgram = []string{program}, func(string) bool { return true }
-	t.Cleanup(func() { linuxDialogPrograms, trustedDialogProgram = oldPrograms, oldTrusted })
+	oldProgram, oldTrusted := linuxDialogProgram, trustedDialogProgram
+	linuxDialogProgram, trustedDialogProgram = program, func(string) bool { return true }
+	t.Cleanup(func() { linuxDialogProgram, trustedDialogProgram = oldProgram, oldTrusted })
 	return argsFile
 }
 
@@ -43,24 +39,59 @@ func withSession(t *testing.T, display, wayland string) {
 func TestOwnerDialogAllowsOnlyWhenTheBoxAnswersAllow(t *testing.T) {
 	withSession(t, ":99", "")
 	for _, c := range []struct {
-		code int
+		end  string
 		want error
 	}{
-		{0, nil},
-		{1, errOwnerDeclined}, // Cancel, or the window closed
-		{5, errOwnerDeclined}, // zenity's own timeout
-		{2, errNoOwnerDialog}, // the program failed: no answer
-		{9, errNoOwnerDialog},
+		{"exit 0", nil},
+		{"exit 1", errOwnerDeclined}, // Cancel, or the window closed
+		{"exit 5", errOwnerDeclined}, // zenity's own timeout
+		{"exit 2", errOwnerDeclined}, // the program failed: no answer
+		{"exit 9", errOwnerDeclined},
+		{"kill -TERM $$", errOwnerDeclined},
+		{"kill -KILL $$", errOwnerDeclined},
 	} {
-		fakeDialog(t, "zenity", c.code, "")
+		fakeDialog(t, c.end)
 		if err := nativeOwnerDialog(t.Context(), "GOrca: pair", "Pair a phone."); !errors.Is(err, c.want) {
-			t.Errorf("exit status %d gave %v, want %v", c.code, err, c.want)
+			t.Errorf("a box ending with %q gave %v, want %v", c.end, err, c.want)
 		}
 	}
 }
 
+// Where orcad knows no desktop, a pairing goes ahead without a dialog only when there is none to
+// show: a box another program killed, or kept from starting, must not count as that.
+func TestPairingIsRefusedWhenItsDialogIsKilled(t *testing.T) {
+	e := newMailEnv(t)
+	oldDialog := ownerDialog
+	ownerDialog = func(ctx context.Context, title, _, detail string) error { return nativeOwnerDialog(ctx, title, detail) }
+	t.Cleanup(func() { ownerDialog = oldDialog })
+	cli := peerCtx(t, os.Args[0])
+	pair := func() (bool, string) {
+		app, err := e.srv.pairingOfferConsent(cli, "mobile", "network")
+		if err != nil {
+			return app, err.Code
+		}
+		return app, ""
+	}
+
+	withSession(t, ":99", "")
+	fakeDialog(t, "kill -TERM $$")
+	if app, code := pair(); app || code != "not_confirmed" {
+		t.Fatalf("a killed box: app=%v code=%q, want not_confirmed", app, code)
+	}
+	if err := os.Chmod(linuxDialogProgram, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if app, code := pair(); app || code != "not_confirmed" {
+		t.Fatalf("a box that could not start: app=%v code=%q, want not_confirmed", app, code)
+	}
+	withSession(t, "", "")
+	if app, code := pair(); !app || code != "" {
+		t.Fatalf("a headless server: app=%v code=%q, want a pairing", app, code)
+	}
+}
+
 func TestOwnerDialogNeverAllowsWithoutASessionOrAProgram(t *testing.T) {
-	args := fakeDialog(t, "zenity", 0, "")
+	args := fakeDialog(t, "exit 0")
 	withSession(t, "", "")
 	if err := nativeOwnerDialog(t.Context(), "t", "d"); !errors.Is(err, errNoOwnerDialog) {
 		t.Fatalf("no graphical session gave %v, want errNoOwnerDialog", err)
@@ -70,12 +101,6 @@ func TestOwnerDialogNeverAllowsWithoutASessionOrAProgram(t *testing.T) {
 	}
 
 	withSession(t, "", "wayland-0")
-	linuxDialogPrograms = nil
-	if err := nativeOwnerDialog(t.Context(), "t", "d"); !errors.Is(err, errNoOwnerDialog) {
-		t.Fatalf("no dialog program gave %v, want errNoOwnerDialog", err)
-	}
-
-	args = fakeDialog(t, "zenity", 0, "")
 	trustedDialogProgram = func(string) bool { return false }
 	if err := nativeOwnerDialog(t.Context(), "t", "d"); !errors.Is(err, errNoOwnerDialog) {
 		t.Fatalf("an untrusted dialog program gave %v, want errNoOwnerDialog", err)
@@ -83,16 +108,11 @@ func TestOwnerDialogNeverAllowsWithoutASessionOrAProgram(t *testing.T) {
 	if _, err := os.Stat(args); err == nil {
 		t.Fatal("an untrusted dialog program ran")
 	}
-
-	fakeDialog(t, "xmessage", 0, "") // a program this code does not know how to ask through
-	if err := nativeOwnerDialog(t.Context(), "t", "d"); !errors.Is(err, errNoOwnerDialog) {
-		t.Fatalf("an unknown dialog program gave %v, want errNoOwnerDialog", err)
-	}
 }
 
 func TestOwnerDialogDeclinesWhenTheContextEndsFirst(t *testing.T) {
 	withSession(t, ":99", "")
-	fakeDialog(t, "zenity", 0, "30")
+	fakeDialog(t, "exec sleep 30")
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
 	start := time.Now()
@@ -108,7 +128,7 @@ func TestOwnerDialogShowsTheDetailAsPlainText(t *testing.T) {
 	withSession(t, ":99", "")
 	detail := "Run <b>rm -rf</b> & \"more\"\nsecond line"
 
-	args := fakeDialog(t, "zenity", 0, "")
+	args := fakeDialog(t, "exit 0")
 	if err := nativeOwnerDialog(t.Context(), "GOrca: a title", detail); err != nil {
 		t.Fatal(err)
 	}
@@ -118,15 +138,6 @@ func TestOwnerDialogShowsTheDetailAsPlainText(t *testing.T) {
 		if !slices.Contains(lines, want) {
 			t.Errorf("zenity was not given %q: %q", want, lines)
 		}
-	}
-
-	args = fakeDialog(t, "kdialog", 0, "")
-	if err := nativeOwnerDialog(t.Context(), "GOrca: a title", detail); err != nil {
-		t.Fatal(err)
-	}
-	got, _ = os.ReadFile(args)
-	if strings.Contains(string(got), "<b>") || !strings.Contains(string(got), "&lt;b&gt;rm -rf&lt;/b&gt; &amp; &#34;more&#34;") || !strings.Contains(string(got), "--defaultno") {
-		t.Errorf("kdialog was given markup it would render, or no default of Cancel: %q", got)
 	}
 }
 
@@ -150,7 +161,7 @@ func TestOwnerDialogProgramsMustBeOwnedByRoot(t *testing.T) {
 		t.Fatal("a program of an unprivileged user is trusted to answer a confirmation")
 	}
 	// Nor is a link of the user's to a program that root owns: the folder it is looked up in counts.
-	link := filepath.Join(dir, "kdialog")
+	link := filepath.Join(dir, "zenity-link")
 	if err := os.Symlink("/etc/passwd", link); err != nil {
 		t.Fatal(err)
 	}

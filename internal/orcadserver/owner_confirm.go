@@ -6,8 +6,8 @@ package orcadserver
 // confirmation. From the GOrca desktop, orcad asks the owner itself, in a dialog it shows (never
 // one the client draws) naming exactly what the request will do. macOS then has them prove it is
 // them (Touch ID or their password); Windows takes the dialog's answer alone, and so does Linux
-// (a zenity or kdialog box, owner_dialog_linux.go). Where Linux has no graphical session or no
-// trusted dialog program, the answer is no: these are then done on a paired phone.
+// (a zenity box, owner_dialog_linux.go). Where Linux has no graphical session or no trusted
+// zenity, the answer is no: these are then done on a paired phone.
 
 import (
 	"context"
