@@ -80,10 +80,13 @@ func openBotSkillStore(botsRoot, botID, agent string, create bool) (*os.Root, er
 	return openSkillDir(bot, strings.TrimPrefix(agent, "."), create)
 }
 
-// The marker can only point us at a receipt. Provenance requires an actual hard
-// link to that receipt's anchor inode, the same skill name, and a complete match
-// against the file digests kept outside the bot home. Never trust marker content
-// or a digest manifest supplied by the skill itself.
+// The marker can only point us at a receipt in this bot's store. Provenance
+// requires a hard link to that receipt's anchor inode, the same skill name, and
+// (at the callers) a complete match against the file digests kept outside the
+// bot home. Copying or restoring a profile can split the link; the copy is then
+// ours only if the anchor still names the generation and the whole tree already
+// matches those digests. Never trust marker content alone or a digest manifest
+// supplied by the skill itself. The next publish links the copy again.
 func botSkillOwnership(store, skill *os.Root, name string) (botSkillHashes, error) {
 	marker, err := readRootFile(skill, botSkillAnchor, 32)
 	if os.IsNotExist(err) {
@@ -112,7 +115,7 @@ func botSkillOwnership(store, skill *os.Root, name string) (botSkillHashes, erro
 		return nil, err
 	}
 	anchor, err := root.Lstat("anchor")
-	if err != nil || !local.Mode().IsRegular() || !anchor.Mode().IsRegular() || !os.SameFile(local, anchor) {
+	if err != nil || !local.Mode().IsRegular() || !anchor.Mode().IsRegular() {
 		return nil, nil
 	}
 	raw, err := readRootFile(root, "receipt.json", 2<<20)
@@ -125,6 +128,15 @@ func botSkillOwnership(store, skill *os.Root, name string) (botSkillHashes, erro
 	}
 	if receipt.Name != name || len(receipt.Files) == 0 {
 		return nil, nil
+	}
+	if !os.SameFile(local, anchor) {
+		id, err := readRootFile(root, "anchor", 32)
+		if err != nil {
+			return nil, err
+		}
+		if string(id) != gen || !botSkillMatches(skill, receipt.Files, botSkillAnchor) {
+			return nil, nil
+		}
 	}
 	return receipt.Files, nil
 }
