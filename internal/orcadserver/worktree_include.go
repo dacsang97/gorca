@@ -17,11 +17,11 @@ const (
 )
 
 type worktreeIncludeRule struct {
-	negated   bool
-	dirOnly   bool
-	anchored  bool
-	pattern   string // slash-separated, leading/trailing slashes stripped
-	hasSlash  bool
+	negated  bool
+	dirOnly  bool
+	anchored bool
+	pattern  string // slash-separated, leading/trailing slashes stripped
+	hasSlash bool
 }
 
 type worktreeIncludeResult struct {
