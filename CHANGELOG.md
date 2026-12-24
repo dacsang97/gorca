@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.27.1](https://github.com/dacsang97/gorca/compare/v0.27.0...v0.27.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **bots:** list every machine's bots and make Activity an inbox ([#327](https://github.com/dacsang97/gorca/issues/327)) ([bb25d5e](https://github.com/dacsang97/gorca/commit/bb25d5eb58baed5611895ba3d339ff9cf85adf3a))
+* **bots:** wrap long answer options on the item page ([#326](https://github.com/dacsang97/gorca/issues/326)) ([08e619b](https://github.com/dacsang97/gorca/commit/08e619b578a0d05aacb035de66ce176491a7f335))
+
 ## [0.27.0](https://github.com/dacsang97/gorca/compare/v0.26.1...v0.27.0) (2026-12-24)
 
 
