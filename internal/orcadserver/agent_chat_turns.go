@@ -165,6 +165,34 @@ func relayExited(relayDir string) bool {
 		!orcad.IsSameLiveProcess(wm.RelayPID, wm.RelayStartedAt)
 }
 
+// inlineImageMime is the type a provider reads the picture at path as, by
+// its name; "" for a file none reads inline.
+func inlineImageMime(path string) string {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".gif":
+		return "image/gif"
+	case ".webp":
+		return "image/webp"
+	}
+	return ""
+}
+
+// turnBody is a message submitTurn takes: its text and the paths it carries.
+func turnBody(text string, paths []string) json.RawMessage {
+	atts := make([]map[string]string, 0, len(paths))
+	for _, p := range paths {
+		if p != "" {
+			atts = append(atts, map[string]string{"path": p})
+		}
+	}
+	body, _ := json.Marshal(map[string]any{"text": text, "attachments": atts})
+	return body
+}
+
 // turnAttachments splits a message's attachments into pictures a provider
 // reads inline and other files, which the message names in its text. Only
 // uploaded attachments are read here: any other path is left to the agent
@@ -179,17 +207,7 @@ func (m *agentSessionManager) turnAttachments(paths []string) (images []agentwir
 		defer root.Close()
 	}
 	for _, path := range paths {
-		mime := ""
-		switch strings.ToLower(filepath.Ext(path)) {
-		case ".png":
-			mime = "image/png"
-		case ".jpg", ".jpeg":
-			mime = "image/jpeg"
-		case ".gif":
-			mime = "image/gif"
-		case ".webp":
-			mime = "image/webp"
-		}
+		mime := inlineImageMime(path)
 		if mime != "" && rootErr == nil {
 			if data := readUploadedAttachment(root, uploads, path); len(data) > 0 {
 				images = append(images, agentwire.Image{Path: path, MimeType: mime, Data: data})
@@ -1502,16 +1520,7 @@ func (m *agentSessionManager) noteChatLocked(rec *persistedAgentSession, tone, t
 // the previous turn to end.
 func (m *agentSessionManager) dispatchNextQueuedTurnAsync(sessionID string, q queuedUserMessage) {
 	go func() {
-		atts := make([]map[string]string, 0, len(q.Paths))
-		for _, p := range q.Paths {
-			if p != "" {
-				atts = append(atts, map[string]string{"path": p})
-			}
-		}
-		body, _ := json.Marshal(map[string]any{
-			"text":        q.Text,
-			"attachments": atts,
-		})
+		body := turnBody(q.Text, q.Paths)
 		m.mu.Lock()
 		// The picks a waiting message was sent with apply from its own turn.
 		if m.sessions[sessionID] == q.session {

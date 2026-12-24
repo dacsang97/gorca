@@ -1,7 +1,6 @@
 package chatpane
 
 import (
-	"path"
 	"strings"
 	"time"
 
@@ -70,7 +69,7 @@ func (r item) renderUser() {
 			ui.Show(func() bool { return len(pics()) > 0 }, func() {
 				ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
 					eachIndexed(pics, func(_ int, pic string) {
-						uikit.Tag(path.Base(strings.ReplaceAll(pic, `\`, "/")), p, uikit.TagProps{Icon: icons.ChatPicture, Outlined: true})
+						r.renderSentPicture(pic)
 					})
 				})
 			})

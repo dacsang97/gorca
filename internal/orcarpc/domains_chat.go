@@ -632,6 +632,49 @@ func (c *Client) AgentSessionRespondToQuestion(ctx context.Context, sessionID st
 	}, nil)
 }
 
+// AgentSessionReadAttachment reads a picture a chat's message carries, by its path on the host.
+// The host sends one over its preview limit in chunks only.
+func (c *Client) AgentSessionReadAttachment(ctx context.Context, path string) ([]byte, error) {
+	var whole struct {
+		Content string `json:"content"`
+	}
+	err := c.Call(ctx, "agentSessionAttachment.read", map[string]any{"path": path}, &whole)
+	if err == nil {
+		return base64.StdEncoding.DecodeString(whole.Content)
+	}
+	var refused *RPCError
+	if !errors.As(err, &refused) || refused.Message != "file_too_large" {
+		return nil, err
+	}
+	var data []byte
+	snapshot := ""
+	for {
+		var chunk struct {
+			Snapshot      string `json:"snapshot"`
+			ContentBase64 string `json:"contentBase64"`
+			EOF           bool   `json:"eof"`
+		}
+		params := map[string]any{"path": path, "offset": len(data), "length": 384 * 1024}
+		if snapshot != "" {
+			params["expectedSnapshot"] = snapshot
+		}
+		if err := c.Call(ctx, "agentSessionAttachment.readTextChunk", params, &chunk); err != nil {
+			return nil, err
+		}
+		part, err := base64.StdEncoding.DecodeString(chunk.ContentBase64)
+		if err != nil {
+			return nil, err
+		}
+		data, snapshot = append(data, part...), chunk.Snapshot
+		if chunk.EOF {
+			return data, nil
+		}
+		if len(part) == 0 {
+			return nil, errors.New("the host stopped sending the picture")
+		}
+	}
+}
+
 func (c *Client) AgentSessionUploadAttachment(ctx context.Context, sessionID, fileName, _ string, data []byte) (string, error) {
 	var startRes struct {
 		UploadID string `json:"uploadId"`

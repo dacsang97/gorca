@@ -1,6 +1,8 @@
 package shell
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -143,15 +145,28 @@ func (a *App) renderBotThread(groupID, thread string, p theme.Palette) {
 			g := group()
 			return chatpane.Context{Machine: a.botMachineName(g.MachineID), Folder: g.Name, FolderPath: g.Folder}
 		},
-		OnSend: func(_, _, text string, _ []chatpane.PendingAttachment) {
+		OnPickFiles: func(string) {
+			a.pickChatFiles(func() *chatpane.SessionState { return a.botsMeta.rooms[key] })
+		},
+		ReadPicture: func(path string) ([]byte, error) { return a.readChatPicture(last.MachineID, path) },
+		OnSend: func(_, _, text string, attachments []chatpane.PendingAttachment) {
 			g := last
 			go func() {
+				defer a.redrawChat(sess)
+				images, err := a.uploadRoomImages(g.MachineID, g.RoomMembers(thread), attachments)
+				if err != nil {
+					sess.SendFailed("Message not sent: " + chatReason(err))
+					return
+				}
 				id, err := orcad.NewUUIDv4()
 				if err == nil {
-					err = a.botsCallFor(g.MachineID, botsCallTimeout, "bots.groups.send", map[string]any{"groupId": g.ID, "threadId": thread, "revision": g.Revision, "messageId": id, "text": text}, nil)
+					post := map[string]any{"groupId": g.ID, "threadId": thread, "revision": g.Revision, "messageId": id, "text": text}
+					if len(images) > 0 {
+						post["images"] = images
+					}
+					err = a.botsCallFor(g.MachineID, botsCallTimeout, "bots.groups.send", post, nil)
 				}
 				sess.SendReplied(err)
-				a.redrawChat(sess)
 				reload()
 			}()
 		},
@@ -182,6 +197,27 @@ func (a *App) renderBotThread(groupID, thread string, p theme.Palette) {
 				}
 			})
 		},
+	})
+}
+
+// uploadRoomImages puts a post's images on the room's machine, as Orca does through the chat of
+// the room's first member, and returns their paths there.
+func (a *App) uploadRoomImages(machineID string, members []bots.GroupMember, attachments []chatpane.PendingAttachment) ([]string, error) {
+	if len(attachments) == 0 {
+		return nil, nil
+	}
+	if len(members) == 0 {
+		return nil, errors.New("the group has no bots")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), chatRequestTimeout)
+	defer cancel()
+	cl, err := a.botClientFor(ctx, machineID)
+	if err != nil {
+		return nil, err
+	}
+	chat := members[0].SessionID
+	return uploadChatAttachments("machine:"+machineID, chat, attachments, func(att chatpane.PendingAttachment, data []byte) (string, error) {
+		return cl.AgentSessionUploadAttachment(ctx, chat, att.Name, att.MimeType, data)
 	})
 }
 
@@ -277,6 +313,9 @@ func (a *App) mentionCandidate(b bots.Bot, p theme.Palette) uikit.MentionCandida
 // or an automation posted.
 func roomPost(m bots.Message) chatpane.GroupPost {
 	post := chatpane.GroupPost{ID: m.ID, Text: m.Text, At: m.CreatedAt, Caption: m.Author.Kind == "bot"}
+	for _, img := range m.Images {
+		post.Images = append(post.Images, img.Path)
+	}
 	switch {
 	case m.AutomationRun != nil:
 		run, label := m.AutomationRun, "Scheduled"

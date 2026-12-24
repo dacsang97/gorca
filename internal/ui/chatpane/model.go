@@ -144,6 +144,9 @@ type SessionState struct {
 	picks       uikit.MentionPicks
 	caret       func() (start, end int)
 	attachments []PendingAttachment
+	// picturesOnly is a group's: its posts carry images and no other files.
+	picturesOnly bool
+	pictures     pictureCache
 	// expanded, drafts and derived keep what rows show by ItemID: the
 	// journal replaces a row's object every time the row changes.
 	expanded map[string]bool
