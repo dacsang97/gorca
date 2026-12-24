@@ -245,3 +245,88 @@ func TestCloudWebhookErrorAndRetry(t *testing.T) {
 	}
 	cancel()
 }
+
+type flakyHookRuntime struct {
+	hookRuntime
+	failures int
+	calls    int
+	failErr  error
+}
+
+func (rt *flakyHookRuntime) Call(ctx context.Context, method string, params, out any) error {
+	if method == "webhooks.cloudTargets" {
+		rt.calls++
+		if rt.calls <= rt.failures {
+			return rt.failErr
+		}
+	}
+	return rt.hookRuntime.Call(ctx, method, params, out)
+}
+
+func TestCloudWebhookInitialSyncRetriesAfterFailure(t *testing.T) {
+	c := isolatedClient(t)
+	s := testSession()
+	if _, err := c.save(s); err != nil {
+		t.Fatal(err)
+	}
+	const local = "wh_0000000000000001"
+	const remote = "wh_0000000000000002"
+	failErr := errors.New("temporary runtime error")
+	rt := &flakyHookRuntime{
+		hookRuntime: hookRuntime{target: orcarpc.CloudWebhookTarget{
+			HookID:       local,
+			BotID:        "bot",
+			AutomationID: "auto",
+			Name:         "Review",
+			Agent:        "codex",
+			Rule:         json.RawMessage(`{"id":"wh-wh_0000000000000001","source":"webhook","event":"call","rev":1}`),
+		}},
+		failures: 1,
+		failErr:  failErr,
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/connector-token":
+			_ = json.NewEncoder(w).Encode(map[string]any{"connectorToken": "tok", "expiresAt": time.Now().Add(5 * time.Minute).UnixMilli()})
+		case "/hello":
+			_ = json.NewEncoder(w).Encode(map[string]any{"helloRev": 1, "features": []string{"webhooks"}})
+		case "/webhooks":
+			_ = json.NewEncoder(w).Encode(map[string]any{"hookId": remote, "botId": "bot", "automationId": "auto", "url": "https://hooks.example.com/hooks/" + remote, "state": "paused"})
+		case "/webhooks/" + remote + "/state":
+			_ = json.NewEncoder(w).Encode(map[string]any{"hookId": remote, "botId": "bot", "automationId": "auto", "url": "https://hooks.example.com/hooks/" + remote, "state": "live"})
+		case "/poll":
+			<-r.Context().Done()
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	c.base, c.connector = server.URL+"/", server.URL+"/"
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	actions := make(chan HookAction, 1)
+	statuses := make(chan HookStatus, 8)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.runWebhooks(ctx, rt, "1.0", actions, func(st HookStatus) { statuses <- st }, 10*time.Millisecond)
+	}()
+
+	first := <-statuses
+	if !errors.Is(first.Err, failErr) {
+		t.Fatalf("first status err = %v, want %v", first.Err, failErr)
+	}
+	second := <-statuses
+	if second.Err != nil {
+		t.Fatalf("retry status err = %v, want nil", second.Err)
+	}
+	if got := second.Hooks[local]; got.State != "live" || got.HookID != remote {
+		t.Fatalf("retry did not link webhook: got %+v", got)
+	}
+	if rt.calls < 2 {
+		t.Fatalf("expected initial sync retry, got %d cloudTargets calls", rt.calls)
+	}
+	cancel()
+	<-done
+}

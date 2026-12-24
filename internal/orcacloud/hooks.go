@@ -51,7 +51,10 @@ type bridge struct {
 	version    string
 }
 
-var hookID = regexp.MustCompile(`^wh_[A-Za-z0-9]{16}$`)
+var (
+	hookID         = regexp.MustCompile(`^wh_[A-Za-z0-9]{16}$`)
+	errWebhookGone = errors.New("Webhook no longer exists.")
+)
 
 func (c *Client) newBridge(local localCaller, version string) (*bridge, error) {
 	s, err := c.read()
@@ -115,7 +118,7 @@ func (b *bridge) syncTargets(ctx context.Context, add string) error {
 	}
 	if add != "" && add != "*" {
 		if _, ok := b.targets[add]; !ok {
-			return errors.New("Webhook no longer exists.")
+			return errWebhookGone
 		}
 	}
 	if len(b.targets) == 0 {
@@ -360,27 +363,52 @@ var cloudKey = regexp.MustCompile(`^orcawh_[A-Za-z0-9_-]{43}$`)
 // RunWebhooks serializes inventory changes with polling. A UI action interrupts
 // only the held poll, never a delivery that is already starting a run.
 func (c *Client) RunWebhooks(ctx context.Context, local localCaller, version string, actions <-chan HookAction, notify func(HookStatus)) {
+	c.runWebhooks(ctx, local, version, actions, notify, 15*time.Second)
+}
+
+func (c *Client) runWebhooks(ctx context.Context, local localCaller, version string, actions <-chan HookAction, notify func(HookStatus), retryDelay time.Duration) {
 	b, err := c.newBridge(local, version)
 	if err != nil {
 		notify(HookStatus{Err: err, Finished: true})
 		return
 	}
 	var action HookAction
-	initialSync := true
+	pendingSync := "*"
 	for ctx.Err() == nil {
 		var res hookActionResult
 		acted := action.Action != ""
 		if acted {
 			res, err = b.apply(ctx, action)
+			switch action.Action {
+			case "sync":
+				if err == nil {
+					pendingSync = ""
+				} else {
+					pendingSync = "*"
+				}
+			case "enable":
+				switch {
+				case err == nil && pendingSync == action.LocalID:
+					pendingSync = ""
+				case err != nil && errors.Is(err, errWebhookGone):
+					if pendingSync == action.LocalID {
+						pendingSync = ""
+					}
+				case err != nil && pendingSync == "":
+					pendingSync = action.LocalID
+				}
+			}
 			action = HookAction{}
-		} else if initialSync {
-			err = b.syncTargets(ctx, "*")
+		} else if pendingSync != "" {
+			err = b.syncTargets(ctx, pendingSync)
+			if err == nil || errors.Is(err, errWebhookGone) {
+				pendingSync = ""
+			}
 		} else if len(b.hooks) > 0 {
 			err = b.syncTargets(ctx, "")
 		} else {
 			err = nil
 		}
-		initialSync = false
 		notify(HookStatus{Hooks: maps.Clone(b.hooks), Err: err, CopyKey: res.copyKey, CopyURL: res.copyURL, SampleSent: res.sampleSent, ActionDone: acted})
 		if errors.Is(err, errExpired) {
 			notify(HookStatus{Err: err, Finished: true})
@@ -415,7 +443,7 @@ func (c *Client) RunWebhooks(ctx context.Context, local localCaller, version str
 		}
 		var tick <-chan time.Time
 		if err != nil {
-			tick = time.After(15 * time.Second)
+			tick = time.After(retryDelay)
 		} else if len(b.hooks) > 0 {
 			tick = time.After(time.Second)
 		}
