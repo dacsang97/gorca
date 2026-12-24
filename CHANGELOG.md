@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.28.0](https://github.com/dacsang97/gorca/compare/v0.27.1...v0.28.0) (2026-12-24)
+
+
+### Features
+
+* **bots:** Look around off by default on every path, honest about agents, and on omp behind a live proof ([#322](https://github.com/dacsang97/gorca/issues/322)) ([1b25d24](https://github.com/dacsang97/gorca/commit/1b25d24be485f712e70a86afad603a9c8c7a70fb))
+
+
+### Bug Fixes
+
+* **workbench:** keep a split made from an agent tab ([#330](https://github.com/dacsang97/gorca/issues/330)) ([fddc1cf](https://github.com/dacsang97/gorca/commit/fddc1cf3053bbfb8ac53468fd31e8dd5a20540e1))
+
 ## [0.27.1](https://github.com/dacsang97/gorca/compare/v0.27.0...v0.27.1) (2026-12-24)
 
 
