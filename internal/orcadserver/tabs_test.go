@@ -31,10 +31,10 @@ func TestSplitTerminalGroupTargetsSourcePane(t *testing.T) {
 	sess := map[string]json.RawMessage{
 		"tabGroups": json.RawMessage(`{"workspace":[{"id":"original","worktreeId":"workspace","tabOrder":["source","other"]}]}`),
 	}
-	if err := splitTerminalGroup(sess, wt, "source", "right", "horizontal"); err != nil {
+	if err := splitTerminalGroup(sess, wt, "source", "right", "horizontal", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := splitTerminalGroup(sess, wt, "right", "below", "vertical"); err != nil {
+	if err := splitTerminalGroup(sess, wt, "right", "below", "vertical", nil); err != nil {
 		t.Fatal(err)
 	}
 	var layouts map[string]profile.SessionTabGroupLayout
@@ -55,7 +55,7 @@ func TestSplitTerminalGroupTargetsSourcePane(t *testing.T) {
 		strings.Join(groups[wt][1].TabOrder, ",") != "right" || strings.Join(groups[wt][2].TabOrder, ",") != "below" {
 		t.Fatalf("split moved existing tabs or misplaced new ones: %s", sess["tabGroups"])
 	}
-	if err := splitTerminalGroup(sess, wt, "missing", "invalid", "vertical"); err == nil {
+	if err := splitTerminalGroup(sess, wt, "missing", "invalid", "vertical", nil); err == nil {
 		t.Fatal("split accepted a stale source tab")
 	}
 }
@@ -1468,5 +1468,86 @@ func TestSessionTabsActivatePersistsSplitTerminalLeaf(t *testing.T) {
 				t.Fatalf("unexpected IsActive for leaf %q: %v", row.LeafID, row.IsActive)
 			}
 		}
+	}
+}
+
+// A chat is shown in a group it was never saved in, and a workspace that holds
+// only chats has no saved group at all. Splitting from it must still open the
+// new terminal beside it.
+func TestCreateTerminalSplitsBesideAChatTab(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	s, _ := newTestParityServer(t)
+	s.catalog.server = s
+	call := func(method string, params any, dst any) {
+		t.Helper()
+		out, rpcErr := s.dispatchLocal(ctx, localrpc.Request{ID: method, Method: method, Params: mustJSON(params)})
+		if rpcErr != nil {
+			t.Fatalf("%s: %v", method, rpcErr)
+		}
+		if dst != nil {
+			if err := json.Unmarshal(mustJSON(out), dst); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	call("repo.add", map[string]string{"path": t.TempDir(), "kind": "folder"}, nil)
+	var listed worktreeList
+	call("worktree.list", nil, &listed)
+	if len(listed.Worktrees) != 1 {
+		t.Fatalf("expected one fixture workspace: %+v", listed)
+	}
+	wt := listed.Worktrees[0].ID
+	s.agentSessions.mu.Lock()
+	s.agentSessions.sessions["chat"] = &persistedAgentSession{SessionID: "chat", WorktreeID: wt, Agent: "claude", Status: "idle"}
+	s.agentSessions.mu.Unlock()
+	listTabs := func() orcarpc.SessionTabsSnapshot {
+		var out orcarpc.SessionTabsSnapshot
+		call("session.tabs.list", map[string]string{"worktree": "id:" + wt}, &out)
+		return out
+	}
+	groupOf := func(snap orcarpc.SessionTabsSnapshot, tabID string) string {
+		for _, group := range snap.TabGroups {
+			if slices.Contains(group.TabOrder, tabID) {
+				return group.ID
+			}
+		}
+		return ""
+	}
+	before := listTabs()
+	if len(before.Tabs) != 1 || before.Tabs[0].Type != "agent-session" {
+		t.Fatalf("expected the chat alone: %+v", before.Tabs)
+	}
+	chat := before.Tabs[0].ID
+	chatGroup := groupOf(before, chat)
+
+	var right, below struct{ Tab orcarpc.SessionTabItem }
+	call("session.tabs.createTerminal", map[string]string{"worktree": "id:" + wt, "afterTabId": chat, "splitDirection": "horizontal"}, &right)
+	// The chat is still saved in no group but the one this split gave it.
+	s.agentSessions.mu.Lock()
+	s.agentSessions.sessions["second"] = &persistedAgentSession{SessionID: "second", WorktreeID: wt, Agent: "claude", Status: "idle"}
+	second := s.agentSessions.sessions["second"].tabID()
+	s.agentSessions.mu.Unlock()
+	call("session.tabs.createTerminal", map[string]string{"worktree": "id:" + wt, "afterTabId": second, "splitDirection": "vertical"}, &below)
+
+	after := listTabs()
+	layout := after.TabGroupLayout
+	if layout == nil || layout.Type != "split" || layout.Direction != "horizontal" || layout.Second == nil || layout.Second.GroupID != groupOf(after, right.Tab.ID) {
+		t.Fatalf("the terminal did not open beside the chat: %s", mustJSON(after))
+	}
+	left := layout.First
+	if left == nil || left.Type != "split" || left.Direction != "vertical" || left.First == nil || left.First.GroupID != chatGroup ||
+		left.Second == nil || left.Second.GroupID != groupOf(after, below.Tab.ID) {
+		t.Fatalf("the second split did not divide the chats' pane: %s", mustJSON(after))
+	}
+	if groupOf(after, chat) != chatGroup || groupOf(after, second) != chatGroup {
+		t.Fatalf("a split moved the chats out of their pane: %s", mustJSON(after))
+	}
+	var rpcErr *orcarpc.RPCError
+	_, rpcErr = s.dispatchLocal(ctx, localrpc.Request{ID: "stale", Method: "session.tabs.createTerminal", Params: mustJSON(map[string]string{
+		"worktree": "id:" + wt, "afterTabId": "gone", "splitDirection": "horizontal",
+	})})
+	if rpcErr == nil {
+		t.Fatal("split accepted a tab the workspace does not show")
 	}
 }

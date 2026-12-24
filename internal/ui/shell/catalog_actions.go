@@ -648,6 +648,14 @@ func (a *App) splitPane(paneID string, axis splittree.Axis, wtID string) {
 			a.splitTerminalPane(tab, axis)
 			return
 		}
+		// The host owns the panes: one made only here is gone with its next
+		// snapshot, which puts the new terminal over the tab that was split.
+		if cl := a.Client(); cl != nil {
+			if source := hostGroupTab(pane); source.WorktreeID != "" {
+				a.splitHostGroup(cl, source, axis)
+				return
+			}
+		}
 	}
 	newPaneID, ok := a.Layout.SplitPane(paneID, axis, splittree.Tab{
 		Kind:       splittree.TabTerminal,
@@ -658,6 +666,28 @@ func (a *App) splitPane(paneID string, axis splittree.Axis, wtID string) {
 		a.persistLayoutAsync()
 		a.createTerminalTabAsync(newPaneID, wtID)
 	}
+}
+
+// hostGroupTab is a tab of the pane that the host lists, the active one first.
+func hostGroupTab(pane *splittree.Node) splittree.Tab {
+	tabs := append([]splittree.Tab{pane.Tabs[pane.ActiveTab]}, pane.Tabs...)
+	for _, tab := range tabs {
+		if tab.RemoteTabID != "" && tab.WorktreeID != "" {
+			return tab
+		}
+	}
+	return splittree.Tab{}
+}
+
+// splitHostGroup opens a terminal in a new pane beside the one holding tab.
+func (a *App) splitHostGroup(cl *orcarpc.Client, tab splittree.Tab, axis splittree.Axis) {
+	go func() {
+		if err := cl.SessionTabsSplitTerminal(context.Background(), tab.WorktreeID, tab.CopyID(), string(axis)); err != nil {
+			a.PostToast("Could not split pane: " + err.Error())
+			return
+		}
+		a.syncWorktreeSessionTabs(context.Background(), cl, tab.WorktreeID)
+	}()
 }
 
 func (a *App) createTerminalTabAsync(paneID, wtID string) {
