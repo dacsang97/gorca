@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.25.0](https://github.com/dacsang97/gorca/compare/v0.24.1...v0.25.0) (2026-12-24)
+
+
+### Features
+
+* **ui:** add read-only worker terminal peek overlay ([#287](https://github.com/dacsang97/gorca/issues/287)) ([9fe9346](https://github.com/dacsang97/gorca/commit/9fe93460dde1de35686cf654f655e09b78ff2106))
+
+
+### Bug Fixes
+
+* **automations:** preserve fixed local schedules across DST ([#293](https://github.com/dacsang97/gorca/issues/293)) ([9d9be06](https://github.com/dacsang97/gorca/commit/9d9be061c6cfc45ee42e248d328c1ed9dbcd3e75)), refs [#292](https://github.com/dacsang97/gorca/issues/292)
+* **bots:** keep managed skill copies working after a profile is copied ([#297](https://github.com/dacsang97/gorca/issues/297)) ([f103c04](https://github.com/dacsang97/gorca/commit/f103c04f6a3ae5c19eb0bbc2d5a7c4449af6b25c))
+* **bots:** make omp bot permissions match what is shown ([#299](https://github.com/dacsang97/gorca/issues/299)) ([8fb14ec](https://github.com/dacsang97/gorca/commit/8fb14ece13c56d96b0fe631c9b137651d22e7abc))
+* **bots:** return Orca lineage shape for mobile and show remote bots on desktop ([#291](https://github.com/dacsang97/gorca/issues/291)) ([f41fed7](https://github.com/dacsang97/gorca/commit/f41fed7d8bd41d019a7be5b90af7d5374f4a141d))
+* **git:** classify text-only PDFs as binary in diffs ([#295](https://github.com/dacsang97/gorca/issues/295)) ([5564ecd](https://github.com/dacsang97/gorca/commit/5564ecdf0ed7ed4abcdffae2b659567602b0b2d4))
+
+
+### Performance Improvements
+
+* **ptyhost:** add scrollback compression benchmark suite ([#288](https://github.com/dacsang97/gorca/issues/288)) ([45f1928](https://github.com/dacsang97/gorca/commit/45f192889c504202f982d763c37048b25c01955f))
+
 ## [0.24.1](https://github.com/dacsang97/gorca/compare/v0.24.0...v0.24.1) (2026-12-23)
 
 
