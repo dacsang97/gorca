@@ -112,7 +112,7 @@ type Bridge struct {
 // IsBridgeBinary probes `<binaryPath> --version` to detect `orca-terminal-host 0.2.0+` (`pty-bridge-v1`).
 // Legacy `0.1.0` socket-daemon binaries reject `--version` with exit code 1.
 func IsBridgeBinary(ctx context.Context, binaryPath string) bool {
-	pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(pctx, binaryPath, "--version")
 	orcad.HideConsoleWindow(cmd)
