@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -145,28 +146,21 @@ func checkDiscardWorktrees(ctx context.Context, root *os.Root, repo string, remo
 	return nil
 }
 
+// plainWorktreeList matches the newline form of `git worktree list --porcelain`: every record has
+// its attributes once each and in Git's order, so the rest of a path cut at a newline (even one
+// that reads like an attribute) is followed by an attribute out of place.
+var plainWorktreeList = regexp.MustCompile(`\A(?:worktree [^\n]+\n` +
+	`(?:bare\n|HEAD (?:[0-9a-f]{40}|[0-9a-f]{64})\n(?:detached\n|branch [^\n]+\n)?)` +
+	`(?:locked(?: [^\n]*)?\n)?(?:prunable(?: [^\n]*)?\n)?\n)+\z`)
+
 // nulTerminatedWorktreeList turns the newline form of `git worktree list --porcelain` into the
-// NUL-terminated one. A path with a newline in it cannot be told from the next attribute in the
-// newline form, so such a list is refused: the check must never miss a worktree.
+// NUL-terminated one. A list with a newline in a path is refused: reading it would miss that
+// worktree.
 func nulTerminatedWorktreeList(plain []byte) ([]byte, error) {
-	var out []byte
-	for line := range bytes.SplitSeq(plain, []byte{'\n'}) {
-		line = bytes.TrimSuffix(line, []byte{'\r'})
-		if len(line) == 0 {
-			out = append(out, 0)
-			continue
-		}
-		known := false
-		for _, prefix := range []string{"worktree ", "HEAD ", "branch ", "bare", "detached", "locked", "prunable"} {
-			known = known || bytes.HasPrefix(line, []byte(prefix))
-		}
-		if !known {
-			return nil, errors.New("a worktree path contains a newline, which this Git (before 2.36) cannot list safely")
-		}
-		out = append(out, line...)
-		out = append(out, 0)
+	if !plainWorktreeList.Match(plain) {
+		return nil, errors.New("this Git (before 2.36) cannot list the worktrees safely; a worktree path may contain a newline")
 	}
-	return out, nil
+	return bytes.ReplaceAll(plain, []byte{'\n'}, []byte{0}), nil
 }
 
 func checkDiscardRestore(root *os.Root, name string, removed map[string]bool) error {
