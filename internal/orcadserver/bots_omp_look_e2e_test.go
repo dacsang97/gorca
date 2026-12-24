@@ -209,11 +209,12 @@ func TestAToolThatRunsUnaskedKillsTheLookAndTurnsItOff(t *testing.T) {
 	}
 	// The owner turning it on again is the only way back.
 	o.r.call(t, "bots.lookAround.set", map[string]any{"botId": o.id, "on": true}, nil)
-	var back map[string]any
-	o.r.call(t, "bots.lookAround.lookNow", map[string]any{"botId": o.id}, &back)
-	if back["started"] != true {
-		t.Fatalf("after turning it on: %+v", back)
+	_, info2 := o.look(t)
+	if info2["on"] != false {
+		t.Fatalf("after turning it on, unasked tool did not end the look again: %+v", info2)
 	}
+	pid2 := strings.TrimSpace(o.read("pid"))
+	waitFor2(t, "the second agent to be killed", func() bool { return !processAlive(pid2) })
 }
 
 func waitFor2(t *testing.T, what string, ok func() bool) {

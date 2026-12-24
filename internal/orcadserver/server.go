@@ -490,6 +490,18 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	defer s.agentHooks.Close()
 	s.agentSessions.startRecovery(ctx)
 	defer s.agentSessions.Close()
+	defer func() {
+		s.stopGroupRooms()
+		waitDone := make(chan struct{})
+		go func() {
+			s.botWork.Wait()
+			close(waitDone)
+		}()
+		select {
+		case <-waitDone:
+		case <-time.After(5 * time.Second):
+		}
+	}()
 	s.automations.Start(ctx)
 	defer s.automations.Quiesce()
 	localExit := make(chan error, 1)

@@ -289,23 +289,39 @@ func quotePosixShellWord(val string) string {
 
 func prepareWindowsCLILauncher(userDataRoot, binDir, sourceBin, name string) (string, error) {
 	removeRetiredWindowsLaunchers(binDir)
-	binBytes, err := os.ReadFile(sourceBin)
-	if err != nil {
-		return "", err
-	}
 	dst := filepath.Join(binDir, name+".exe")
-	curBytes, curErr := os.ReadFile(dst)
-	if curErr != nil || !bytes.Equal(curBytes, binBytes) {
-		if wErr := writeExecutableAtomic(dst, binBytes, 0o700); wErr != nil {
-			// Windows locks running .exe images against overwrite/delete, but allows renaming them aside.
-			var rnd [8]byte
-			_, _ = rand.Read(rnd[:])
-			retiredPath := fmt.Sprintf("%s.%s%s", dst, hex.EncodeToString(rnd[:]), retiredLauncherSuffix)
-			if rErr := os.Rename(dst, retiredPath); rErr != nil && !errors.Is(rErr, os.ErrNotExist) {
-				return "", fmt.Errorf("retire locked gorca launcher: %w (after %v)", rErr, wErr)
+	linkedTestBin := false
+	if strings.HasSuffix(strings.ToLower(sourceBin), ".test.exe") {
+		if _, statErr := os.Stat(dst); errors.Is(statErr, os.ErrNotExist) {
+			if os.Link(sourceBin, dst) == nil {
+				linkedTestBin = true
 			}
-			if wErr2 := writeExecutableAtomic(dst, binBytes, 0o700); wErr2 != nil {
-				return "", wErr2
+		} else if statErr == nil {
+			if srcInfo, err1 := os.Stat(sourceBin); err1 == nil {
+				if dstInfo, err2 := os.Stat(dst); err2 == nil && os.SameFile(srcInfo, dstInfo) {
+					linkedTestBin = true
+				}
+			}
+		}
+	}
+	if !linkedTestBin {
+		binBytes, err := os.ReadFile(sourceBin)
+		if err != nil {
+			return "", err
+		}
+		curBytes, curErr := os.ReadFile(dst)
+		if curErr != nil || !bytes.Equal(curBytes, binBytes) {
+			if wErr := writeExecutableAtomic(dst, binBytes, 0o700); wErr != nil {
+				// Windows locks running .exe images against overwrite/delete, but allows renaming them aside.
+				var rnd [8]byte
+				_, _ = rand.Read(rnd[:])
+				retiredPath := fmt.Sprintf("%s.%s%s", dst, hex.EncodeToString(rnd[:]), retiredLauncherSuffix)
+				if rErr := os.Rename(dst, retiredPath); rErr != nil && !errors.Is(rErr, os.ErrNotExist) {
+					return "", fmt.Errorf("retire locked gorca launcher: %w (after %v)", rErr, wErr)
+				}
+				if wErr2 := writeExecutableAtomic(dst, binBytes, 0o700); wErr2 != nil {
+					return "", wErr2
+				}
 			}
 		}
 	}

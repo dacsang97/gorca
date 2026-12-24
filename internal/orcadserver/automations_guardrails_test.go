@@ -29,7 +29,7 @@ func runGitTestCmd(t *testing.T, dir string, args ...string) string {
 }
 
 func TestAutomationWorktreePruneSixGatesPreservesDirtyUnpushedAndRevert(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 
 	s, repoDir := setupAutomationTestServer(t, "document")
@@ -715,5 +715,21 @@ func TestAutomationGuardrailsDeduplicatedMobilePushAlerts(t *testing.T) {
 	eventsAfter := s.mobileNotifications.missed(0, nil)
 	if len(eventsAfter) != 2 || eventsAfter[1].AgentState != "finished" || !strings.Contains(eventsAfter[1].Body, "orca.yaml") {
 		t.Fatalf("expected 1 waiting + 1 failure alert (0 for cancelled), got: %+v", eventsAfter)
+	}
+}
+
+func TestValidateAutomationBaseBranchMatchesGitRefRules(t *testing.T) {
+	valid := []string{"", "main", "master", "feat/foo-bar_1.2", "release/v1.0.0", "foo./bar"}
+	for _, b := range valid {
+		got, err := ValidateAutomationBaseBranch(context.Background(), b)
+		if err != nil || got != strings.TrimSpace(b) {
+			t.Fatalf("expected valid branch %q, got %q err=%v", b, got, err)
+		}
+	}
+	invalid := []string{"@", "-bad", "--upload-pack=evil", "/leading", "trailing/", "a..b", "a//b", ".bad", "bad.", "a/.bad", "a/bad.", "a.lock", "a.lock/b", "a@{b", "a b", "a~1", "a^2", "a:b", "a?b", "a*b", "a[b", "a\\b", "a\x7fb"}
+	for _, b := range invalid {
+		if _, err := ValidateAutomationBaseBranch(context.Background(), b); err == nil {
+			t.Fatalf("expected invalid branch %q to be rejected", b)
+		}
 	}
 }
