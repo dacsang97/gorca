@@ -47,6 +47,7 @@ type botsMeta struct {
 	enabled     atomic.Bool
 	lastPoll    atomic.Int64
 	polling     atomic.Bool
+	repoll      atomic.Bool
 	opening     atomic.Bool
 	layoutRead  atomic.Bool   // the saved sidebar layout was taken in
 	seq         atomic.Uint64 // numbers each reload in the order started
@@ -109,6 +110,7 @@ func (a *App) resetBotsForMachine() {
 	seq := a.botsMeta.seq.Add(1)
 	a.botsMeta.enabled.Store(false)
 	a.botsMeta.lastPoll.Store(0)
+	a.botsMeta.layoutRead.Store(false)
 	a.botsMeta.editorSeq++
 	a.botsMeta.roomSeq++
 	a.botsMeta.editorDoc = nil
@@ -195,12 +197,28 @@ func (a *App) pollBotsMeta(onScreen bool) {
 	if onScreen {
 		every = botsMetaEvery
 	}
-	if time.Since(time.UnixMilli(m.lastPoll.Load())) < every || !m.polling.CompareAndSwap(false, true) {
+	if time.Since(time.UnixMilli(m.lastPoll.Load())) < every {
 		return
+	}
+	if !m.polling.CompareAndSwap(false, true) {
+		if m.lastPoll.Load() == 0 {
+			m.repoll.Store(true)
+			if !m.polling.CompareAndSwap(false, true) {
+				return
+			}
+			m.repoll.Store(false)
+		} else {
+			return
+		}
 	}
 	m.lastPoll.Store(time.Now().UnixMilli())
 	go func() {
-		defer m.polling.Store(false)
+		defer func() {
+			m.polling.Store(false)
+			if m.repoll.Swap(false) {
+				a.InvalidateViews()
+			}
+		}()
 		if onScreen {
 			a.refreshBots(false, "")
 		} else {

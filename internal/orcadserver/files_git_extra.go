@@ -2526,6 +2526,9 @@ func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Reque
 		}
 		if strings.HasPrefix(w.ID, "folder:") {
 			fid := strings.TrimPrefix(w.ID, "folder:")
+			if rpcErr := c.refuseDirectBotHomeRemoval(ctx, fid); rpcErr != nil {
+				return nil, rpcErr, true
+			}
 			return c.removeFolderWorkspaceByID(ctx, fid)
 		}
 		if w.IsMainWorktree {
@@ -2793,7 +2796,11 @@ func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Reque
 		if json.Unmarshal(req.Params, &p) != nil || p.ID == "" {
 			return nil, rpcError("invalid_argument", "id is required"), true
 		}
-		return c.removeFolderWorkspaceByID(ctx, strings.TrimPrefix(p.ID, "folder:"))
+		fid := strings.TrimPrefix(p.ID, "folder:")
+		if rpcErr := c.refuseDirectBotHomeRemoval(ctx, fid); rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		return c.removeFolderWorkspaceByID(ctx, fid)
 
 	case "folderWorkspace.update", "folderWorkspace.activate":
 		if store == nil {
@@ -3050,6 +3057,27 @@ func repoMatchesSelector(r orcarpc.RepoInfo, selector string) bool {
 		return r.Label() == v
 	}
 	return r.ID == sel || workspace.PathsEqual(r.Path, sel) || r.Label() == sel
+}
+
+func (c catalog) refuseDirectBotHomeRemoval(ctx context.Context, fid string) *orcarpc.RPCError {
+	if c.server == nil || fid == "" {
+		return nil
+	}
+	if bots, err := c.server.readBots(ctx); err == nil {
+		for _, b := range bots {
+			if strings.TrimPrefix(botString(b, "folderWorkspaceId"), "folder:") == fid {
+				return rpcError("invalid_argument", "Cannot delete a bot home folder workspace directly. Delete the bot instead.")
+			}
+		}
+	}
+	if groups, err := c.server.loadBotGroups(ctx); err == nil {
+		for _, g := range groups {
+			if strings.TrimPrefix(g.FolderWorkspace, "folder:") == fid {
+				return rpcError("invalid_argument", "Cannot delete a bot group home folder workspace directly. Delete the bot group instead.")
+			}
+		}
+	}
+	return nil
 }
 
 func (c catalog) removeFolderWorkspaceByID(ctx context.Context, fid string) (any, *orcarpc.RPCError, bool) {
