@@ -836,7 +836,7 @@ func (s *runtimeServer) createBotSessionLocked(ctx context.Context, b botRecord,
 			if prev.Agent != agent || prev.Bot == nil || prev.Bot.BotID != id || prev.Bot.ModelPickedAt <= rec.Bot.ModelPickedAt {
 				continue
 			}
-			if model := prev.Options["model"]; model != "" && validBotOption("model", model) {
+			if model := prev.Options["model"]; validBotOption("model", model) {
 				setSessionOption(rec, "model", model)
 				if eff := prev.Options["effort"]; eff != "" && validBotOption("effort", eff) {
 					setSessionOption(rec, "effort", eff)

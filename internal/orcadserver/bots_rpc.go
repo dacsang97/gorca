@@ -692,7 +692,7 @@ func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (an
 		b["importedFrom"] = from
 	}
 	if orcarpc.ChatAsksNoApprovals(agent) {
-		if err := s.botPermissionOwnerCall(ctx, raw); err != nil {
+		if _, err := s.itemOwnerCall(ctx, raw); err != nil {
 			return nil, err
 		}
 	}

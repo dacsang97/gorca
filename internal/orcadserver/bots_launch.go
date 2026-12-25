@@ -455,5 +455,4 @@ func (s *runtimeServer) keepSessionPicksOnBot(ctx context.Context, botID, sessio
 	s.emitClientEvent(struct {
 		Type string `json:"type"`
 	}{Type: "botsChanged"})
-	go s.syncBotLaunchOptions(context.WithoutCancel(ctx), botID)
 }

@@ -418,7 +418,21 @@ func (a *App) botMentionsOn(hostMachineID string, p theme.Palette, skip func(bot
 			}
 		}
 		if named[uikit.FoldMentionName(b.Name)] > 1 {
-			c.Detail = strings.Join(slices.DeleteFunc([]string{c.Detail, b.ID[max(0, len(b.ID)-6):]}, func(s string) bool { return s == "" }), " · ")
+			about := strings.TrimSpace(b.Specialty)
+			if about == "" {
+				about = b.Agent
+			}
+			var parts []string
+			if c.Detail != "" {
+				parts = append(parts, c.Detail)
+			}
+			if about != "" && c.Detail != about && !strings.HasSuffix(c.Detail, " · "+about) {
+				parts = append(parts, about)
+			}
+			if suffix := b.ID[max(0, len(b.ID)-6):]; suffix != "" {
+				parts = append(parts, suffix)
+			}
+			c.Detail = strings.Join(parts, " · ")
 		}
 		out = append(out, c)
 	}
