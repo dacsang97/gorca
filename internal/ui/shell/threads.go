@@ -107,6 +107,19 @@ func (a *App) loadThreads(machines []sidebar.MachineCatalog) ([]sidebar.Thread, 
 		out = append(out, row)
 	}
 	a.mu.RUnlock()
+	// A terminal thread is named as its tab and its Activity row are. The host's
+	// name for it is the terminal's own title, and a catalog carries the tab's
+	// title only while another machine is open, so each machine switch renamed
+	// the threads of both machines.
+	for i := range out {
+		ag := &out[i].Agent
+		if ag.TerminalHandle == "" {
+			continue
+		}
+		if title := orcarpc.NormalizeAgentTitle(a.machineTerminalTitle(ag.MachineID, ag.TerminalHandle, ag.Provider)); title != "" {
+			ag.Name = title
+		}
+	}
 	return out, loading
 }
 
