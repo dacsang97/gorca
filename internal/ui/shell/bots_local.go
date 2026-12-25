@@ -360,7 +360,11 @@ func (a *App) openBotRoomOn(machineID, id, thread string, before int) {
 			s.ActionError = ""
 			s.Room = room
 			a.InvalidateViews()
-			time.AfterFunc(3*time.Second, func() {
+			pollEvery := 3 * time.Second
+			if bots.RoomWorking(room.Messages) {
+				pollEvery = 1 * time.Second
+			}
+			time.AfterFunc(pollEvery, func() {
 				a.postUI(func() {
 					if a.currentSection() == apprail.SectionBots && a.botsMeta.roomSeq == seq && s.GroupID == id && s.ThreadID == thread {
 						a.openBotRoomOn(machineID, id, thread, 0)

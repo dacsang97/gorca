@@ -168,14 +168,15 @@ func (a *App) renderSettings(p theme.Palette) {
 		OnDismissSafeStg: func() {
 			a.Store.Enqueue(state.Event{Kind: state.EventSafeStorageWarning, Warn: false})
 		},
-		Profiles:           func() []orcarpc.ProfileSummaryItem { return migration().Profiles },
-		ActiveProfileID:    func() string { return migration().ActiveProfileID },
-		OnSwitchProfile:    a.switchActiveProfileAsync,
-		OnToggleHooks:      func(enabled bool) { go a.toggleAgentHooksAsync(enabled) },
-		OnRefreshHooks:     func() { go a.refreshAgentHooksStatus() },
-		OnRefreshAgents:    func() { go a.refreshAgentsStatus(true) },
-		OnSetAgentSurfaces: a.setAgentSurfaces,
-		OnOpenURL:          a.openSystemURL,
+		Profiles:              func() []orcarpc.ProfileSummaryItem { return migration().Profiles },
+		ActiveProfileID:       func() string { return migration().ActiveProfileID },
+		OnSwitchProfile:       a.switchActiveProfileAsync,
+		OnToggleHooks:         func(enabled bool) { go a.toggleAgentHooksAsync(enabled) },
+		OnRefreshHooks:        func() { go a.refreshAgentHooksStatus() },
+		OnRefreshAgents:       func() { go a.refreshAgentsStatus(true) },
+		OnSetAgentSurfaces:    a.setAgentSurfaces,
+		OnSetAgentPermissions: a.setAgentPermissions,
+		OnOpenURL:             a.openSystemURL,
 		OnSetOrchestrationSkill: func(installed bool) {
 			go a.setOrchestrationSkillAsync(installed)
 		},

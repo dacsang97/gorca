@@ -7,8 +7,7 @@ import (
 )
 
 // setBotPermission has orcad change a bot's permission mode; the owner's pick is all it takes.
-// Whatever the answer, the bot is read back before anything is reported: a lost reply after orcad
-// saved the change is a success.
+// An empty mode ("") sends null to reset the bot to Default (inheriting Settings -> Agents).
 func (a *App) setBotPermission(b bots.Bot, mode string) {
 	if a.Bots.PermPending == nil {
 		a.Bots.PermPending = map[string]string{}
@@ -22,11 +21,15 @@ func (a *App) setBotPermission(b bots.Bot, mode string) {
 	}
 	a.Bots.PermPending[b.ID] = mode
 	a.Bots.ActionError = ""
+	var wireMode any
+	if mode != "" {
+		wireMode = mode
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), botsCallTimeout)
 		defer cancel()
 		var out map[string]any
-		callErr := a.callBotRPCOn(ctx, b.MachineID, "bots.update", map[string]any{"botId": b.ID, "updates": map[string]any{"permissionMode": mode}}, &out)
+		callErr := a.callBotRPCOn(ctx, b.MachineID, "bots.update", map[string]any{"botId": b.ID, "updates": map[string]any{"permissionMode": wireMode}}, &out)
 		a.refreshBots(false, b.ID) // its answer is applied before the report below
 		a.postUI(func() {
 			delete(a.Bots.PermPending, b.ID)

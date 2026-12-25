@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
@@ -27,25 +28,35 @@ func TestPermissionChoicesFollowTheAgent(t *testing.T) {
 		agent, current string
 		want           []string
 	}{
-		{"omp", "default", []string{"default", "full-access"}},
-		{"omp", "acceptEdits", []string{"acceptEdits*", "default", "full-access"}},
-		{"codex", "plan", []string{"plan*", "default", "full-access"}},
-		{"claude", "", []string{"default", "acceptEdits", "plan", "full-access"}},
+		{"omp", "default", []string{"ask", "full-access"}},
+		{"omp", "acceptEdits", []string{"acceptEdits*", "ask", "full-access"}},
+		{"codex", "plan", []string{"plan*", "ask", "auto", "full-access"}},
+		{"codex", "", []string{"ask", "auto", "full-access"}},
+		{"claude", "", []string{"ask", "accept-edits", "auto", "full-access"}},
+		{"antigravity", "", []string{"ask", "accept-edits", "auto", "full-access"}},
+		{"pi", "", []string{"full-access"}},
 	} {
 		if got := choiceIDs(PermissionChoices(tc.agent, tc.current)); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s/%s: %v, want %v", tc.agent, tc.current, got, tc.want)
 		}
 	}
-	if PermissionName("default") != "Ask for approval" || PermissionName(FullAccess) != "Full access" {
+	if PermissionName("default") != "Ask for approval" || PermissionName("auto") != "Approve for me" || PermissionName(FullAccess) != "Full access" {
 		t.Fatal("names")
+	}
+
+	// Host fallback clamping: Accept edits configured globally clamps safely to Ask on Codex with DefaultNote.
+	hostPerms := orcarpc.AgentPermissions{Default: orcarpc.PermAcceptEdits}
+	codexChoices := PermissionChoicesForHost("codex", "", hostPerms, true)
+	if !codexChoices[0].IsDefault || codexChoices[0].ID != "ask" || !strings.Contains(codexChoices[0].DefaultNote, "has no Accept edits") {
+		t.Fatalf("unexpected codex fallback choices: %+v", codexChoices)
 	}
 }
 
-// The composer's control is a glyph whose name says the mode; its menu offers the agent's modes, and
-// a change not yet saved shows apart from the mode in force.
+// The composer's control is a glyph whose name says the mode; its menu offers Default + the agent's modes,
+// and a change not yet saved shows apart from the mode in force.
 func TestPermissionPickerInTheComposer(t *testing.T) {
 	s := NewState()
-	b := Bot{ID: "a", Name: "Scout", Agent: "omp", PermissionMode: "default"}
+	b := Bot{ID: "a", Name: "Scout", Agent: "omp"}
 	var picked string
 	tt := ui.NewTester(func() {
 		RenderPermissionPicker(s, b, rx.Const(true), nil, theme.Light, func(m string) { picked = m })
@@ -55,8 +66,7 @@ func TestPermissionPickerInTheComposer(t *testing.T) {
 		t.Fatal(err, tt.Texts())
 	}
 	settle(tt)
-	// One line per mode: the description waits for a hover.
-	if !tt.HasText("Full access") || tt.HasText("Accept edits") || tt.HasText("Oh My Pi asks before each tool call, including reads and file edits.") {
+	if !tt.HasText("Default (Ask for approval)") || !tt.HasText("Full access") || tt.HasText("Accept edits") {
 		t.Fatal(tt.Texts())
 	}
 	if err := tt.Click("Full access"); err != nil {
@@ -75,8 +85,7 @@ func TestPermissionPickerInTheComposer(t *testing.T) {
 	checkReactive(t, tt)
 }
 
-// While the running turn is not in the bot's mode, the control says when the new one applies: after
-// a raise and after a lowering, until the turn takes it or ends. A turn that took it says nothing.
+// While the running turn is not in the bot's mode, the control says when the new one applies.
 func TestPermissionPickerSaysWhenTheNewModeApplies(t *testing.T) {
 	s := NewState()
 	s.SetBots([]Bot{{ID: "a", Name: "Scout", Agent: "omp", PermissionMode: "default"}})

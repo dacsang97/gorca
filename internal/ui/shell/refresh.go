@@ -84,15 +84,19 @@ func (a *App) touchModels() {
 		tree.Rev.Touch()
 	}
 	a.mu.RLock()
-	defer a.mu.RUnlock()
+	touchers := make([]func(), 0, len(a.Browsers)+len(a.Chats)+len(a.Docs))
 	for _, st := range a.Browsers {
-		st.Rev.Touch()
+		touchers = append(touchers, st.Rev.Touch)
 	}
 	for _, st := range a.Chats {
-		st.Rev.Touch()
+		touchers = append(touchers, st.Rev.Touch)
 	}
 	for _, doc := range a.Docs {
-		doc.Rev.Touch()
+		touchers = append(touchers, doc.Rev.Touch)
+	}
+	a.mu.RUnlock()
+	for _, touch := range touchers {
+		touch()
 	}
 }
 

@@ -213,6 +213,8 @@ type Callbacks struct {
 	OnRefreshAgents func()
 	// OnSetAgentSurfaces saves how new agents open on this computer.
 	OnSetAgentSurfaces func(orcarpc.AgentSurfaces)
+	// OnSetAgentPermissions saves default and per-agent permission choices.
+	OnSetAgentPermissions func(orcarpc.AgentPermissions)
 	// OnOpenURL opens a page in the system browser.
 	OnOpenURL func(url string)
 	// OnSetOrchestrationSkill installs (true) or removes the Orchestrator skills.

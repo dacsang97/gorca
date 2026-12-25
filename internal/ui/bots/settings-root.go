@@ -3,8 +3,10 @@ package bots
 import (
 	"strconv"
 
+	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/rx"
+	"github.com/dacsang97/gorca/internal/ui/tabstrip"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/style"
@@ -47,8 +49,21 @@ func (v *view) settingsRoot() {
 	})
 	v.inset("Agent", func() {
 		v.divided(
-			row(icons.Bot, "Agent", func(b Bot) string { return agentNames[indexOf(agents, b.Agent)] }),
-			row(icons.Shield, "Permissions", func(b Bot) string { return PermissionName(b.PermissionMode) }),
+			row(icons.Bot, "Agent and model", func(b Bot) string {
+				var models tabstrip.LauncherModels
+				if cb.AgentModels != nil {
+					models = cb.AgentModels(b.MachineID, b.Agent)
+				}
+				return BotAgentAndModelSummary(b, models)
+			}),
+			row(icons.Shield, "Permissions", func(b Bot) string {
+				hp := orcarpc.AgentPermissions{Default: orcarpc.PermAsk}
+				known := true
+				if cb.HostPermissions != nil {
+					hp, known = cb.HostPermissions(b.MachineID)
+				}
+				return BotPermissionSummary(b, hp, known)
+			}),
 			row(icons.Desktop, "Computer", func(b Bot) string {
 				if b.MachineID != "" {
 					if b.MachineName != "" {

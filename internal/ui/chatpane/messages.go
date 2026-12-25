@@ -1,11 +1,13 @@
 package chatpane
 
 import (
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/style"
@@ -51,14 +53,16 @@ func (r item) renderUser() {
 		quoted bool
 		quote  replyTarget
 		own    string
+		files  []string
 	}
-	said := ui.NewMemo(func() words {
-		quote, own := splitReply(r.body().MessageText())
+	said := rx.DeriveDeep(func() words {
+		quote, rawOwn := splitReply(r.body().MessageText())
+		own, files := splitAttachedFiles(rawOwn)
 		if quote == nil {
-			return words{own: own}
+			return words{own: own, files: files}
 		}
-		return words{true, *quote, own}
-	})
+		return words{quoted: true, quote: *quote, own: own, files: files}
+	}, &r.s.shown)
 	line := ui.Column().Style(style.Width(style.Fill), style.Padding(14, 0, 0, 0), style.Gap(2), style.Align(style.End)).Group()
 	if r.nested {
 		line.Style(style.PaddingBottom(6))
@@ -70,6 +74,18 @@ func (r item) renderUser() {
 				ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
 					eachIndexed(pics, func(_ int, pic string) {
 						r.renderSentPicture(pic)
+					})
+				})
+			})
+			files := func() []string { return said.Get().files }
+			ui.Show(func() bool { return len(files()) > 0 }, func() {
+				ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
+					eachIndexed(files, func(_ int, fp string) {
+						ui.Row().Style(style.Padding(4, 8), style.Gap(5), style.Radius(theme.RadiusSM), style.Background(p.FillTertiary), style.Align(style.Center)).
+							Tooltip(fp).Children(func() {
+							ui.Icon(icons.Paperclip).Style(style.Width(13), style.Height(13), style.TextColor(p.TextSecondary), style.NoShrink(true))
+							ui.Text(filepath.Base(fp)).Style(style.FontSize(theme.FontXS+0.5), style.TextColor(p.TextPrimary), style.SingleLine(true))
+						})
 					})
 				})
 			})
@@ -86,6 +102,25 @@ func (r item) renderUser() {
 			r.renderMessageActions(true, false)
 		}
 	})
+}
+
+func splitAttachedFiles(raw string) (string, []string) {
+	if !strings.Contains(raw, "[Attached file: ") {
+		return raw, nil
+	}
+	var kept, files []string
+	for line := range strings.SplitSeq(raw, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "[Attached file: ") && strings.HasSuffix(trimmed, "]") {
+			fp := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(trimmed, "[Attached file: "), "]"))
+			if fp != "" {
+				files = append(files, fp)
+				continue
+			}
+		}
+		kept = append(kept, line)
+	}
+	return strings.TrimSpace(strings.Join(kept, "\n")), files
 }
 
 // renderUserText shows a user's words. A long message shows its start
@@ -149,19 +184,31 @@ func (r item) renderUserText(text *ui.Memo[string]) {
 }
 
 func (r item) renderAssistant() {
-	s := r.s
+	s, p := r.s, r.p
 	// A reply the agent may still add to takes no actions yet.
 	acts := follow(s, func() bool {
 		at, ok := s.tl.at[r.id]
 		return !r.nested && ok && s.tl.closes[at] && (at != s.tl.latest || !s.f.working)
 	})
+	quietOnly := ui.NewMemo(func() bool {
+		it := r.it.Get()
+		return it.Body.State != "running" && len(pictures(it.Body.Blocks)) == 0 && orcarpc.IsQuietBotResult(it.Body.MessageText())
+	})
 	ui.Column().Style(style.Width(style.Fill), style.Padding(6, 0, 6, 0), style.Gap(8)).Group().Children(func() {
-		text := r.textMemo(func(it *orcarpc.ChatItem) string {
-			return orcarpc.ReplaceBotMentions(it.Body.MessageText(), boldMention)
-		})
-		markdown.Stream(text, r.settled(), &s.MDOpts).Style(style.Width(style.Fill))
-		ui.Show(acts, func() {
-			ui.DynamicOn(func() bool { return r.bot.Get() != "" }, func(bot bool) { r.renderMessageActions(false, bot) })
+		ui.Show(quietOnly, func() {
+			ui.Text("Nothing to report").Style(style.FontSize(theme.FontBase), style.TextColor(p.TextMuted))
+		}, func() {
+			text := r.textMemo(func(it *orcarpc.ChatItem) string {
+				cleaned := it.Body.MessageText()
+				if it.Body.State != "running" {
+					cleaned = orcarpc.StripQuietBotMarker(cleaned)
+				}
+				return orcarpc.ReplaceBotMentions(cleaned, boldMention)
+			})
+			markdown.Stream(text, r.settled(), &s.MDOpts).Style(style.Width(style.Fill))
+			ui.Show(acts, func() {
+				ui.DynamicOn(func() bool { return r.bot.Get() != "" }, func(bot bool) { r.renderMessageActions(false, bot) })
+			})
 		})
 	})
 }

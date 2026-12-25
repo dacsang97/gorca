@@ -14,6 +14,8 @@ type botPreferences struct {
 	generator             avatarDraft
 	page, focus, at, name string
 	renaming, remove      bool
+	agentSearch           string
+	confirmAgent          string
 	connectors            *connectorPage
 	skills, topics        *homeListing
 	tool, removeTool      string
@@ -59,6 +61,8 @@ func (v *view) settingsBack() {
 	prefs.generator.stop()
 	v.s.ClearKeys()
 	switch {
+	case prefs.confirmAgent != "":
+		prefs.confirmAgent = ""
 	case prefs.removeTool != "":
 		prefs.removeTool = ""
 	case prefs.tool != "":

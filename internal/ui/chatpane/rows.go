@@ -273,6 +273,9 @@ const (
 	rowNone rowKind = iota
 	rowUser
 	rowBotCreated
+	rowAgentMail
+	rowBotRequest
+	rowAutomationResult
 	rowAssistant
 	rowReasoning
 	rowNotice
@@ -296,6 +299,9 @@ func kindOf(body *orcarpc.ChatBody) rowKind {
 			if botCreated(body) {
 				return rowBotCreated
 			}
+			if orcarpc.IsAgentMailBody(body) {
+				return rowAgentMail
+			}
 			return rowUser
 		case "assistant":
 			return rowAssistant
@@ -311,6 +317,10 @@ func kindOf(body *orcarpc.ChatBody) rowKind {
 		switch {
 		case body.Presentation == "plan-document":
 			return rowPlan
+		case body.Presentation == "bot-request" && body.BotRequest != nil:
+			return rowBotRequest
+		case body.Presentation == "automation-result" && body.AutomationResult != nil:
+			return rowAutomationResult
 		case switchesAgent(body):
 			return rowSwitch
 		}
@@ -341,6 +351,12 @@ func (v *view) renderItem(id string, nested bool) {
 		case rowBotCreated:
 			// The runtime's own first turn to a new bot: the owner never typed it.
 			renderNotice(func() string { return "" }, func() string { return botCreatedNotice }, v.p)
+		case rowAgentMail:
+			r.renderAgentMail()
+		case rowBotRequest:
+			r.renderBotRequest()
+		case rowAutomationResult:
+			r.renderAutomationResult()
 		case rowAssistant:
 			r.renderAssistant()
 		case rowReasoning:

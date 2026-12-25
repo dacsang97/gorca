@@ -10,6 +10,8 @@ import (
 	"github.com/dacsang97/gorca/internal/orcadserver/workspace"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/apprail"
+	"github.com/dacsang97/gorca/internal/ui/bots"
 	"github.com/dacsang97/gorca/internal/ui/chatpane"
 	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/sidebar"
@@ -663,5 +665,258 @@ func (a *App) chatCallbacks(worktreeID string, p theme.Palette) chatpane.Callbac
 				return cl.AgentSessionDismissPrompt(ctx, sessionID, fence, itemID, revision)
 			}, promptAnswered(itemID))
 		},
+		ResolveSender: func(address string) chatpane.SenderInfo {
+			return a.resolveChatSender(a.currentActiveMachineID(), address, p)
+		},
+		OpenSender: func(address, botID, chatID string) {
+			a.openChatSender(a.currentActiveMachineID(), address, botID, chatID)
+		},
+		LoadBotRequestOutcome: func(botID, messageID string, done func(orcarpc.BotRequestOutcomeResult, error)) {
+			a.loadBotRequestOutcomeOn(a.currentActiveMachineID(), botID, messageID, done)
+		},
 	}
+}
+
+func (a *App) resolveChatSender(machineID, address string, p theme.Palette) chatpane.SenderInfo {
+	a.rev.Track()
+	if a.Bots != nil {
+		a.Bots.Rev.Track()
+	}
+	address = strings.TrimSpace(address)
+	botInfo := func(b bots.Bot, chatID string) chatpane.SenderInfo {
+		targetChat := chatID
+		if targetChat == "" {
+			targetChat = b.ChatSessionID
+		}
+		working := false
+		failed := false
+		if sess := a.chatSession(targetChat); sess != nil {
+			_, _, working, _ = sess.SidebarActivity()
+		} else if a.Bots != nil {
+			if d := a.Bots.Details[b.ID]; d != nil {
+				for _, ch := range d.Chats {
+					if ch.ID == targetChat {
+						working = ch.Status == "running"
+						failed = ch.Status == "failed"
+						break
+					}
+				}
+			}
+		}
+		botID := b.ID
+		return chatpane.SenderInfo{
+			Name:    b.Name,
+			Agent:   b.Agent,
+			Bot:     true,
+			BotID:   botID,
+			ChatID:  targetChat,
+			Working: working,
+			Failed:  failed,
+			RenderAvatar: func(size float32) bool {
+				if a.Bots == nil {
+					return false
+				}
+				a.Bots.Face(botID, size, p)
+				return true
+			},
+		}
+	}
+
+	switch {
+	case strings.HasPrefix(address, "bot:"):
+		want := strings.TrimSpace(strings.TrimPrefix(address, "bot:"))
+		if a.Bots != nil && want != "" {
+			var fallback *bots.Bot
+			for i := range a.Bots.Bots {
+				b := &a.Bots.Bots[i]
+				if b.ID == want {
+					return botInfo(*b, "")
+				}
+				if strings.EqualFold(b.Name, want) {
+					if b.MachineID == machineID {
+						return botInfo(*b, "")
+					}
+					if fallback == nil {
+						fallback = b
+					}
+				}
+			}
+			if fallback != nil {
+				return botInfo(*fallback, "")
+			}
+		}
+	case strings.HasPrefix(address, "orca_session_id:"):
+		sid := strings.TrimPrefix(address, "orca_session_id:")
+		if a.Bots != nil && sid != "" {
+			for _, b := range a.Bots.Bots {
+				if b.ChatSessionID == sid {
+					return botInfo(b, sid)
+				}
+				if d := a.Bots.Details[b.ID]; d != nil {
+					for _, ch := range d.Chats {
+						if ch.ID == sid {
+							return botInfo(b, sid)
+						}
+					}
+				}
+			}
+		}
+		snap := a.snapshot()
+		var findAgent func(list []*state.AgentItem) *state.AgentItem
+		findAgent = func(list []*state.AgentItem) *state.AgentItem {
+			for _, ag := range list {
+				if ag.SessionID == sid {
+					return ag
+				}
+				if found := findAgent(ag.Children); found != nil {
+					return found
+				}
+			}
+			return nil
+		}
+		if ag := findAgent(snap.Agents); ag != nil {
+			name := ag.Name
+			if name == "" {
+				name = ag.Provider
+			}
+			return chatpane.SenderInfo{
+				Name:    name,
+				Agent:   ag.Provider,
+				ChatID:  sid,
+				Working: ag.Status == "running" || ag.Status == "busy",
+				Failed:  ag.Status == "failed" || ag.Status == "error",
+			}
+		}
+	case strings.HasPrefix(address, "term_"):
+		snap := a.snapshot()
+		var findTerm func(list []*state.AgentItem) *state.AgentItem
+		findTerm = func(list []*state.AgentItem) *state.AgentItem {
+			for _, ag := range list {
+				if ag.TerminalHandle == address {
+					return ag
+				}
+				if found := findTerm(ag.Children); found != nil {
+					return found
+				}
+			}
+			return nil
+		}
+		if ag := findTerm(snap.Agents); ag != nil {
+			name := ag.Name
+			if name == "" {
+				name = "Worker"
+			}
+			return chatpane.SenderInfo{
+				Name:    name,
+				Agent:   ag.Provider,
+				Working: ag.Status == "running" || ag.Status == "busy",
+				Failed:  ag.Status == "failed" || ag.Status == "error",
+			}
+		}
+		for _, t := range snap.Tabs {
+			if t.Handle == address {
+				name := t.Title
+				if name == "" {
+					name = "Worker"
+				}
+				return chatpane.SenderInfo{Name: name}
+			}
+		}
+	}
+	return chatpane.SenderInfo{}
+}
+
+func (a *App) openChatSender(machineID, address, botID, chatID string) {
+	if botID == "" && chatID != "" && a.Bots != nil {
+		for _, b := range a.Bots.Bots {
+			if b.ChatSessionID == chatID {
+				botID = b.ID
+				break
+			}
+			if d := a.Bots.Details[b.ID]; d != nil {
+				for _, ch := range d.Chats {
+					if ch.ID == chatID {
+						botID = b.ID
+						break
+					}
+				}
+			}
+		}
+	}
+	if botID != "" && a.Bots != nil {
+		b := a.botByID(botID)
+		if b == nil {
+			for i := range a.Bots.Bots {
+				if strings.EqualFold(a.Bots.Bots[i].Name, botID) && (machineID == "" || a.Bots.Bots[i].MachineID == machineID) {
+					b = &a.Bots.Bots[i]
+					botID = b.ID
+					break
+				}
+			}
+		}
+		a.selectBot(botID)
+		if b != nil && chatID != "" && chatID != b.ChatSessionID {
+			a.Bots.ChatID = chatID
+			go a.refreshBots(false, botID)
+		}
+		a.SetActiveSection(apprail.SectionBots)
+		a.InvalidateViews()
+		return
+	}
+	if strings.HasPrefix(address, "term_") {
+		a.Layout.Lock()
+		for _, p := range a.Layout.AllPanes() {
+			for i, tab := range p.Tabs {
+				if tab.TerminalHandle == address {
+					p.ActiveTab = i
+					a.focusPaneLocked(p.PaneID)
+					a.Layout.Unlock()
+					a.SetActiveSection(apprail.SectionWorkspaces)
+					a.persistLayoutAsync()
+					a.InvalidateViews()
+					return
+				}
+			}
+		}
+		a.Layout.Unlock()
+	}
+	if chatID != "" {
+		a.Layout.Lock()
+		for _, p := range a.Layout.AllPanes() {
+			for i, tab := range p.Tabs {
+				if tab.SessionID == chatID {
+					p.ActiveTab = i
+					a.focusPaneLocked(p.PaneID)
+					a.Layout.Unlock()
+					a.SetActiveSection(apprail.SectionWorkspaces)
+					a.persistLayoutAsync()
+					a.InvalidateViews()
+					return
+				}
+			}
+		}
+		a.Layout.Unlock()
+	}
+}
+
+func (a *App) loadBotRequestOutcomeOn(machineID, botID, messageID string, done func(orcarpc.BotRequestOutcomeResult, error)) {
+	if messageID == "" || done == nil {
+		return
+	}
+	targetMachine := machineID
+	if a.Bots != nil && botID != "" {
+		for _, b := range a.Bots.Bots {
+			if b.ID == botID || (b.MachineID == machineID && strings.EqualFold(b.Name, botID)) {
+				targetMachine = b.MachineID
+				break
+			}
+		}
+	}
+	go func() {
+		var out orcarpc.BotRequestOutcomeResult
+		err := a.botsCallFor(targetMachine, botsCallTimeout, "bots.request.outcome", map[string]any{"messageId": messageID}, &out)
+		a.postUI(func() {
+			done(out, err)
+		})
+	}()
 }

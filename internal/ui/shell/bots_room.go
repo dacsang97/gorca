@@ -72,23 +72,128 @@ func (a *App) renderBotThread(groupID, thread string, p theme.Palette) {
 		}
 		return nil
 	}
+	// Keep every room member's chat stream open so live approvals and questions surface in the Group Room dock.
+	ui.Watch(func() string {
+		g := group()
+		var keys []string
+		for _, m := range g.RoomMembers(thread) {
+			if m.SessionID != "" {
+				keys = append(keys, m.BotID+":"+m.SessionID)
+			}
+		}
+		return strings.Join(keys, ",")
+	}, func(_, _ string) {
+		g := ui.Untrack(group)
+		for _, m := range g.RoomMembers(thread) {
+			if m.SessionID == "" {
+				continue
+			}
+			agent := ""
+			if b := a.botByID(m.BotID); b != nil {
+				agent = b.Agent
+			}
+			a.ensureChatSessionOn(g.MachineID, splittree.Tab{SessionID: m.SessionID, WorktreeID: g.FolderWorkspaceID, Agent: agent}, 0)
+		}
+		a.touchBots()
+	})
+
+	loadTurnSteps := func(operationID string, done func([]string)) {
+		g := last
+		go func() {
+			var res struct {
+				Items []map[string]any `json:"items"`
+			}
+			err := a.botsCallFor(g.MachineID, botsCallTimeout, "bots.groups.turnRows", map[string]any{
+				"groupId":     groupID,
+				"threadId":    thread,
+				"operationId": operationID,
+			}, &res)
+			var lines []string
+			if err == nil {
+				lines = summarizeGroupTurnRows(res.Items)
+			}
+			a.postUI(func() { done(lines) })
+		}()
+	}
+
 	room := func() chatpane.GroupRoom {
+		a.rev.Track()
 		g := group()
 		var names []orcarpc.MentionName
+		var prompts []chatpane.GroupPrompt
 		for _, m := range g.RoomMembers(thread) {
+			botName := m.BotID
 			if b := a.botByID(m.BotID); b != nil {
+				botName = b.Name
 				names = append(names, orcarpc.MentionName{ID: m.BotID, Name: b.Name})
+			}
+			if ms := a.chatSession(m.SessionID); ms != nil {
+				for _, it := range ms.OpenPrompts() {
+					prompts = append(prompts, chatpane.GroupPrompt{
+						BotID:     m.BotID,
+						BotName:   botName,
+						SessionID: m.SessionID,
+						Item:      it,
+					})
+				}
 			}
 		}
 		posts := msgs()
 		return chatpane.GroupRoom{
-			Name:     g.Name,
-			Posts:    roomPosts(posts),
-			Names:    names,
-			Working:  bots.RoomWorking(posts),
-			HasOlder: s.Room.HasOlder,
-			Face:     func(botID string, size float32) { s.Face(botID, size, p) },
-			Faces:    func() { s.GroupFaces(groupID, 20, p) },
+			Name:          g.Name,
+			Posts:         roomPosts(posts),
+			Prompts:       prompts,
+			Names:         names,
+			Working:       bots.RoomWorking(posts),
+			HasOlder:      s.Room.HasOlder,
+			Face:          func(botID string, size float32) { s.Face(botID, size, p) },
+			Faces:         func() { s.GroupFaces(groupID, 20, p) },
+			LoadTurnSteps: loadTurnSteps,
+			OnApprovePrompt: func(sessionID, itemID string, revision int, optionID string, done func(error)) {
+				a.chatChange(sessionID, func(ctx context.Context, cl *orcarpc.Client, _ *chatpane.SessionState, fence int) error {
+					return cl.AgentSessionRespondToApproval(ctx, sessionID, fence, itemID, revision, optionID)
+				}, func(ms *chatpane.SessionState, err error) {
+					promptAnswered(itemID)(ms, err)
+					if done != nil {
+						done(err)
+					}
+					if err != nil {
+						sess.Fail("Could not respond: " + chatReason(err))
+						a.redrawChat(sess)
+					}
+					a.touchBots()
+				})
+			},
+			OnAnswerPrompt: func(sessionID, itemID string, revision int, answers []orcarpc.QuestionAnswer, done func(error)) {
+				a.chatChange(sessionID, func(ctx context.Context, cl *orcarpc.Client, _ *chatpane.SessionState, fence int) error {
+					return cl.AgentSessionRespondToQuestion(ctx, sessionID, fence, itemID, revision, answers)
+				}, func(ms *chatpane.SessionState, err error) {
+					promptAnswered(itemID)(ms, err)
+					if done != nil {
+						done(err)
+					}
+					if err != nil {
+						sess.Fail("Could not respond: " + chatReason(err))
+						a.redrawChat(sess)
+					}
+					a.touchBots()
+				})
+			},
+			OnDismissPrompt: func(sessionID, itemID string, revision int, done func(error)) {
+				a.chatChange(sessionID, func(ctx context.Context, cl *orcarpc.Client, _ *chatpane.SessionState, fence int) error {
+					return cl.AgentSessionDismissPrompt(ctx, sessionID, fence, itemID, revision)
+				}, func(ms *chatpane.SessionState, err error) {
+					promptAnswered(itemID)(ms, err)
+					if done != nil {
+						done(err)
+					}
+					if err != nil {
+						sess.Fail("Could not dismiss: " + chatReason(err))
+						a.redrawChat(sess)
+					}
+					a.touchBots()
+				})
+			},
 			OnOlder: func() {
 				if older := msgs(); len(older) > 0 {
 					a.openBotRoom(groupID, thread, older[0].Sequence)
@@ -179,11 +284,20 @@ func (a *App) renderBotThread(groupID, thread string, p theme.Palette) {
 				reload()
 			}()
 		},
+		OnStopBot: func(botID string) {
+			go func() {
+				if err := a.botsCallFor(last.MachineID, botsCallTimeout, "bots.groups.stop", map[string]any{"groupId": groupID, "threadId": thread, "botId": botID}, nil); err != nil {
+					sess.Fail("Could not stop: " + err.Error())
+					a.redrawChat(sess)
+				}
+				reload()
+			}()
+		},
 		RenderBarStart: func(p theme.Palette, enabled func() bool) {
 			s.RenderReplyPicker(group, p, func() bool { s.Rev.Track(); return !enabled() || s.Busy["replies"] }, func(kind, botID string) {
 				a.localBotActions().OnGroupReplyMode(last, kind, botID)
 				a.touchBots()
-			})
+			}, sess.Draft)
 			ui.DynamicOn(responder.Get, func(id string) {
 				if b := a.botByID(id); b != nil {
 					bot := *b
@@ -251,28 +365,31 @@ func (a *App) roomMentions(members []bots.GroupMember, p theme.Palette) []uikit.
 	return out
 }
 
-// chatMentions is who "@" offers in a chat of worktreeID: every bot on the active machine
-// except the one whose own folder it is. Bots sharing a name say which is which.
+// chatMentions is who "@" offers in a chat of worktreeID: every bot (local and paired machines)
+// except the one whose own folder it is.
 func (a *App) chatMentions(worktreeID string, p theme.Palette) []uikit.MentionCandidate {
 	activeID := a.currentActiveMachineID()
-	return a.botMentions(p, func(b bots.Bot) bool {
-		return b.MachineID != activeID || (b.WorkspaceID != "" && b.WorkspaceID == worktreeID)
+	return a.botMentionsOn(activeID, p, func(b bots.Bot) bool {
+		return b.MachineID == activeID && b.WorkspaceID != "" && b.WorkspaceID == worktreeID
 	})
 }
 
-// itemMentions is who "@" offers in the comment box of one bot's item: every other bot on the
-// same machine.
+// itemMentions is who "@" offers in the comment box of one bot's item: every other bot.
 func (a *App) itemMentions(p theme.Palette) func(botID string) []uikit.MentionCandidate {
 	return func(botID string) []uikit.MentionCandidate {
 		machineID := a.botMachineID(botID)
-		return a.botMentions(p, func(b bots.Bot) bool {
-			return b.ID == botID || b.MachineID != machineID
+		return a.botMentionsOn(machineID, p, func(b bots.Bot) bool {
+			return b.ID == botID && b.MachineID == machineID
 		})
 	}
 }
 
-// botMentions is every bot "@" offers but the ones skip names; nil while bots are off.
+// botMentions is every bot "@" offers on any machine except the ones skip names; nil while bots are off.
 func (a *App) botMentions(p theme.Palette, skip func(bots.Bot) bool) []uikit.MentionCandidate {
+	return a.botMentionsOn(a.currentActiveMachineID(), p, skip)
+}
+
+func (a *App) botMentionsOn(hostMachineID string, p theme.Palette, skip func(bots.Bot) bool) []uikit.MentionCandidate {
 	a.rev.Track()
 	a.Bots.Rev.Track()
 	if !a.botsMeta.enabled.Load() {
@@ -288,21 +405,29 @@ func (a *App) botMentions(p theme.Palette, skip func(bots.Bot) bool) []uikit.Men
 			continue
 		}
 		c := a.mentionCandidate(b, p)
-		if named[uikit.FoldMentionName(b.Name)] > 1 {
-			about := b.Specialty
-			if about == "" {
-				about = b.Agent
+		if b.MachineID != hostMachineID {
+			if b.MachineID != "" {
+				c.ID = b.ID + "@" + b.MachineID
 			}
-			c.Detail = strings.Join(slices.DeleteFunc([]string{c.Detail, about, b.ID[max(0, len(b.ID)-6):]}, func(s string) bool { return s == "" }), " · ")
+			hostLabel := b.MachineName
+			if hostLabel == "" {
+				hostLabel = a.botMachineName(b.MachineID)
+			}
+			if hostLabel != "" {
+				c.Detail = strings.Join(slices.DeleteFunc([]string{hostLabel, c.Detail}, func(s string) bool { return s == "" }), " · ")
+			}
+		}
+		if named[uikit.FoldMentionName(b.Name)] > 1 {
+			c.Detail = strings.Join(slices.DeleteFunc([]string{c.Detail, b.ID[max(0, len(b.ID)-6):]}, func(s string) bool { return s == "" }), " · ")
 		}
 		out = append(out, c)
 	}
 	return out
 }
 
-// mentionCandidate is a bot as the @ picker lists it.
+// mentionCandidate is a bot as the @ picker lists it, including its SOUL.md specialty like Orca.
 func (a *App) mentionCandidate(b bots.Bot, p theme.Palette) uikit.MentionCandidate {
-	c := uikit.MentionCandidate{ID: b.ID, Name: b.Name, Face: func(size float32) { a.Bots.Face(b.ID, size, p) }}
+	c := uikit.MentionCandidate{ID: b.ID, Name: b.Name, Detail: strings.TrimSpace(b.Specialty), Face: func(size float32) { a.Bots.Face(b.ID, size, p) }}
 	if b.Paused {
 		c.Disabled, c.Detail = true, "Paused"
 	}
@@ -345,7 +470,7 @@ func roomPosts(msgs []bots.Message) []chatpane.GroupPost {
 				out = append(out, chatpane.GroupPost{ID: m.ID + "/asked" + strconv.Itoa(i), Text: m.Turns[asker].BotName + " asked " + t.BotName, At: m.CreatedAt, Caption: true})
 			}
 			turn := chatpane.GroupPost{
-				ID: m.ID + "/" + strconv.Itoa(i), BotID: t.BotID, Bot: t.BotName, At: m.CreatedAt + t.DurationMs,
+				ID: m.ID + "/" + strconv.Itoa(i), OperationID: t.OperationID, BotID: t.BotID, Bot: t.BotName, At: m.CreatedAt + t.DurationMs,
 				Parts: orcarpc.GroupReplyParts(t.Reply, t.Answer), Working: bots.TurnWorking(t),
 				Worked: time.Duration(t.DurationMs) * time.Millisecond,
 			}
@@ -356,6 +481,44 @@ func roomPosts(msgs []bots.Message) []chatpane.GroupPost {
 		}
 		if m.PausedAfter > 0 {
 			out = append(out, chatpane.GroupPost{ID: m.ID + "/paused", Text: fmt.Sprintf("Paused after %d hand-offs. Reply to continue.", m.PausedAfter), At: m.CreatedAt, Caption: true})
+		}
+	}
+	return out
+}
+
+// summarizeGroupTurnRows formats the raw session render items returned by bots.groups.turnRows into
+// compact human-readable step summaries for the expandable "Worked for Xs" disclosure.
+func summarizeGroupTurnRows(items []map[string]any) []string {
+	str := func(m map[string]any, keys ...string) string {
+		for _, k := range keys {
+			if v, _ := m[k].(string); strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		}
+		return ""
+	}
+	var out []string
+	for _, it := range items {
+		kind := str(it, "kind")
+		switch kind {
+		case "tool", "tool-call":
+			name := str(it, "toolName", "title", "name")
+			detail := str(it, "command", "filePath", "detail", "summary", "text")
+			if i := strings.IndexByte(detail, '\n'); i >= 0 {
+				detail = detail[:i]
+			}
+			line := strings.TrimSpace(name + " " + detail)
+			if line != "" {
+				out = append(out, "• "+line)
+			}
+		case "reasoning":
+			text := str(it, "summary", "text")
+			if i := strings.IndexByte(text, '\n'); i >= 0 {
+				text = text[:i]
+			}
+			if text != "" {
+				out = append(out, "⋯ "+text)
+			}
 		}
 	}
 	return out

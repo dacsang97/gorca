@@ -89,6 +89,16 @@ type Callbacks struct {
 	Member            func() *SessionState
 	OnSetMemberOption func(sessionID, key, value string)
 
+	// ResolveSender resolves live display metadata & avatar rendering for an orchestration sender
+	// or target bot ("orca_session_id:<sid>", "bot:<id|name>", "term_<handle>").
+	ResolveSender func(address string) SenderInfo
+	// OpenSender jumps to the chat or terminal tab of a clicked bot or worker sender.
+	OpenSender func(address, botID, chatID string)
+	// LoadBotRequestOutcome queries bots.request.outcome for an outgoing BotRequestCard.
+	LoadBotRequestOutcome func(botID, messageID string, done func(orcarpc.BotRequestOutcomeResult, error))
+	// OnStopBot stops one bot's running turn in a group room without stopping the whole room.
+	OnStopBot func(botID string)
+
 	// bareModel makes the picker for one agent: no agent mark and no rail of agents.
 	bareModel bool
 }
