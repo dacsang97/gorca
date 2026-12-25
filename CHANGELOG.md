@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.30.1](https://github.com/dacsang97/gorca/compare/v0.30.0...v0.30.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **bots:** stop Agent and model settings from crashing the app ([#353](https://github.com/dacsang97/gorca/issues/353)) ([3bc4934](https://github.com/dacsang97/gorca/commit/3bc49348a66f5779f4d40fc92469fdd3a97bcbcd))
+
 ## [0.30.0](https://github.com/dacsang97/gorca/compare/v0.29.2...v0.30.0) (2026-12-25)
 
 
