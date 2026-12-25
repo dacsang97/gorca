@@ -83,6 +83,8 @@ func plannedClaudeEventsForVersion(claudeVersion string) (install []claudeEventS
 	return install, retire
 }
 
+const claudeAsyncPromptMinVersion = "2.1.280"
+
 func buildClaudeWantedGroupRaw(goos string, spec claudeEventSpec, claudeVersion string) (json.RawMessage, error) {
 	handler := map[string]any{
 		"command": BuildClaudeHookCommand(goos),
@@ -90,7 +92,7 @@ func buildClaudeWantedGroupRaw(goos string, spec claudeEventSpec, claudeVersion 
 		"type":    "command",
 	}
 	// Claude 2.1.280+ supports async UserPromptSubmit with prompt_id turn correlation.
-	if spec.Name == "UserPromptSubmit" && VersionAtLeast(claudeVersion, "2.1.280") {
+	if spec.Name == "UserPromptSubmit" && VersionAtLeast(claudeVersion, claudeAsyncPromptMinVersion) {
 		handler["async"] = true
 	}
 	group := map[string]any{
@@ -152,6 +154,19 @@ func InstallClaudeHooks(homeDir, goos, claudeVersion string, backupStore *pristi
 				return nil, false, err
 			}
 			groups := hooksMap[spec.Name]
+			if spec.Name == "UserPromptSubmit" && strings.TrimSpace(claudeVersion) == "" && len(groups) > 0 {
+				// A failed version probe is not evidence that Claude lost async support.
+				asyncRaw, err := buildClaudeWantedGroupRaw(goos, spec, claudeAsyncPromptMinVersion)
+				if err != nil {
+					return nil, false, err
+				}
+				for _, group := range groups {
+					if sameJSONValue(group, asyncRaw) {
+						wantedRaw = asyncRaw
+						break
+					}
+				}
+			}
 			alreadyExactAtEnd := len(groups) > 0 && sameJSONValue(groups[len(groups)-1], wantedRaw)
 			if alreadyExactAtEnd {
 				hasEarlierGorca := false

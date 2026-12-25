@@ -97,6 +97,43 @@ func TestClaudeChildHookInstallVersionGate(t *testing.T) {
 	}
 }
 
+func TestClaudePromptHookRetainsAsyncWhenVersionIsUnknown(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	home := t.TempDir()
+	for _, step := range []struct {
+		version string
+		async   bool
+	}{
+		{"", false},
+		{"2.1.280", true},
+		{"", true},
+		{"2.1.279", false},
+		{"", false},
+	} {
+		if err := InstallClaudeHooks(home, "darwin", step.version, nil); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(claudeSettingsJSONPath(home))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var settings struct {
+			Hooks map[string][]struct {
+				Hooks []struct {
+					Async bool `json:"async"`
+				} `json:"hooks"`
+			} `json:"hooks"`
+		}
+		if err := json.Unmarshal(data, &settings); err != nil {
+			t.Fatal(err)
+		}
+		groups := settings.Hooks["UserPromptSubmit"]
+		if len(groups) != 1 || len(groups[0].Hooks) != 1 || groups[0].Hooks[0].Async != step.async {
+			t.Fatalf("Claude %q: want one prompt hook with async=%v, got %+v", step.version, step.async, groups)
+		}
+	}
+}
+
 func TestClaudeChildToolHooksAreNotLifecycleEvidence(t *testing.T) {
 	for event, want := range map[string]bool{
 		"SubagentStart": false, "SubagentStop": false,
