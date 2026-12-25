@@ -92,8 +92,9 @@ func (a *App) sidebarCallbacks(p theme.Palette) sidebar.Callbacks {
 		})
 	}
 	return sidebar.Callbacks{
-		Snap:     a.snapshot,
-		BotHomes: func() map[string]bool { a.rev.Track(); return a.botHomeIDs() },
+		Snap:             a.snapshot,
+		WorkspaceVisible: func() bool { return a.section() == apprail.SectionWorkspaces },
+		BotHomes:         func() map[string]bool { a.rev.Track(); return a.botHomeIDs() },
 		BotOf: func(machineID, worktreeID string) *sidebar.BotMark {
 			a.rev.Track()
 			b := a.botOfWorkspace(machineID, worktreeID)

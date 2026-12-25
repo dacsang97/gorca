@@ -181,7 +181,7 @@ func flattenAgents(roots []*state.AgentItem, collapsed map[string]bool, hostFilt
 }
 
 func isAgentActive(a *state.AgentItem, activeMachineID string, cb Callbacks) bool {
-	if a == nil || a.MachineID != activeMachineID {
+	if !workspaceVisible(cb) || a == nil || a.MachineID != activeMachineID {
 		return false
 	}
 	if handle := get(cb.ActiveTerminalHandle); handle != "" && a.TerminalHandle == handle {

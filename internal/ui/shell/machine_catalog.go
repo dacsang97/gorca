@@ -11,6 +11,7 @@ import (
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/apprail"
 	"github.com/dacsang97/gorca/internal/ui/browserpane"
 	"github.com/dacsang97/gorca/internal/ui/chatpane"
 	"github.com/dacsang97/gorca/internal/ui/editorpane"
@@ -528,6 +529,7 @@ func (a *App) SetMachineClient(c *orcarpc.Client, request MachineActivation, tar
 		delete(a.botClients, id)
 		if staleBotCl != nil {
 			delete(a.remoteLaunchers, staleBotCl)
+			a.stopChatStreamsLocked(staleBotCl)
 		}
 	}
 	// The destination's last known catalog is what the sidebar showed for it
@@ -579,6 +581,8 @@ func (a *App) SetMachineClient(c *orcarpc.Client, request MachineActivation, tar
 		a.Layout = layout
 		a.Browsers = make(map[string]*browserpane.State)
 		a.mu.Lock()
+		a.stopChatStreamsLocked(nil)
+		clear(a.chatMachines)
 		a.Chats = make(map[string]*chatpane.SessionState)
 		a.Docs = make(map[string]*editorpane.DocState)
 		a.mu.Unlock()
@@ -684,6 +688,7 @@ func (a *App) cancelMachineSwitch() {
 }
 
 func (a *App) jumpToAgent(ag *state.AgentItem) {
+	a.SetActiveSection(apprail.SectionWorkspaces)
 	a.mu.RLock()
 	active := ag.MachineID == a.activeMachineID
 	a.mu.RUnlock()

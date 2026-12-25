@@ -523,7 +523,7 @@ func (l *threadList) threadView(ref threadRef) threadView {
 		return t
 	}
 	t.urgency = row.urgency()
-	t.active = a.MachineID == activeMachineID(machines) && (a.SessionID != "" && a.SessionID == get(l.cb.ActiveSessionID) ||
+	t.active = workspaceVisible(l.cb) && a.MachineID == activeMachineID(machines) && (a.SessionID != "" && a.SessionID == get(l.cb.ActiveSessionID) ||
 		a.TerminalHandle != "" && a.TerminalHandle == get(l.cb.ActiveTerminalHandle))
 	if a.TerminalHandle != "" {
 		t.closable = l.cb.OnCloseAgent != nil

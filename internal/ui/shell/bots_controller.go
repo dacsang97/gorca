@@ -148,10 +148,12 @@ func (a *App) dropBotClient(machineID string, bad *orcarpc.Client) {
 	if removed {
 		delete(a.botClients, machineID)
 		delete(a.remoteLaunchers, bad)
+		a.stopChatStreamsLocked(bad)
 	}
 	a.mu.Unlock()
 	if removed {
 		go bad.Close()
+		a.InvalidateViews()
 	}
 }
 
