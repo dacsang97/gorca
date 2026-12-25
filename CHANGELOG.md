@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.29.1](https://github.com/dacsang97/gorca/compare/v0.29.0...v0.29.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **git:** report unreadable working files in diffs ([#337](https://github.com/dacsang97/gorca/issues/337)) ([a66e104](https://github.com/dacsang97/gorca/commit/a66e104230b9fb2f746d6caa9145943383a05a63))
+* **sidebar:** keep a thread's title when another machine opens ([#339](https://github.com/dacsang97/gorca/issues/339)) ([5971980](https://github.com/dacsang97/gorca/commit/59719804c72177a3e65e975a98963cd52bf15e91))
+* **terminal:** identify prefixed Pi and OMP state titles ([#341](https://github.com/dacsang97/gorca/issues/341)) ([1b0ac1b](https://github.com/dacsang97/gorca/commit/1b0ac1b868fdf2e3a2dfaba9c5aaf858a9179c02))
+
 ## [0.29.0](https://github.com/dacsang97/gorca/compare/v0.28.0...v0.29.0) (2026-12-24)
 
 
