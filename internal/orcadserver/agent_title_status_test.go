@@ -8,6 +8,21 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
+func TestTitleAgentIdentityPiStatePrefix(t *testing.T) {
+	for _, tc := range []struct{ title, agent string }{
+		{"OMP > session", "omp"},
+		{"◆ OMP : session", "omp"},
+		{"wrapper | π ! session", "pi"},
+		{"wrapper | ◆ Pi > session OMP : text", "pi"},
+		{"Investigate OMP > output", ""},
+		{"⠋ Investigate OMP > output", "claude"},
+	} {
+		if got := titleAgentIdentity(tc.title); got != tc.agent {
+			t.Errorf("titleAgentIdentity(%q) = %q, want %q", tc.title, got, tc.agent)
+		}
+	}
+}
+
 // Expected verdicts come from Orca's detectAgentStatusFromTitle and getAgentLabel
 // run over the same titles, except that quarter circles alone never name Claude.
 func TestDetectAgentTitleMatchesOrcaTitleRules(t *testing.T) {
