@@ -1492,18 +1492,26 @@ func (c catalog) dispatchGitExtra(ctx context.Context, principal *paired.Princip
 					origBytes, origBin, origLarge = readGitBlobOrEmpty(ctx, w.Path, "HEAD:"+oldRel)
 				}
 			}
-			if root, rErr := os.OpenRoot(w.Path); rErr == nil {
-				if f, oErr := root.Open(filepath.FromSlash(rel)); oErr == nil {
-					b, _ := io.ReadAll(io.LimitReader(f, maxDiffSideBytes+1))
-					_ = f.Close()
-					if len(b) > maxDiffSideBytes {
-						modLarge = true
-					} else {
-						modBytes = b
-						modBin = isGitDiffBinary(rel, b)
-					}
+			root, err := os.OpenRoot(w.Path)
+			if err != nil {
+				return nil, fileFailure(err), true
+			}
+			defer root.Close()
+			f, err := root.Open(filepath.FromSlash(rel))
+			if err == nil {
+				defer f.Close()
+				b, err := io.ReadAll(io.LimitReader(f, maxDiffSideBytes+1))
+				if err != nil {
+					return nil, fileFailure(err), true
 				}
-				_ = root.Close()
+				if len(b) > maxDiffSideBytes {
+					modLarge = true
+				} else {
+					modBytes = b
+					modBin = isGitDiffBinary(rel, b)
+				}
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return nil, fileFailure(err), true
 			}
 		}
 		return buildGitDiffPayload(origBytes, origBin, origLarge, modBytes, modBin, modLarge, isRemote), nil, true
