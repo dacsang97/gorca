@@ -194,6 +194,7 @@ func botOffersFast(models tabstrip.LauncherModels, pickedModel string) bool {
 
 // renderBotModelControls renders Orca's searchable Model list, dynamic per-model Effort slider,
 // dynamic per-model Fast switch, inherited default hint, and "Use chat defaults" reset link.
+// disabled may be nil.
 func (v *view) renderBotModelControls(
 	keyPrefix string,
 	agent func() string,
@@ -271,7 +272,7 @@ func (v *view) renderBotModelControls(
 								Label:   r.label,
 								Detail:  rx.Const(r.detail),
 								Checked: v.read(func() bool { return readDraft().Model == r.id }),
-							}).Key(keyPrefix + "-" + r.key).Disabled(disabled).OnClick(func() {
+							}).Key(keyPrefix + "-" + r.key).Disabled(func() bool { return rx.On(disabled) }).OnClick(func() {
 								v.change(func() {
 									m := ui.Untrack(models.Get)
 									editDraft(func(d *BotLaunchDraft) {
