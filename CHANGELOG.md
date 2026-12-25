@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.30.0](https://github.com/dacsang97/gorca/compare/v0.29.2...v0.30.0) (2026-12-25)
+
+
+### Features
+
+* **bots:** achieve 1:1 Orca parity for bot launch, permissions, mail, groups, and tools ([#352](https://github.com/dacsang97/gorca/issues/352)) ([ce2fc73](https://github.com/dacsang97/gorca/commit/ce2fc73fd49b980d60a75da3ef3249b71d387a4f))
+
+
+### Bug Fixes
+
+* **ui:** restore remote bot chats and sidebar navigation ([#350](https://github.com/dacsang97/gorca/issues/350)) ([8b0c297](https://github.com/dacsang97/gorca/commit/8b0c297f0afe386c3989cc83a45c703ce6c18d56)), refs [#349](https://github.com/dacsang97/gorca/issues/349)
+
 ## [0.29.2](https://github.com/dacsang97/gorca/compare/v0.29.1...v0.29.2) (2026-12-25)
 
 
