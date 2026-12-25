@@ -168,9 +168,12 @@ func sendHostTabSelection(ctx context.Context, selection *hostTabSelection) erro
 		// alias is the only form understood by a paired Orca before inventory.
 		tab.RemoteTabID = "agent-session:" + tab.SessionID
 	}
+	if tab.RemoteTabID == "" && tab.Kind == splittree.TabTerminal {
+		// Native hosts lack renderer focus (`terminal.focus` returns no `focus`
+		// receipt) and resolve `session.tabs.activate` by live PTY handle too.
+		tab.RemoteTabID = tab.TerminalHandle
+	}
 	if tab.RemoteTabID == "" {
-		// Selected by handle only: the local projection keeps it shown until
-		// the host's inventory names the tab.
 		return nil
 	}
 	// Native hosts lack renderer focus. Pending tabs also need activation to start their PTY.

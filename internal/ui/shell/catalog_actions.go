@@ -402,7 +402,7 @@ func (a *App) activateWorktreeContent(wt state.Worktree, agent *state.AgentItem,
 			a.syncExplorerWorkspaceScope(snap)
 		})
 	}
-	projected := resource != nil && selected.Kind == splittree.TabTerminal && selected.RemoteTabID != "" && a.showHostTabLocally(selected)
+	projected := (resource != nil || agent != nil) && selected.RemoteTabID != "" && a.showHostTabLocally(selected)
 	a.syncActiveAgentKey()
 	if projected {
 		// The projection may reshape the split and has attached its active tabs.

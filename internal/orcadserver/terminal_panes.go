@@ -222,7 +222,7 @@ func (c catalog) createTerminalPaneSplit(ctx context.Context, store *profile.Sto
 			continue
 		}
 		parent, leaf := terminalTabIdentity(rec)
-		if (sourceTab == parent || sourceTab == terminalPaneRowID(parent, leaf)) && (sourceLeaf == leaf || sourceLeaf == rec.Handle) {
+		if (sourceTab == parent || sourceTab == terminalPaneRowID(parent, leaf) || sourceTab == rec.Handle) && (sourceLeaf == leaf || sourceLeaf == rec.Handle) {
 			if source.Handle != "" {
 				return orcarpc.SessionTabItem{}, rpcError("invalid_argument", "The terminal split source is ambiguous")
 			}

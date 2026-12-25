@@ -1551,3 +1551,71 @@ func TestCreateTerminalSplitsBesideAChatTab(t *testing.T) {
 		t.Fatal("split accepted a tab the workspace does not show")
 	}
 }
+
+func TestCreateTerminalSplitResolvesSessionTabByTerminalHandle(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("PTY protocol fixture uses Unix peer credentials")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	s, root := newTestParityServer(t)
+	s.catalog.server = s
+	host := newFakeLivePTYHarness()
+	ptyClient, _ := newTerminalProtocolFixture(t, ctx, host, "zsh")
+	s.terminal = &terminals{server: s, dir: filepath.Join(root, "terminals"), host: ptyClient, listSessionsOverride: host.list}
+
+	call := func(method string, params any, dst any) {
+		t.Helper()
+		out, rpcErr := s.dispatchLocal(ctx, localrpc.Request{ID: method, Method: method, Params: mustJSON(params)})
+		if rpcErr != nil {
+			t.Fatalf("%s: %v", method, rpcErr)
+		}
+		if dst != nil {
+			if err := json.Unmarshal(mustJSON(out), dst); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	call("repo.add", map[string]string{"path": t.TempDir(), "kind": "folder"}, nil)
+	var listed worktreeList
+	call("worktree.list", nil, &listed)
+	if len(listed.Worktrees) != 1 {
+		t.Fatalf("expected one worktree, got %+v", listed)
+	}
+	wt := listed.Worktrees[0].ID
+
+	var first, second, third, fourth struct {
+		Tab orcarpc.SessionTabItem `json:"tab"`
+	}
+	call("session.tabs.createTerminal", map[string]string{"worktree": "id:" + wt}, &first)
+	if first.Tab.ID == first.Tab.Terminal || first.Tab.Terminal == "" {
+		t.Fatalf("expected distinct session tab ID and terminal handle, got %+v", first.Tab)
+	}
+	call("session.tabs.createTerminal", map[string]string{
+		"worktree": "id:" + wt, "afterTabId": first.Tab.ID, "afterLeafId": first.Tab.LeafID, "splitDirection": "horizontal",
+	}, &second)
+	call("session.tabs.createTerminal", map[string]string{
+		"worktree": "id:" + wt, "afterTabId": first.Tab.ID, "afterLeafId": second.Tab.LeafID, "splitDirection": "vertical",
+	}, &third)
+
+	// A client whose tab has not hydrated its RemoteTabID yet falls back to
+	// passing the live terminal handle as both afterTabId and afterLeafId.
+	call("session.tabs.createTerminal", map[string]string{
+		"worktree": "id:" + wt, "afterTabId": first.Tab.Terminal, "afterLeafId": first.Tab.Terminal, "splitDirection": "horizontal",
+	}, &fourth)
+	if fourth.Tab.ParentTabID != first.Tab.ID || fourth.Tab.Terminal == "" {
+		t.Fatalf("handle-fallback split did not attach under parent tab %q: %+v", first.Tab.ID, fourth.Tab)
+	}
+
+	var snap orcarpc.SessionTabsSnapshot
+	call("session.tabs.list", map[string]string{"worktree": "id:" + wt}, &snap)
+	if len(snap.Tabs) != 4 {
+		t.Fatalf("expected all 4 split panes under %q, got %d: %+v", first.Tab.ID, len(snap.Tabs), snap.Tabs)
+	}
+	for _, row := range snap.Tabs {
+		if row.ParentTabID != first.Tab.ID || row.ParentLayout == nil || len(row.ParentLayout.PtyIDsByLeafID) != 4 {
+			t.Fatalf("unexpected row layout after handle-fallback split: %+v", row)
+		}
+	}
+}
