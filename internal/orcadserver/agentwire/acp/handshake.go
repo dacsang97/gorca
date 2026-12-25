@@ -100,7 +100,11 @@ func (d *driver) initialized(o *out, m message) {
 func (d *driver) openSession(o *out) {
 	st := &d.st
 	st.Phase = phaseSession
-	params := sessionParams{Cwd: st.Launch.Cwd, McpServers: []any{}}
+	mcpServers := st.Launch.McpServers
+	if mcpServers == nil {
+		mcpServers = []any{}
+	}
+	params := sessionParams{Cwd: st.Launch.Cwd, McpServers: mcpServers}
 	if st.Launch.ResumeID != "" && !st.Lost {
 		if kind := d.reopenCall(); kind != "" {
 			params.SessionID = st.Launch.ResumeID

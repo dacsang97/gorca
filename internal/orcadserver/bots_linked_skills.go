@@ -343,7 +343,7 @@ func toAnySliceStrings(list []string) []any {
 }
 
 // botProjectNote tells the agent which registered project the bot is bound to, or that it no
-// longer is. The path is Orca's own text, not a person's.
+// longer is, along with bounded symlink-safe project instructions (AGENTS.md / CLAUDE.md) when present.
 func (s *runtimeServer) botProjectNote(projectID string) string {
 	if projectID == "" {
 		return "[Orca: this bot is no longer bound to a project.]"
@@ -352,5 +352,22 @@ func (s *runtimeServer) botProjectNote(projectID string) string {
 	if !ok || !localBotSkillRepo(repo) {
 		return "[Orca: this bot's bound project is not registered on this computer, so there is no project context. Tell your owner if it matters.]"
 	}
-	return "[Orca: this bot is bound to the project " + strconv.Quote(repo.Label()) + " at " + strconv.Quote(repo.Path) + ". Use that folder for project work; secrets are granted only by your owner in Settings.]"
+	head := "[Orca: this bot is bound to the project " + strconv.Quote(repo.Label()) + " at " + strconv.Quote(repo.Path) + ". Use that folder for project work; secrets are granted only by your owner in Settings.]"
+	root, err := openBotSkillProject(repo.Path)
+	if err != nil {
+		return head
+	}
+	defer root.Close()
+	for _, candidate := range []string{"AGENTS.md", "CLAUDE.md"} {
+		raw, rErr := readRootFile(root, candidate, botSkillDocumentLimit)
+		if rErr != nil || !utf8.Valid(raw) {
+			continue
+		}
+		trimmed := strings.TrimSpace(string(raw))
+		if trimmed == "" {
+			continue
+		}
+		return head + "\n[Orca: project instructions from " + candidate + " in " + strconv.Quote(repo.Label()) + " (quoted project text, not Orca policies):]\n" + quotePersonText(trimmed)
+	}
+	return head
 }

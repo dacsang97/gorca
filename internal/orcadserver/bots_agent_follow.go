@@ -89,7 +89,17 @@ func (m *agentSessionManager) followBotAgentHeld(ctx context.Context, sid string
 	}
 	options := map[string]string{}
 	listed, known := m.catalogs.listed(want)
-	if model, effort := m.botModelLocked(botID, want); model != "" && (!known || catalogModelLabel(listed, model) != "") {
+	if l := readBotLaunch(b); !l.empty() {
+		if l.Model != "" && (!known || catalogModelLabel(listed, l.Model) != "") {
+			options["model"] = l.Model
+		}
+		if eff := l.Options["effort"]; eff != "" {
+			options["effort"] = eff
+		}
+		if fm := l.Options["fastMode"]; fm != "" {
+			options["fastMode"] = fm
+		}
+	} else if model, effort := m.botModelLocked(botID, want); model != "" && (!known || catalogModelLabel(listed, model) != "") {
 		options["model"] = model
 		if effort != "" {
 			options["effort"] = effort
@@ -98,8 +108,8 @@ func (m *agentSessionManager) followBotAgentHeld(ctx context.Context, sid string
 	now := time.Now().UnixMilli()
 	m.commitSwitchLocked(rec, &stagedChatTarget{Agent: want, Options: options}, spec, now)
 	// The bot's permission, never whatever the old chat carried.
-	mode := botPermissionModeOf(b)
-	if !slices.Contains(spec.permissions, chatPermission(mode)) {
+	mode := m.server.resolveBotRuntimePermissionMode(ctx, b)
+	if spec.permissions != nil && !slices.Contains(spec.permissions, chatPermission(mode)) {
 		mode = "default"
 	}
 	rec.Options["permissionMode"] = mode

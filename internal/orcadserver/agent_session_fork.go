@@ -231,7 +231,7 @@ func (m *agentSessionManager) createFork(ctx context.Context, env orcarpc.AgentS
 			opts[k] = v
 		}
 	}
-	opts["permissionMode"] = botLaunchPermissionMode(b)
+	opts["permissionMode"] = m.server.resolveBotRuntimePermissionMode(ctx, b)
 	srcTitle := firstNonempty(strings.TrimSpace(src.Title), botString(b, "name"))
 	rec := &persistedAgentSession{
 		Bot:            &botSessionState{BotID: botID, ModelPickedAt: src.Bot.ModelPickedAt},

@@ -47,8 +47,29 @@ func (s *runtimeServer) botMentionContext(ctx context.Context, sessionID, text s
 	ws := s.catalog.currentStore().Workspace()
 	var lines, seen []string
 	for _, m := range mentions {
-		// Bots on other machines are not GOrca's to describe.
-		if m.Server != "" || m.Client != "" || m.ID == own && m.ChatID == "" {
+		if m.ID == own && m.ChatID == "" && m.Server == "" && m.Client == "" {
+			continue
+		}
+		if m.Server != "" || m.Client != "" {
+			target := m.Server
+			flag := "--environment " + m.Server
+			if m.Client != "" {
+				target = m.Client
+				flag = "--on-client " + m.Client
+			}
+			if s.registry == nil || !s.registry.ActiveDeviceIDs()[target] {
+				continue
+			}
+			key := m.ID + "@" + m.Server + m.Client
+			if slices.Contains(seen, key) {
+				continue
+			}
+			seen = append(seen, key)
+			cli := "orca"
+			if s.agentSessions != nil && s.agentSessions.server != nil {
+				cli = s.agentSessions.server.cliCommandName()
+			}
+			lines = append(lines, fmt.Sprintf("%s is the user's Orca bot on paired machine %q. To ask it, run `%s orchestration send %s --to bot:%s --type question|handoff --subject … --body …`; don't message it unless asked.", inertMentionText(m.Name), inertMentionText(target), cli, flag, m.ID))
 			continue
 		}
 		key := m.ID + "/" + m.ChatID

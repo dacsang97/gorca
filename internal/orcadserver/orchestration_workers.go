@@ -399,10 +399,25 @@ func (s *runtimeServer) orchestrationSend(ctx context.Context, method string, ra
 	}
 	// A structured session (a bot's chat) is known by its tool token: it sends as its own mailbox.
 	callerMailbox := ""
-	if sid := s.sessionOfToolToken(p.CallerToolToken); sid != "" {
-		callerMailbox = sessionMailbox(sid)
+	callerSid := s.sessionOfToolToken(p.CallerToolToken)
+	if callerSid != "" {
+		callerMailbox = sessionMailbox(callerSid)
 		p.From = callerMailbox
 		p.SenderVerified, p.SenderTrusted = true, true
+	}
+	if files := p.attachedFiles(); len(files) > 0 {
+		base := strings.TrimSpace(firstNonempty(p.Body, p.Message, p.Question))
+		var fb strings.Builder
+		if base != "" {
+			fb.WriteString(base)
+			fb.WriteByte('\n')
+		}
+		for _, fp := range files {
+			fb.WriteString("\n[Attached file: ")
+			fb.WriteString(fp)
+			fb.WriteByte(']')
+		}
+		p.Body = strings.TrimSpace(fb.String())
 	}
 	p.VerifiedTerminal = s.verifiedTerminal(ctx, p.CallerTerminal, p.CallerTerminalToken)
 	if to := strings.TrimSpace(p.To); callerMailbox != "" && (strings.HasPrefix(to, "dispatch:") || strings.HasPrefix(to, "term_")) {
@@ -410,7 +425,35 @@ func (s *runtimeServer) orchestrationSend(ctx context.Context, method string, ra
 			return nil, rpcErr
 		}
 	}
+	if method == "orchestration.ask" {
+		to := strings.TrimSpace(p.To)
+		toBot := strings.HasPrefix(to, "bot:") || (strings.HasPrefix(to, botMailboxPrefix) && s.botOfChat(strings.TrimPrefix(to, botMailboxPrefix)) != "")
+		if !toBot && s.orchestration != nil {
+			from := firstNonempty(strings.TrimSpace(p.From), strings.TrimSpace(p.VerifiedTerminal), strings.TrimSpace(p.CallerTerminal))
+			s.orchestration.mu.Lock()
+			w := s.orchestration.senderWorkerLocked(p.DispatchID, from)
+			s.orchestration.mu.Unlock()
+			if w == nil && to == "" {
+				return nil, rpcError("dispatch_inactive", "orchestration ask outside a dispatched worker requires --to bot:<name>")
+			}
+		}
+	}
 	if rpcErr := s.prepareBotMail(ctx, method, &p, callerMailbox); rpcErr != nil {
+		if callerSid != "" && (method == "orchestration.send" || method == "orchestration.ask") && (rpcErr.Code == "bot_paused" || rpcErr.Code == "bots_disabled") {
+			reqKind := firstNonempty(strings.TrimSpace(p.Type), "question")
+			if reqKind == "question" || reqKind == "handoff" {
+				want := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(p.To), "bot:"))
+				botID := s.botIDByName(ctx, want)
+				s.agentSessions.appendBotRequestCard(callerSid, &orcarpc.ChatBotRequest{
+					ToBotID:   firstNonempty(botID, want),
+					ToBotName: firstNonempty(s.botNameByID(ctx, botID), want),
+					Purpose:   reqKind,
+					Subject:   strings.TrimSpace(p.Subject),
+					Body:      strings.TrimSpace(firstNonempty(p.Body, p.Message, p.Question)),
+					Refusal:   rpcErr.Code,
+				})
+			}
+		}
 		return nil, rpcErr
 	}
 	if p.ItemRecorded {
@@ -444,8 +487,31 @@ func (s *runtimeServer) orchestrationSend(ctx context.Context, method string, ra
 		}
 	}
 	receipt := map[string]any{"messageId": msg.ID, "message": msg, "to": msg.To}
+	if callerSid != "" && (method == "orchestration.send" || method == "orchestration.ask") && msg.BotID != "" && (msg.Type == "question" || msg.Type == "handoff") {
+		s.recordGroupPeerMail(ctx, callerSid, msg.BotID, msg.Type, msg.Subject)
+	}
+	if callerSid != "" && method == "orchestration.reply" {
+		s.recordGroupPeerAnswer(ctx, callerSid, msg.Body)
+	}
 	delivery, hold := s.deliverMail(ctx, msg, live)
 	receipt["delivery"] = delivery
+	if callerSid != "" && (method == "orchestration.send" || method == "orchestration.ask") && msg.BotID != "" && (msg.Type == "question" || msg.Type == "handoff") && s.agentSessions != nil {
+		refusal := ""
+		if delivery == "held" && s.botPaused(ctx, msg.BotID) {
+			refusal = "bot_paused"
+		}
+		card := &orcarpc.ChatBotRequest{
+			ToBotID:   msg.BotID,
+			ToBotName: s.botNameByID(ctx, msg.BotID),
+			Purpose:   msg.Type,
+			Subject:   strings.TrimSpace(msg.Subject),
+			Body:      msg.Body,
+			ChatID:    strings.TrimPrefix(msg.To, botMailboxPrefix),
+			MessageID: msg.ID,
+			Refusal:   refusal,
+		}
+		s.agentSessions.appendBotRequestCard(callerSid, card)
+	}
 	if hold != "" {
 		receipt["warnings"] = []map[string]string{{
 			"code": "recipient_delivery_held", "recipient": msg.To,
@@ -471,22 +537,24 @@ func (s *runtimeServer) orchestrationSend(ctx context.Context, method string, ra
 }
 
 type orchSendParams struct {
-	To             string `json:"to"`
-	From           string `json:"from"`
-	Type           string `json:"type"`
-	Subject        string `json:"subject"`
-	Body           string `json:"body"`
-	Message        string `json:"message"`
-	Question       string `json:"question"`
-	ID             string `json:"id"`
-	ReplyTo        string `json:"replyTo"`
-	TaskID         string `json:"taskId"`
-	DispatchID     string `json:"dispatchId"`
-	Outcome        string `json:"outcome"`
-	FilesModified  any    `json:"filesModified"`
-	ReportPath     string `json:"reportPath"`
-	Interrupt      bool   `json:"interrupt"`
-	CallerTerminal string `json:"callerTerminal"`
+	To             string   `json:"to"`
+	From           string   `json:"from"`
+	Type           string   `json:"type"`
+	Subject        string   `json:"subject"`
+	Body           string   `json:"body"`
+	Message        string   `json:"message"`
+	Question       string   `json:"question"`
+	ID             string   `json:"id"`
+	ReplyTo        string   `json:"replyTo"`
+	TaskID         string   `json:"taskId"`
+	DispatchID     string   `json:"dispatchId"`
+	Outcome        string   `json:"outcome"`
+	FilesModified  any      `json:"filesModified"`
+	File           any      `json:"file,omitempty"`
+	Files          []string `json:"files,omitempty"`
+	ReportPath     string   `json:"reportPath"`
+	Interrupt      bool     `json:"interrupt"`
+	CallerTerminal string   `json:"callerTerminal"`
 	// Bot mail: --chat new|<id>|home and --item (with Items); the caller's tool token proves which
 	// chat sends it. BotID is set by the runtime once bot:<name> resolves.
 	Chat            string `json:"chat"`
@@ -506,6 +574,33 @@ type orchSendParams struct {
 	// SenderTrusted: a sender the bot's final answer may go back to (a chat proven by its tool
 	// token, or a worker this bot started, proven by its terminal token).
 	SenderTrusted bool `json:"-"`
+}
+
+func (p orchSendParams) attachedFiles() []string {
+	var out []string
+	add := func(v string) {
+		if s := strings.TrimSpace(v); s != "" {
+			out = append(out, s)
+		}
+	}
+	switch v := p.File.(type) {
+	case string:
+		add(v)
+	case []string:
+		for _, s := range v {
+			add(s)
+		}
+	case []any:
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				add(s)
+			}
+		}
+	}
+	for _, s := range p.Files {
+		add(s)
+	}
+	return out
 }
 
 // recordMessageLocked routes and stores one message. For worker_done it also
@@ -533,6 +628,12 @@ func (h *orchestrationHub) recordMessageLocked(method string, p orchSendParams, 
 		orig := h.messageLocked(firstNonempty(p.ID, p.ReplyTo))
 		if orig == nil {
 			return orchMessage{}, nil, rpcError("not_found", "Message not found: "+firstNonempty(p.ID, p.ReplyTo))
+		}
+		if orig.Type == "status" {
+			return orchMessage{}, nil, rpcError("invalid_argument", "Status messages take no reply; send a new message instead")
+		}
+		if orig.BotID != "" && orig.BotOutcome == "" {
+			orig.BotOutcome = "answered"
 		}
 		to, replyTo = orig.From, orig.ID
 		if w := h.workerLocked(orig.DispatchID); w != nil &&

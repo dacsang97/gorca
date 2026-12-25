@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcad"
+	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
 const (
@@ -376,6 +377,7 @@ type botMemoryParams struct {
 	Bot             string `json:"bot"`
 	Fact            string `json:"fact"`
 	Text            string `json:"text"`
+	Content         string `json:"content"`
 	ID              string `json:"id"`
 	RowID           string `json:"rowId"`
 	CallerToolToken string `json:"callerToolToken"`
@@ -494,6 +496,134 @@ func (s *runtimeServer) botsMemoryHistory(ctx context.Context, raw json.RawMessa
 		rows = []botMemoryRow{}
 	}
 	return map[string]any{"rows": rows}, nil
+}
+
+// saveOwnerBotMemoryText atomically writes a bot's full MEMORY.md content as saved by the owner,
+// preserving headings, blank lines, and existing dates verbatim while updating the shadow record
+// and appending a single owner history row.
+func (s *runtimeServer) saveOwnerBotMemoryText(ctx context.Context, botID, content string, writeToHome bool) (botMemoryChange, string, error) {
+	if len(content) > botMemoryFileMax {
+		return botMemoryChange{}, "", botErr("invalid_argument", "MEMORY.md exceeds the 1 MiB limit")
+	}
+	root, home, _, err := s.botHomeOf(ctx, botID)
+	if err != nil {
+		return botMemoryChange{}, "", err
+	}
+	l := s.botMemoryLock(botID)
+	l.Lock()
+	defer l.Unlock()
+
+	var before []string
+	if recorded, known := s.memoryRecord(botID); known {
+		before = memoryLines(recorded)
+	} else if data, rErr := readHomeFile(root, home, "MEMORY.md", botMemoryFileMax); rErr == nil {
+		before = memoryLines(string(data))
+	}
+	normalized := strings.ReplaceAll(content, "\r\n", "\n")
+	if strings.TrimSpace(normalized) != "" && !strings.HasSuffix(normalized, "\n") {
+		normalized += "\n"
+	}
+	if writeToHome {
+		if err := writeHomeFile(root, home, "MEMORY.md", []byte(normalized), false); err != nil {
+			return botMemoryChange{}, "", err
+		}
+	}
+	if err := s.saveMemoryRecord(botID, normalized); err != nil {
+		return botMemoryChange{}, "", err
+	}
+	ch := memoryDiff(before, memoryLines(normalized))
+	return ch, s.appendMemoryHistory(botID, botMemoryAuthor{Kind: "owner"}, ch), nil
+}
+
+// botsMemorySave is the owner's atomic full-file save for MEMORY.md.
+func (s *runtimeServer) botsMemorySave(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p botMemoryParams
+	_ = json.Unmarshal(raw, &p)
+	botID, _, err := s.memoryCaller(ctx, raw, p, true)
+	if err != nil {
+		return nil, err
+	}
+	ch, rowID, err := s.saveOwnerBotMemoryText(ctx, botID, p.Content, true)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true, "change": ch, "rowId": rowID}, nil
+}
+
+// resolveBotMemoryFileWrite checks whether a files.write / files.writeIfUnchanged request targets
+// <botHome>/MEMORY.md (case-insensitively, covering macOS APFS / Windows NTFS) and returns the
+// matching bot ID plus parsed content when it does.
+func (s *runtimeServer) resolveBotMemoryFileWrite(ctx context.Context, method string, params json.RawMessage) (string, string, bool) {
+	if method != "files.write" && method != "files.writeIfUnchanged" {
+		return "", "", false
+	}
+	var p struct {
+		Worktree     string `json:"worktree"`
+		RelativePath string `json:"relativePath"`
+		Content      string `json:"content"`
+	}
+	if json.Unmarshal(params, &p) != nil || !strings.EqualFold(filepath.ToSlash(p.RelativePath), "MEMORY.md") || p.Worktree == "" {
+		return "", "", false
+	}
+	tree, rpcErr := s.catalog.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
+	if rpcErr != nil {
+		return "", "", false
+	}
+	root, err := s.botsRoot()
+	if err != nil {
+		return "", "", false
+	}
+	store := s.catalog.currentStore()
+	if store == nil {
+		return "", "", false
+	}
+	bots, err := s.normalizedBots(ctx)
+	if err != nil {
+		return "", "", false
+	}
+	cleanTree := filepath.Clean(tree.Path)
+	for _, b := range bots {
+		if home, ok := botHomeFromWorkspace(store.Workspace(), b, root); ok && filepath.Clean(home) == cleanTree {
+			return botString(b, "id"), p.Content, true
+		}
+	}
+	return "", "", false
+}
+
+// authorizeBotFileWrite enforces owner-only access and the 1 MiB MEMORY.md size bound before
+// files.write or files.writeIfUnchanged touches a registered bot's MEMORY.md on disk.
+func (s *runtimeServer) authorizeBotFileWrite(ctx context.Context, method string, params json.RawMessage) *orcarpc.RPCError {
+	_, content, hit := s.resolveBotMemoryFileWrite(ctx, method, params)
+	if !hit {
+		return nil
+	}
+	if _, err := s.itemOwnerCall(ctx, params); err != nil {
+		return botsRPCError(err)
+	}
+	if len(content) > botMemoryFileMax {
+		return botsRPCError(botErr("invalid_argument", "MEMORY.md exceeds the 1 MiB limit"))
+	}
+	return nil
+}
+
+// syncOwnerMemoryFileWrite keeps a bot's shadow memory record in sync when the owner saves
+// <botHome>/MEMORY.md directly via files.write or files.writeIfUnchanged in the Explorer editor.
+func (s *runtimeServer) syncOwnerMemoryFileWrite(ctx context.Context, method string, params json.RawMessage, out any) *orcarpc.RPCError {
+	res, ok := out.(map[string]any)
+	if !ok {
+		return nil
+	}
+	if written, _ := res["written"].(bool); !written {
+		return nil
+	}
+	botID, content, hit := s.resolveBotMemoryFileWrite(ctx, method, params)
+	if !hit {
+		return nil
+	}
+	if _, _, err := s.saveOwnerBotMemoryText(ctx, botID, content, false); err != nil {
+		return botsRPCError(err)
+	}
+	return nil
 }
 
 // undoMemoryRow puts back what a history row removed and takes out what it added.

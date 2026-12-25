@@ -409,6 +409,7 @@ type itemParams struct {
 	Ref             any    `json:"ref"`
 	All             bool   `json:"all"`
 	Here            bool   `json:"here"`
+	Force           bool   `json:"force"`
 	Limit           int    `json:"limit"`
 	Cursor          any    `json:"cursor"`
 	After           any    `json:"after"`
@@ -780,6 +781,18 @@ func (s *runtimeServer) itemsSet(ctx context.Context, raw json.RawMessage) (any,
 	if err != nil {
 		return nil, err
 	}
+	if status == "needs_you" && s.agentSessions != nil && s.botNotifies(sid, "needsPermission") {
+		s.agentSessions.mu.Lock()
+		rec := s.agentSessions.sessions[sid]
+		var wtID string
+		if rec != nil {
+			wtID = rec.WorktreeID
+		}
+		s.agentSessions.mu.Unlock()
+		if wtID != "" {
+			s.agentSessions.emitStructuredAgentNotification(wtID, sid, "waiting")
+		}
+	}
 	return s.itemShowView(ctx, uid, false, 0)
 }
 
@@ -938,6 +951,9 @@ func (s *runtimeServer) itemsClose(ctx context.Context, raw json.RawMessage, sta
 	if status == "canceled" && strings.TrimSpace(note) == "" {
 		return nil, botErr("invalid_argument", "bot item cancel needs --reason")
 	}
+	if status == "done" && p.Force && strings.TrimSpace(note) == "" {
+		return nil, botErr("invalid_argument", "bot item done --force needs --reason or --note")
+	}
 	if err := checkItemText("note", note, itemTextMax); err != nil {
 		return nil, err
 	}
@@ -956,8 +972,10 @@ func (s *runtimeServer) itemsClose(ctx context.Context, raw json.RawMessage, sta
 	if seen.Status == "done" || seen.Status == "canceled" {
 		return nil, botErr("item_closed", "This item is already closed")
 	}
-	if err := s.closeGuard(ctx, seen); err != nil {
-		return nil, err
+	if !p.Force {
+		if err := s.closeGuard(ctx, seen); err != nil {
+			return nil, err
+		}
 	}
 	var uid string
 	err = s.itemTx(ctx, func(tx *sql.Tx) error {
@@ -969,7 +987,11 @@ func (s *runtimeServer) itemsClose(ctx context.Context, raw json.RawMessage, sta
 			return botErr("item_version_changed", fmt.Sprintf("Item %d changed while it was being closed; read it again", it.Number))
 		}
 		uid = it.UID
-		if _, err := addItemEventTx(ctx, tx, &it, "closed", itemActor{Kind: "bot", BotID: botID, SessionID: sid}, map[string]any{"status": status, "note": note}, false); err != nil {
+		evData := map[string]any{"status": status, "note": note}
+		if p.Force {
+			evData["forced"] = true
+		}
+		if _, err := addItemEventTx(ctx, tx, &it, "closed", itemActor{Kind: "bot", BotID: botID, SessionID: sid}, evData, false); err != nil {
 			return err
 		}
 		now := time.Now().UnixMilli()
@@ -1100,13 +1122,13 @@ func (s *runtimeServer) ownerItemsComment(ctx context.Context, raw json.RawMessa
 	if err := checkItemText("text", p.Text, itemTextMax); err != nil {
 		return nil, err
 	}
-	var uid string
+	var uid, ownerBotID string
 	err = s.itemTx(ctx, func(tx *sql.Tx) error {
 		it, err := loadItemTx(ctx, tx, p.ref())
 		if err != nil {
 			return err
 		}
-		uid = it.UID
+		uid, ownerBotID = it.UID, it.OwnerBotID
 		if want, ok := intValue64(p.ExpectedVersion); ok && want != it.Version {
 			return botErr("item_version_changed", fmt.Sprintf("Item %d changed; read it again", it.Number))
 		}
@@ -1137,6 +1159,9 @@ func (s *runtimeServer) ownerItemsComment(ctx context.Context, raw json.RawMessa
 	})
 	if err != nil {
 		return nil, err
+	}
+	if ownerBotID != "" {
+		go s.resumeBotPRWatches(context.Background(), ownerBotID)
 	}
 	s.deliverOwedItemMail(ctx)
 	return s.itemShowView(ctx, uid, false, 0)
@@ -1265,6 +1290,9 @@ func (s *runtimeServer) ownerItemsReassign(ctx context.Context, raw json.RawMess
 	})
 	if err != nil {
 		return nil, err
+	}
+	if to != "" {
+		go s.resumeBotPRWatches(context.WithoutCancel(ctx), to)
 	}
 	s.deliverOwedItemMail(ctx)
 	return s.itemShowView(ctx, uid, false, 0)

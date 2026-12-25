@@ -13,7 +13,7 @@ import (
 func chatConversationRow(rec *persistedAgentSession) map[string]any {
 	state := "done"
 	switch {
-	case len(rec.PendingPrompts) > 0 || rec.Status == "error":
+	case promptOpenLocked(rec) || rec.Status == "error":
 		state = "blocked"
 	case rec.AwaitingTurnEnd || rec.Status == "running":
 		state = "working"
@@ -24,6 +24,14 @@ func chatConversationRow(rec *persistedAgentSession) map[string]any {
 	for i := len(rec.Items) - 1; i >= 0; i-- {
 		item := rec.Items[i]
 		if item != nil && item.Kind == rowAssistant && item.ParentID == "" && item.Text != "" {
+			if rec.Bot != nil {
+				cleaned := orcarpc.QuietBotResultText(item.Text)
+				if cleaned == "" {
+					continue
+				}
+				last = cleaned
+				break
+			}
 			last = item.Text
 			break
 		}

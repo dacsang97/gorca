@@ -402,7 +402,7 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 		}
 		rec.QueuedMessages = append(rec.QueuedMessages, queuedUserMessage{
 			MessageID: msgID, Text: text, Paths: paths, State: "waiting",
-			Unattended: botTurnUnattended(ctx), MailIDs: botTurnMail(ctx), Automation: botTurnAutomation(ctx), Group: botTurnGroup(ctx), GroupHandoff: botTurnGroupHandoff(ctx), LookAround: botTurnLookAround(ctx), Kickoff: botTurnKickoff(ctx), Owner: ownerMessage(ctx),
+			Unattended: botTurnUnattended(ctx), MailIDs: botTurnMail(ctx), From: botTurnMailSource(ctx), Automation: botTurnAutomation(ctx), Group: botTurnGroup(ctx), GroupHandoff: botTurnGroupHandoff(ctx), LookAround: botTurnLookAround(ctx), Kickoff: botTurnKickoff(ctx), Owner: ownerMessage(ctx),
 		})
 		rec.Sequence++
 		m.saveSessionLocked(rec)
@@ -418,7 +418,7 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 	}
 	// A forked chat's first turn asks its agent for its own copy, the excerpt held in reserve.
 	fork := m.claimNativeForkLocked(rec, text)
-	userItem := &agentRenderItem{ID: msgID, TurnID: turnID, Kind: rowUser, Text: text, Images: paths, ObservedAt: now}
+	userItem := &agentRenderItem{ID: msgID, TurnID: turnID, Kind: rowUser, Text: text, Images: paths, From: botTurnMailSource(ctx), ObservedAt: now}
 	if rec.Bot != nil && botTurnKickoff(ctx) {
 		userItem.Origin = botCreatedOrigin
 	}
@@ -430,7 +430,7 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 		&agentRenderItem{ID: turnID, Kind: rowTurn, StartedAt: now, ObservedAt: now},
 	)
 	titleChanged := false
-	if rec.TitleFrom == "" {
+	if rec.TitleFrom == "" && userItem.From == nil && userItem.Origin == "" {
 		if title := chatTitleFromPrompt(text); title != "" {
 			rec.Title, rec.TitleFrom, titleChanged = title, "prompt", true
 		}
@@ -668,17 +668,31 @@ func (m *agentSessionManager) spawnRelay(
 	}
 	if opts.BotMode != "" {
 		agent := spec.id
-		args := relayAgentArgs(agent, opts.Model, opts.Effort, opts.BotMode, opts.AddDirs, opts.ResumeID, true, opts.Cwd)
+		args := launch.Args
+		if agent == "claude" || agent == "codex" || agent == "omp" {
+			args = relayAgentArgs(agent, opts.Model, opts.Effort, opts.BotMode, opts.AddDirs, opts.ResumeID, true, opts.Cwd)
+		}
 		if !readOnly && m.server != nil {
 			// The bot's own tools (P13), and whether its owner's reach it.
-			extra, hash, tErr := m.server.botToolsLaunch(ctx, botID, agent, relayDir, true)
+			toolSpec, tErr := m.server.botToolsLaunchSpec(ctx, botID, agent, relayDir, true)
 			if tErr != nil {
 				return fmt.Errorf("the bot's tools could not be set up: %w", tErr)
 			}
-			args = withLaunchExtra(agent, args, extra)
+			args = withLaunchExtra(agent, args, toolSpec.Args)
+			if len(toolSpec.Env) > 0 {
+				if launch.Env == nil {
+					launch.Env = map[string]string{}
+				}
+				for k, v := range toolSpec.Env {
+					launch.Env[k] = v
+				}
+			}
+			if len(toolSpec.ACPServers) > 0 {
+				opts.McpServers = toolSpec.ACPServers
+			}
 			m.mu.Lock()
 			if r := m.sessions[sessionID]; r != nil && r.Bot != nil {
-				r.Bot.ToolsHash = hash
+				r.Bot.ToolsHash = toolSpec.Hash
 				m.saveSessionLocked(r)
 			}
 			m.mu.Unlock()
@@ -1499,8 +1513,19 @@ func (m *agentSessionManager) afterReduce(rec *persistedAgentSession, fx reduceE
 	for _, id := range fx.botPrompts {
 		m.onBotPromptOpened(sid, id)
 	}
-	if fx.notify == "done" && !m.botWantsDoneNotification(sid) {
-		fx.notify = ""
+	switch fx.notify {
+	case "done":
+		if !m.botWantsDoneNotification(sid) {
+			fx.notify = ""
+		}
+	case "waiting":
+		if !m.botWantsPermissionNotification(sid) {
+			fx.notify = ""
+		}
+	case "error":
+		if !m.botWantsFailureNotification(sid) {
+			fx.notify = ""
+		}
 	}
 	if fx.statusChanged {
 		m.broadcastStatusUpdate(sid)
@@ -1584,6 +1609,9 @@ func (m *agentSessionManager) dispatchNextQueuedTurnAsync(sessionID string, q qu
 		}
 		if len(q.MailIDs) > 0 {
 			ctx = withBotTurnMail(ctx, q.MailIDs)
+		}
+		if q.From != nil {
+			ctx = withBotTurnMailSource(ctx, q.From)
 		}
 		if q.Automation {
 			ctx = withBotTurnAutomation(ctx)
@@ -2046,4 +2074,33 @@ func (m *agentSessionManager) settleOrphanedTurn(sessionID string) {
 	turnID := rec.ActiveTurnID
 	m.mu.Unlock()
 	m.failTurn(sessionID, turnID, "GOrca restarted while this turn was running. Send the message again to continue.")
+}
+
+// appendBotRequestCard appends an outgoing bot-request status card to the sending chat's journal.
+func (m *agentSessionManager) appendBotRequestCard(sessionID string, card *orcarpc.ChatBotRequest) {
+	if m == nil || sessionID == "" || card == nil {
+		return
+	}
+	now := time.Now().UnixMilli()
+	m.mu.Lock()
+	rec := m.sessions[sessionID]
+	if rec == nil {
+		m.mu.Unlock()
+		return
+	}
+	cp := *card
+	it := &agentRenderItem{
+		ID:         fmt.Sprintf("botreq_%d_%d", now, len(rec.Items)+1),
+		TurnID:     rec.ActiveTurnID,
+		Kind:       rowBotRequest,
+		BotRequest: &cp,
+		ObservedAt: now,
+	}
+	rec.Items = append(rec.Items, it)
+	rec.Sequence++
+	rec.UpdatedAt = now
+	m.markDirtyLocked(sessionID, it.ID)
+	m.publishSoonLocked(sessionID)
+	_ = m.saveSessionLocked(rec)
+	m.mu.Unlock()
 }

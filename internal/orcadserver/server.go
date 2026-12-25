@@ -72,6 +72,7 @@ type runtimeServer struct {
 	termTokenKey []byte
 	// terminalLiveForTest stands in for the PTY host's live check in tests.
 	terminalLiveForTest func(handle string) bool
+	botLaunchSyncMu     sync.Mutex // serializes syncBotLaunchOptions and keepSessionPicksOnBot
 	itemsMu             sync.Mutex // serializes item writes; taken alone (bots_items.go)
 	// botWorkMu guards botWorkStarts, the worker starts in progress here (bots_work.go); taken alone.
 	botWorkMu     sync.Mutex
@@ -1042,7 +1043,23 @@ func (s *runtimeServer) dispatch(ctx context.Context, principal *paired.Principa
 		}
 		return out, err
 	case "settings.get", "settings.update":
-		return s.catalog.dispatchSettings(ctx, req)
+		if req.Method == "settings.update" {
+			var patch map[string]json.RawMessage
+			if json.Unmarshal(req.Params, &patch) == nil {
+				_, hasDef := patch["agentPermissionDefault"]
+				_, hasOver := patch["agentPermissionOverrides"]
+				if hasDef || hasOver {
+					if err := s.botPermissionOwnerCall(ctx, req.Params); err != nil {
+						return nil, botsRPCError(err)
+					}
+				}
+			}
+		}
+		out, err := s.catalog.dispatchSettings(ctx, req)
+		if err == nil && req.Method == "settings.update" {
+			go s.syncDefaultBotPermissions(context.WithoutCancel(ctx))
+		}
+		return out, err
 	case "repo.add", "repo.rm", "folderWorkspace.create", "folderWorkspace.add", "folderWorkspace.openOrAdd", "folderWorkspace.delete", "folderWorkspace.remove":
 		return s.dispatchCatalogRegistration(ctx, req)
 	case "repo.update", "repo.setHidden", "repo.setBaseRef", "folderWorkspace.update":
@@ -1115,7 +1132,16 @@ func (s *runtimeServer) dispatch(ctx context.Context, principal *paired.Principa
 	case "session.tabs.list", "session.tabs.listAll", "session.tabs.activate", "session.tabs.close", "session.tabs.closeLifecycle", "session.tabs.createTerminal", "session.tabs.createBrowser", "session.tabs.updateBrowser", "session.tabs.openFile":
 		return s.catalog.dispatchTabsCtx(ctx, req)
 	case "files.read", "files.readDir", "files.write", "files.writeIfUnchanged", "files.createFile", "files.createDir", "files.searchPaths", "files.resolveTerminalPath":
-		return s.catalog.dispatchFiles(ctx, principal, req)
+		if rpcErr := s.authorizeBotFileWrite(ctx, req.Method, req.Params); rpcErr != nil {
+			return nil, rpcErr
+		}
+		out, rpcErr := s.catalog.dispatchFiles(ctx, principal, req)
+		if rpcErr == nil {
+			if syncErr := s.syncOwnerMemoryFileWrite(ctx, req.Method, req.Params, out); syncErr != nil {
+				return nil, syncErr
+			}
+		}
+		return out, rpcErr
 	case "files.watch", "files.unwatch":
 		return nil, rpcError("runtime_error", req.Method+" requires a streaming WebSocket session")
 	case "git.status":
