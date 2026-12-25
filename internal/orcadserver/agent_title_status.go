@@ -36,6 +36,8 @@ var legacyTitleAgentNames = []string{
 }
 
 var (
+	piStateMarkerRe       = regexp.MustCompile(`(?:^|[\s|])(π|Pi|OMP)[ \t]+[:!>](?:\s|$)`)
+	piStateTitleLeadRe    = regexp.MustCompile(`^(?:[^\x{2800}-\x{28ff}\x{25d0}-\x{25d3}]*\|)?\s*(?:[^\p{L}\p{N}\s|\x{2800}-\x{28ff}\x{25d0}-\x{25d3}]+\s+)?$`)
 	geminiIdentityFrameRe = regexp.MustCompile(`^gemini(?: cli)?(?:\s+(?:ready|idle|done|working|thinking|running))?(?:\s*-\s*action required)?$`)
 	cursorStatusTitleRe   = regexp.MustCompile(`\s-\s(\x{23F3} Working(?: [.\x{B7}]{3})?|\x{2328}\x{FE0F}? Running shell command|\x{1F9ED} Planning|\x{1F4CB} Queued|\x{2753} Waiting for you|\x{1F510} Waiting for confirmation|\x{2705} Ready)(?: \(.*\))?$`)
 	cursorSpinnerTitleRe  = regexp.MustCompile(`^[\x{2800}-\x{28ff}] Cursor Agent$`)
@@ -358,7 +360,15 @@ func titleAgentIdentity(title string) string {
 		strings.HasPrefix(title, ". ") || strings.HasPrefix(title, "* ") {
 		return "claude"
 	}
-	if strings.HasPrefix(strings.ToUpper(title), "OMP") || strings.Contains(low, "omp >") {
+	// A wrapper and configured glyph can precede a native state marker;
+	// ordinary task text and another agent's spinner cannot.
+	if m := piStateMarkerRe.FindStringSubmatchIndex(title); m != nil && piStateTitleLeadRe.MatchString(title[:m[2]]) {
+		if title[m[2]:m[3]] == "OMP" {
+			return "omp"
+		}
+		return "pi"
+	}
+	if strings.HasPrefix(strings.ToUpper(title), "OMP") {
 		return "omp"
 	}
 	if isPiTitle(title) {
