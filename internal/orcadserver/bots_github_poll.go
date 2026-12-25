@@ -48,6 +48,7 @@ type ghEvent struct {
 	Label      string
 	RunID      string
 	HeadSHA    string
+	IsDraft    bool
 	OccurredAt int64
 }
 
@@ -413,6 +414,7 @@ func (s *runtimeServer) pollGithubSubject(ctx context.Context, t ghTarget, now t
 			e.OccurredAt = at
 		}
 		e.HeadSHA = it.HeadRefOid
+		e.IsDraft = it.Typename == "PullRequest" && it.IsDraft
 		out = append(out, e)
 	}
 	since := row.Since

@@ -565,13 +565,12 @@ func (s *runtimeServer) botsWorkForget(ctx context.Context, raw json.RawMessage)
 	return map[string]any{"forgotten": n}, nil
 }
 
-// botWorkNote tells a chat with live work where it is, at the start of its turn.
-func (s *runtimeServer) botWorkNote(ctx context.Context, chatID string) string {
+// chatHasLiveWorker reports whether chatID currently follows any starting or running worker.
+func (s *runtimeServer) chatHasLiveWorker(ctx context.Context, chatID string) bool {
 	rows, err := s.openBotWork(ctx, "", chatID)
 	if err != nil || len(rows) == 0 {
-		return ""
+		return false
 	}
-	var parts []string
 	for _, r := range rows {
 		status := ""
 		if h := s.orchestration; h != nil {
@@ -584,16 +583,60 @@ func (s *runtimeServer) botWorkNote(ctx context.Context, chatID string) string {
 		if status == "" && r.Status == "starting" {
 			status = "starting"
 		}
+		if status != "" && workerStillLive(status) {
+			return true
+		}
+	}
+	return false
+}
+
+// botWorkNote tells a chat with live work where it is, at the start of its turn.
+func (s *runtimeServer) botWorkNote(ctx context.Context, chatID string) string {
+	rows, err := s.openBotWork(ctx, "", chatID)
+	if err != nil || len(rows) == 0 {
+		return ""
+	}
+	var parts []string
+	for _, r := range rows {
+		status, title, agent, wtID := "", "", "", ""
+		if h := s.orchestration; h != nil {
+			h.mu.Lock()
+			if w := h.workerLocked(r.DispatchID); w != nil {
+				status, title, agent, wtID = w.Status, firstNonempty(w.TaskID, w.DispatchID), w.Agent, w.WorktreeID
+			}
+			h.mu.Unlock()
+		}
+		if status == "" && r.Status == "starting" {
+			status = "starting"
+		}
 		// A finished or vanished worker takes no follow-ups; bot work list still shows it.
 		if status == "" || !workerStillLive(status) {
 			continue
 		}
-		parts = append(parts, fmt.Sprintf("dispatch:%s (%s)", r.DispatchID, status))
+		wsLabel := ""
+		if wtID != "" {
+			if wt, rpcErr := s.catalog.resolveWorktree(ctx, wtID); rpcErr == nil && wt.Path != "" {
+				wsLabel = filepath.Base(wt.Path)
+			}
+		}
+		desc := fmt.Sprintf("dispatch:%s", sanitizeSingleLineNote(r.DispatchID, 48))
+		meta := []string{sanitizeSingleLineNote(status, 24)}
+		if title != "" && title != r.DispatchID && title != "task_"+r.DispatchID {
+			meta = append(meta, fmt.Sprintf("task %q", sanitizeSingleLineNote(title, 48)))
+		}
+		if agent != "" {
+			meta = append(meta, sanitizeSingleLineNote(agent, 24))
+		}
+		if wsLabel != "" {
+			meta = append(meta, fmt.Sprintf("in %q", sanitizeSingleLineNote(wsLabel, 48)))
+		}
+		desc += " (" + strings.Join(meta, ", ") + ")"
+		parts = append(parts, desc)
 	}
 	if len(parts) == 0 {
 		return ""
 	}
-	return s.botCLIText("[Orca: this chat's code work is with worker " + strings.Join(parts, ", ") + ". Send follow-ups on that work to it with `orca orchestration send --to dispatch:<id>`; don't start a second worker for the same work. When the person says to forget it, run `orca bot work forget`.]")
+	return s.botCLIText("[Orca: this chat's code work is with worker " + strings.Join(parts, ", ") + ". Send follow-ups on that work to it with `orca orchestration send --to dispatch:<id>`; don't start a second worker for the same work, and answer quick questions or small local notes yourself without messaging the worker. When the person says to forget it, run `orca bot work forget`.]")
 }
 
 // ---------- bot reply ----------
@@ -638,8 +681,13 @@ func (s *runtimeServer) botsReply(ctx context.Context, raw json.RawMessage) (any
 	if len(text) > itemTextMax {
 		return nil, botErr("invalid_argument", "--text is too long")
 	}
+	var images []string
 	for _, f := range files {
 		text = strings.TrimSpace(text + "\n\nAttached: " + f)
+		switch strings.ToLower(filepath.Ext(f)) {
+		case ".png", ".jpg", ".jpeg", ".gif", ".webp":
+			images = append(images, f)
+		}
 	}
 	m := s.agentSessions
 	u, _ := orcad.NewUUIDv4()
@@ -649,7 +697,7 @@ func (s *runtimeServer) botsReply(ctx context.Context, raw json.RawMessage) (any
 		m.mu.Unlock()
 		return nil, botErr("not_found", "Chat not found")
 	}
-	item := &agentRenderItem{ID: "reply_" + u[:12], TurnID: rec.ActiveTurnID, Kind: "assistant", Text: text, BotReply: true}
+	item := &agentRenderItem{ID: "reply_" + u[:12], TurnID: rec.ActiveTurnID, Kind: "assistant", Text: text, Images: images, BotReply: true}
 	rec.Items = append(rec.Items, item)
 	rec.Sequence++
 	rec.UpdatedAt = time.Now().UnixMilli()

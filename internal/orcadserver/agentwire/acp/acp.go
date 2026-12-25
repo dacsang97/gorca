@@ -111,6 +111,7 @@ type launch struct {
 	ClientVersion string
 	FullAccess    bool
 	AddDirs       []string
+	McpServers    []any
 	// ArgvModel is the model OMP took on its command line, until another one
 	// is written: the session reports the model it resolved, which need not
 	// spell the same.
@@ -288,6 +289,7 @@ func (d *driver) Start(o agentwire.Options) []string {
 		ClientVersion: o.ClientVersion,
 		FullAccess:    o.Permission == agentwire.PermissionFullAccess,
 		AddDirs:       slices.Clone(o.AddDirs),
+		McpServers:    slices.Clone(o.McpServers),
 	}
 	if d.dialect.kind == kindOMP {
 		st.Launch.ArgvModel = argvModel(o)

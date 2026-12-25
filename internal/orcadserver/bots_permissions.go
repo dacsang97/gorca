@@ -1,40 +1,119 @@
 package orcadserver
 
-// A bot's permission mode lives on the bot (bots.update), never on one chat: every chat and
-// automation run of the bot starts its turns with the mode on the record, and a turn already
-// running takes a change at once where its agent can (bots_permission_live.go). Modes:
-//   - default ("Ask for approval"): every tool call the agent's own policy asks about asks the owner;
-//   - acceptEdits, plan: earlier GOrca modes. A record keeps them until the owner picks again; new
-//     choices offer them only where the agent really has them (Claude);
-//   - full-access: the agent runs its tools without asking. Only the owner sets it, from the GOrca
-//     app or a paired phone; their pick there is the whole of it, as in Orca, with no second
-//     confirmation. A look-around run never gets it.
+// A bot's permission mode lives on the bot (bots.update), or when unset ("") inherits the host's
+// Settings -> Agents permission configuration (agentPermissionDefault / agentPermissionOverrides),
+// clamped safely to what the bot's agent offers (never widening access).
+// Canonical Orca modes:
+//   - "" / null: Default — follows Settings -> Agents for the bot's agent;
+//   - ask / default ("Ask for approval"): every tool call the agent's policy asks about asks the owner;
+//   - accept-edits / acceptEdits ("Accept edits"): workspace file edits run without asking;
+//   - auto ("Approve for me"): routine workspace actions are reviewed/approved automatically;
+//   - plan: legacy GOrca Claude read-only planning mode;
+//   - full-access: the agent runs its tools without asking (always active on no-approval agents like Pi).
 // permissionRevision counts every change of agent or mode; only orcad writes it.
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
 const botFullAccess = "full-access"
 
-// botStoredPermissionModes are the modes a bot record may carry and run with.
-var botStoredPermissionModes = map[string]bool{"default": true, "acceptEdits": true, "plan": true, botFullAccess: true}
+// botStoredPermissionModes are the explicit modes a bot record may carry and run with.
+// Note: "bypassPermissions" and "yolo" are intentionally excluded so raw CLI flags cannot bypass owner picks.
+var botStoredPermissionModes = map[string]bool{
+	"default":      true,
+	"ask":          true,
+	"acceptEdits":  true,
+	"accept-edits": true,
+	"auto":         true,
+	"plan":         true,
+	"own":          true,
+	botFullAccess:  true,
+}
 
 func validStoredBotPermissionMode(mode string) bool { return botStoredPermissionModes[mode] }
 
-// botAgentPermissionModes are the modes the owner may choose for a bot on agent: what the agent
-// really does for a bot (Oh My Pi and Codex bots have no edit-only or plan mode of their own here).
-func botAgentPermissionModes(agent string) []string {
-	switch agent {
-	case "claude":
-		return []string{"default", "acceptEdits", "plan", botFullAccess}
-	case "codex", "omp":
-		return []string{"default", botFullAccess}
+// canonicalBotMode normalizes a stored or incoming bot permission mode for comparison.
+func canonicalBotMode(mode string) string {
+	switch strings.TrimSpace(mode) {
+	case "":
+		return ""
+	case "default", "ask":
+		return orcarpc.PermAsk
+	case "acceptEdits", "accept-edits":
+		return orcarpc.PermAcceptEdits
+	case "auto":
+		return orcarpc.PermAuto
+	case "plan":
+		return orcarpc.PermPlan
+	case "own":
+		return orcarpc.PermOwn
+	case botFullAccess:
+		return orcarpc.PermFullAccess
+	default:
+		return "__invalid__:" + mode
 	}
-	return []string{"default"}
+}
+
+// botRuntimeWireMode converts a canonical or stored mode into the low-level runtime BotMode string
+// expected by agentwire drivers and turnPermissionMode ("default", "acceptEdits", "auto", "plan", "full-access", "own").
+func botRuntimeWireMode(agent, mode string) string {
+	if orcarpc.ChatAsksNoApprovals(agent) {
+		return botFullAccess
+	}
+	switch canonicalBotMode(mode) {
+	case orcarpc.PermFullAccess:
+		return botFullAccess
+	case orcarpc.PermAuto:
+		if slices.Contains(botAgentCanonicalModes(agent), orcarpc.PermAuto) {
+			return "auto"
+		}
+		return "default"
+	case orcarpc.PermAcceptEdits:
+		if slices.Contains(botAgentCanonicalModes(agent), orcarpc.PermAcceptEdits) {
+			return "acceptEdits"
+		}
+		return "default"
+	case orcarpc.PermPlan:
+		if agent == "claude" {
+			return "plan"
+		}
+		return "default"
+	case orcarpc.PermOwn:
+		return "own"
+	default:
+		return "default"
+	}
+}
+
+// botAgentCanonicalModes returns the canonical modes an owner may explicitly pick for a bot on agent.
+func botAgentCanonicalModes(agent string) []string {
+	if orcarpc.ChatAsksNoApprovals(agent) {
+		return []string{orcarpc.PermFullAccess}
+	}
+	modes := orcarpc.AgentChatPermissionModes(agent)
+	if agent == "claude" {
+		// Keep legacy "plan" accepted on Claude for existing GOrca workflows and tests.
+		out := make([]string, 0, len(modes)+1)
+		out = append(out, modes...)
+		out = append(out, orcarpc.PermPlan)
+		return out
+	}
+	return modes
+}
+
+func agentOffersBotMode(agent, mode string) bool {
+	c := canonicalBotMode(mode)
+	if c == "" || strings.HasPrefix(c, "__invalid__") {
+		return false
+	}
+	return slices.Contains(botAgentCanonicalModes(agent), c)
 }
 
 // botPermissionRevision is the record's permission revision; 0 for a record from before it.
@@ -56,42 +135,91 @@ func botPermissionRevision(b botRecord) int64 {
 	return 0
 }
 
-// botPermissionModeOf is the mode a record runs in: its saved mode when orcad knows it, else Ask.
-func botPermissionModeOf(b botRecord) string {
-	if pm := botString(b, "permissionMode"); validStoredBotPermissionMode(pm) {
+// botPinnedPermissionMode returns the explicit pinned mode on b, or "" when inheriting Default.
+func botPinnedPermissionMode(b botRecord) string {
+	pm := strings.TrimSpace(botString(b, "permissionMode"))
+	if pm != "" && validStoredBotPermissionMode(pm) {
 		return pm
 	}
-	return "default"
+	return ""
+}
+
+// hostAgentPermissions reads agentPermissionDefault, agentPermissionOverrides, and defaultTuiAgent
+// from the active profile's settings domain.
+func (s *runtimeServer) hostAgentPermissions(ctx context.Context) orcarpc.AgentPermissions {
+	if s == nil {
+		return orcarpc.AgentPermissions{Default: orcarpc.PermAsk, PerAgent: map[string]string{}}
+	}
+	store := s.catalog.currentStore()
+	if store == nil {
+		return orcarpc.AgentPermissions{Default: orcarpc.PermAsk, PerAgent: map[string]string{}}
+	}
+	raw, err := store.ReadRawDomain(ctx, "settings")
+	if err != nil || len(raw) == 0 {
+		return orcarpc.AgentPermissions{Default: orcarpc.PermAsk, PerAgent: map[string]string{}}
+	}
+	var settings map[string]any
+	if json.Unmarshal(raw, &settings) != nil {
+		return orcarpc.AgentPermissions{Default: orcarpc.PermAsk, PerAgent: map[string]string{}}
+	}
+	return orcarpc.ParseAgentPermissions(settings)
+}
+
+// resolveBotRuntimePermissionMode resolves the effective runtime BotMode for b on its configured agent.
+func (s *runtimeServer) resolveBotRuntimePermissionMode(ctx context.Context, b botRecord) string {
+	return s.resolveBotRuntimePermissionModeForAgent(ctx, b, botString(b, "agent"))
+}
+
+// resolveBotRuntimePermissionModeForAgent resolves the effective runtime BotMode for b when a chat
+// runs on runAgent, inheriting from Settings -> Agents whenever b has no explicit pinned permissionMode.
+func (s *runtimeServer) resolveBotRuntimePermissionModeForAgent(ctx context.Context, b botRecord, runAgent string) string {
+	if s == nil {
+		return resolveBotRuntimePermissionModeWithPerms(b, runAgent, orcarpc.AgentPermissions{Default: orcarpc.PermAsk})
+	}
+	return resolveBotRuntimePermissionModeWithPerms(b, runAgent, s.hostAgentPermissions(ctx))
+}
+
+func resolveBotRuntimePermissionModeWithPerms(b botRecord, runAgent string, hostPerms orcarpc.AgentPermissions) string {
+	agent := firstNonempty(strings.TrimSpace(runAgent), botString(b, "agent"))
+	if orcarpc.ChatAsksNoApprovals(agent) {
+		return botFullAccess
+	}
+	if pm := botPinnedPermissionMode(b); pm != "" {
+		return botRuntimeWireMode(agent, pm)
+	}
+	resolved := orcarpc.ResolveNewChatPermission(agent, hostPerms)
+	return botRuntimeWireMode(agent, resolved.Choice)
 }
 
 // botPermissionChange is what an update does to a bot's agent and mode, worked out on the record
 // as it stands.
 type botPermissionChange struct {
 	agentFrom, agentTo string
-	modeFrom, modeTo   string
+	modeFrom, modeTo   string // "" means Default (inherit from Settings -> Agents)
 	modeGiven          bool
 }
 
 func (c botPermissionChange) changed() bool {
-	return c.agentFrom != c.agentTo || c.modeFrom != c.modeTo
+	return c.agentFrom != c.agentTo || canonicalBotMode(c.modeFrom) != canonicalBotMode(c.modeTo)
 }
 
-// raises: the update ends in Full access on an agent the owner has not picked it for.
+// raises: the update ends in Full access (or on a no-approval agent like Pi) on an agent the owner has not picked it for.
 func (c botPermissionChange) raises() bool {
-	return c.modeTo == botFullAccess && (c.modeFrom != botFullAccess || c.agentFrom != c.agentTo)
+	toFull := canonicalBotMode(c.modeTo) == orcarpc.PermFullAccess || orcarpc.ChatAsksNoApprovals(c.agentTo)
+	fromFull := canonicalBotMode(c.modeFrom) == orcarpc.PermFullAccess || orcarpc.ChatAsksNoApprovals(c.agentFrom)
+	return toFull && (!fromFull || c.agentFrom != c.agentTo)
 }
 
 // needsOwner: the update picks another mode or raises to Full access, so only the owner may make
 // it. The agent alone (Full access dropped to Ask, or no Full access in play) keeps its old rules.
 func (c botPermissionChange) needsOwner() bool {
-	return (c.modeGiven && c.modeFrom != c.modeTo) || c.raises()
+	return (c.modeGiven && canonicalBotMode(c.modeFrom) != canonicalBotMode(c.modeTo)) || c.raises()
 }
 
-// planBotPermissionChange checks the agent and mode an update leaves the bot with. A mode the
-// update names must be one its final agent offers (or the mode the bot already has, unchanged). An
-// agent change away from Full access drops to Ask unless the same update asks for Full access again.
+// planBotPermissionChange checks the agent and mode an update leaves the bot with.
+// modeRaw == nil (JSON null) clears any pinned override so the bot inherits Settings -> Agents.
 func planBotPermissionChange(cur botRecord, agentRaw, modeRaw any, agentGiven, modeGiven bool) (botPermissionChange, error) {
-	c := botPermissionChange{agentFrom: botString(cur, "agent"), modeFrom: botPermissionModeOf(cur)}
+	c := botPermissionChange{agentFrom: botString(cur, "agent"), modeFrom: botPinnedPermissionMode(cur)}
 	c.agentTo, c.modeTo = c.agentFrom, c.modeFrom
 	if agentGiven {
 		if a, _ := agentRaw.(string); a != "" {
@@ -100,29 +228,40 @@ func planBotPermissionChange(cur botRecord, agentRaw, modeRaw any, agentGiven, m
 	}
 	if modeGiven {
 		c.modeGiven = true
-		pm := "default"
-		if modeRaw != nil {
-			s, ok := modeRaw.(string)
-			if !ok {
-				return c, botErr("invalid_argument", "Invalid permission mode")
-			}
-			pm = strings.TrimSpace(s)
+		if modeRaw == nil {
+			// Reset to Default (inherit from Settings -> Agents).
+			c.modeTo = ""
+			return c, nil
 		}
-		keep := pm == botString(cur, "permissionMode") && c.agentTo == c.agentFrom
-		if !keep && !slices.Contains(botAgentPermissionModes(c.agentTo), pm) {
+		s, ok := modeRaw.(string)
+		if !ok {
+			return c, botErr("invalid_argument", "Invalid permission mode")
+		}
+		pm := strings.TrimSpace(s)
+		if pm == "" {
+			c.modeTo = ""
+			return c, nil
+		}
+		if !validStoredBotPermissionMode(pm) {
+			return c, botErr("invalid_argument", fmt.Sprintf("A %s bot runs in %s", botAgentLabel(c.agentTo), botPermissionModesText(c.agentTo)))
+		}
+		keep := canonicalBotMode(pm) == canonicalBotMode(botString(cur, "permissionMode")) && c.agentTo == c.agentFrom && botString(cur, "permissionMode") != ""
+		if !keep && !agentOffersBotMode(c.agentTo, pm) {
 			return c, botErr("invalid_argument", fmt.Sprintf("A %s bot runs in %s", botAgentLabel(c.agentTo), botPermissionModesText(c.agentTo)))
 		}
 		c.modeTo = pm
-	} else if c.agentTo != c.agentFrom && (c.modeFrom == botFullAccess || !slices.Contains(botAgentPermissionModes(c.agentTo), c.modeFrom)) {
-		// Another agent never inherits Full access, nor a mode it would run as something else
-		// (a Claude bot's Plan would run as Codex's workspace-write default).
-		c.modeTo = "default"
+	} else if c.agentTo != c.agentFrom && c.modeFrom != "" {
+		// Another agent never inherits Full access, nor a pinned mode it does not offer.
+		// If cur had an explicit pinned mode that cannot carry over, drop to "default" (Ask).
+		if canonicalBotMode(c.modeFrom) == orcarpc.PermFullAccess || !agentOffersBotMode(c.agentTo, c.modeFrom) {
+			c.modeTo = "default"
+		}
 	}
 	return c, nil
 }
 
 func botPermissionModesText(agent string) string {
-	modes := botAgentPermissionModes(agent)
+	modes := botAgentCanonicalModes(agent)
 	names := make([]string, len(modes))
 	for i, m := range modes {
 		names[i] = botPermissionModeLabel(m)
@@ -134,27 +273,11 @@ func botPermissionModesText(agent string) string {
 }
 
 func botPermissionModeLabel(mode string) string {
-	switch mode {
-	case "acceptEdits":
-		return "Accept edits"
-	case "plan":
-		return "Plan"
-	case botFullAccess:
-		return "Full access"
-	}
-	return "Ask for approval"
+	return orcarpc.PermissionModeLabel(mode)
 }
 
 func botAgentLabel(agent string) string {
-	switch agent {
-	case "claude":
-		return "Claude"
-	case "codex":
-		return "Codex"
-	case "omp":
-		return "Oh My Pi"
-	}
-	return agent
+	return orcarpc.BotAgentShortLabel(agent)
 }
 
 // botPermissionOwnerCall checks a permission change comes from the owner's app (the GOrca desktop

@@ -156,6 +156,10 @@ func (s *runtimeServer) fireGithubEvent(ctx context.Context, rules []ghRule, ev 
 				return // who it was is unknown until the limit passes: the next poll decides
 			}
 		}
+		if r.auto.WatchPR != "" && ev.IsDraft && (ev.Kind == "ci_failed" || ev.Kind == "ci_passed" || ev.Kind == "ci_finished" || ev.Kind == "pr_conflicted" || ev.Kind == "pr_pushed") {
+			// Draft pull requests do not burn watch-pr fix cycles until marked ready for review.
+			continue
+		}
 		// Each rule judges an event once: one dropped now (an outsider, the owner) never starts a
 		// run later, even after the bot's settings change.
 		if !s.claimGithubEvent(ctx, r, ev) {

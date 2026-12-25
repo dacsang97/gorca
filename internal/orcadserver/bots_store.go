@@ -29,7 +29,7 @@ const (
 )
 
 // botAgents are the agents a GOrca bot can run on: the ones GOrca's structured sessions support.
-var botAgents = []string{"claude", "codex", "omp"}
+var botAgents = []string{"claude", "codex", "antigravity", "pi", "omp"}
 
 type botRecord = map[string]any
 

@@ -82,6 +82,8 @@ type ChatBody struct {
 	// Origin names a user message the runtime sent itself: "bot-created" is its first turn to a
 	// new bot, shown as a notice instead of the owner's words.
 	Origin string `json:"origin,omitempty"`
+	// From carries non-human sender provenance for incoming orchestration / bot mail turns.
+	From *ChatMessageSource `json:"from,omitempty"`
 	// BotReply marks words a bot posted with its reply tool, not its own turn's answer.
 	BotReply    bool   `json:"botReply,omitempty"`
 	State       string `json:"state,omitempty"`
@@ -104,15 +106,31 @@ type ChatBody struct {
 	Questions  []ChatQuestion  `json:"questions,omitempty"`
 	Resolution *ChatResolution `json:"resolution,omitempty"`
 
-	Text          string             `json:"text,omitempty"`
-	Tone          string             `json:"tone,omitempty"`
-	Presentation  string             `json:"presentation,omitempty"`
-	HarnessSwitch *ChatHarnessSwitch `json:"harnessSwitch,omitempty"`
+	Text             string                `json:"text,omitempty"`
+	Tone             string                `json:"tone,omitempty"`
+	Presentation     string                `json:"presentation,omitempty"`
+	HarnessSwitch    *ChatHarnessSwitch    `json:"harnessSwitch,omitempty"`
+	BotRequest       *ChatBotRequest       `json:"botRequest,omitempty"`
+	AutomationResult *ChatAutomationResult `json:"automationResult,omitempty"`
 
 	TurnID     string `json:"turnId,omitempty"`
 	Outcome    string `json:"outcome,omitempty"`
 	StartedAt  int64  `json:"startedAt,omitempty"`
 	DurationMs int64  `json:"durationMs,omitempty"`
+}
+
+// ChatAutomationResult is the structured payload of an "automation-result" status card in a bot's Home Chat.
+type ChatAutomationResult struct {
+	AutomationID   string `json:"automationId"`
+	AutomationName string `json:"automationName"`
+	BotName        string `json:"botName"`
+	RunID          string `json:"runId"`
+	SessionID      string `json:"sessionId,omitempty"`
+	Trigger        string `json:"trigger"`
+	Outcome        string `json:"outcome"`
+	Result         string `json:"result"`
+	At             int64  `json:"at"`
+	ReadWith       string `json:"readWith,omitempty"`
 }
 
 // ChatHarnessSwitch is what a "harness-switched" divider says changed: the
@@ -236,6 +254,8 @@ type chatFrame struct {
 	StagedTarget      *ChatTarget          `json:"stagedTarget"`
 	// TurnPermissionMode is as ChatPage's, in every batch of a running bot turn.
 	TurnPermissionMode string `json:"turnPermissionMode"`
+	// OptionsChanged signals that the session's model/effort/fast/permission options changed out-of-band.
+	OptionsChanged bool `json:"optionsChanged,omitempty"`
 	// ContextUsage is absent (an older host), null (no reading for now) or a reading.
 	ContextUsage json.RawMessage `json:"contextUsage"`
 	// Error is set on an `end` frame of a stream the host refused or failed.
@@ -251,6 +271,8 @@ type ChatJournal struct {
 	Working bool
 	// TurnPermissionMode is the bot mode that turn runs in now, when the host says.
 	TurnPermissionMode string
+	// OptionsChanged is true when the latest applied batch reported an out-of-band options change.
+	OptionsChanged bool
 	// HasOlder says rows older than the ones held can be paged in.
 	HasOlder bool
 	Queued   []ChatQueuedMessage
@@ -321,6 +343,7 @@ func (j *ChatJournal) Apply(raw json.RawMessage) bool {
 		j.Agent, j.StagedTarget = page.Agent, page.StagedTarget
 		j.ProviderSessionID = page.ProviderSessionID
 		j.TurnPermissionMode = page.TurnPermissionMode
+		j.OptionsChanged = false
 		j.Ended, j.EndReason = false, ""
 		for i := range page.Items {
 			j.put(&page.Items[i])
@@ -359,6 +382,7 @@ func (j *ChatJournal) Apply(raw json.RawMessage) bool {
 			j.ProviderSessionID = frame.ProviderSessionID
 		}
 		j.TurnPermissionMode = frame.TurnPermissionMode
+		j.OptionsChanged = frame.OptionsChanged
 		for _, id := range batch.RemovedItemIDs {
 			j.remove(id)
 			j.appends.Remove(id)

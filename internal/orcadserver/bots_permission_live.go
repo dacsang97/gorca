@@ -25,13 +25,43 @@ import (
 
 // botWirePermission is what a bot's mode asks of its agent.
 func botWirePermission(agent, mode string) agentwire.Permission {
-	switch {
-	case mode == botFullAccess:
+	if orcarpc.ChatAsksNoApprovals(agent) {
 		return agentwire.PermissionFullAccess
-	case mode == "acceptEdits" && agent == "claude":
-		return agentwire.PermissionAcceptEdits
+	}
+	switch canonicalBotMode(mode) {
+	case orcarpc.PermFullAccess:
+		return agentwire.PermissionFullAccess
+	case orcarpc.PermAuto:
+		if agent == "claude" || agent == "codex" || agent == "antigravity" {
+			return agentwire.PermissionAuto
+		}
+	case orcarpc.PermAcceptEdits:
+		if agent == "claude" || agent == "antigravity" {
+			return agentwire.PermissionAcceptEdits
+		}
+	case orcarpc.PermOwn:
+		return agentwire.PermissionOwn
 	}
 	return agentwire.PermissionAsk
+}
+
+// syncDefaultBotPermissions moves all open chats of bots that inherit Settings -> Agents
+// (b["permissionMode"] == "") when host permission defaults change.
+func (s *runtimeServer) syncDefaultBotPermissions(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	bots, err := s.readBots(ctx)
+	if err != nil {
+		return
+	}
+	for _, b := range bots {
+		if botPinnedPermissionMode(b) == "" {
+			if id := botString(b, "id"); id != "" {
+				s.syncBotPermission(ctx, id, "")
+			}
+		}
+	}
 }
 
 // syncBotPermission moves the live processes of the bot's chats (or of the one chat named) to the
@@ -52,18 +82,31 @@ func (s *runtimeServer) syncBotPermission(ctx context.Context, botID, only strin
 	if b == nil {
 		return
 	}
-	mode := botLaunchPermissionMode(b)
+	hostPerms := s.hostAgentPermissions(ctx)
 	agents := map[string]string{} // session id -> its agent
 	m.mu.Lock()
 	for sid, rec := range m.sessions {
 		// A look around only reads, whatever the bot may do in its own chats.
-		if rec.Bot != nil && rec.Bot.BotID == botID && !rec.Bot.LookAround && m.drivers[sid] != nil && (only == "" || only == sid) {
-			agents[sid] = rec.Agent
+		if rec != nil && rec.Bot != nil && rec.Bot.BotID == botID && !rec.Bot.LookAround && (only == "" || only == sid) {
+			runMode := resolveBotRuntimePermissionModeWithPerms(b, rec.Agent, hostPerms)
+			prev := rec.Options["permissionMode"]
+			setSessionOption(rec, "permissionMode", runMode)
+			if prev != runMode {
+				rec.Sequence++
+				m.markStateDirtyLocked(sid)
+				m.markOptionsDirtyLocked(sid)
+				m.publishLocked(sid)
+				_ = m.saveSessionLocked(rec)
+			}
+			if m.drivers[sid] != nil {
+				agents[sid] = rec.Agent
+			}
 		}
 	}
 	m.mu.Unlock()
 	for sid, agent := range agents {
-		opts := agentwire.Options{BotMode: mode, Permission: botWirePermission(agent, mode)}
+		runMode := resolveBotRuntimePermissionModeWithPerms(b, agent, hostPerms)
+		opts := agentwire.Options{BotMode: runMode, Permission: botWirePermission(agent, runMode)}
 		wctx, cancel := context.WithTimeout(ctx, relayWriteTimeout)
 		err := m.drive(wctx, sid, func(d agentwire.Driver) []string {
 			if sw, ok := d.(agentwire.ModeSwitcher); ok {

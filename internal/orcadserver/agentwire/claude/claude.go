@@ -249,7 +249,8 @@ func (d *driver) optionFrames(o agentwire.Options) []string {
 		d.s.Fast = cloneBool(o.Fast)
 	}
 	// Full access is argv-only; Stale sends such a change to a new process.
-	if mode := permissionMode(o.Permission); mode != "" && !d.s.FullAccess && o.Permission != d.s.Permission {
+	// Preserve "plan" mode on subsequent turns when launched as a plan bot.
+	if mode := permissionMode(o.Permission); mode != "" && !d.s.FullAccess && o.Permission != d.s.Permission && !(o.BotMode == "plan" && string(d.s.Permission) == "plan") {
 		out = append(out, d.control("permission mode", controlBody{Subtype: "set_permission_mode", Mode: mode}))
 		d.s.Permission = o.Permission
 	}

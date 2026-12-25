@@ -2,10 +2,13 @@ package bots
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
+	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/rx"
+	"github.com/dacsang97/gorca/internal/ui/tabstrip"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/style"
@@ -58,10 +61,20 @@ func RenderNewBot(s *State, cb Callbacks, available func() map[string]bool) {
 
 func (n *newBotDialog) render() {
 	s, d, p := n.s, n.d, n.p
-	// Until the owner picks one, the agent is the first this computer has.
+	// Until the owner picks one ("Chat default"), follow the host's defaultAgent or first runnable agent.
 	ui.Watch(n.read(func() int {
+		if d.PickedAgent {
+			return d.Agent
+		}
 		available := n.available()
-		if d.PickedAgent || available[agents[d.Agent]] {
+		if n.cb.HostPermissions != nil {
+			if hp, ok := n.cb.HostPermissions(""); ok && hp.DefaultAgent != "" {
+				if idx := slices.Index(agents, hp.DefaultAgent); idx >= 0 && (available == nil || available[hp.DefaultAgent]) {
+					return idx
+				}
+			}
+		}
+		if available != nil && available[agents[d.Agent]] {
 			return d.Agent
 		}
 		for i, id := range agents {
@@ -72,7 +85,10 @@ func (n *newBotDialog) render() {
 		return d.Agent
 	}), func(agent, _ int) {
 		if d.Agent != agent {
-			n.change(func() { d.Agent = agent })
+			n.change(func() {
+				d.Agent = agent
+				d.Launch.Reset()
+			})
 		}
 	})
 	ui.Watch(n.open.Get, func(open, _ bool) {
@@ -233,11 +249,20 @@ func (n *newBotDialog) form() {
 		n.templateParts()
 	}
 	n.agentFields()
-	ui.Row().Style(fill, style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
-		ui.Text("Permissions").Style(style.FontSize(theme.FontBase), style.TextColor(p.TextPrimary), style.Grow(1))
-		mode, changed := control(n.view, func() int { return d.Mode }, func(mode int) { d.Mode = mode })
-		uikit.Segmented(mode, modeNames, p, uikit.SegmentedProps{Size: theme.SizeSM, OnChange: changed}).Key("new-mode")
-	})
+	n.renderBotModelControls(
+		"new-bot",
+		n.read(func() string { return agents[max(0, min(d.Agent, len(agents)-1))] }),
+		func() tabstrip.LauncherModels {
+			if n.cb.AgentModels == nil {
+				return tabstrip.LauncherModels{}
+			}
+			return n.cb.AgentModels("", agents[max(0, min(d.Agent, len(agents)-1))])
+		},
+		func() BotLaunchDraft { return d.Launch },
+		func(fn func(*BotLaunchDraft)) { fn(&d.Launch) },
+		n.busy,
+	)
+	n.permissionFields()
 	problem := ui.NewMemo(n.read(func() string {
 		d.Purpose.Edits()
 		if _, problem := d.request(s.Bots); d.Submitted || strings.TrimSpace(d.Name) != "" {
@@ -253,19 +278,77 @@ func (n *newBotDialog) problem(text func() string) {
 	ui.Show(func() bool { return text() != "" }, func() { ui.Text(text).Style(n.small(n.p.Danger)) })
 }
 
-// agentFields choose the agent the bot runs, of those this computer has.
+// permissionFields renders dynamic per-agent permission options with Default inheritance from Settings -> Agents.
+func (n *newBotDialog) permissionFields() {
+	d, p, cb := n.d, n.p, n.cb
+	curAgent := n.read(func() string { return agents[max(0, min(d.Agent, len(agents)-1))] })
+	hostPerms := func() orcarpc.AgentPermissions {
+		if cb.HostPermissions != nil {
+			hp, _ := cb.HostPermissions("")
+			return hp
+		}
+		return orcarpc.AgentPermissions{Default: orcarpc.PermAsk}
+	}
+	noApprovals := n.read(func() bool { return orcarpc.ChatAsksNoApprovals(curAgent()) })
+
+	ui.Column().Style(fill, style.Gap(6)).Children(func() {
+		ui.Row().Style(fill, style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+			ui.Text("Permissions").Style(style.FontSize(theme.FontBase), medium, style.TextColor(p.TextPrimary), style.Grow(1))
+			ui.Show(noApprovals, func() {
+				uikit.StatusBadge(rx.Const("Full access"), uikit.ToneNeutral, p)
+			}, func() {
+				options := rx.DeriveDeep(func() []uikit.Option[string] {
+					n.s.Rev.Track()
+					ag := curAgent()
+					resolved := orcarpc.ResolveNewChatPermission(ag, hostPerms())
+					out := []uikit.Option[string]{
+						{Value: "", Label: "Default (" + PermissionName(resolved.Choice) + ")"},
+					}
+					for _, m := range agentPermissionModes(ag) {
+						out = append(out, uikit.Option[string]{Value: m, Label: PermissionName(m)})
+					}
+					return out
+				})
+				sel, changed := control(n.view, func() string { return d.effectivePermissionMode() }, func(val string) {
+					d.PermissionIntent = val
+				})
+				uikit.Select(sel, options.Get, p, uikit.SelectProps[string]{
+					Label: "Permissions", Size: theme.SizeSM, Disabled: n.busy, OnChange: changed,
+				}).Key("new-mode")
+			})
+		})
+		detail := ui.NewMemo(n.read(func() string {
+			ag := curAgent()
+			if orcarpc.ChatAsksNoApprovals(ag) {
+				return orcarpc.BotAgentShortLabel(ag) + " runs tools without approval prompts."
+			}
+			eff := d.effectivePermissionMode()
+			if eff != "" {
+				return permissionDetail(ag, eff)
+			}
+			resolved := orcarpc.ResolveNewChatPermission(ag, hostPerms())
+			if resolved.FellBackFrom != "" {
+				return "From Settings → Agents. " + orcarpc.BotAgentShortLabel(ag) + " has no " + PermissionName(resolved.FellBackFrom) + ", so it starts in " + PermissionName(resolved.Choice) + "."
+			}
+			return "Follows Settings → Agents (" + PermissionName(resolved.Choice) + ")."
+		}))
+		ui.Text(detail.Get).Style(style.FontSize(theme.FontXS), style.TextColor(p.TextMuted))
+	})
+}
+
+// agentFields choose the agent the bot runs, of those this computer has, including "Chat default".
 func (n *newBotDialog) agentFields() {
 	d, p, cb := n.d, n.p, n.cb
 	scanning := func() bool { return rx.On(cb.ScanningAgents) }
-	missing := n.read(func() [3]bool {
-		var missing [3]bool
+	missing := rx.DeriveDeep(n.read(func() []bool {
+		out := make([]bool, len(agents))
 		if available := n.available(); available != nil {
 			for i, id := range agents {
-				missing[i] = !available[id]
+				out[i] = !available[id]
 			}
 		}
-		return missing
-	})
+		return out
+	}))
 	ui.Row().Style(fill, style.Align(style.Center)).Children(func() {
 		ui.Text("Runs on").Style(style.TextColor(p.TextPrimary), medium, style.FontSize(theme.FontBase), style.Grow(1))
 		ui.Text("This computer").Style(n.small(p.TextSecondary))
@@ -279,22 +362,46 @@ func (n *newBotDialog) agentFields() {
 		}
 	})
 	idle := style.Of(style.BorderWidth(1), style.BorderColor(p.BorderSubtle), style.Hover(style.Background(p.FillTertiary), style.BorderColor(style.Transparent)))
-	ui.Row().Style(fill, style.Gap(6)).Children(func() {
+	ui.Row().Style(fill, style.Gap(6), style.Wrap(true)).Children(func() {
+		// Leading "Chat default" pill matching Orca's BotAgentLaunchPicker chatDefault choice.
+		ui.ButtonBase().Key("agent-chat-default").Label("Chat default").
+			Tooltip(rx.Const("Follow your default chat agent, model and permission settings")).
+			Style(style.Direction(style.Horizontal), style.Height(36), style.PaddingX(10), style.Radius(9), style.Cursor(style.CursorPointer), centered, style.Gap(6),
+				style.Dynamic(func() style.Attr { return choose(!d.PickedAgent, n.look().agent, idle) })).
+			OnClick(func() {
+				if !n.busy() {
+					n.change(func() {
+						d.PickedAgent = false
+						d.Launch.Reset()
+						d.PermissionIntent = ""
+					})
+				}
+			}).
+			Children(func() {
+				ui.Box().Style(square(7), style.Radius(theme.RadiusPill), style.Background(p.TextMuted))
+				ui.Text("Chat default").Style(n.small(p.TextPrimary), style.SingleLine(true))
+			})
 		for i, id := range agents {
-			gone := func() bool { return missing()[i] }
-			ui.ButtonBase().Key("agent-"+id).Label(agentNames[i]).
+			idx, agentID, label := i, id, agentNames[i]
+			gone := func() bool { return missing.Get()[idx] }
+			ui.ButtonBase().Key("agent-"+agentID).Label(label).
 				Tooltip(func() string { return choose(gone(), "Not available for chat on this computer", "") }).
-				Style(style.Direction(style.Horizontal), style.Grow(1), style.Basis(0), style.MinWidth(0), style.Height(40), style.Radius(9), style.Cursor(style.CursorPointer), centered, style.Gap(6),
+				Style(style.Direction(style.Horizontal), style.Height(36), style.PaddingX(10), style.Radius(9), style.Cursor(style.CursorPointer), centered, style.Gap(6),
 					style.When(gone, style.Opacity(.52)),
-					style.Dynamic(func() style.Attr { return choose(d.Agent == i, n.look().agent, idle) })).
+					style.Dynamic(func() style.Attr { return choose(d.PickedAgent && d.Agent == idx, n.look().agent, idle) })).
 				OnClick(func() {
 					if !n.busy() {
-						n.change(func() { d.Agent, d.PickedAgent = i, true })
+						n.change(func() {
+							if d.Agent != idx {
+								d.Launch.Reset()
+							}
+							d.Agent, d.PickedAgent = idx, true
+						})
 					}
 				}).
 				Children(func() {
-					icons.RenderAgent(id, 16, p.TextPrimary)
-					ui.Text(agentNames[i]).Style(n.small(p.TextPrimary), style.SingleLine(true))
+					icons.RenderAgent(agentID, 15, p.TextPrimary)
+					ui.Text(label).Style(n.small(p.TextPrimary), style.SingleLine(true))
 				})
 		}
 	})
@@ -303,13 +410,14 @@ func (n *newBotDialog) agentFields() {
 		problem bool
 	}
 	ui.DynamicOn(n.read(func() status {
+		idx := max(0, min(d.Agent, len(agents)-1))
 		switch {
 		case scanning():
 			return status{"Checking installed agents…", false}
 		case rx.On(cb.ScanFailed):
 			return status{"Couldn’t check all agents. Try scanning again.", true}
-		case missing()[d.Agent]:
-			return status{agentNames[d.Agent] + " isn’t available locally. Install and sign in before chatting.", true}
+		case missing.Get()[idx]:
+			return status{agentNames[idx] + " isn’t available locally. Install and sign in before chatting.", true}
 		}
 		return status{}
 	}), func(at status) {

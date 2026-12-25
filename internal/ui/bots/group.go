@@ -143,6 +143,8 @@ func (s *State) Responder(g Group, thread, draft string) (GroupMember, Bot, bool
 		switch {
 		case g.ReplyMode.Kind == "all" && len(members) > 1:
 			return GroupMember{}, Bot{}, false
+		case g.ReplyMode.Kind == "only-mentions":
+			return GroupMember{}, Bot{}, false
 		case g.ReplyMode.Kind == "bot" && slices.ContainsFunc(members, func(m GroupMember) bool { return m.BotID == g.ReplyMode.BotID }):
 			id = g.ReplyMode.BotID
 		case len(members) > 0:
@@ -526,6 +528,8 @@ func (s *State) ReplyLabel(g Group) string {
 	switch g.ReplyMode.Kind {
 	case "all":
 		return "All bots"
+	case "only-mentions":
+		return replyOnlyMentions
 	case "bot":
 		if b := s.byID(g.ReplyMode.BotID); b != nil {
 			return b.Name
@@ -534,16 +538,68 @@ func (s *State) ReplyLabel(g Group) string {
 	return replyMentions
 }
 
+// AudienceLabel names who a draft in thread will reach, reflecting live @mentions when present.
+func (s *State) AudienceLabel(g Group, thread, draft string) string {
+	trimmed := strings.TrimSpace(draft)
+	if trimmed == "" || !strings.Contains(trimmed, "@") {
+		return s.ReplyLabel(g)
+	}
+	members := g.RoomMembers(thread)
+	names := make([]orcarpc.MentionName, 0, len(members))
+	for _, m := range members {
+		if b := s.byID(m.BotID); b != nil {
+			names = append(names, orcarpc.MentionName{ID: m.BotID, Name: b.Name})
+		}
+	}
+	mentions := orcarpc.FindMentions(trimmed, names)
+	var ids []string
+	for _, mention := range mentions {
+		if mention.Everyone {
+			if len(mention.IDs) > 0 {
+				return "Correct mention"
+			}
+			return "All bots"
+		}
+		for _, id := range mention.IDs {
+			if !slices.Contains(ids, id) {
+				ids = append(ids, id)
+			}
+		}
+	}
+	if len(ids) == 1 {
+		if b := s.byID(ids[0]); b != nil {
+			return b.Name
+		}
+	}
+	if len(ids) > 1 {
+		return fmt.Sprintf("%d bots", len(ids))
+	}
+	if strings.HasPrefix(trimmed, "@") && strings.ContainsAny(trimmed, " \t\n") {
+		return "Correct mention"
+	}
+	return s.ReplyLabel(g)
+}
+
 // replyMentions names the "mentions" mode: a post that names no one asks the room's first member.
-const replyMentions = "Mentions, else first bot"
+const (
+	replyMentions     = "Mentions, else first bot"
+	replyOnlyMentions = "Only when mentioned"
+)
 
 // RenderReplyPicker is the group composer's "Replies:" control, laid out as Orca's: each member
-// with its face, then All bots and the mentions mode, the choice checked at the end. group is
-// followed.
-func (s *State) RenderReplyPicker(group func() Group, p theme.Palette, disabled func() bool, onPick func(kind, botID string)) {
+// with its face, then All bots and the mentions modes, the choice checked at the end. group is
+// followed. When draft is supplied, the trigger reflects live @mentions in the composer.
+func (s *State) RenderReplyPicker(group func() Group, p theme.Palette, disabled func() bool, onPick func(kind, botID string), draft ...func() string) {
 	open := ui.NewSignal(false)
 	menu := ui.MenuBase(open)
-	label := func() string { s.Rev.Track(); return s.ReplyLabel(group()) }
+	label := func() string {
+		s.Rev.Track()
+		g := group()
+		if len(draft) > 0 && draft[0] != nil {
+			return s.AudienceLabel(g, s.ThreadID, draft[0]())
+		}
+		return s.ReplyLabel(g)
+	}
 	lit := style.Background(p.FillTertiary)
 	menu.Trigger.Label(func() string { return "Replies: " + label() }).Tooltip("Who answers your messages").Disabled(disabled).
 		Style(style.Height(theme.ControlSM), style.Padding(0, 8), style.Gap(theme.Space1), style.Radius(theme.RadiusMD), style.Align(style.Center),
@@ -586,6 +642,7 @@ func (s *State) RenderReplyPicker(group func() Group, p theme.Palette, disabled 
 		}
 		row("All bots", "all", "", func() { onPick("all", "") })
 		row(replyMentions, "mentions", "", func() { onPick("mentions", "") })
+		row(replyOnlyMentions, "only-mentions", "", func() { onPick("only-mentions", "") })
 	})
 }
 

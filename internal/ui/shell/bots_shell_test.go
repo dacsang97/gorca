@@ -416,7 +416,7 @@ func TestBotDetailPanelNavigation(t *testing.T) {
 	check("Settings", "Agent", "Permissions", "Computer", "Active", "Memory upkeep", "Soul", "Memory", "Tools", "Skills", "When it could not finish")
 	snapshot(t, tt, "panel-settings")
 	click("Permissions")
-	check("Ask for approval", "Accept edits", "Plan", "Full access")
+	check("Ask for approval", "Accept edits", "Approve for me", "Full access")
 	snapshot(t, tt, "panel-permissions")
 	click("Back to Settings")
 	click("Memory")

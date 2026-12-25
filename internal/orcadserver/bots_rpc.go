@@ -12,6 +12,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -90,10 +91,10 @@ var botsMobileWriteStubs = map[string]bool{
 // botsBuiltWrites are the writes P1 implements; they too need the switch on.
 var botsBuiltWrites = map[string]bool{
 	"bots.avatar.upload": true, "bots.chats.seen": true,
-	"bots.create": true, "bots.update": true, "bots.delete": true,
+	"bots.create": true, "bots.update": true, "bots.set": true, "bots.delete": true,
 	"bots.import.orca": true, "bots.chat.open": true, "bots.home.restore": true,
 	"bots.chat.reset": true, "bots.chats.open": true, "bots.session.start": true,
-	"bots.kickoff.retry": true,
+	"bots.kickoff.retry": true, "bots.memory.save": true,
 }
 
 func errBotsDisabled() *orcarpc.RPCError {
@@ -174,14 +175,31 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 		return s.botsRoster(ctx, enabled)
 	case "bots.agentChoices":
 		choices := make([]map[string]any, 0, len(botAgents))
+		unavailable := map[string]any{}
+		var runnable []string
 		for _, a := range botAgents {
 			choices = append(choices, map[string]any{"agent": a})
+			if s.agentSessions == nil {
+				runnable = append(runnable, a)
+			} else if _, ok := s.agentSessions.resolveAgentBinary(a); ok {
+				runnable = append(runnable, a)
+			} else {
+				unavailable[a] = map[string]any{"reason": "not_installed"}
+			}
+		}
+		agentsList := runnable
+		if len(agentsList) == 0 {
+			agentsList = append([]string(nil), botAgents...)
+		}
+		defAgent := s.hostAgentPermissions(ctx).DefaultAgent
+		if !slices.Contains(agentsList, defAgent) {
+			defAgent = agentsList[0]
 		}
 		return map[string]any{
-			"agents":        append([]string(nil), botAgents...),
-			"defaultAgent":  botAgents[0],
+			"agents":        agentsList,
+			"defaultAgent":  defAgent,
 			"newChatAgents": choices,
-			"unavailable":   map[string]any{},
+			"unavailable":   unavailable,
 		}, nil, true
 	case "bots.create":
 		out, err := s.botsCreate(ctx, req.Params)
@@ -192,6 +210,9 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 		return wrapBots(out, err)
 	case "bots.update":
 		out, err := s.botsUpdate(ctx, req.Params)
+		return wrapBots(out, err)
+	case "bots.set":
+		out, err := s.botsSet(ctx, req.Params)
 		return wrapBots(out, err)
 	case "bots.delete":
 		out, err := s.botsDelete(ctx, req.Params)
@@ -284,7 +305,7 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 		}
 		out, err := s.dispatchBotGroups(ctx, req)
 		return wrapBots(out, err)
-	case "bots.memory.forget", "bots.memory.edit", "bots.memory.history", "bots.memory.undo",
+	case "bots.memory.forget", "bots.memory.edit", "bots.memory.save", "bots.memory.history", "bots.memory.undo",
 		"bots.tidyUp.get", "bots.tidyUp.now", "bots.tidyUp.undo":
 		if !enabled {
 			if m == "bots.memory.history" {
@@ -302,6 +323,8 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 			out, err = s.botsMemoryForget(ctx, req.Params)
 		case "bots.memory.edit":
 			out, err = s.botsMemoryEdit(ctx, req.Params)
+		case "bots.memory.save":
+			out, err = s.botsMemorySave(ctx, req.Params)
 		case "bots.memory.history":
 			out, err = s.botsMemoryHistory(ctx, req.Params)
 		case "bots.memory.undo":
@@ -412,6 +435,12 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 			return map[string]any{"bot": "", "chats": []any{}}, nil, true
 		}
 		out, err := s.botsChats(ctx, req.Params)
+		return wrapBots(out, err)
+	case "bots.asks":
+		if !enabled {
+			return map[string]any{"bot": "", "asks": []any{}}, nil, true
+		}
+		out, err := s.botsAsks(ctx, req.Params)
 		return wrapBots(out, err)
 	}
 	// Anything else is not built: never answer ok for a method that did nothing.
@@ -567,6 +596,9 @@ func (s *runtimeServer) botsRoster(ctx context.Context, enabled bool) (any, *orc
 			"id": b["id"], "name": b["name"], "agent": b["agent"], "paused": paused,
 			"linked": []any{}, "specialty": nil,
 		}
+		if l := readBotLaunch(b); !l.empty() {
+			entry["launch"] = l.toRecordMap()
+		}
 		if botString(b, "status") == botStatusImported {
 			entry["status"] = botStatusImported
 		} else if st := botHomeStatus(foldersOfWorkspace(ws), b, root); st != "" {
@@ -585,6 +617,7 @@ type botCreateParams struct {
 	OmitSkill      bool            `json:"omitSkill"`
 	Name           string          `json:"name"`
 	Agent          string          `json:"agent"`
+	Launch         json.RawMessage `json:"launch"`
 	Purpose        string          `json:"purpose"`
 	PermissionMode string          `json:"permissionMode"`
 	Avatar         json.RawMessage `json:"avatar"`
@@ -658,11 +691,31 @@ func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (an
 	if from != nil {
 		b["importedFrom"] = from
 	}
+	if orcarpc.ChatAsksNoApprovals(agent) {
+		if _, err := s.itemOwnerCall(ctx, raw); err != nil {
+			return nil, err
+		}
+	}
 	if pm := strings.TrimSpace(p.PermissionMode); pm != "" {
 		if !validBotPermissionMode(pm) {
-			return nil, botErr("invalid_argument", "Bots run in default, acceptEdits or plan permission mode")
+			return nil, botErr("invalid_argument", "Bots run in default, acceptEdits, auto or plan permission mode")
 		}
 		b["permissionMode"] = pm
+	}
+	if len(p.Launch) > 0 && string(p.Launch) != "null" {
+		var rawLaunch any
+		if json.Unmarshal(p.Launch, &rawLaunch) != nil {
+			return nil, botErr("invalid_argument", "Invalid bot launch payload")
+		}
+		parsedLaunch, lErr := parseBotLaunchValue(rawLaunch)
+		if lErr != nil {
+			return nil, lErr
+		}
+		reconciledLaunch, lErr := reconcileBotLaunchCatalog(s.agentSessions, agent, parsedLaunch, true)
+		if lErr != nil {
+			return nil, lErr
+		}
+		writeBotLaunch(b, reconciledLaunch)
 	}
 	if len(p.Avatar) > 0 && string(p.Avatar) != "null" {
 		var a any
@@ -814,7 +867,7 @@ type botUpdateParams struct {
 }
 
 var botUpdatableFields = map[string]bool{
-	"name": true, "agent": true, "paused": true, "permissionMode": true,
+	"name": true, "agent": true, "launch": true, "setupEdit": true, "paused": true, "permissionMode": true,
 	"notifications": true, "itemsStale": true,
 }
 
@@ -833,6 +886,20 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 	id := firstNonempty(p.BotID, p.ID)
 	if id == "" {
 		return nil, botErr("invalid_argument", "Missing bot id")
+	}
+	var caller struct {
+		CallerToolToken      string `json:"callerToolToken"`
+		CallerInAgentSession bool   `json:"callerInAgentSession"`
+		CallerTerminal       string `json:"callerTerminal"`
+	}
+	_ = json.Unmarshal(raw, &caller)
+	if tok := strings.TrimSpace(caller.CallerToolToken); tok != "" {
+		callerBot, _ := s.botOfCallerToken(tok)
+		if callerBot == "" || callerBot != id {
+			return nil, botErr("forbidden", "A bot updates only its own settings")
+		}
+	} else if caller.CallerInAgentSession || strings.TrimSpace(caller.CallerTerminal) != "" {
+		return nil, botErr("forbidden", "Only the owner or the bot itself can update bot settings")
 	}
 	keys := make([]string, 0, len(p.Updates))
 	for k := range p.Updates {
@@ -861,10 +928,12 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 			return nil, botErr("invalid_argument", "Bots run on "+botAgentsText()+" in GOrca")
 		}
 	}
-	// Another permission mode is the owner's to pick. Who asks is read before any lock is taken;
-	// whether the update really changes the mode is known below.
+	_, hasSetup := p.Updates["setupEdit"]
+	_, hasLaunch := p.Updates["launch"]
+	// Another permission mode (or switching onto a no-approval agent) is the owner's to pick.
+	// Who asks is read before any lock is taken; whether the update really raises/changes the mode is known below.
 	var notOwner error
-	if modeGiven {
+	if modeGiven || agentGiven || hasSetup || hasLaunch {
 		notOwner = s.botPermissionOwnerCall(ctx, raw)
 	}
 	if m, ok := p.Updates["members"]; ok {
@@ -894,7 +963,30 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 		return nil, botErr("not_found", "Bot not found")
 	}
 	next := cloneBot(cur)
+	launchEdited := false
+	if setupRaw, hasSetup := p.Updates["setupEdit"]; hasSetup {
+		setupAgent, setupLaunch, setupAgentGiven, sErr := applyBotSetupEdit(s.agentSessions, cur, setupRaw)
+		if sErr != nil {
+			return nil, sErr
+		}
+		if setupAgentGiven && !agentGiven {
+			agentGiven = true
+			agentRaw = setupAgent
+		}
+		next["agent"] = setupAgent
+		writeBotLaunch(next, setupLaunch)
+		launchEdited = true
+	}
+	targetAgent := botString(next, "agent")
+	if agentGiven {
+		if a, _ := agentRaw.(string); a != "" {
+			targetAgent = a
+		}
+	}
 	for _, k := range keys {
+		if k == "setupEdit" {
+			continue
+		}
 		var v any
 		if json.Unmarshal(p.Updates[k], &v) != nil {
 			return nil, botErr("invalid_argument", "Invalid value for "+k)
@@ -914,6 +1006,18 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 			if a, _ := v.(string); !isBotAgent(a) {
 				return nil, botErr("invalid_argument", "Bots run on "+botAgentsText()+" in GOrca")
 			}
+		case "launch":
+			parsedLaunch, lErr := parseBotLaunchValue(v)
+			if lErr != nil {
+				return nil, lErr
+			}
+			reconciledLaunch, lErr := reconcileBotLaunchCatalog(s.agentSessions, targetAgent, parsedLaunch, true)
+			if lErr != nil {
+				return nil, lErr
+			}
+			writeBotLaunch(next, reconciledLaunch)
+			launchEdited = true
+			continue
 		case "permissionMode":
 			continue // set with the agent below
 		case "projectId":
@@ -1047,14 +1151,22 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 		}
 		if change.changed() {
 			next["agent"] = change.agentTo
-			next["permissionMode"] = change.modeTo
+			if change.modeTo == "" {
+				delete(next, "permissionMode")
+			} else {
+				next["permissionMode"] = change.modeTo
+			}
 			next["permissionRevision"] = botPermissionRevision(cur) + 1
 		} else if modeGiven {
-			next["permissionMode"] = botString(cur, "permissionMode")
-			if botString(cur, "permissionMode") == "" {
+			if change.modeTo == "" {
 				delete(next, "permissionMode")
+			} else {
+				next["permissionMode"] = change.modeTo
 			}
 		}
+	}
+	if botString(next, "agent") != botString(cur, "agent") && !launchEdited {
+		delete(next, "launch")
 	}
 	// Look around follows what the bot's agent can do: it is not turned on for an agent that
 	// cannot look, and a bot switched to one stops looking, with the reason as its notice.
@@ -1137,8 +1249,9 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 	}
 	agent := botString(next, "agent")
 	agentChanged := agent != botString(cur, "agent")
-	modeChanged := botPermissionModeOf(next) != botPermissionModeOf(cur)
-	if agentChanged || modeChanged {
+	modeChanged := s.resolveBotRuntimePermissionMode(ctx, next) != s.resolveBotRuntimePermissionMode(ctx, cur)
+	launchChanged := !readBotLaunch(next).equal(readBotLaunch(cur))
+	if agentChanged || modeChanged || launchChanged {
 		prev := afterUnlock
 		afterUnlock = func() {
 			if prev != nil {
@@ -1152,6 +1265,8 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 				// Its chats and the automations that follow the bot run on its new agent.
 				s.followBotChats(ctx, id)
 				s.syncBotAutomationsAgent(ctx, id, agent)
+			} else if launchChanged {
+				s.syncBotLaunchOptions(ctx, id)
 			}
 		}
 	}
@@ -1213,8 +1328,10 @@ func (s *runtimeServer) botsDelete(ctx context.Context, raw json.RawMessage) (an
 	if err != nil {
 		return nil, err
 	}
-	// Its automations go with it.
+	// Its automations, group memberships, and open requests go with it.
 	afterUnlock = func() {
+		s.dropDeletedBotRequests(context.WithoutCancel(ctx), id)
+		s.removeBotFromGroups(context.WithoutCancel(ctx), id)
 		s.removeBotAutomations(context.WithoutCancel(ctx), id)
 		// Its tools and their sign-ins too.
 		s.dropBotTools(context.WithoutCancel(ctx), id)
@@ -1342,9 +1459,16 @@ func removeBotHome(botsRoot, home, botID string) error {
 	return rootErr(br.RemoveAll(filepath.Base(home)))
 }
 
-// botPermissionModes are the modes a bot may run in for now; bypassing permissions waits for the
-// phase that runs bots unattended and its owner's decision.
-var botPermissionModes = map[string]bool{"default": true, "acceptEdits": true, "plan": true}
+// botPermissionModes are the non-bypass modes a bot chat option may take directly;
+// Full access is owner-set on the bot record via bots.update / bots.create.
+var botPermissionModes = map[string]bool{
+	"default":      true,
+	"ask":          true,
+	"acceptEdits":  true,
+	"accept-edits": true,
+	"auto":         true,
+	"plan":         true,
+}
 
 func validBotPermissionMode(mode string) bool { return botPermissionModes[mode] }
 

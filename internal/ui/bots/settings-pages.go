@@ -6,8 +6,10 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/rx"
+	"github.com/dacsang97/gorca/internal/ui/tabstrip"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/style"
@@ -20,8 +22,6 @@ var lookFrequencies = []struct{ id, name, short string }{
 	{"every-4h", "Every 4 hours", "4h"},
 	{"every-2h", "Every 2 hours", "2h"},
 }
-
-var modeNames = []string{"Ask first", "Accept edits", "Plan"}
 
 func (v *view) note[S ui.StringValue](text S) {
 	ui.Text(text).Style(v.small(v.p.TextMuted))
@@ -71,7 +71,7 @@ func (v *view) settingsPage(page string) {
 			})
 		}
 		v.pictureLookPage()
-	case "Agent":
+	case "Agent", "Agent and model":
 		v.agentPage()
 	case "Permissions":
 		v.permissionsPage()
@@ -106,10 +106,11 @@ func (v *view) openFile(file string) {
 }
 
 func (v *view) agentPage() {
+	d, p, cb := v.prefs(), v.p, v.cb
 	missing := rx.DeriveDeep(func() []bool {
 		missing := make([]bool, len(agents))
-		if v.cb.SettingsAgents != nil {
-			if available := v.cb.SettingsAgents(); available != nil {
+		if cb.SettingsAgents != nil {
+			if available := cb.SettingsAgents(); available != nil {
 				for i, id := range agents {
 					missing[i] = !available[id]
 				}
@@ -117,33 +118,199 @@ func (v *view) agentPage() {
 		}
 		return missing
 	}, &v.s.Rev)
-	v.note("Changing the agent starts new sessions for this bot’s chats.")
+	v.note("Applies to bot chats and automations. Existing Home Chats update on the next message.")
+
+	switchAgent := func(id string) {
+		b := v.bot()
+		d.confirmAgent = ""
+		d.agentSearch = ""
+		if cb.OnSetBotSetup != nil {
+			cb.OnSetBotSetup(b, id, nil)
+		} else if cb.OnSetAgent != nil {
+			cb.OnSetAgent(b, id)
+			d.page = ""
+		}
+	}
+
+	ui.Show(v.read(func() bool { return d.confirmAgent != "" && d.confirmAgent != v.bot().Agent }), func() {
+		ui.Column().Style(fill, style.Padding(10, 12), style.Gap(8), style.Radius(10), style.Background(p.FillTertiary), style.BorderWidth(1), style.BorderColor(p.BorderSubtle)).Children(func() {
+			ui.Text(v.read(func() string {
+				return "Switch " + v.bot().Name + " to " + orcarpc.BotAgentLabel(d.confirmAgent) + "? Existing chats will start new sessions on the next message."
+			})).Style(v.small(p.TextPrimary))
+			ui.Row().Style(style.Gap(8)).Children(func() {
+				v.action("cancel-agent-switch", "Cancel", nil, func() { d.confirmAgent = "" })
+				uikit.Button("Switch agent", p, uikit.ButtonProps{Variant: uikit.BtnPrimary, Size: theme.SizeSM}).
+					Key("confirm-agent-switch").OnClick(func() {
+					v.change(func() { switchAgent(d.confirmAgent) })
+				})
+			})
+		})
+	})
+
 	v.inset("", func() {
 		for i, id := range agents {
-			if i > 0 {
+			idx, agentID, label := i, id, agentNames[i]
+			if idx > 0 {
 				theme.HDivider(v.p.BorderSubtle)
 			}
-			ui.DynamicOn(func() bool { return missing.Get()[i] }, func(missing bool) {
-				at := option{title: agentNames[i], agent: id, missing: missing, detail: choose(missing, "Unavailable on this computer", "")}
-				v.choice(at, func() bool { return v.bot().Agent == id }, func() {
-					v.cb.OnSetAgent(v.bot(), id)
-					v.prefs().page = ""
+			ui.DynamicOn(func() bool { return missing.Get()[idx] }, func(isMissing bool) {
+				at := option{title: label, agent: agentID, missing: isMissing, detail: choose(isMissing, "Unavailable on this computer", "")}
+				v.choice(at, func() bool { return v.bot().Agent == agentID }, func() {
+					b := v.bot()
+					if b.ChatSessionID != "" && cb.OnSetBotSetup != nil {
+						d.confirmAgent = agentID
+						return
+					}
+					switchAgent(agentID)
 				})
 			})
 		}
 	})
+
+	v.renderBotModelControls(
+		"bot-settings",
+		func() string { return v.bot().Agent },
+		func() tabstrip.LauncherModels {
+			if cb.AgentModels == nil {
+				return tabstrip.LauncherModels{}
+			}
+			b := v.bot()
+			return cb.AgentModels(b.MachineID, b.Agent)
+		},
+		func() BotLaunchDraft {
+			b := v.bot()
+			return BotLaunchDraft{
+				Model:  b.Launch.Model,
+				Effort: b.Launch.Effort,
+				Fast:   b.Launch.Fast,
+				Search: d.agentSearch,
+			}
+		},
+		func(fn func(*BotLaunchDraft)) {
+			b := v.bot()
+			cur := BotLaunchDraft{
+				Model:  b.Launch.Model,
+				Effort: b.Launch.Effort,
+				Fast:   b.Launch.Fast,
+				Search: d.agentSearch,
+			}
+			fn(&cur)
+			d.agentSearch = cur.Search
+			next := cur.Launch()
+			if next != b.Launch {
+				if cb.OnSetBotSetup != nil {
+					if next.Empty() {
+						cb.OnSetBotSetup(b, b.Agent, nil)
+					} else {
+						cb.OnSetBotSetup(b, b.Agent, &next)
+					}
+				}
+			}
+		},
+		nil,
+	)
 }
 
 func (v *view) permissionsPage() {
-	choices := rx.DeriveDeep(func() []PermissionChoice { return PermissionChoices(v.bot().Agent, v.bot().PermissionMode) })
+	p, cb := v.p, v.cb
+	hostState := func() (orcarpc.AgentPermissions, bool) {
+		if cb.HostPermissions != nil {
+			return cb.HostPermissions(v.bot().MachineID)
+		}
+		return orcarpc.AgentPermissions{Default: orcarpc.PermAsk}, true
+	}
+	choices := rx.DeriveDeep(func() []PermissionChoice {
+		b := v.bot()
+		hp, known := hostState()
+		return PermissionChoicesForHost(b.Agent, b.PermissionMode, hp, known)
+	})
 	v.inset("", func() {
 		ui.For(choices, func(ch PermissionChoice) string { return ch.ID }, func(ch PermissionChoice) {
-			ui.Show(func() bool { return choices.Get()[0].ID != ch.ID }, func() { theme.HDivider(v.p.BorderSubtle) })
-			v.choice(option{title: ch.Name, detail: ch.Detail}, func() bool { return modeOf(v.bot()) == ch.ID }, func() {
-				v.cb.OnSetPermMode(v.bot(), ch.ID)
-				v.prefs().page = ""
+			ui.Show(func() bool {
+				list := choices.Get()
+				return len(list) > 0 && list[0].ID != ch.ID
+			}, func() { theme.HDivider(p.BorderSubtle) })
+			checked := func() bool {
+				b := v.bot()
+				if orcarpc.ChatAsksNoApprovals(b.Agent) {
+					return ch.ID == FullAccess
+				}
+				if b.PermissionMode != "" {
+					return orcarpc.NormalizeBotPermissionMode(b.PermissionMode) == orcarpc.NormalizeBotPermissionMode(ch.ID)
+				}
+				return ch.IsDefault
+			}
+			ui.Row().Style(fill, style.Align(style.Center), style.PaddingRight(8)).Children(func() {
+				ui.ButtonBase().Key("choice-"+ch.Name).Label(ch.Name).Disabled(ch.Disabled).
+					Style(grow, style.Padding(12), style.Cursor(style.CursorPointer), v.hoverFill(), style.Disabled(style.Background(style.Transparent))).
+					OnClick(func() {
+						if ch.Disabled {
+							return
+						}
+						b := ui.Untrack(v.bot)
+						if b.PermissionMode != "" && ui.Untrack(checked) {
+							return
+						}
+						v.change(func() {
+							if cb.OnSetPermMode != nil {
+								cb.OnSetPermMode(v.bot(), ch.ID)
+							}
+							v.prefs().page = ""
+						})
+					}).
+					Children(func() {
+						ui.Row().Style(fill, style.Align(style.Center), style.Gap(8)).Children(func() {
+							iconInk := p.TextSecondary
+							if ch.ID == FullAccess && !ch.Disabled {
+								iconInk = p.Warning
+							}
+							ui.Icon(permissionIcon(ch.ID)).Style(square(15), style.TextColor(iconInk))
+							ui.Column().Style(grow, style.Gap(4)).Children(func() {
+								ui.Text(ch.Name).Style(style.FontSize(theme.FontBase), medium, style.TextColor(p.TextPrimary))
+								if ch.Detail != "" {
+									v.note(ch.Detail)
+								}
+							})
+						})
+					})
+				if ch.IsDefault {
+					if cb.OnOpenAgentSettings != nil {
+						uikit.Button("Default", p, uikit.ButtonProps{
+							Variant: uikit.BtnGhost, Size: theme.SizeSM, Tooltip: ch.DefaultNote,
+						}).Key("default-badge-" + ch.ID).OnClick(func() { cb.OnOpenAgentSettings() })
+					} else {
+						uikit.StatusBadge(rx.Const("Default"), uikit.ToneNeutral, p)
+					}
+				}
+				ui.Row().Style(style.Width(18), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+					ui.Show(checked, func() { ui.Icon(icons.Check).Style(square(15), style.TextColor(p.TextPrimary)) })
+				})
 			})
 		})
+	})
+
+	ui.Show(func() bool {
+		b := v.bot()
+		return b.PermissionMode != "" && !orcarpc.ChatAsksNoApprovals(b.Agent)
+	}, func() {
+		ui.Row().Style(fill, style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+			ui.Text(func() string {
+				b := v.bot()
+				return b.Name + " always starts in " + PermissionName(b.PermissionMode)
+			}).Style(v.small(p.TextMuted))
+			uikit.Button("Reset to default", p, uikit.ButtonProps{
+				Variant: uikit.BtnGhost, Size: theme.SizeSM,
+			}).Key("reset-bot-permission").OnClick(func() {
+				v.change(func() {
+					if cb.OnSetPermMode != nil {
+						cb.OnSetPermMode(v.bot(), "")
+					}
+				})
+			})
+		})
+	})
+	ui.Show(func() bool { return !orcarpc.ChatAsksNoApprovals(v.bot().Agent) }, func() {
+		v.note("Applies to new chats and existing Home Chats.")
 	})
 }
 

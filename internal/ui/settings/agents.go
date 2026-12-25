@@ -18,8 +18,9 @@ import (
 type AgentsStatus struct {
 	Installed []orcarpc.InstalledAgent
 	// Chat holds the agents this computer can run a chat with.
-	Chat     map[string]bool
-	Surfaces orcarpc.AgentSurfaces
+	Chat        map[string]bool
+	Surfaces    orcarpc.AgentSurfaces
+	Permissions orcarpc.AgentPermissions
 }
 
 // installOS is the system the install commands are shown for.
@@ -97,6 +98,16 @@ func (v *view) knownAgents() {
 		out.PerAgent = maps.Clone(out.PerAgent)
 		return out
 	}, &s.Rev)
+	permissions := rx.DeriveDeep(func() orcarpc.AgentPermissions {
+		if s.Agents == nil {
+			return orcarpc.AgentPermissions{Default: orcarpc.PermAsk}
+		}
+		out := s.Agents.Permissions.Clone()
+		if !orcarpc.IsAgentPermissionChoice(out.Default) {
+			out.Default = orcarpc.PermAsk
+		}
+		return out
+	}, &s.Rev)
 	type agentLists struct {
 		found   []orcarpc.InstalledAgent
 		missing []orcarpc.AgentGuide
@@ -124,6 +135,26 @@ func (v *view) knownAgents() {
 			tile("chat", "Chat", "Rich messages, visuals and images.", icons.MessageSquare)
 			tile("terminal", "Terminal", "Each agent’s own CLI.", icons.Terminal)
 		})
+		theme.HDivider(p.Border)
+		uikit.SettingRow("Default permissions", "Used by new chats and bots unless overridden per agent or bot.", icons.Shield, p, func() {
+			defChoices := []uikit.Option[string]{
+				{Value: orcarpc.PermAsk, Label: "Ask for approval"},
+				{Value: orcarpc.PermAcceptEdits, Label: "Accept edits"},
+				{Value: orcarpc.PermAuto, Label: "Approve for me"},
+				{Value: orcarpc.PermFullAccess, Label: "Full access"},
+				{Value: orcarpc.PermOwn, Label: "Own settings"},
+			}
+			sel, changed := choice(v, func() string { return permissions.Get().Default }, func(val string) {
+				next := permissions.Peek().Clone()
+				if next.Default != val && cb.OnSetAgentPermissions != nil {
+					next.Default = val
+					cb.OnSetAgentPermissions(next)
+				}
+			})
+			uikit.Select(sel, rx.Const(defChoices), p, uikit.SelectProps[string]{
+				Label: "Default permissions", Size: theme.SizeSM, OnChange: changed,
+			}).Key("agent-default-permissions")
+		})
 	})
 
 	uikit.SectionGroupWith("Installed", "", p, func() {
@@ -138,7 +169,7 @@ func (v *view) knownAgents() {
 			uikit.SettingRow("No agents detected", "If one is installed, choose Refresh to read your shell PATH again.", nil, p, nil)
 		})
 		eachRow(found, func(a orcarpc.InstalledAgent) string { return a.ID }, p.Border, false, func(agent func() orcarpc.InstalledAgent) {
-			v.installedAgentRow(ui.Untrack(agent).ID, agent, surfaces)
+			v.installedAgentRow(ui.Untrack(agent).ID, agent, surfaces, permissions)
 		})
 	})
 
@@ -153,7 +184,7 @@ func (v *view) knownAgents() {
 	})
 }
 
-func (v *view) installedAgentRow(id string, agent func() orcarpc.InstalledAgent, surfaces *ui.Memo[orcarpc.AgentSurfaces]) {
+func (v *view) installedAgentRow(id string, agent func() orcarpc.InstalledAgent, surfaces *ui.Memo[orcarpc.AgentSurfaces], permissions *ui.Memo[orcarpc.AgentPermissions]) {
 	s, p, cb := v.s, v.p, v.cb
 	path := func() string { return agent().Path }
 	ui.Row().Style(style.Width(style.Fill), style.MinHeight(52), style.Padding(10, 16), style.Gap(12), style.Align(style.Center)).Children(func() {
@@ -166,6 +197,41 @@ func (v *view) installedAgentRow(id string, agent func() orcarpc.InstalledAgent,
 		})
 		ui.Row().Style(style.NoShrink(true), style.Gap(8), style.Align(style.Center)).Children(func() {
 			ui.Show(follow(v, func() bool { return s.Agents != nil && s.Agents.Chat[id] }), func() {
+				if orcarpc.ChatAsksNoApprovals(id) {
+					uikit.StatusBadge(rx.Const("Full access"), uikit.ToneNeutral, p)
+				} else {
+					opts := rx.DeriveDeep(func() []uikit.Option[string] {
+						defResolved := orcarpc.ResolveNewChatPermission(id, orcarpc.AgentPermissions{Default: permissions.Get().Default})
+						out := []uikit.Option[string]{
+							{Value: "", Label: "Default (" + orcarpc.PermissionModeLabel(defResolved.Choice) + ")"},
+							{Value: orcarpc.PermOwn, Label: "Own settings"},
+						}
+						for _, mode := range orcarpc.AgentChatPermissionModes(id) {
+							out = append(out, uikit.Option[string]{Value: mode, Label: orcarpc.PermissionModeLabel(mode)})
+						}
+						return out
+					})
+					permSel, permChanged := choice(v, func() string {
+						return permissions.Get().PerAgent[id]
+					}, func(val string) {
+						if cb.OnSetAgentPermissions == nil {
+							return
+						}
+						next := permissions.Peek().Clone()
+						if next.PerAgent == nil {
+							next.PerAgent = map[string]string{}
+						}
+						if val == "" {
+							delete(next.PerAgent, id)
+						} else {
+							next.PerAgent[id] = val
+						}
+						cb.OnSetAgentPermissions(next)
+					})
+					uikit.Select(permSel, opts.Get, p, uikit.SelectProps[string]{
+						Label: ui.Untrack(agent).Name + " permissions", Size: theme.SizeSM, OnChange: permChanged,
+					}).Key("perm-override-" + id)
+				}
 				// Chat is first, so its index says whether a chat is chosen.
 				shown, changed := choice(v, func() int {
 					if surfaces.Get().PrefersChat(id) {

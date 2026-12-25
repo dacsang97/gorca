@@ -31,6 +31,46 @@ const (
 
 var TabNames = []string{"Chat", "Items", "Automations"}
 
+// BotLaunch is a bot's pinned model and execution options (Orca's BotLaunch).
+// A zero BotLaunch means the bot uses chat defaults / Settings -> Agents.
+type BotLaunch struct {
+	Model       string
+	Effort      string
+	Fast        bool
+	ServiceTier string
+}
+
+func (l BotLaunch) Empty() bool {
+	return strings.TrimSpace(l.Model) == "" && strings.TrimSpace(l.Effort) == "" && !l.Fast && strings.TrimSpace(l.ServiceTier) == ""
+}
+
+func (l BotLaunch) ToParams() any {
+	if l.Empty() {
+		return nil
+	}
+	out := map[string]any{}
+	if m := strings.TrimSpace(l.Model); m != "" {
+		out["model"] = m
+	}
+	opts := map[string]string{}
+	if e := strings.TrimSpace(l.Effort); e != "" {
+		opts["effort"] = e
+	}
+	if l.Fast {
+		opts["fastMode"] = "true"
+	}
+	if st := strings.TrimSpace(l.ServiceTier); st != "" {
+		opts["serviceTier"] = st
+	}
+	if len(opts) > 0 {
+		out["options"] = opts
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 type Bot struct {
 	AvatarRevision                       int
 	Avatar, AvatarColor, AvatarOutfit    string
@@ -38,9 +78,10 @@ type Bot struct {
 	ID                                   string
 	Name                                 string
 	Agent                                string
+	Launch                               BotLaunch
 	ChatSessionID                        string
-	PermissionMode                       string
-	PermissionRevision                   int64 // orcad's count of agent and mode changes
+	PermissionMode                       string // "" when inheriting Settings -> Agents (Default)
+	PermissionRevision                   int64  // orcad's count of agent and mode changes
 	Paused                               bool
 	FirstRun                             bool
 	Notifications                        map[string]bool
@@ -114,8 +155,13 @@ func BotFromRecord(r map[string]any) Bot {
 	case string:
 		b.ItemsStale = v
 	}
-	if b.PermissionMode == "" {
-		b.PermissionMode = "default"
+	if l, ok := r["launch"].(map[string]any); ok {
+		b.Launch.Model = strOf(l, "model")
+		if opts, ok := l["options"].(map[string]any); ok {
+			b.Launch.Effort = strOf(opts, "effort")
+			b.Launch.Fast = strOf(opts, "fastMode") == "true"
+			b.Launch.ServiceTier = strOf(opts, "serviceTier")
+		}
 	}
 	b.Notifications = map[string]bool{}
 	if n, ok := r["notifications"].(map[string]any); ok {

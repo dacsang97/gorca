@@ -31,6 +31,8 @@ const (
 	rowSwitch = "switch"
 	// rowAutomationResult is a passive note of a bot automation run in its Home Chat.
 	rowAutomationResult = "automation-result"
+	// rowBotRequest is Orca's status card in the sending chat for an outgoing bot question/handoff.
+	rowBotRequest = "bot-request"
 )
 
 type agentPlanEntry struct {
@@ -78,7 +80,8 @@ type agentRenderItem struct {
 	Images    []string `json:"images,omitempty"`
 	// Origin names a user row Orca sent itself ("bot-created": a new bot's kickoff), which
 	// clients show as a notice instead of the owner's words.
-	Origin string `json:"origin,omitempty"`
+	Origin string                     `json:"origin,omitempty"`
+	From   *orcarpc.ChatMessageSource `json:"from,omitempty"`
 
 	ToolName   string `json:"toolName,omitempty"`
 	ToolStatus string `json:"toolStatus,omitempty"`
@@ -96,6 +99,8 @@ type agentRenderItem struct {
 
 	// AutomationResult is set on a rowAutomationResult passive note.
 	AutomationResult *automationResultNote `json:"automationResult,omitempty"`
+	// BotRequest is set on a rowBotRequest outgoing bot request card.
+	BotRequest *orcarpc.ChatBotRequest `json:"botRequest,omitempty"`
 
 	RequestID string                   `json:"requestId,omitempty"`
 	Revision  int                      `json:"revision,omitempty"`
@@ -266,6 +271,9 @@ func journalWireBody(rec *persistedAgentSession, it *agentRenderItem, whole bool
 		if it.Origin != "" {
 			body["origin"] = it.Origin
 		}
+		if it.From != nil {
+			body["from"] = it.From
+		}
 		return body
 	case rowAssistant, rowReasoning:
 		body := map[string]any{"kind": "message", "role": it.Kind, "blocks": journalTextBlocks(it.Text)}
@@ -329,6 +337,25 @@ func journalWireBody(rec *persistedAgentSession, it *agentRenderItem, whole bool
 		body := map[string]any{"kind": "status", "text": text, "presentation": automationResultNotePresentation}
 		if it.AutomationResult != nil {
 			body["automationResult"] = it.AutomationResult
+		}
+		return body
+	case rowBotRequest:
+		text := it.Text
+		if text == "" && it.BotRequest != nil {
+			head := "Handed to "
+			if it.BotRequest.Refusal != "" {
+				head = "Not sent to "
+			} else if it.BotRequest.Purpose == "question" {
+				head = "Asked "
+			}
+			text = head + it.BotRequest.ToBotName
+			if it.BotRequest.Subject != "" {
+				text += " · " + it.BotRequest.Subject
+			}
+		}
+		body := map[string]any{"kind": "status", "text": text, "presentation": "bot-request"}
+		if it.BotRequest != nil {
+			body["botRequest"] = it.BotRequest
 		}
 		return body
 	case rowApproval:
@@ -694,10 +721,11 @@ const batchInterval = 40 * time.Millisecond
 
 // sessionBatch is the rows of a chat changed since its last published batch.
 type sessionBatch struct {
-	dirty        map[string]struct{}
-	order        []string
-	timer        *time.Timer
-	queueChanged bool
+	dirty          map[string]struct{}
+	order          []string
+	timer          *time.Timer
+	queueChanged   bool
+	optionsChanged bool
 }
 
 // markDirtyLocked notes that the row changed and must reach subscribers.
@@ -729,6 +757,16 @@ func (m *agentSessionManager) markStateDirtyLocked(sessionID string) {
 	if m.batches[sessionID] == nil {
 		m.batches[sessionID] = &sessionBatch{dirty: make(map[string]struct{})}
 	}
+}
+
+// markOptionsDirtyLocked notes that the chat's model, effort, fastMode, or permission options changed.
+func (m *agentSessionManager) markOptionsDirtyLocked(sessionID string) {
+	b := m.batches[sessionID]
+	if b == nil {
+		b = &sessionBatch{dirty: make(map[string]struct{})}
+		m.batches[sessionID] = b
+	}
+	b.optionsChanged = true
 }
 
 // publishSoonLocked publishes the chat's changed rows within batchInterval.
@@ -799,6 +837,9 @@ func (m *agentSessionManager) publishLocked(sessionID string) {
 	}
 	if b.queueChanged {
 		frame["queuedMessages"] = journalQueuedMessagesWire(rec)
+	}
+	if b.optionsChanged {
+		frame["optionsChanged"] = true
 	}
 	cursor := journalCursor{Epoch: rec.Epoch, Sequence: rec.Sequence}
 	for _, subs := range m.sessionSubs {

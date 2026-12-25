@@ -17,23 +17,40 @@ type NewBotDraft struct {
 	png                                        []byte
 	Name, Avatar, Panel, ImportApp, ImportPath string
 	Purpose                                    ui.TextBuffer
-	Agent, Mode, Tint                          int
-	PickedAgent, Submitted, WithSkill          bool
-	Template                                   *bottemplates.Template
-	WithSchedules                              []bool
-	browser                                    templateBrowser
+	Agent, Tint                                int
+	Launch                                     BotLaunchDraft
+	// PermissionIntent is "" for Default (inherit Settings -> Agents), or a canonical mode ID.
+	// Retained across agent switches so an unsupported pick safely falls back without losing intent.
+	PermissionIntent                  string
+	PickedAgent, Submitted, WithSkill bool
+	Template                          *bottemplates.Template
+	WithSchedules                     []bool
+	browser                           templateBrowser
 }
 
 type NewBotRequest struct {
 	PicturePNG                                                       []byte
 	Name, Avatar, Color, Agent, Mode, Purpose, ImportApp, ImportPath string
+	Launch                                                           BotLaunch
 	Template                                                         *bottemplates.Template
 	WithSkill                                                        bool
 	Schedules                                                        []bottemplates.Schedule
 }
 
 func (r NewBotRequest) Params() map[string]any {
-	params := map[string]any{"name": r.Name, "avatar": r.Avatar, "avatarColor": r.Color, "agent": r.Agent, "permissionMode": r.Mode, "purpose": r.Purpose}
+	params := map[string]any{
+		"name":        r.Name,
+		"avatar":      r.Avatar,
+		"avatarColor": r.Color,
+		"agent":       r.Agent,
+		"purpose":     r.Purpose,
+	}
+	if r.Mode != "" {
+		params["permissionMode"] = r.Mode
+	}
+	if lp := r.Launch.ToParams(); lp != nil {
+		params["launch"] = lp
+	}
 	if r.Template != nil {
 		params["templateId"] = r.Template.ID
 		params["omitSkill"] = !r.WithSkill
@@ -46,7 +63,7 @@ func (r NewBotRequest) Params() map[string]any {
 
 var (
 	botTints   = []string{"#679EEB", "#45B7A5", "#92B657", "#E9AC52", "#E67F70", "#DC83B2", "#A18AEB"}
-	agentNames = []string{"Claude Code", "Codex", "Oh My Pi"}
+	agentNames = []string{"Claude Code", "Codex", "Antigravity", "Pi", "Oh My Pi"}
 )
 
 func (s *State) StartNewBot() {
@@ -72,8 +89,36 @@ func (s *State) StartNewBot() {
 	}
 }
 
+// effectivePermissionMode returns the pinned mode to send on creation for the draft's current agent,
+// or "" when inheriting Settings -> Agents (or when the agent asks no approvals).
+func (d *NewBotDraft) effectivePermissionMode() string {
+	agent := agents[max(0, min(d.Agent, len(agents)-1))]
+	if orcarpc.ChatAsksNoApprovals(agent) || d.PermissionIntent == "" {
+		return ""
+	}
+	norm := orcarpc.NormalizeBotPermissionMode(d.PermissionIntent)
+	if slices.Contains(agentPermissionModes(agent), norm) {
+		return norm
+	}
+	return ""
+}
+
 func (d *NewBotDraft) request(existing []Bot) (NewBotRequest, string) {
-	r := NewBotRequest{PicturePNG: d.png, Name: strings.TrimSpace(d.Name), Avatar: d.Avatar, Color: botTints[d.Tint], Agent: agents[d.Agent], Mode: permModes[d.Mode], Purpose: strings.TrimSpace(d.Purpose.String()), ImportApp: d.ImportApp, ImportPath: d.ImportPath, Template: d.Template, WithSkill: d.WithSkill}
+	agentIdx := max(0, min(d.Agent, len(agents)-1))
+	r := NewBotRequest{
+		PicturePNG: d.png,
+		Name:       strings.TrimSpace(d.Name),
+		Avatar:     d.Avatar,
+		Color:      botTints[d.Tint],
+		Agent:      agents[agentIdx],
+		Launch:     d.Launch.Launch(),
+		Mode:       d.effectivePermissionMode(),
+		Purpose:    strings.TrimSpace(d.Purpose.String()),
+		ImportApp:  d.ImportApp,
+		ImportPath: d.ImportPath,
+		Template:   d.Template,
+		WithSkill:  d.WithSkill,
+	}
 	if d.Template != nil {
 		for i, keep := range d.WithSchedules {
 			if keep {

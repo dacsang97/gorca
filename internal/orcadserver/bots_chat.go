@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -38,10 +39,15 @@ type botSessionState struct {
 	Home    bool `json:"home,omitempty"`
 	Retired bool `json:"retired,omitempty"`
 	// RulesHash names the Tools and Rules this chat was last told; empty until its first turn.
-	RulesHash    string `json:"rulesHash,omitempty"`
-	SkillsHash   string `json:"skillsHash,omitempty"`
-	BoundProject string `json:"boundProject,omitempty"`
-	Unseen       bool   `json:"unseen,omitempty"`
+	RulesHash       string `json:"rulesHash,omitempty"`
+	SkillsHash      string `json:"skillsHash,omitempty"`
+	BoundProject    string `json:"boundProject,omitempty"`
+	SoulHash        string `json:"soulHash,omitempty"`
+	MemoryHash      string `json:"memoryHash,omitempty"`
+	TopicsHash      string `json:"topicsHash,omitempty"`
+	LiveWorkHash    string `json:"liveWorkHash,omitempty"`
+	RecentChatsHash string `json:"recentChatsHash,omitempty"`
+	Unseen          bool   `json:"unseen,omitempty"`
 	// NeedsPreamble: the agent's context was compacted; the next turn carries the preamble again.
 	NeedsPreamble bool `json:"needsPreamble,omitempty"`
 	// FirstRunTurn: the owner's turn whose end ends the bot's first run.
@@ -70,6 +76,8 @@ type botSessionState struct {
 	Outcomes map[string]string `json:"outcomes,omitempty"`
 	// TurnMail: the orchestration messages each turn was delivered to answer.
 	TurnMail map[string][]string `json:"turnMail,omitempty"`
+	// DeferredMail: question/handoff mail ids kept open while a spawned worker finishes its run.
+	DeferredMail []string `json:"deferredMail,omitempty"`
 	// DeliveredMail: message ids already put into a turn (or queued for one), saved before the
 	// turn reaches the agent, so a retry after a crash never delivers one twice.
 	DeliveredMail []string `json:"deliveredMail,omitempty"`
@@ -95,7 +103,22 @@ const botDeliveredMailKept = 512
 
 type botMailKey struct{}
 
+type botMailSourceKey struct{}
+
 type botMailExemptKey struct{}
+
+// withBotTurnMailSource attaches structured sender & envelope provenance to an incoming mail turn.
+func withBotTurnMailSource(ctx context.Context, src *orcarpc.ChatMessageSource) context.Context {
+	if src == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, botMailSourceKey{}, src)
+}
+
+func botTurnMailSource(ctx context.Context) *orcarpc.ChatMessageSource {
+	src, _ := ctx.Value(botMailSourceKey{}).(*orcarpc.ChatMessageSource)
+	return src
+}
 
 type botGroupTurnKey struct{}
 
@@ -265,6 +288,8 @@ type botTurnPreface struct {
 	skillErr                            error
 	skillsHash, boundProject            string
 	previousSkillsHash, previousProject string
+	soulHash, memoryHash, topicsHash    string
+	liveWorkHash, recentChatsHash       string
 	firstRun                            bool
 }
 
@@ -305,6 +330,21 @@ func (p botTurnPreface) applyLocked(rec *persistedAgentSession, turnID string, u
 		st.RulesHash = p.rulesHash
 	}
 	st.SkillsHash, st.BoundProject = p.skillsHash, p.boundProject
+	if p.soulHash != "" {
+		st.SoulHash = p.soulHash
+	}
+	if p.memoryHash != "" {
+		st.MemoryHash = p.memoryHash
+	}
+	if p.topicsHash != "" {
+		st.TopicsHash = p.topicsHash
+	}
+	if p.liveWorkHash != "" {
+		st.LiveWorkHash = p.liveWorkHash
+	}
+	if p.recentChatsHash != "" {
+		st.RecentChatsHash = p.recentChatsHash
+	}
 	if p.sentPreamble {
 		st.NeedsPreamble = false
 	}
@@ -360,7 +400,7 @@ func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessio
 		return botTurnPreface{isBot: true, botGone: true}
 	}
 	name := botString(b, "name")
-	p := botTurnPreface{isBot: true, botAgent: botString(b, "agent"), permissionMode: botLaunchPermissionMode(b), mailTurn: len(botTurnMail(ctx)) > 0, automationTurn: botTurnAutomation(ctx), groupTurn: botTurnGroup(ctx), groupHandoff: botTurnGroupHandoff(ctx), lookAroundTurn: botTurnLookAround(ctx), kickoffTurn: botTurnKickoff(ctx)}
+	p := botTurnPreface{isBot: true, botAgent: botString(b, "agent"), permissionMode: s.resolveBotRuntimePermissionModeForAgent(ctx, b, agent), mailTurn: len(botTurnMail(ctx)) > 0, automationTurn: botTurnAutomation(ctx), groupTurn: botTurnGroup(ctx), groupHandoff: botTurnGroupHandoff(ctx), lookAroundTurn: botTurnLookAround(ctx), kickoffTurn: botTurnKickoff(ctx)}
 	directOnDevice := onDevice && !p.mailTurn && !p.automationTurn && !p.groupTurn && !p.lookAroundTurn && !p.kickoffTurn
 	rules := botRulesBody(name, st.BotID, agent, s.cliCommandName(), directOnDevice)
 	p.rulesHash = botRulesHash(rules)
@@ -439,7 +479,13 @@ func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessio
 		}
 		p.firstRun = true
 	}
-	// Every turn: where this chat's code work is, so a follow-up goes to that worker.
+	// Every turn: dynamic changes to SOUL/MEMORY/topics, live work summary, recent chats, and active workers.
+	if !p.kickoffTurn && !p.lookAroundTurn {
+		notes := s.buildBotTurnNotes(ctx, st, sessionID, root, home, hasHome, p.sentPreamble, hasContext, directOnDevice)
+		p.soulHash, p.memoryHash, p.topicsHash = notes.soulHash, notes.memoryHash, notes.topicsHash
+		p.liveWorkHash, p.recentChatsHash = notes.liveWorkHash, notes.recentChatHash
+		parts = append(parts, notes.parts...)
+	}
 	if note := s.botWorkNote(ctx, sessionID); note != "" {
 		parts = append(parts, note)
 	}
@@ -618,7 +664,16 @@ func (s *runtimeServer) botTurnEnded(sessionID string, r agentTurnCompletionRece
 	}
 	botID := rec.Bot.BotID
 	worktreeID := rec.WorktreeID
-	mailIDs := rec.Bot.TurnMail[r.TurnID]
+	var mailIDs []string
+	if len(rec.Bot.DeferredMail) > 0 {
+		mailIDs = append(mailIDs, rec.Bot.DeferredMail...)
+		rec.Bot.DeferredMail = nil
+	}
+	for _, id := range rec.Bot.TurnMail[r.TurnID] {
+		if !slices.Contains(mailIDs, id) {
+			mailIDs = append(mailIDs, id)
+		}
+	}
 	delete(rec.Bot.TurnMail, r.TurnID)
 	lostContext := r.Status == "failed" && rec.Agent == "claude" && m.claudeLostConversation(sessionID, rec.Bot.StderrOffset)
 	if lostContext {
@@ -681,9 +736,6 @@ func (s *runtimeServer) botNotifies(sessionID, kind string) bool {
 }
 
 // ---------- making and finding chats ----------
-
-// botLaunchPermissionMode re-checks the record's mode at every chat start and every turn.
-func botLaunchPermissionMode(b botRecord) string { return botPermissionModeOf(b) }
 
 // Only a registered home owned by its bot can turn a path launch into a bot chat.
 func (s *runtimeServer) botForLaunch(ctx context.Context, wtID, path, agent string) (botRecord, error) {
@@ -771,20 +823,24 @@ func (s *runtimeServer) createBotSessionLocked(ctx context.Context, b botRecord,
 	rec := &persistedAgentSession{
 		SessionID: sid, WorktreeID: wtID, WorktreePath: homePath, Agent: agent, Title: title, TitleFrom: "user",
 		Status: "idle", Fence: 1, Epoch: "ep_" + ep[:12], Sequence: 1,
-		Options:        map[string]string{"permissionMode": botLaunchPermissionMode(b)},
+		Options:        map[string]string{"permissionMode": s.resolveBotRuntimePermissionMode(ctx, b)},
 		Items:          []*agentRenderItem{},
 		DetailByItemID: map[string]string{}, PendingPrompts: map[string]*pendingPromptState{},
 		Receipts: map[string]operationReceipt{}, CreatedAt: now, UpdatedAt: now,
 		Bot: &botSessionState{BotID: id, Home: home, AgentFollowed: botString(b, "agent")},
 	}
+	seededLaunch := seedBotSessionLaunchOptions(rec, b)
 	m.mu.Lock()
-	if interactive && agent == "omp" {
+	if !seededLaunch {
 		for _, prev := range m.sessions {
 			if prev.Agent != agent || prev.Bot == nil || prev.Bot.BotID != id || prev.Bot.ModelPickedAt <= rec.Bot.ModelPickedAt {
 				continue
 			}
 			if model := prev.Options["model"]; validBotOption("model", model) {
 				setSessionOption(rec, "model", model)
+				if eff := prev.Options["effort"]; eff != "" && validBotOption("effort", eff) {
+					setSessionOption(rec, "effort", eff)
+				}
 				rec.Bot.ModelPickedAt = prev.Bot.ModelPickedAt
 			}
 		}
@@ -1062,8 +1118,13 @@ func botClaudeSettings(home string) string {
 }
 
 var (
-	botEfforts   = map[string]bool{"low": true, "medium": true, "high": true, "xhigh": true}
-	botModelText = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,79}$`)
+	botEfforts = map[string]bool{
+		"minimal": true, "none": true, "off": true, "auto": true,
+		"low": true, "medium": true, "high": true, "xhigh": true,
+		"max": true, "ultracode": true, "persistent": true,
+	}
+	botServiceTiers = map[string]bool{"default": true, "fast": true, "flex": true}
+	botModelText    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,119}$`)
 )
 
 // validBotOption: the session options a bot chat may carry (codex reads them as TOML on its
@@ -1076,6 +1137,8 @@ func validBotOption(key, value string) bool {
 		return value == "" || botEfforts[value]
 	case "fastMode":
 		return value == "true" || value == "false" || value == ""
+	case "serviceTier":
+		return value == "" || botServiceTiers[value]
 	case "model":
 		return value == "" || botModelText.MatchString(value)
 	}
@@ -1308,9 +1371,9 @@ func (s *runtimeServer) botsChatReset(ctx context.Context, raw json.RawMessage) 
 	_ = json.Unmarshal(raw, &p)
 	botID := botString(b, "id")
 	s.botsMu.Lock()
-	defer s.botsMu.Unlock()
 	cur, err := s.botForChatLocked(ctx, botID)
 	if err != nil {
+		s.botsMu.Unlock()
 		return nil, err
 	}
 	old := botString(cur, "chatSessionId")
@@ -1318,24 +1381,119 @@ func (s *runtimeServer) botsChatReset(ctx context.Context, raw json.RawMessage) 
 		// From a bot's chat: only that same bot, only from its current Home Chat.
 		callerBot, _ := s.botOfCallerToken(p.CallerToolToken)
 		if callerBot != botID || callerSession == "" || callerSession != old {
+			s.botsMu.Unlock()
 			return nil, botErr("bot_new_chat_not_home", "Start a new Home Chat only from the bot's own Home Chat")
 		}
 	}
 	sid, err := s.createBotChatLocked(ctx, cur, true, "", "")
 	if err != nil {
+		s.botsMu.Unlock()
 		return nil, err
 	}
 	if err := s.saveBotHomeChatLocked(ctx, botID, sid, botString(cur, "agent")); err != nil {
+		s.botsMu.Unlock()
 		return nil, err
 	}
+	s.botsMu.Unlock()
+
+	var droppedMail map[string]bool
 	if m := s.agentSessions; m != nil && old != "" {
+		var carried []queuedUserMessage
+		var activeTurn string
+		wasRunning := false
+		now := time.Now().UnixMilli()
 		m.mu.Lock()
 		if rec := m.sessions[old]; rec != nil && rec.Bot != nil {
+			wasRunning = rec.AwaitingTurnEnd || rec.Status == "running"
+			activeTurn = rec.ActiveTurnID
 			rec.Bot.Home = false
 			rec.Bot.Retired = true
+			rec.Bot.UnattendedTurn = ""
+			for id, pp := range rec.PendingPrompts {
+				if pp != nil && !pp.Resolved {
+					pp.Resolved = true
+					if item := rowByID(rec, id); item != nil {
+						item.Resolution = "cancelled"
+						item.Revision++
+						m.markDirtyLocked(old, id)
+					}
+				}
+			}
+			for _, q := range rec.QueuedMessages {
+				switch {
+				case len(q.MailIDs) > 0:
+					if droppedMail == nil {
+						droppedMail = map[string]bool{}
+					}
+					for _, mid := range q.MailIDs {
+						droppedMail[mid] = true
+					}
+					forgetBotMailLocked(rec.Bot, q.MailIDs)
+				case !q.Unattended:
+					carried = append(carried, q)
+				}
+			}
+			rec.QueuedMessages = nil
+			m.appendNoticeLocked(rec, "", "", "Continued in a new Home Chat.", now)
+			rec.Sequence++
+			m.markStateDirtyLocked(old)
+			m.markQueueDirtyLocked(old)
+			m.publishLocked(old)
 			m.saveSessionLocked(rec)
 		}
+		if len(carried) > 0 {
+			if nextRec := m.sessions[sid]; nextRec != nil {
+				nextRec.QueuedMessages = append(nextRec.QueuedMessages, carried...)
+				nextRec.Sequence++
+				m.markQueueDirtyLocked(sid)
+				m.publishLocked(sid)
+				m.saveSessionLocked(nextRec)
+			}
+		}
 		m.mu.Unlock()
+		if activeTurn != "" {
+			m.forceEndTurn(old, activeTurn)
+		}
+		if wasRunning && m.relayRoot != "" {
+			relayDir := filepath.Join(m.relayRoot, old)
+			if filepath.Dir(relayDir) == m.relayRoot {
+				go m.retireRelay(context.WithoutCancel(ctx), old, relayDir)
+			}
+		}
+		if len(carried) > 0 {
+			// Kick the first carried owner message on the new Home Chat.
+			m.mu.Lock()
+			if nextRec := m.sessions[sid]; nextRec != nil && !nextRec.AwaitingTurnEnd && len(nextRec.QueuedMessages) > 0 {
+				q := nextRec.QueuedMessages[0]
+				nextRec.QueuedMessages = nextRec.QueuedMessages[1:]
+				nextRec.queuedDispatches++
+				q.session = nextRec
+				m.saveSessionLocked(nextRec)
+				m.mu.Unlock()
+				m.dispatchNextQueuedTurnAsync(sid, q)
+			} else {
+				m.mu.Unlock()
+			}
+		}
+	}
+	if h := s.orchestration; h != nil && old != "" {
+		oldMB, newMB := sessionMailbox(old), sessionMailbox(sid)
+		h.mu.Lock()
+		changed := false
+		for _, msg := range h.state.Messages {
+			if msg.To == oldMB && !msg.Read && (!msg.Woken || droppedMail[msg.ID]) {
+				msg.To = newMB
+				msg.Woken = false
+				changed = true
+			}
+		}
+		if changed {
+			h.saveLocked()
+		}
+		h.mu.Unlock()
+		if changed {
+			h.kickDelivery()
+		}
 	}
 	return map[string]any{"sessionId": sid, "previousSessionId": old, "botId": botID}, nil
 }
@@ -1533,6 +1691,36 @@ func (m *agentSessionManager) botWantsDoneNotification(sessionID string) bool {
 		return false
 	}
 	return m.server.botNotifies(sessionID, "taskComplete")
+}
+
+func (m *agentSessionManager) botWantsPermissionNotification(sessionID string) bool {
+	m.mu.Lock()
+	rec := m.sessions[sessionID]
+	isBot := rec != nil && rec.Bot != nil
+	look := isBot && rec.Bot.LookAround
+	m.mu.Unlock()
+	if !isBot {
+		return true
+	}
+	if look || m.server == nil {
+		return false
+	}
+	return m.server.botNotifies(sessionID, "needsPermission")
+}
+
+func (m *agentSessionManager) botWantsFailureNotification(sessionID string) bool {
+	m.mu.Lock()
+	rec := m.sessions[sessionID]
+	isBot := rec != nil && rec.Bot != nil
+	look := isBot && rec.Bot.LookAround
+	m.mu.Unlock()
+	if !isBot {
+		return true
+	}
+	if look || m.server == nil {
+		return false
+	}
+	return m.server.botNotifies(sessionID, "couldNotFinish")
 }
 
 // rearmBotApprovalTimeoutsLocked restarts the timeout of approvals an unattended turn was waiting

@@ -37,6 +37,9 @@ var extensionPermissionTable = map[string]methodPermission{
 	"webhooks.cloudTargets": permHostAdmin,
 	"webhooks.cloudDeliver": permHostAdmin,
 	"bots.templates.list":   permWorkspace,
+	"bots.asks":             permWorkspace,
+	"bots.set":              permWorkspace,
+	"bots.memory.save":      permWorkspace,
 	"rpc.readStagedReply":   permPublic,
 	"files.renameNoClobber": permWorkspace,
 

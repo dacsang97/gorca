@@ -63,8 +63,14 @@ func (v *view) botRows(active bool) []botRow {
 				host = "Remote"
 			}
 		}
+		asking := 0
+		for _, ch := range chats {
+			if !ch.Closed && ch.NeedsReply {
+				asking++
+			}
+		}
 		row := botRow{
-			id: b.ID, name: b.Name, host: host, face: faceOf(b), waiting: s.NeedsYou(b.ID) + s.PendingTools(b.ID),
+			id: b.ID, name: b.Name, host: host, face: faceOf(b), waiting: s.NeedsYou(b.ID) + s.PendingTools(b.ID) + asking,
 			current:   active && s.Page == "" && s.GroupID == "" && b.ID == s.SelectedID,
 			foldable:  b.foldable(),
 			searching: query != "", showOlder: s.ShowOlder[b.ID],

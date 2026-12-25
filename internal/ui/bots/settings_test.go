@@ -50,11 +50,11 @@ func TestBotSettingsPanel(t *testing.T) {
 	tt.Key(0, ui.KeyEscape)
 	settle(tt)
 	click("Permissions")
-	click("Plan")
-	if mode != "plan" || s.Panel.prefs.page != "" {
+	click("Approve for me")
+	if mode != "auto" || s.Panel.prefs.page != "" {
 		t.Fatal(mode, s.Panel.prefs.page)
 	}
-	click("Open Agent")
+	click("Open Agent and model")
 	if !tt.HasText("Unavailable on this computer") {
 		t.Fatal(tt.Texts())
 	}

@@ -394,8 +394,9 @@ type queuedUserMessage struct {
 	Paths     []string `json:"paths,omitempty"`
 	State     string   `json:"state"`
 	// A bot's mail waiting for its chat's turn: nobody watches it, and its turn answers MailIDs.
-	Unattended bool     `json:"unattended,omitempty"`
-	MailIDs    []string `json:"mailIds,omitempty"`
+	Unattended bool                       `json:"unattended,omitempty"`
+	MailIDs    []string                   `json:"mailIds,omitempty"`
+	From       *orcarpc.ChatMessageSource `json:"from,omitempty"`
 	// Automation: a bot automation's run (its text is Orca's, already fenced).
 	Automation bool `json:"automation,omitempty"`
 	// Group: a group member's turn (its text is Orca's, the room fenced); GroupHandoff: a bot's
@@ -1723,7 +1724,17 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			if b != nil {
 				bot = &botSessionState{BotID: botString(b, "id")}
 				p.Title = firstNonempty(p.Title, botString(b, "name"))
-				p.Options = map[string]string{"permissionMode": botLaunchPermissionMode(b)}
+				p.Options = map[string]string{"permissionMode": m.server.resolveBotRuntimePermissionMode(ctx, b)}
+				if l := readBotLaunch(b); !l.empty() {
+					if l.Model != "" {
+						p.Options["model"] = l.Model
+					}
+					for k, v := range l.Options {
+						if v != "" {
+							p.Options[k] = v
+						}
+					}
+				}
 			}
 		}
 		m.mu.Lock()
@@ -1922,10 +1933,20 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			m.mu.Unlock()
 			return mutationSuccess(false, rec.Fence, cur, val), nil, true
 		}
+		var keepBotID, keepBotAgent string
+		if rec.Bot != nil && rec.Bot.GroupID == "" && !rec.Bot.LookAround {
+			keepBotID, keepBotAgent = rec.Bot.BotID, rec.Agent
+		}
 		for key, value := range picks {
 			setSessionOption(rec, key, value)
+			if rec.Bot != nil && key == "model" {
+				rec.Bot.ModelPickedAt = time.Now().UnixNano()
+			}
 		}
 		m.mu.Unlock()
+		if keepBotID != "" && m.server != nil && len(picks) > 0 {
+			go m.server.keepSessionPicksOnBot(context.WithoutCancel(ctx), keepBotID, keepBotAgent, picks)
+		}
 
 		val, rpcErr := m.submitTurnHeld(withOwnerMessage(ctx), p.Envelope.SessionID, bodyRaw, msgID)
 		if rpcErr != nil {
@@ -2051,8 +2072,14 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 		// The pick takes effect with the next turn, when the driver compares
 		// it with what its process runs under.
 		setSessionOption(rec, p.Key, p.Value)
-		if rec.Bot != nil && rec.Agent == "omp" && p.Key == "model" {
-			rec.Bot.ModelPickedAt = time.Now().UnixNano()
+		var keepBotID, keepBotAgent string
+		if rec.Bot != nil {
+			if p.Key == "model" {
+				rec.Bot.ModelPickedAt = time.Now().UnixNano()
+			}
+			if rec.Bot.GroupID == "" && !rec.Bot.LookAround {
+				keepBotID, keepBotAgent = rec.Bot.BotID, rec.Agent
+			}
 		}
 		rec.Sequence++
 		rec.UpdatedAt = now
@@ -2062,6 +2089,9 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 		m.saveSessionLocked(rec)
 		fence := rec.Fence
 		m.mu.Unlock()
+		if keepBotID != "" && m.server != nil {
+			go m.server.keepSessionPicksOnBot(context.WithoutCancel(ctx), keepBotID, keepBotAgent, map[string]string{p.Key: p.Value})
+		}
 		return mutationSuccess(false, fence, cur, val), nil, true
 
 	case "agentSession.respondToApproval":
@@ -2979,6 +3009,7 @@ func relayAgentArgs(agent, modelOpt, effortOpt, permOpt string, addDirs []string
 		args = []string{
 			"--output-format", "stream-json",
 			"--verbose",
+			"--include-partial-messages",
 			"--input-format", "stream-json",
 			"--replay-user-messages",
 			"--permission-prompt-tool", "stdio",
@@ -2986,9 +3017,9 @@ func relayAgentArgs(agent, modelOpt, effortOpt, permOpt string, addDirs []string
 		if botSession {
 			// Only the user's own settings, an explicit mode (never the owner's defaultMode), no
 			// allow rules of the bot's own, and no edits to what the agent loads in its home.
-			mode := permOpt
-			if mode == botFullAccess {
-				mode = "default" // with --dangerously-skip-permissions below; the deny rules still hold
+			mode := botRuntimeWireMode("claude", permOpt)
+			if mode == botFullAccess || mode == "own" {
+				mode = "default" // with --dangerously-skip-permissions below for full-access; the deny rules still hold
 			}
 			args = append(args, "--setting-sources", "user", "--settings", botClaudeSettings(botHome), "--permission-mode", mode)
 		}

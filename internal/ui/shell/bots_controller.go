@@ -20,8 +20,10 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/editorpane"
 
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/settings"
 	"github.com/dacsang97/gorca/internal/ui/sidebar"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
+	"github.com/dacsang97/gorca/internal/ui/tabstrip"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo"
@@ -74,7 +76,8 @@ type botsMeta struct {
 	chatsRead map[string]time.Time
 	rereads   map[string]bool
 	// lookPolls: bots whose running look has a reload on its way.
-	lookPolls sync.Map
+	lookPolls      sync.Map
+	kickoffChecked sync.Map
 }
 
 // lookPollEvery is how often a bot is read while its look runs.
@@ -1099,10 +1102,38 @@ func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 		OnLookAround: func(b bots.Bot, on bool) {
 			a.botsDo("Look around", b.ID, "", botsCallTimeout, "bots.lookAround.set", map[string]any{"botId": b.ID, "on": on, "off": !on}, nil)
 		},
-		OnRename:      func(b bots.Bot, name string) { upd(b, map[string]any{"name": name}) },
-		OnSetAgent:    func(b bots.Bot, agent string) { upd(b, map[string]any{"agent": agent}) },
+		OnRename:   func(b bots.Bot, name string) { upd(b, map[string]any{"name": name}) },
+		OnSetAgent: func(b bots.Bot, agent string) { upd(b, map[string]any{"agent": agent}) },
+		OnSetBotSetup: func(b bots.Bot, agent string, launch *bots.BotLaunch) {
+			updates := map[string]any{}
+			if agent != "" && agent != b.Agent {
+				updates["agent"] = agent
+			}
+			if launch == nil || launch.Empty() {
+				updates["launch"] = nil
+			} else {
+				updates["launch"] = launch.ToParams()
+			}
+			upd(b, updates)
+		},
 		OnSetPermMode: a.setBotPermission,
-		OnPause:       func(b bots.Bot, paused bool) { upd(b, map[string]any{"paused": paused}) },
+		OnOpenAgentSettings: func() {
+			a.settings.ActiveTab = settings.TabAgents
+			a.openSettings()
+		},
+		AgentModels: func(machineID, agent string) tabstrip.LauncherModels {
+			a.rev.Track()
+			cl := a.cachedBotClient(machineID)
+			if cl == nil && machineID == "" {
+				cl = a.trackedClient()
+			}
+			return a.agentModels(cl, agent)
+		},
+		HostPermissions: func(machineID string) (orcarpc.AgentPermissions, bool) {
+			a.rev.Track()
+			return a.hostAgentPermissions(machineID)
+		},
+		OnPause: func(b bots.Bot, paused bool) { upd(b, map[string]any{"paused": paused}) },
 		OnItemsStale: func(b bots.Bot, days string) {
 			var v any = days
 			if n, err := strconv.Atoi(days); err == nil {
@@ -1381,6 +1412,14 @@ func (a *App) openBotChat(b bots.Bot) {
 		}
 		a.ensureChatSessionOn(b.MachineID, splittree.Tab{SessionID: b.ChatSessionID, WorktreeID: b.WorkspaceID, Agent: b.Agent}, 0)
 		a.markChatSeen(b)
+		if b.FirstRun {
+			if _, checked := a.botsMeta.kickoffChecked.LoadOrStore(b.ID, struct{}{}); !checked {
+				go func(mID, botID string) {
+					var out map[string]any
+					_ = a.botsCallFor(mID, botsCallTimeout, "bots.chat.open", map[string]any{"botId": botID}, &out)
+				}(b.MachineID, b.ID)
+			}
+		}
 		return
 	}
 	if a.Bots.OpenFailure == b.ID || !a.botsMeta.opening.CompareAndSwap(false, true) {
@@ -1444,17 +1483,64 @@ func (a *App) renderBotSession(b bots.Bot, sess *chatpane.SessionState, pal them
 		cur := bot()
 		return chatpane.Context{Machine: a.botMachineName(cur.MachineID), Folder: cur.Name, FolderPath: a.botWorkspacePath(cur)}
 	}
+	cb.OnSetOption = func(sessionID, key, value string) {
+		cur := bot()
+		a.setChatOption(sessionID, key, value, func(sess *chatpane.SessionState, err error) {
+			if err != nil {
+				sess.Fail("Could not change the setting: " + chatReason(err))
+				return
+			}
+			go a.refreshBots(false, cur.ID)
+		})
+	}
+	cb.OnSend = func(sessionID, messageID, text string, attachments []chatpane.PendingAttachment) {
+		asked := false
+		cur := bot()
+		hostKey := a.chatHostKey()
+		if cur.MachineID != "" {
+			hostKey = "machine:" + cur.MachineID
+		}
+		a.chatChange(sessionID, func(ctx context.Context, cl *orcarpc.Client, _ *chatpane.SessionState, fence int) error {
+			paths, err := uploadChatAttachments(hostKey, sessionID, attachments, func(att chatpane.PendingAttachment, data []byte) (string, error) {
+				return cl.AgentSessionUploadAttachment(ctx, sessionID, att.Name, att.MimeType, data)
+			})
+			if err != nil {
+				return err
+			}
+			asked = true
+			_, err = cl.AgentSessionSend(ctx, sessionID, fence, messageID, text, paths)
+			return err
+		}, func(sess *chatpane.SessionState, err error) {
+			if asked {
+				sess.SendReplied(err)
+				return
+			}
+			sess.SendFailed("Message not sent: " + chatReason(err))
+		})
+	}
 	cb.OnPickFiles = func(id string) {
 		a.pickChatFiles(func() *chatpane.SessionState { return a.chatSession(id) })
 	}
 	cb.ReadPicture = func(path string) ([]byte, error) { return a.readChatPicture(b.MachineID, path) }
 	cb.RenderFork = a.renderBotFork(b)
 	cb.RenderBarStart = func(p theme.Palette, enabled func() bool) {
-		bots.RenderPermissionPicker(a.Bots, b, enabled, sess.TurnPermissionMode, p, func(mode string) { a.setBotPermission(bot(), mode) })
+		bots.RenderPermissionPicker(a.Bots, b, enabled, sess.TurnPermissionMode, p, func(mode string) { a.setBotPermission(bot(), mode) }, func() (orcarpc.AgentPermissions, bool) {
+			a.rev.Track()
+			return a.hostAgentPermissions(bot().MachineID)
+		})
 	}
 	cb.OnRetryKickoff = func(string) {
 		cur := bot()
 		a.botsDoFor(cur.MachineID, "Trying again", cur.ID, "retry-kickoff", botsCallTimeout, "bots.kickoff.retry", map[string]any{"botId": cur.ID}, nil)
+	}
+	cb.ResolveSender = func(address string) chatpane.SenderInfo {
+		return a.resolveChatSender(bot().MachineID, address, pal)
+	}
+	cb.OpenSender = func(address, botID, chatID string) {
+		a.openChatSender(bot().MachineID, address, botID, chatID)
+	}
+	cb.LoadBotRequestOutcome = func(botID, messageID string, done func(orcarpc.BotRequestOutcomeResult, error)) {
+		a.loadBotRequestOutcomeOn(bot().MachineID, botID, messageID, done)
 	}
 	chatpane.Render(sess, cb)
 	a.followBots(func() {
@@ -1587,27 +1673,18 @@ func (a *App) renderBotEditor(b bots.Bot, file string, pal theme.Palette) {
 	})
 }
 
-// saveBotMemory saves MEMORY.md through the bot's memory record: each removed line is forgotten,
-// each new line added, so the history holds the owner's change and the bot's turn ends never
-// put back a line the owner took out.
+// saveBotMemory saves MEMORY.md atomically through bots.memory.save so headings, blank lines, and
+// dates are preserved verbatim, the history records a single owner change, and turn ends never
+// revert lines the owner deleted.
 func (a *App) saveBotMemory(b bots.Bot, d *editorpane.DocState) {
 	saved := d.FileText()
-	removed, added := memoryLineChanges(a.botsMeta.memOrig, saved)
-	if len(removed) == 0 && len(added) == 0 {
+	if saved == a.botsMeta.memOrig {
 		return
 	}
 	go func() {
-		for _, line := range removed {
-			if err := a.botsCallFor(b.MachineID, botsCallTimeout, "bots.memory.forget", map[string]any{"botId": b.ID, "fact": line}, nil); err != nil {
-				a.PostToast("Removing a memory line failed: " + err.Error())
-				return
-			}
-		}
-		for _, line := range added {
-			if err := a.botsCallFor(b.MachineID, botsCallTimeout, "bots.memory.edit", map[string]any{"botId": b.ID, "text": line}, nil); err != nil {
-				a.PostToast("Adding a memory line failed: " + err.Error())
-				return
-			}
+		if err := a.botsCallFor(b.MachineID, botsCallTimeout, "bots.memory.save", map[string]any{"botId": b.ID, "content": saved}, nil); err != nil {
+			a.PostToast("Saving MEMORY.md failed: " + err.Error())
+			return
 		}
 		a.postUI(func() {
 			key := botFileKey{d.WorktreeID, d.FilePath}

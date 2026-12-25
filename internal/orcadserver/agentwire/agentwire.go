@@ -47,6 +47,9 @@ type Options struct {
 	// the copy starts a new conversation, reports ForkFailed, and opens its
 	// held turn with Turn.ForkFallback instead.
 	Fork *Fork
+	// McpServers are the ACP session/new (and load/resume/fork) mcpServers
+	// entries delivered over stdin for ACP agents (e.g. Antigravity bot tools).
+	McpServers []any
 }
 
 // Fork names the provider conversation a new one copies, and how far.

@@ -418,11 +418,11 @@ func (s *SessionState) applyFrame(me uint64, raw json.RawMessage) applied {
 		s.olderErr = ""
 	}
 	live := s.link == linkLive
-	// A chat that changed agents runs with the new agent's choices.
+	// A chat that changed agents or had its options synced out-of-band reloads its choices.
 	switched := wasAgent != "" && j.Agent != wasAgent
 	return applied{
 		fits:    true,
-		settled: !j.Ended && ((live && !wasLive) || (wasWorking && !j.Working) || switched),
+		settled: !j.Ended && ((live && !wasLive) || (wasWorking && !j.Working) || switched || j.OptionsChanged),
 		ended:   j.Ended,
 	}
 }
@@ -949,6 +949,24 @@ func (s *SessionState) pick(key, value string, cb Callbacks) {
 		cb.OnSetOption(s.SessionID, key, value)
 	}
 	s.Rev.Touch()
+}
+
+// OpenPrompts returns unresolved approval and question items from the live journal, reactive on Rev.
+func (s *SessionState) OpenPrompts() []orcarpc.ChatItem {
+	s.Rev.Track()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows := s.journal.Rows()
+	var out []orcarpc.ChatItem
+	for _, row := range rows {
+		if row == nil {
+			continue
+		}
+		if (row.Body.Kind == "approval" || row.Body.Kind == "question") && promptState(&row.Body) == "pending" {
+			out = append(out, *row)
+		}
+	}
+	return out
 }
 
 // SidebarActivity reads the latest user prompt and turn state from the live stream.

@@ -982,21 +982,60 @@ func (s *runtimeServer) botsToolsSetHostMcpServers(ctx context.Context, raw json
 
 // ---------- launch ----------
 
+// piBotToolsCfgFile and piBotToolsExtFile configure Pi 0.99+ session-scoped MCP servers for a bot chat
+// via a private 0600 JSON file in relayDir so capability URLs never sit in the process environment.
+const (
+	piBotToolsCfgFile = "pi-bot-tools.json"
+	piBotToolsExtFile = "orca-bot-tools.ts"
+	piBotToolsExtSrc  = "import { readFileSync } from 'node:fs'\n" +
+		"const KEPT = Symbol.for('orca.PI_BOT_TOOLS')\n" +
+		"export default function (pi) {\n" +
+		"  if (globalThis[KEPT] === undefined) {\n" +
+		"    try {\n" +
+		"      globalThis[KEPT] = readFileSync(new URL('./pi-bot-tools.json', import.meta.url), 'utf8')\n" +
+		"    } catch {\n" +
+		"      globalThis[KEPT] = ''\n" +
+		"    }\n" +
+		"  }\n" +
+		"  const raw = globalThis[KEPT]\n" +
+		"  if (!raw || typeof pi.registerMcpServer !== 'function') return\n" +
+		"  for (const [name, config] of Object.entries(JSON.parse(raw))) {\n" +
+		"    try {\n" +
+		"      pi.registerMcpServer(name, config)\n" +
+		"    } catch (error) {\n" +
+		"      console.error(`Orca could not add the tool ${name}:`, error)\n" +
+		"    }\n" +
+		"  }\n" +
+		"}\n"
+)
+
+type botToolLaunchSpec struct {
+	Args       []string
+	Env        map[string]string
+	ACPServers []any
+	Hash       string
+}
+
 // botToolsLaunch is what a bot chat's agent gets of its tools: extra launch args (a claude config
 // file written in the chat's private relay folder) and a hash that changes whenever they do.
 // Pending tools are left out. Every entry is a front address: a remote tool's, or a command's pipe.
 func (s *runtimeServer) botToolsLaunch(ctx context.Context, botID, agent, relayDir string, write bool) ([]string, string, error) {
+	spec, err := s.botToolsLaunchSpec(ctx, botID, agent, relayDir, write)
+	return spec.Args, spec.Hash, err
+}
+
+func (s *runtimeServer) botToolsLaunchSpec(ctx context.Context, botID, agent, relayDir string, write bool) (botToolLaunchSpec, error) {
 	bots, err := s.normalizedBots(ctx)
 	if err != nil {
-		return nil, "", err
+		return botToolLaunchSpec{}, err
 	}
 	_, b := findBot(bots, botID)
 	if b == nil {
-		return nil, "", botErr("not_found", "Bot not found")
+		return botToolLaunchSpec{}, botErr("not_found", "Bot not found")
 	}
 	tools, err := s.botTools(ctx, botID)
 	if err != nil {
-		return nil, "", err
+		return botToolLaunchSpec{}, err
 	}
 	host := botHostMcpServers(b)
 	servers := map[string]any{}
@@ -1008,7 +1047,7 @@ func (s *runtimeServer) botToolsLaunch(ctx context.Context, botID, agent, relayD
 		}
 		if front == "" {
 			if front, err = st.ensureFront(s); err != nil {
-				return nil, "", err
+				return botToolLaunchSpec{}, err
 			}
 		}
 		key := st.keyFor(botID, t.Name)
@@ -1029,45 +1068,103 @@ func (s *runtimeServer) botToolsLaunch(ctx context.Context, botID, agent, relayD
 		}
 	}
 	sum := sha256.Sum256([]byte(sig))
-	hash := hex.EncodeToString(sum[:8])
-	var args []string
+	out := botToolLaunchSpec{Hash: hex.EncodeToString(sum[:8])}
+	names := make([]string, 0, len(servers))
+	for n := range servers {
+		names = append(names, n)
+	}
+	sort.Strings(names)
 	switch agent {
 	case "claude":
 		if len(servers) > 0 {
 			path := filepath.Join(relayDir, "bot-tools.json")
 			if write {
 				if err := orcad.WritePrivateFileAtomic(path, cfg); err != nil {
-					return nil, "", err
+					return botToolLaunchSpec{}, err
 				}
 			}
-			args = append(args, "--mcp-config", path)
+			out.Args = append(out.Args, "--mcp-config", path)
 		}
 		if !host {
-			args = append(args, "--strict-mcp-config")
+			out.Args = append(out.Args, "--strict-mcp-config")
 		}
 	case "codex":
 		// codex has no config file of its own to point at; its -c values hold only front addresses
 		// and orca's own path, never a sign-in or env value.
-		names := make([]string, 0, len(servers))
-		for n := range servers {
-			names = append(names, n)
-		}
-		sort.Strings(names)
 		for _, n := range names {
 			sv := servers[n].(map[string]any)
 			if u, ok := sv["url"].(string); ok {
-				args = append(args, "-c", "mcp_servers."+n+".url="+tomlString(u))
+				out.Args = append(out.Args, "-c", "mcp_servers."+n+".url="+tomlString(u))
 				continue
 			}
-			args = append(args, "-c", "mcp_servers."+n+".command="+tomlString(sv["command"].(string)))
+			out.Args = append(out.Args, "-c", "mcp_servers."+n+".command="+tomlString(sv["command"].(string)))
 			var quoted []string
 			for _, a := range sv["args"].([]string) {
 				quoted = append(quoted, tomlString(a))
 			}
-			args = append(args, "-c", "mcp_servers."+n+".args=["+strings.Join(quoted, ",")+"]")
+			out.Args = append(out.Args, "-c", "mcp_servers."+n+".args=["+strings.Join(quoted, ",")+"]")
+		}
+	case "antigravity":
+		// ACP sessions receive mcpServers over stdin (session/new, session/load, session/resume).
+		// Scope names per bot so concurrent sessions on a shared `agy acp` process never collide.
+		for _, n := range names {
+			sv := servers[n].(map[string]any)
+			nameHash := sha256.Sum256([]byte("bot:" + botID + "\x00" + n))
+			scoped := n
+			if len(scoped) > 55 {
+				scoped = scoped[:55]
+			}
+			scoped += "_" + hex.EncodeToString(nameHash[:4])
+			if u, ok := sv["url"].(string); ok {
+				out.ACPServers = append(out.ACPServers, map[string]any{
+					"type":    "http",
+					"name":    scoped,
+					"url":     u,
+					"headers": []any{},
+				})
+				continue
+			}
+			cmd := sv["command"].(string)
+			if !filepath.IsAbs(cmd) {
+				if resolved, lErr := exec.LookPath(cmd); lErr == nil {
+					cmd = resolved
+				}
+			}
+			out.ACPServers = append(out.ACPServers, map[string]any{
+				"name":    scoped,
+				"command": cmd,
+				"args":    sv["args"].([]string),
+				"env":     []any{},
+			})
+		}
+	case "pi":
+		// Pi 0.99+ registers session-scoped MCP servers through an extension loaded via -e, reading
+		// from a 0600 JSON file inside relayDir so capability URLs never enter process.env.
+		if len(servers) > 0 {
+			extPath := filepath.Join(relayDir, piBotToolsExtFile)
+			cfgPath := filepath.Join(relayDir, piBotToolsCfgFile)
+			piCfg := make(map[string]any, len(servers))
+			for _, n := range names {
+				sv := servers[n].(map[string]any)
+				if u, ok := sv["url"].(string); ok {
+					piCfg[n] = map[string]any{"url": u}
+				} else {
+					piCfg[n] = map[string]any{"command": sv["command"], "args": sv["args"]}
+				}
+			}
+			piBytes, _ := json.Marshal(piCfg)
+			if write {
+				if err := orcad.WritePrivateFileAtomic(cfgPath, piBytes); err != nil {
+					return botToolLaunchSpec{}, err
+				}
+				if err := orcad.WritePrivateFileAtomic(extPath, []byte(piBotToolsExtSrc)); err != nil {
+					return botToolLaunchSpec{}, err
+				}
+			}
+			out.Args = append(out.Args, "-e", extPath)
 		}
 	}
-	return args, hash, nil
+	return out, nil
 }
 
 // botToolPipeCommand is the orca the agent runs to reach a command's tool.

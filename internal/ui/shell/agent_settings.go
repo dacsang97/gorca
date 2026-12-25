@@ -13,11 +13,19 @@ import (
 // agentRescanTimeout covers a slow login shell on top of the detection.
 const agentRescanTimeout = 20 * time.Second
 
+type agentPermissionCache struct {
+	permissions orcarpc.AgentPermissions
+	checked     time.Time
+	loading     bool
+	ready       bool
+}
+
 // agentSurfaceCache is how this computer opens new agents, as last read.
 type agentSurfaceCache struct {
-	surfaces orcarpc.AgentSurfaces
-	checked  time.Time
-	loading  bool
+	surfaces    orcarpc.AgentSurfaces
+	checked     time.Time
+	loading     bool
+	permissions map[string]agentPermissionCache
 }
 
 // agentSurfaces is how agents opened from this computer start: its own
@@ -84,6 +92,7 @@ func (a *App) refreshAgentsStatus(rescan bool) {
 		if st.Surfaces, err = cl.AgentSurfaces(ctx); err != nil {
 			return err
 		}
+		st.Permissions, _ = cl.AgentPermissions(ctx)
 		// A runtime without chats answers with an error: its agents still open in a terminal.
 		agents, _ := cl.AgentSessionAgents(ctx)
 		st.Chat = make(map[string]bool, len(agents))
@@ -110,6 +119,7 @@ func (a *App) refreshAgentsStatus(rescan bool) {
 			}
 			a.settings.Agents = &st
 			a.noteAgentSurfaces(st.Surfaces)
+			a.noteAgentPermissions("", st.Permissions)
 		} else if rescan {
 			a.PostToast("Couldn’t detect installed agents: " + err.Error())
 		}
@@ -179,4 +189,94 @@ func keptSurfaceNotice(st *settings.AgentsStatus, next orcarpc.AgentSurfaces) st
 	}
 	last := len(kept) - 1
 	return notice + " " + strings.Join(kept[:last], ", ") + " and " + kept[last] + stay
+}
+
+// hostAgentPermissions reads the permission settings of machineID ("" for this computer),
+// refreshing asynchronously when stale so Bots and Settings stay reactive.
+func (a *App) hostAgentPermissions(machineID string) (orcarpc.AgentPermissions, bool) {
+	a.mu.Lock()
+	if a.launcher.surfaces.permissions == nil {
+		a.launcher.surfaces.permissions = map[string]agentPermissionCache{}
+	}
+	entry := a.launcher.surfaces.permissions[machineID]
+	if entry.loading || time.Since(entry.checked) < agentInventoryTTL {
+		a.mu.Unlock()
+		if !entry.ready {
+			return orcarpc.AgentPermissions{Default: orcarpc.PermAsk}, false
+		}
+		return entry.permissions.Clone(), true
+	}
+	entry.loading = true
+	a.launcher.surfaces.permissions[machineID] = entry
+	a.mu.Unlock()
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		var perms orcarpc.AgentPermissions
+		var err error
+		if machineID == "" {
+			err = a.withHostOwnerClient(ctx, func(ctx context.Context, cl *orcarpc.Client) error {
+				var cErr error
+				perms, cErr = cl.AgentPermissions(ctx)
+				return cErr
+			})
+		} else {
+			cl, cErr := a.botClientFor(ctx, machineID)
+			if cErr != nil {
+				err = cErr
+			} else {
+				perms, err = cl.AgentPermissions(ctx)
+			}
+		}
+		a.mu.Lock()
+		cur := a.launcher.surfaces.permissions[machineID]
+		cur.loading, cur.checked = false, time.Now()
+		if err == nil {
+			cur.permissions, cur.ready = perms, true
+		}
+		a.launcher.surfaces.permissions[machineID] = cur
+		a.mu.Unlock()
+		a.InvalidateViews()
+	}()
+	if !entry.ready {
+		return orcarpc.AgentPermissions{Default: orcarpc.PermAsk}, false
+	}
+	return entry.permissions.Clone(), true
+}
+
+func (a *App) noteAgentPermissions(machineID string, perms orcarpc.AgentPermissions) {
+	a.mu.Lock()
+	if a.launcher.surfaces.permissions == nil {
+		a.launcher.surfaces.permissions = map[string]agentPermissionCache{}
+	}
+	a.launcher.surfaces.permissions[machineID] = agentPermissionCache{
+		permissions: perms.Clone(),
+		checked:     time.Now(),
+		ready:       true,
+	}
+	a.mu.Unlock()
+	a.InvalidateViews()
+}
+
+func (a *App) setAgentPermissions(next orcarpc.AgentPermissions) {
+	st := a.settings.Agents
+	if st == nil {
+		return
+	}
+	st.Permissions = next.Clone()
+	a.noteAgentPermissions("", next)
+	a.invalidateSettings()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), machineActionTimeout)
+		defer cancel()
+		err := a.withHostOwnerClient(ctx, func(ctx context.Context, cl *orcarpc.Client) error {
+			return cl.SetAgentPermissions(ctx, next)
+		})
+		if err != nil {
+			a.PostToast("Permission settings could not be saved. Try again.")
+			a.refreshAgentsStatus(false)
+			return
+		}
+	}()
 }

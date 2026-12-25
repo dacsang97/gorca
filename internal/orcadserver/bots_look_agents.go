@@ -49,6 +49,8 @@ var lookAgents = map[string]lookAgent{
 	"omp":    {launch: ompLookLaunch, decide: ompLookDecide, check: ompLookCheck},
 	"codex": {why: "Codex can't look around yet: its read-only mode can't switch off your MCP servers, apps and plugins, " +
 		"its shell commands don't go through GOrca's read check, and it has no way to keep secret folders unread."},
+	"antigravity": {why: "Antigravity can't look around yet: its ACP launch has not passed GOrca's isolated read-only shell and MCP check."},
+	"pi":          {why: "Pi can't look around: Pi runs tools without approval prompts, so GOrca cannot enforce read-only command checks."},
 }
 
 // lookAgentWhy is "" when Look around can run on agent now, else the reason it cannot.
