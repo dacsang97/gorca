@@ -145,7 +145,11 @@ func main() {
 		goProfile = filepath.Join(gorcaDataDir, "orcad-profile")
 	}
 	// Keep this window's log beside Orcad's so `orca debug` can read both.
-	log.SetOutput(io.MultiWriter(orcad.NewProfileLog(goProfile, orcad.DesktopLogFile), os.Stderr))
+	desktopLog := orcad.NewProfileLog(goProfile, orcad.DesktopLogFile)
+	log.SetOutput(io.MultiWriter(desktopLog, os.Stderr))
+	// App.Run points crash reports at MyGO's own crash.log, which `orca debug`
+	// does not read, so they are taken over only once it has.
+	mygo.App.WhenReady(desktopLog.CaptureCrashes)
 	if explicitDevProfile {
 		gorcaDataDir = filepath.Join(gorcaDataDir, "go-candidate-ui")
 		if err := orcad.EnsurePrivateDir(gorcaDataDir); err != nil {

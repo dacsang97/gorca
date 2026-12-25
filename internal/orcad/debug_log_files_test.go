@@ -2,6 +2,7 @@ package orcad
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -49,6 +50,54 @@ func TestProfileLogWaitsForOrcadProfile(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(profile, DesktopLogFile))
 	if err != nil || !strings.Contains(string(got), "early\nlate\n") {
 		t.Fatalf("desktop log = %q (%v)", got, err)
+	}
+}
+
+// A crash ends the process, so each case crashes a copy of the test binary.
+func TestProfileLogCapturesCrashes(t *testing.T) {
+	const caseEnv, profileEnv = "GORCA_TEST_CRASH_CASE", "GORCA_TEST_CRASH_PROFILE"
+	mark := func(profile string) {
+		if err := EnsurePrivateDir(profile); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(profile, ".gorca-go-orcad"), []byte("gorca-go-orcad\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if name := os.Getenv(caseEnv); name != "" {
+		profile := os.Getenv(profileEnv)
+		l := NewProfileLog(profile, DesktopLogFile)
+		if name != "new profile" {
+			mark(profile)
+		}
+		l.CaptureCrashes()
+		switch name {
+		case "new profile":
+			mark(profile)
+			_, _ = l.Write([]byte("line\n"))
+		case "after rollovers":
+			l.file.max = 1
+			for range 3 {
+				_, _ = l.Write([]byte("line\n"))
+			}
+		}
+		done := make(chan struct{})
+		go func() { panic("boom in " + name) }()
+		<-done
+	}
+	for _, name := range []string{"nothing logged", "new profile", "after rollovers"} {
+		t.Run(name, func(t *testing.T) {
+			profile := filepath.Join(t.TempDir(), "orcad-profile")
+			cmd := exec.Command(os.Args[0], "-test.run=^TestProfileLogCapturesCrashes$")
+			cmd.Env = append(os.Environ(), caseEnv+"="+name, profileEnv+"="+profile)
+			if out, err := cmd.CombinedOutput(); err == nil {
+				t.Fatalf("the process did not crash: %s", out)
+			}
+			got, err := os.ReadFile(filepath.Join(profile, DesktopLogFile))
+			if err != nil || !strings.Contains(string(got), "panic: boom in "+name) || !strings.Contains(string(got), "goroutine ") {
+				t.Fatalf("desktop log = %q (%v)", got, err)
+			}
+		})
 	}
 }
 

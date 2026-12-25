@@ -28,6 +28,8 @@ type RotatingLog struct {
 	f      *os.File
 	size   int64
 	closed bool
+	// crashes sends the runtime's crash reports, which bypass os.Stderr, to the open file.
+	crashes bool
 }
 
 // OpenRotatingLog opens path for appending, creating it owner-only.
@@ -57,7 +59,28 @@ func (l *RotatingLog) open() error {
 		return err
 	}
 	l.f, l.size = f, st.Size()
+	if l.crashes {
+		_ = debug.SetCrashOutput(f, debug.CrashOptions{})
+	}
 	return nil
+}
+
+// captureCrashes also appends this process's crash reports to the log, in the
+// current file after each rollover. One log of a process can do so.
+func (l *RotatingLog) captureCrashes() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.crashes = true
+	if l.f != nil {
+		_ = debug.SetCrashOutput(l.f, debug.CrashOptions{})
+	}
+}
+
+// releaseCrashes drops the runtime's own handle on the file.
+func (l *RotatingLog) releaseCrashes() {
+	if l.crashes {
+		_ = debug.SetCrashOutput(nil, debug.CrashOptions{})
+	}
 }
 
 func (l *RotatingLog) Write(p []byte) (int, error) {
@@ -72,6 +95,7 @@ func (l *RotatingLog) Write(p []byte) (int, error) {
 	if l.size > 0 && l.size+int64(len(p)) > l.max {
 		_ = l.f.Close()
 		l.f = nil
+		l.releaseCrashes() // Windows does not rename a file still open
 		_ = os.Rename(l.path, l.path+".1")
 		if err := l.open(); err != nil {
 			return 0, err
@@ -87,6 +111,7 @@ func (l *RotatingLog) Close() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.closed = true
+	l.releaseCrashes()
 	if l.f == nil {
 		return nil
 	}
@@ -121,8 +146,7 @@ func TeeStderrToLog(path string) (func(), error) {
 	orig := os.Stderr
 	os.Stderr = w
 	log.SetOutput(w)
-	// Runtime crash reports bypass os.Stderr; send a copy to the log too.
-	_ = debug.SetCrashOutput(file.f, debug.CrashOptions{})
+	file.captureCrashes()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -132,7 +156,6 @@ func TeeStderrToLog(path string) (func(), error) {
 		_, _ = io.Copy(teeIgnoringErrors{orig, file}, r)
 	}()
 	return func() {
-		_ = debug.SetCrashOutput(nil, debug.CrashOptions{})
 		os.Stderr = orig
 		log.SetOutput(orig)
 		_ = w.Close()
@@ -153,6 +176,7 @@ type ProfileLog struct {
 	file      *RotatingLog
 	pending   []byte
 	lastProbe time.Time
+	crashes   bool
 }
 
 const profileLogPendingMax = 256 << 10
@@ -162,20 +186,45 @@ func NewProfileLog(profile, name string) *ProfileLog {
 	return &ProfileLog{profile: profile, name: name}
 }
 
+// CaptureCrashes also appends this process's crash reports to the log: at once
+// when the profile exists, otherwise from the write that opens the file.
+func (l *ProfileLog) CaptureCrashes() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.crashes = true
+	if l.file != nil {
+		l.file.captureCrashes()
+		return
+	}
+	l.open()
+}
+
+// open opens the file if Orcad has created the profile.
+func (l *ProfileLog) open() {
+	marker, err := os.Lstat(filepath.Join(l.profile, ".gorca-go-orcad"))
+	if err != nil || !marker.Mode().IsRegular() {
+		return
+	}
+	f, err := OpenRotatingLog(filepath.Join(l.profile, l.name), DefaultDebugLogMaxBytes)
+	if err != nil {
+		return
+	}
+	l.file = f
+	if l.crashes {
+		f.captureCrashes()
+	}
+	if len(l.pending) > 0 {
+		_, _ = f.Write(l.pending)
+		l.pending = nil
+	}
+}
+
 func (l *ProfileLog) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.file == nil && time.Since(l.lastProbe) >= time.Second {
 		l.lastProbe = time.Now()
-		if marker, err := os.Lstat(filepath.Join(l.profile, ".gorca-go-orcad")); err == nil && marker.Mode().IsRegular() {
-			if f, err := OpenRotatingLog(filepath.Join(l.profile, l.name), DefaultDebugLogMaxBytes); err == nil {
-				l.file = f
-				if len(l.pending) > 0 {
-					_, _ = f.Write(l.pending)
-					l.pending = nil
-				}
-			}
-		}
+		l.open()
 	}
 	if l.file != nil {
 		return l.file.Write(p)

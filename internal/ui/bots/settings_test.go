@@ -5,7 +5,9 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/dacsang97/gorca/internal/ui/tabstrip"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -70,6 +72,58 @@ func TestBotSettingsPanel(t *testing.T) {
 		t.Fatal(tt.Texts())
 	}
 	checkReactive(t, tt)
+}
+
+// The models a host lists come in after the page opens, and are picked from on it.
+func TestBotSettingsPicksAModel(t *testing.T) {
+	b := BotFromRecord(map[string]any{"id": "b", "name": "Alpha", "agent": "claude", "folderWorkspaceId": "ws1"})
+	s := NewState()
+	s.SetBots([]Bot{b})
+	s.Panel.openPreferences(b, "")
+	models := tabstrip.LauncherModels{Status: uikit.ModelsLoading}
+	cb := Callbacks{
+		Palette:     theme.Dark,
+		AgentModels: func(string, string) tabstrip.LauncherModels { return models },
+		OnSetBotSetup: func(b Bot, agent string, launch *BotLaunch) {
+			b.Agent, b.Launch = agent, BotLaunch{}
+			if launch != nil {
+				b.Launch = *launch
+			}
+			s.SetBots([]Bot{b})
+		},
+	}
+	tt := mountBot(t, s, cb, "b", func(v *view) { v.settings() }, 280, 1100)
+	click := clicker(t, tt)
+	click("Open Agent and model")
+
+	models = tabstrip.LauncherModels{Models: []tabstrip.LauncherModel{
+		{ID: "opus", Label: "Opus", IsDefault: true, SupportsFast: true, Efforts: []tabstrip.LauncherEffort{{Value: "low", Label: "Low"}, {Value: "high", Label: "High"}}},
+		{ID: "sonnet", Label: "Sonnet"},
+		{ID: "haiku", Label: "Haiku"},
+		{ID: "x/one", Label: "One"},
+		{ID: "x/two", Label: "Two"},
+	}}
+	s.Rev.Touch()
+	settle(tt)
+	click("Fast mode")
+	if !s.byID("b").Launch.Fast {
+		t.Fatal("the Fast switch did not take")
+	}
+	click("Sonnet")
+	if got := s.byID("b").Launch; got != (BotLaunch{Model: "sonnet"}) {
+		t.Fatalf("launch = %+v", got)
+	}
+	click("Use chat defaults")
+	if got := s.byID("b").Launch; !got.Empty() {
+		t.Fatalf("launch = %+v", got)
+	}
+
+	models = tabstrip.LauncherModels{Status: uikit.ModelsFailed}
+	s.Rev.Touch()
+	settle(tt)
+	if tt.HasExactText("Sonnet") {
+		t.Fatal(tt.Texts())
+	}
 }
 
 func TestBotScheduleDefaults(t *testing.T) {
