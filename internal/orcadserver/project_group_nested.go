@@ -1,6 +1,7 @@
 package orcadserver
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -48,6 +49,16 @@ func (s *runtimeServer) scanNestedProjects(ctx context.Context, rawParams json.R
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
+	val, scanErr, ctxErr := s.rpcFlights.do(ctx, s.flightBaseContext(), "scanNested:"+canonicalPathKey(parentReal), func(flightCtx context.Context) (any, *orcarpc.RPCError) {
+		return s.scanNestedProjectsUncoalesced(flightCtx, parent, parentReal)
+	})
+	if ctxErr != nil {
+		return nil, rpcError("runtime_error", "Nested repository scan canceled")
+	}
+	return val, scanErr
+}
+
+func (s *runtimeServer) scanNestedProjectsUncoalesced(ctx context.Context, parent orcarpc.RepoInfo, parentReal string) (any, *orcarpc.RPCError) {
 	entries, err := os.ReadDir(parent.Path)
 	if err != nil {
 		return nil, nestedPathRPCError(err, "Unable to read parent folder")
@@ -695,6 +706,9 @@ func pathsOverlapByAbs(paths []nestedProjectPath, target string) bool {
 }
 
 func inspectNestedGit(ctx context.Context, path, realPath string) (string, bool, bool) {
+	if top, linked, isRepo, ok := inspectNestedGitPureGo(path, realPath); ok {
+		return top, linked, isRepo
+	}
 	out, _, err := runGitCommand(ctx, path, 8*time.Second, "rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir")
 	if err != nil {
 		return "", false, false
@@ -711,6 +725,190 @@ func inspectNestedGit(ctx context.Context, path, realPath string) (string, bool,
 	}
 	linked := pathIsWithin(filepath.Join(commonDir, "worktrees"), gitDir)
 	return top, linked, sameCanonicalPath(top, realPath)
+}
+
+// inspectNestedGitPureGo classifies standard Git roots, linked worktrees,
+// submodules, and plain folders directly from `.git` metadata without spawning
+// external `git rev-parse` subprocesses on background discovery ticks.
+func inspectNestedGitPureGo(path, realPath string) (top string, linked bool, isRepo bool, ok bool) {
+	if os.Getenv("GIT_DIR") != "" || os.Getenv("GIT_WORK_TREE") != "" {
+		return "", false, false, false
+	}
+	dotGit := filepath.Join(path, ".git")
+	st, err := os.Lstat(dotGit)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", false, false, true
+		}
+		return "", false, false, false
+	}
+	if st.Mode()&os.ModeSymlink != 0 {
+		return "", false, false, false
+	}
+
+	var gitDir string
+	if st.IsDir() {
+		gitDir = resolveGitReportedPath(path, dotGit)
+	} else if st.Mode().IsRegular() {
+		raw, rErr := os.ReadFile(dotGit)
+		if rErr != nil {
+			return "", false, false, false
+		}
+		line := strings.TrimSpace(string(raw))
+		if strings.ContainsAny(line, "\r\n") || len(line) <= len("gitdir:") || !strings.EqualFold(line[:len("gitdir:")], "gitdir:") {
+			return "", false, false, false
+		}
+		target := strings.TrimSpace(line[len("gitdir:"):])
+		if target == "" {
+			return "", false, false, false
+		}
+		gitDir = resolveGitReportedPath(path, target)
+	} else {
+		return "", false, false, false
+	}
+
+	if gitDir == "" {
+		return "", false, false, false
+	}
+	headInfo, err := os.Stat(filepath.Join(gitDir, "HEAD"))
+	if err != nil || headInfo.IsDir() {
+		return "", false, false, false
+	}
+
+	commonDir := gitDir
+	if rawCommon, cErr := os.ReadFile(filepath.Join(gitDir, "commondir")); cErr == nil {
+		if rel := strings.TrimSpace(string(rawCommon)); rel != "" {
+			if strings.ContainsAny(rel, "\r\n") {
+				return "", false, false, false
+			}
+			commonDir = resolveGitReportedPath(gitDir, rel)
+		}
+	}
+	if commonDir == "" || !isExistingDir(filepath.Join(commonDir, "objects")) || !isExistingDir(filepath.Join(commonDir, "refs")) {
+		return "", false, false, false
+	}
+
+	linked = pathIsWithin(filepath.Join(commonDir, "worktrees"), gitDir)
+	if linked {
+		backRaw, bErr := os.ReadFile(filepath.Join(gitDir, "gitdir"))
+		if bErr != nil {
+			return "", false, false, false
+		}
+		backPath := strings.TrimSpace(string(backRaw))
+		if backPath == "" || strings.ContainsAny(backPath, "\r\n") {
+			return "", false, false, false
+		}
+		resolvedBack := resolveGitReportedPath(gitDir, backPath)
+		if resolvedBack == "" {
+			return "", false, false, false
+		}
+		top = filepath.Dir(resolvedBack)
+		return top, true, sameCanonicalPath(top, realPath), true
+	}
+
+	bareSet, bareVal, worktreeVal, cfgOK := readGitConfigCoreWorktree(filepath.Join(gitDir, "config"))
+	if !cfgOK {
+		return "", false, false, false
+	}
+	if commonDir != gitDir {
+		cBareSet, cBareVal, cWorktreeVal, cOK := readGitConfigCoreWorktree(filepath.Join(commonDir, "config"))
+		if !cOK {
+			return "", false, false, false
+		}
+		if !bareSet && cBareSet {
+			bareSet, bareVal = true, cBareVal
+		}
+		if worktreeVal == "" {
+			worktreeVal = cWorktreeVal
+		}
+	}
+	if bareSet && bareVal {
+		return "", false, false, true
+	}
+	top = realPath
+	if worktreeVal != "" {
+		top = resolveGitReportedPath(gitDir, worktreeVal)
+		if top == "" {
+			return "", false, false, false
+		}
+	}
+	return top, false, sameCanonicalPath(top, realPath), true
+}
+
+func isExistingDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
+// readGitConfigCoreWorktree parses [core] bare and worktree settings from a Git
+// config file, returning ok=false on escapes/includes/unreadable syntax so
+// unusual configs fall back cleanly to `git rev-parse`.
+func readGitConfigCoreWorktree(configPath string) (bareSet bool, bare bool, worktree string, ok bool) {
+	f, err := os.Open(configPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, false, "", true
+		}
+		return false, false, "", false
+	}
+	defer f.Close()
+
+	inCore := false
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		if strings.HasSuffix(line, "\\") {
+			return false, false, "", false
+		}
+		if strings.HasPrefix(line, "[") {
+			closeIdx := strings.IndexByte(line, ']')
+			if closeIdx < 0 {
+				return false, false, "", false
+			}
+			sec := strings.TrimSpace(line[1:closeIdx])
+			lowerSec := strings.ToLower(sec)
+			if strings.HasPrefix(lowerSec, "include") {
+				return false, false, "", false
+			}
+			inCore = lowerSec == "core"
+			continue
+		}
+		if !inCore {
+			continue
+		}
+		key, rawVal, hasEq := strings.Cut(line, "=")
+		key = strings.ToLower(strings.TrimSpace(key))
+		if !hasEq {
+			if key == "bare" {
+				bareSet, bare = true, true
+			}
+			continue
+		}
+		if strings.ContainsAny(rawVal, "\"\\#;") {
+			return false, false, "", false
+		}
+		val := strings.TrimSpace(rawVal)
+		switch key {
+		case "bare":
+			switch strings.ToLower(val) {
+			case "true", "yes", "on", "1":
+				bareSet, bare = true, true
+			case "false", "no", "off", "0", "":
+				bareSet, bare = true, false
+			default:
+				return false, false, "", false
+			}
+		case "worktree":
+			worktree = val
+		}
+	}
+	if scanner.Err() != nil {
+		return false, false, "", false
+	}
+	return bareSet, bare, worktree, true
 }
 
 func resolveGitReportedPath(cwd, reported string) string {

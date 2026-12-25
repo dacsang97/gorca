@@ -179,6 +179,7 @@ type App struct {
 
 	projectDialog    *projectMembersDialog
 	discovery        projectDiscovery
+	discoveryRunning atomic.Bool
 	AddPathModalOpen *ui.Signal[bool]
 	AddPathInput     *ui.Signal[string]
 	terminalRename   terminalRenameState

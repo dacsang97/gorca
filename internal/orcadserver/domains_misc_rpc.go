@@ -1350,6 +1350,24 @@ func (s *runtimeServer) dispatchAgentTeams(req localrpc.Request) (any, *orcarpc.
 // ---------- Worktree PS & Remaining Workspace/Files/Git Methods ----------
 
 func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) map[string]any {
+	if filterWT == "" {
+		val, _, ctxErr := s.rpcFlights.do(ctx, s.flightBaseContext(), "worktree.ps:all", func(flightCtx context.Context) (any, *orcarpc.RPCError) {
+			return s.buildWorktreePSUncoalesced(flightCtx, ""), nil
+		})
+		if ctxErr == nil {
+			if out, ok := val.(map[string]any); ok {
+				return out
+			}
+		}
+		return map[string]any{
+			"worktrees": []orcarpc.WorktreePSSummary{},
+			"processes": []orcarpc.WorktreeProcess{},
+		}
+	}
+	return s.buildWorktreePSUncoalesced(ctx, filterWT)
+}
+
+func (s *runtimeServer) buildWorktreePSUncoalesced(ctx context.Context, filterWT string) map[string]any {
 	repos := s.catalog.currentRepos()
 	repoByID := make(map[string]orcarpc.RepoInfo, len(repos))
 	for _, r := range repos {

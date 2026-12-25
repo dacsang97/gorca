@@ -97,3 +97,11 @@ func TestProjectDiscoveryOnlyBadgesNewReposOnCurrentHost(t *testing.T) {
 		t.Fatal("another host inherited a badge")
 	}
 }
+
+func TestDiscoverProjectReposSkipsOverlappingPass(t *testing.T) {
+	a := NewApp(state.NewStore(nil), nil, "")
+	a.discoveryRunning.Store(true)
+	defer a.discoveryRunning.Store(false)
+	// Must return immediately without touching Client or panicking when a pass is already in flight.
+	a.discoverProjectRepos(t.Context())
+}

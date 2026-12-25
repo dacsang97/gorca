@@ -393,7 +393,9 @@ func (m *multiplex) dispatchFrame(ctx context.Context, c *paired.Connection, msg
 				})
 			}
 			if req.Method == "files.watch" || req.Method == "files.unwatch" {
-				return m.server.dispatchWatch(ctx, c, req)
+				return m.connUnaryQueue(c).run(ctx, c, func() {
+					_ = m.server.dispatchWatch(ctx, c, req)
+				})
 			}
 			if handled, err := m.handleStreamingControlRPC(ctx, c, req); handled {
 				return err
