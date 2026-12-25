@@ -463,3 +463,155 @@ func TestSelectionByHandleMatchesTerminalOrPtyRow(t *testing.T) {
 		t.Error("tab ID selection must still match on tab and leaf")
 	}
 }
+
+func TestJumpToAgentInHiddenSplitLeafProjectsAllSplitPanesAndSplitsCleanly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a Unix RPC socket")
+	}
+	dir, err := os.MkdirTemp("/tmp", "gorca-hidden-leaf-jump-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	socket := filepath.Join(dir, "rpc.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	if err := os.Chmod(socket, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	const wt = "project::/one-system"
+	parent := &orcarpc.TerminalParentLayout{
+		ActiveLeafID: "leaf-pnpm",
+		Root: &orcarpc.TerminalLayoutNode{
+			Type: "split", Direction: "vertical", Ratio: 0.5,
+			First: &orcarpc.TerminalLayoutNode{Type: "leaf", LeafID: "tab-split"},
+			Second: &orcarpc.TerminalLayoutNode{
+				Type: "split", Direction: "horizontal", Ratio: 0.5,
+				First:  &orcarpc.TerminalLayoutNode{Type: "leaf", LeafID: "leaf-make"},
+				Second: &orcarpc.TerminalLayoutNode{Type: "leaf", LeafID: "leaf-pnpm"},
+			},
+		},
+	}
+	snap := &orcarpc.SessionTabsSnapshot{
+		Worktree: wt, PublicationEpoch: "gorca:host", SnapshotVersion: 1,
+		ActiveGroupID: "main", ActiveTabID: "other",
+		TabGroups: []orcarpc.SessionTabGroup{{ID: "main", ActiveTabID: "other", TabOrder: []string{"tab-split", "other"}}},
+		Tabs: []orcarpc.SessionTabItem{
+			{ID: "tab-split", Type: "terminal", Title: "Memo outline", ParentTabID: "tab-split", LeafID: "tab-split", Terminal: "term_agent", PtyID: "term_agent", Status: "ready", LaunchAgent: "claude", ParentLayout: parent},
+			{ID: "tab-split::leaf-make", Type: "terminal", Title: "make dev", ParentTabID: "tab-split", LeafID: "leaf-make", Terminal: "term_make", PtyID: "term_make", Status: "ready", ParentLayout: parent},
+			{ID: "tab-split::leaf-pnpm", Type: "terminal", Title: "pnpm dev:desktop", ParentTabID: "tab-split", LeafID: "leaf-pnpm", Terminal: "term_pnpm", PtyID: "term_pnpm", Status: "ready", ParentLayout: parent},
+			{ID: "other", Type: "terminal", Title: "Other agent", ParentTabID: "other", LeafID: "other", Terminal: "term_other", PtyID: "term_other", Status: "ready", LaunchAgent: "claude", IsActive: true},
+		},
+	}
+
+	activations := make(chan map[string]any, 4)
+	splits := make(chan map[string]any, 4)
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go serveFixtureConn(conn, func(req orcarpc.Request) (orcarpc.Response, bool) {
+				params, _ := req.Params.(map[string]any)
+				switch req.Method {
+				case "status.get":
+					return orcarpc.Response{ID: req.ID, OK: true, Result: json.RawMessage(`{"capabilities":["gorca.terminal.in-tab-split.v1"]}`)}, true
+				case "terminal.focus":
+					// Match native gorcad: no Electron renderer focus receipt.
+					return orcarpc.Response{ID: req.ID, OK: true, Result: json.RawMessage(`{"ok":true,"restored":true}`)}, true
+				case "session.tabs.activate":
+					activations <- params
+					return orcarpc.Response{ID: req.ID, OK: true, Result: json.RawMessage(`{}`)}, true
+				case "session.tabs.createTerminal":
+					splits <- params
+					return orcarpc.Response{ID: req.ID, OK: true, Result: json.RawMessage(`{"tab":{"id":"tab-split::added"}}`)}, true
+				case "session.tabs.list":
+					raw, _ := json.Marshal(snap)
+					return orcarpc.Response{ID: req.ID, OK: true, Result: raw}, true
+				default:
+					return orcarpc.Response{ID: req.ID, OK: true, Result: json.RawMessage(`{}`)}, true
+				}
+			})
+		}
+	}()
+
+	client := orcarpc.NewLocalClient(socket, "fixture")
+	defer client.Close()
+	app := NewApp(state.NewStore(nil), nil, "")
+	app.client = &orcarpc.Client{Local: client}
+	app.Layout.SwitchWorkspace(wt)
+	app.applySessionTabsSnapshot(wt, snap, nil)
+	if app.Layout.Root.IsSplit || len(app.Layout.AllPanes()) != 1 {
+		t.Fatalf("expected single pane while non-split tab is active, got %d panes", len(app.Layout.AllPanes()))
+	}
+
+	// Jump to the agent sitting in the hidden first leaf of the 3-pane split tab.
+	app.jumpToAgent(&state.AgentItem{ID: "agent", WorktreeID: wt, TerminalHandle: "term_agent", Provider: "claude", Name: "Memo outline"})
+	panes := app.Layout.AllPanes()
+	if !app.Layout.Root.IsSplit || len(panes) != 3 {
+		t.Fatalf("jumping to hidden split leaf rendered %d pane(s), want all 3 split panes", len(panes))
+	}
+	focused := app.Layout.FindPane(app.Layout.FocusedPaneID)
+	if focused == nil || focused.ActiveTab < 0 || focused.ActiveTab >= len(focused.Tabs) {
+		t.Fatalf("no focused active tab after jump: %+v", focused)
+	}
+	activeTab := focused.Tabs[focused.ActiveTab]
+	if activeTab.TerminalHandle != "term_agent" || activeTab.RemoteTabID != "tab-split" || activeTab.LeafID != "tab-split" {
+		t.Fatalf("focused tab lost host split identity: %+v", activeTab)
+	}
+	if len(focused.Tabs) != 2 {
+		t.Fatalf("expected 2 outer tabs without duplicates on active leaf, got %d: %+v", len(focused.Tabs), focused.Tabs)
+	}
+
+	select {
+	case got := <-activations:
+		if got["tabId"] != "tab-split" || got["leafId"] != "tab-split" {
+			t.Fatalf("native host activation got %v, want tabId=tab-split leafId=tab-split", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for session.tabs.activate on native host")
+	}
+
+	app.splitFocusedPane(splittree.AxisHorizontal, wt)
+	select {
+	case got := <-splits:
+		if got["afterTabId"] != "tab-split" || got["afterLeafId"] != "tab-split" {
+			t.Fatalf("split sent %v, want afterTabId=tab-split afterLeafId=tab-split", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for session.tabs.createTerminal")
+	}
+
+	// Jumping back to the single-pane agent immediately collapses the split layout.
+	app.jumpToAgent(&state.AgentItem{ID: "other", WorktreeID: wt, TerminalHandle: "term_other", Provider: "claude", Name: "Other agent"})
+	if app.Layout.Root.IsSplit || len(app.Layout.AllPanes()) != 1 {
+		t.Fatalf("jumping to single-pane agent left %d panes open", len(app.Layout.AllPanes()))
+	}
+	select {
+	case got := <-activations:
+		if got["tabId"] != "other" {
+			t.Fatalf("native host activation for single tab got %v, want other", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for single-tab session.tabs.activate")
+	}
+
+	// Even before a workspace's tab inventory arrives, native hosts still receive
+	// session.tabs.activate by live terminal handle.
+	const unhydrated = "project::/unhydrated"
+	app.Layout.SwitchWorkspace(unhydrated)
+	app.openAgentContent(&state.AgentItem{ID: "fresh", WorktreeID: unhydrated, TerminalHandle: "term_fresh", Provider: "claude"})
+	select {
+	case got := <-activations:
+		if got["tabId"] != "term_fresh" {
+			t.Fatalf("handle-only native activation got %v, want tabId=term_fresh", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for handle-only session.tabs.activate")
+	}
+}

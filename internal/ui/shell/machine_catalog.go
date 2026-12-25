@@ -716,25 +716,75 @@ func (a *App) selectAgentTabLocked(ag *state.AgentItem) splittree.Tab {
 			tab.Title = "Chat (" + ag.Provider + ")"
 		}
 	}
-	paneID, _ := a.Layout.OpenOrFocusTab(tab, func(t splittree.Tab) bool {
+	match := func(t splittree.Tab) bool {
 		if tab.Kind == splittree.TabTerminal {
 			return t.Kind == tab.Kind && t.TerminalHandle == tab.TerminalHandle
 		}
 		return t.Kind == tab.Kind && t.SessionID == tab.SessionID
-	})
+	}
+	for _, pane := range a.Layout.AllPanes() {
+		for i := range pane.Tabs {
+			if !match(pane.Tabs[i]) {
+				continue
+			}
+			pane.ActiveTab = i
+			a.focusPaneLocked(pane.PaneID)
+			selected := &pane.Tabs[i]
+			if selected.WorktreeID == "" {
+				selected.WorktreeID = tab.WorktreeID
+			}
+			if tab.Kind == splittree.TabChat && tab.RemoteTabID != "" {
+				selected.RemoteTabID = tab.RemoteTabID
+			}
+			if selected.RemoteTabID == "" {
+				a.resolveCachedHostAgentTabLocked(selected)
+			}
+			tab = *selected
+			a.updateCachedHostLeafFocusLocked(tab)
+			a.queueHostTabSelection(tab, "")
+			return tab
+		}
+	}
+	// An inactive split tab shows only one leaf in the native pane tree; resolve
+	// its hidden sibling leaves from the cached host snapshot without creating a
+	// synthetic single-pane tab.
+	if a.resolveCachedHostAgentTabLocked(&tab) {
+		a.updateCachedHostLeafFocusLocked(tab)
+		a.queueHostTabSelection(tab, "")
+		return tab
+	}
+	paneID, _ := a.Layout.OpenOrFocusTab(tab, nil)
 	if pane := a.Layout.FindPane(paneID); pane != nil {
 		a.focusPaneLocked(paneID)
-		selected := &pane.Tabs[pane.ActiveTab]
-		if selected.WorktreeID == "" {
-			selected.WorktreeID = tab.WorktreeID
-		}
-		if tab.Kind == splittree.TabChat && tab.RemoteTabID != "" {
-			selected.RemoteTabID = tab.RemoteTabID
-		}
-		tab = *selected
+		tab = pane.Tabs[pane.ActiveTab]
 	}
 	a.queueHostTabSelection(tab, "")
 	return tab
+}
+
+func (a *App) resolveCachedHostAgentTabLocked(tab *splittree.Tab) bool {
+	if tab.WorktreeID == "" {
+		return false
+	}
+	storeKey := a.sessionTabsStoreKeyLocked(tab.WorktreeID)
+	a.mu.RLock()
+	cached := a.hostTabSnapshots[storeKey]
+	a.mu.RUnlock()
+	if cached.snap == nil {
+		return false
+	}
+	lookup := *tab
+	lookup.RemoteTabID = ""
+	for _, row := range cached.snap.Tabs {
+		if row.SavedOnly || row.Status == "pending-handle" || !selectionMatchesRow(lookup, row) {
+			continue
+		}
+		tab.WorktreeID = storeKey
+		tab.RemoteTabID = row.ID
+		tab.LeafID = row.LeafID
+		return true
+	}
+	return false
 }
 
 // flattenAgentTree lists every agent of a catalog's agent tree, parents
