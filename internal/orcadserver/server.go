@@ -145,10 +145,18 @@ type runtimeServer struct {
 	browserHost     *browserHostHub
 
 	catalogRegistrationMu sync.Mutex
+	rpcFlights            rpcFlightGroup
 
 	cloneOpsMu   sync.Mutex
 	cloneOps     map[string]context.CancelFunc
 	stopDetected chan struct{}
+}
+
+func (s *runtimeServer) flightBaseContext() context.Context {
+	if s != nil && s.runCtx != nil {
+		return s.runCtx
+	}
+	return context.Background()
 }
 
 type sessionTabSubscriber struct {

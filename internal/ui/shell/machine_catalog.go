@@ -215,7 +215,7 @@ func (a *App) WatchMachineCatalogs(ctx context.Context) {
 		case <-a.machineRefresh:
 		}
 		a.refreshMachineCatalogs(ctx)
-		a.discoverProjectRepos(ctx)
+		go a.discoverProjectRepos(ctx)
 	}
 }
 

@@ -70,6 +70,10 @@ func (a *App) applyDiscovery(id string, repos []orcarpc.RepoInfo) {
 // Reuse the machine refresh loop. A bounded pass runs against the active
 // host only and never registers a directory without a user action.
 func (a *App) discoverProjectRepos(ctx context.Context) {
+	if !a.discoveryRunning.CompareAndSwap(false, true) {
+		return
+	}
+	defer a.discoveryRunning.Store(false)
 	cl := a.Client()
 	if cl == nil {
 		return

@@ -589,7 +589,7 @@ func runGitWorktreeListPorcelain(ctx context.Context, repoPath string) ([]byte, 
 		headMtime: headMT,
 		wtMtime:   wtMT,
 		watchGen:  curGen,
-		expiresAt: time.Now().Add(3 * time.Second),
+		expiresAt: time.Now().Add(15 * time.Second),
 	}
 	wtPorcelainMu.Unlock()
 	return data, true, changed
