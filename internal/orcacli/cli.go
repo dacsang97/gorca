@@ -707,9 +707,64 @@ func writeCLIResult(stdout io.Writer, method, runtimeID string, result json.RawM
 			fmt.Fprintln(stdout, formatted)
 			return code
 		}
+		if (method == "bots.list" || method == "bots.roster") && len(result) > 0 {
+			if formatted, ok := formatBotRosterCLI(result); ok {
+				fmt.Fprint(stdout, formatted)
+				return code
+			}
+		}
 	}
 	writeCLISuccess(stdout, "local-1", runtimeID, result, jsonOut)
 	return code
+}
+
+func formatBotRosterCLI(raw json.RawMessage) (string, bool) {
+	var payload struct {
+		Bots []map[string]any `json:"bots"`
+	}
+	if json.Unmarshal(raw, &payload) != nil || payload.Bots == nil {
+		return "", false
+	}
+	cli := InvokedCLICommandName()
+	if len(payload.Bots) == 0 {
+		return "No bots configured.\n", true
+	}
+	var b strings.Builder
+	for i, bot := range payload.Bots {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		id, _ := bot["id"].(string)
+		name, _ := bot["name"].(string)
+		agent, _ := bot["agent"].(string)
+		specialty, _ := bot["specialty"].(string)
+		paused, _ := bot["paused"].(bool)
+		model := ""
+		if launch, ok := bot["launch"].(map[string]any); ok {
+			model, _ = launch["model"].(string)
+		}
+		header := firstNonEmptyStr(name, id)
+		if paused {
+			header += " (paused)"
+		}
+		b.WriteString(header)
+		b.WriteByte('\n')
+		if id != "" {
+			b.WriteString("  id address: bot:" + id + "\n")
+		}
+		if agent != "" {
+			line := "  Agent: " + agent
+			if strings.TrimSpace(model) != "" {
+				line += " (model: " + strings.TrimSpace(model) + ")"
+			}
+			b.WriteString(line + "\n")
+		}
+		if strings.TrimSpace(specialty) != "" {
+			b.WriteString("  For: " + strconv.Quote(strings.TrimSpace(specialty)) + "\n")
+		}
+	}
+	b.WriteString("\nAsk or hand off work: `" + cli + " orchestration send --to \"bot:<name>\" --type question|handoff --subject \"...\" --body \"...\"` (pass `--json` for full records).\n")
+	return b.String(), true
 }
 
 func runStatusCommand(ctx context.Context, userDataPath string, parsed ParsedArgs, jsonOut bool, stdout, stderr io.Writer) int {
@@ -1438,7 +1493,25 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 				delete(p, "importAgent")
 				p["importedFrom"] = from
 			}
+			model, hasModel := p["model"].(string)
+			effort, hasEffort := p["effort"].(string)
+			if hasModel || hasEffort {
+				launch := map[string]any{}
+				if m := strings.TrimSpace(model); m != "" && !strings.EqualFold(m, "default") {
+					launch["model"] = m
+				}
+				if e := strings.TrimSpace(effort); e != "" && !strings.EqualFold(e, "default") {
+					launch["options"] = map[string]string{"effort": e}
+				}
+				delete(p, "model")
+				delete(p, "effort")
+				if len(launch) > 0 {
+					p["launch"] = launch
+				}
+			}
 			return "bots.create", p, nil, nil
+		case "bot set":
+			return "bots.set", p, nil, nil
 		case "bot import sources":
 			return "bots.import.sources", p, nil, nil
 		case "bot import plan", "bot import done":
