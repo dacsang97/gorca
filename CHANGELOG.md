@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.29.2](https://github.com/dacsang97/gorca/compare/v0.29.1...v0.29.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* **agenthooks:** preserve async Claude prompt hooks when version is unknown ([#345](https://github.com/dacsang97/gorca/issues/345)) ([dd54d9f](https://github.com/dacsang97/gorca/commit/dd54d9f14fdc8e8430c04dbaafe65672ea09c526))
+* **orcad:** prevent RPC storms and WebSocket read-loop stalls under heavy I/O ([#343](https://github.com/dacsang97/gorca/issues/343)) ([da27427](https://github.com/dacsang97/gorca/commit/da27427ed3dec59a8d1f3111358494f381034d4d))
+* **workbench:** project split panes on sidebar agent jumps ([#348](https://github.com/dacsang97/gorca/issues/348)) ([781fff4](https://github.com/dacsang97/gorca/commit/781fff4b524deb4cc503941a9d30e6eab470b961)), refs [#347](https://github.com/dacsang97/gorca/issues/347)
+
 ## [0.29.1](https://github.com/dacsang97/gorca/compare/v0.29.0...v0.29.1) (2026-12-25)
 
 
