@@ -336,8 +336,9 @@ func TestSidebarAgentSwitchSelectsOnlyDestinationAcrossZoomAndSpaces(t *testing.
 		}
 		tester.Frame()
 	}
-	if tester.HasText("Target") {
-		t.Fatal("agent leaked into Projects")
+	// Threads, under Projects, names the agent as Activity does: by its tab.
+	if !tester.HasText("Target") || tester.HasText("Selected task") {
+		t.Fatalf("thread is not named by its tab; visible: %v", tester.Texts())
 	}
 	click("Activity")
 	click("Target")

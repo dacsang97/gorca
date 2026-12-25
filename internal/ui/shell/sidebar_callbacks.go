@@ -63,6 +63,16 @@ func (a *App) terminalTitle(handle, provider string) string {
 	return orcarpc.ConversationTitleOrEmpty(st.title, provider)
 }
 
+// machineTerminalTitle is the title of a terminal on any machine: the open
+// machine's comes from its tabs, another's from the tabs it last had here.
+func (a *App) machineTerminalTitle(machineID, handle, provider string) string {
+	if a.shownMachine() == machineID {
+		return a.terminalTitle(handle, provider)
+	}
+	a.rev.Track()
+	return a.inactiveMachineTerminalTitle(machineID, handle)
+}
+
 func (a *App) sidebarCallbacks(p theme.Palette) sidebar.Callbacks {
 	renderBots := func() {
 		cb := a.botsCallbacks(p)
@@ -102,13 +112,7 @@ func (a *App) sidebarCallbacks(p theme.Palette) sidebar.Callbacks {
 		TerminalTitle: func(handle string) string {
 			return a.terminalTitle(handle, "")
 		},
-		MachineTerminalTitle: func(machineID, handle, provider string) string {
-			if a.shownMachine() == machineID {
-				return a.terminalTitle(handle, provider)
-			}
-			a.rev.Track()
-			return a.inactiveMachineTerminalTitle(machineID, handle)
-		},
+		MachineTerminalTitle: a.machineTerminalTitle,
 		TerminalSummary: func(machineID, handle string) string {
 			a.rev.Track()
 			if a.shownMachine() != machineID {

@@ -93,3 +93,36 @@ func TestThreadsReopenOnlyTheRequestedConversationInItsWorkspace(t *testing.T) {
 		})
 	}
 }
+
+func TestTerminalThreadKeepsItsTitleWhenAnotherMachineOpens(t *testing.T) {
+	const wt, handle, machine = "repo::/checkout", "term_agent", "studio"
+	catalog := func(active bool, name string) []sidebar.MachineCatalog {
+		return []sidebar.MachineCatalog{{
+			ID: machine, Active: active, Spaces: []state.Worktree{{ID: wt}},
+			Agents: []*state.AgentItem{{ID: handle, TerminalHandle: handle, WorktreeID: wt, Provider: "claude", Name: name, StateSince: time.Unix(10, 0)}},
+		}}
+	}
+	title := func(app *App, machines []sidebar.MachineCatalog) string {
+		rows, _ := app.loadThreads(machines)
+		if len(rows) != 1 {
+			t.Fatalf("threads = %#v, want the one terminal thread", rows)
+		}
+		return rows[0].Agent.Name
+	}
+
+	// Open, the machine reports the terminal's own title, and the tab shows the prompt's.
+	open := NewApp(state.NewStore(nil), nil, "")
+	open.activeMachineID = machine
+	open.localHookTitles = map[string]string{handle: "Fix the sidebar"}
+	open.hostTabSnapshots = map[string]hostTabSnapshot{wt: {snap: &orcarpc.SessionTabsSnapshot{Worktree: wt, Tabs: []orcarpc.SessionTabItem{{
+		ID: "tab", Type: "terminal", Terminal: handle, Title: "Terminal's own title", LaunchAgent: "claude",
+		AgentStatus: &orcarpc.SessionTabAgentStatus{State: "working", StateStartedAt: 10_000},
+	}}}}}
+	// Left for another machine, its catalog carries the tab's title.
+	left := NewApp(state.NewStore(nil), nil, "")
+	left.inactiveTabTitles = map[string]map[string]string{machine: {handle: "Fix the sidebar"}}
+
+	if shown, away := title(open, catalog(true, "Terminal's own title")), title(left, catalog(false, "Fix the sidebar")); shown != "Fix the sidebar" || away != shown {
+		t.Fatalf("thread title = %q while its machine is open, %q after another opens; want the tab's title both times", shown, away)
+	}
+}
