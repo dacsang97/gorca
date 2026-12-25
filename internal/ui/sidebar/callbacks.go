@@ -27,6 +27,9 @@ type Callbacks struct {
 	ShowBots         func() bool
 	BotsFolded       func() bool
 	CanRestartDaemon func() bool
+	// WorkspaceVisible reports whether workspace content is on screen. Nil is true; a hidden
+	// workspace keeps its catalog and tab identity, but none of its rows is selected.
+	WorkspaceVisible func() bool
 	// Active agent identity for the currently focused pane/tab on the active machine.
 	ActiveTerminalHandle func() string
 	ActiveSessionID      func() string
@@ -104,6 +107,10 @@ type Callbacks struct {
 	// OnHideAutomationsChanged persists changes to `HideAutomationWorkspaces`.
 	OnHideAutomationsChanged func(hide bool)
 	OnPreferencesChanged     func()
+}
+
+func workspaceVisible(cb Callbacks) bool {
+	return cb.WorkspaceVisible == nil || cb.WorkspaceVisible()
 }
 
 // get calls an optional prop; nil is the zero value.

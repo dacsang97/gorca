@@ -166,12 +166,18 @@ func (a *App) ensureChatSessionOn(machineID string, tab splittree.Tab, fence int
 			dialed, err := a.botClientFor(ctx, machineID)
 			if err != nil || dialed == nil || dialed.WS == nil {
 				a.mu.Lock()
-				delete(a.chatCancels, tab.SessionID)
-				delete(a.chatClients, tab.SessionID)
+				if ctx.Err() == nil {
+					delete(a.chatCancels, tab.SessionID)
+					delete(a.chatClients, tab.SessionID)
+				}
 				a.mu.Unlock()
 				return
 			}
 			a.mu.Lock()
+			if ctx.Err() != nil {
+				a.mu.Unlock()
+				return
+			}
 			a.chatClients[tab.SessionID] = dialed
 			a.mu.Unlock()
 			a.streamChatSession(ctx, dialed, sess)
@@ -179,6 +185,19 @@ func (a *App) ensureChatSessionOn(machineID string, tab splittree.Tab, fence int
 		return
 	}
 	go a.streamChatSession(ctx, cl, sess)
+}
+
+// stopChatStreamsLocked releases subscriptions owned by cl, or every subscription
+// when cl is nil. A discarded client or SessionState must not block a new follower.
+func (a *App) stopChatStreamsLocked(cl *orcarpc.Client) {
+	for id, cancel := range a.chatCancels {
+		if cl != nil && a.chatClients[id] != cl {
+			continue
+		}
+		cancel()
+		delete(a.chatCancels, id)
+		delete(a.chatClients, id)
+	}
 }
 
 func (a *App) chatClientForSession(ctx context.Context, sessionID string) (*orcarpc.Client, string, error) {

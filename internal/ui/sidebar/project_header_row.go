@@ -84,7 +84,7 @@ func (l *projectList) headerView(key string) headerView {
 	direct := r.worktree.ID != ""
 	h := headerView{
 		name: ProjectLabel(r.project), avatar: avatarKey{r.project.BadgeColor, r.colorIdx}, left: 6,
-		attention: worktreeAttention(r.worktree), active: direct && r.worktree.Active, pinned: direct && r.worktree.IsPinned,
+		attention: worktreeAttention(r.worktree), active: workspaceVisible(l.cb) && direct && r.worktree.Active, pinned: direct && r.worktree.IsPinned,
 		open:   !l.s.collapsedProjects[key] || l.s.workspaceFilterActive(),
 		folder: r.project.Kind == "folder",
 	}

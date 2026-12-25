@@ -101,11 +101,11 @@ func (v *view) railSpace(id string, rows *ui.Memo[[]projectRow]) {
 		if !ok {
 			return railView{}
 		}
-		return railView{railTitle(r), avatarKey{r.project.BadgeColor, r.colorIdx}, r.worktree.Active, worktreeAttention(r.worktree)}
+		return railView{railTitle(r), avatarKey{r.project.BadgeColor, r.colorIdx}, workspaceVisible(cb) && r.worktree.Active, worktreeAttention(r.worktree)}
 	})
 	title := func() string { return now.Get().title }
 	btn := ui.ButtonBase().Style(size(32, 30), style.Radius(theme.RadiusSM), centered, pointer, theme.ButtonTransition, hoverFill(p.BgHover),
-		style.When(func() bool { return now.Get().active }, fill(p.BgSidebarActive))).Label(title).Description(title)
+		style.When(func() bool { return now.Get().active }, fill(p.BgSidebarActive))).Label(title).Description(title).Selected(func() bool { return now.Get().active })
 	ui.TooltipBase(btn, title, func(tip ui.Element) {
 		tip.Style(style.Padding(4, 8), style.Radius(theme.RadiusSM), style.Background(p.BgElevated), style.TextColor(p.TextPrimary), p.Elevate(theme.ElevationTooltip))
 		ui.Text(title).Style(style.FontSize(theme.FontXS+0.5), style.TextColor(p.TextPrimary), style.SingleLine(true))

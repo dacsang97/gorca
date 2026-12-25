@@ -86,7 +86,7 @@ func (l *projectList) cardView(key string) cardView {
 	c := cardView{
 		title: WorkspaceTitle(r.project, wt), path: wt.Path, children: r.children, attention: worktreeAttention(wt),
 		open:   !st.collapsedProjects[childrenKey(r)] || st.workspaceFilterActive(),
-		active: wt.Active, asleep: wt.Sleeping && !wt.Active, pinned: wt.IsPinned,
+		active: workspaceVisible(l.cb) && wt.Active, asleep: wt.Sleeping && !wt.Active, pinned: wt.IsPinned,
 		inset: float32(10 + 14*min(6, r.projectDepth) + 18*min(6, r.depth)),
 	}
 	if st.WorkspaceGroup == "" && !r.pinned {
