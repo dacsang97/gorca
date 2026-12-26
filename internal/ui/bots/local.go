@@ -110,8 +110,11 @@ type (
 
 type (
 	Suggestion struct{ ID, Title, Why, Ask string }
-	Work       struct{ DispatchID, ChatID, TaskID, WorkerStatus, PR, Title string }
-	MemoryRow  struct {
+	Work       struct {
+		DispatchID, ChatID, TaskID, WorkerStatus, PR, Title string
+		SessionID, Terminal, WorktreeID, Agent              string
+	}
+	MemoryRow struct {
 		At       int64
 		By       struct{ Kind, Of string }
 		ID       string

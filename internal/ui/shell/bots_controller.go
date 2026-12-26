@@ -1321,6 +1321,30 @@ func (a *App) botHomeIDs() map[string]bool {
 	return homes
 }
 
+// botWorkspaceIDs returns workspaces created or owned by bots across machines, keyed by sidebar.BotHomeKey.
+func (a *App) botWorkspaceIDs() map[string]bool {
+	if a.Bots == nil || !a.botsMeta.enabled.Load() {
+		return nil
+	}
+	a.Bots.Rev.Track()
+	out := make(map[string]bool)
+	for _, b := range a.Bots.Bots {
+		d := a.Bots.Details[b.ID]
+		if d == nil {
+			continue
+		}
+		for _, w := range d.Work {
+			if w.WorktreeID != "" && w.WorktreeID != b.WorkspaceID {
+				out[sidebar.BotHomeKey(b.MachineID, w.WorktreeID)] = true
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // botOfWorkspace is the bot whose home a workspace of a machine is, nil for any other workspace.
 func (a *App) botOfWorkspace(machineID, worktreeID string) *bots.Bot {
 	if a.Bots == nil || worktreeID == "" {

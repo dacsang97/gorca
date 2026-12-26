@@ -47,6 +47,8 @@ func (r item) parseMailMemo() *ui.Memo[parsedAgentMail] {
 
 func mailKindVerb(typ string) string {
 	switch strings.TrimSpace(typ) {
+	case "task":
+		return "Task from"
 	case "handoff":
 		return "Handed off by"
 	case "question":
@@ -66,6 +68,8 @@ func mailKindVerb(typ string) string {
 
 func mailTypeChip(typ string) string {
 	switch strings.TrimSpace(typ) {
+	case "task":
+		return "Task"
 	case "handoff":
 		return "Handoff"
 	case "question":
@@ -85,7 +89,7 @@ func mailTypeChip(typ string) string {
 
 func mailTypeAccented(typ string) bool {
 	switch strings.TrimSpace(typ) {
-	case "handoff", "question", "escalation":
+	case "task", "handoff", "question", "escalation":
 		return true
 	default:
 		return false

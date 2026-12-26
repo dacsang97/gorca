@@ -839,6 +839,31 @@ func (a *App) resolveChatSender(machineID, address string, p theme.Palette) chat
 			}
 		}
 	case strings.HasPrefix(address, "term_"):
+		if a.Bots != nil {
+			for _, b := range a.Bots.Bots {
+				if d := a.Bots.Details[b.ID]; d != nil {
+					for _, w := range d.Work {
+						if w.Terminal == address {
+							name := w.Title
+							if name == "" {
+								name = w.TaskID
+							}
+							if name == "" {
+								name = "Worker"
+							}
+							return chatpane.SenderInfo{
+								Name:    name,
+								Agent:   w.Agent,
+								BotID:   b.ID,
+								ChatID:  w.SessionID,
+								Working: w.WorkerStatus == "running" || w.WorkerStatus == "working",
+								Failed:  w.WorkerStatus == "failed" || w.WorkerStatus == "error",
+							}
+						}
+					}
+				}
+			}
+		}
 		snap := a.snapshot()
 		var findTerm func(list []*state.AgentItem) *state.AgentItem
 		findTerm = func(list []*state.AgentItem) *state.AgentItem {
@@ -915,6 +940,21 @@ func (a *App) openChatSender(machineID, address, botID, chatID string) {
 		return
 	}
 	if strings.HasPrefix(address, "term_") {
+		if a.Bots != nil {
+			for _, b := range a.Bots.Bots {
+				if d := a.Bots.Details[b.ID]; d != nil {
+					for _, w := range d.Work {
+						if w.Terminal == address && w.SessionID != "" {
+							a.selectBot(b.ID)
+							a.Bots.ChatID = w.SessionID
+							a.SetActiveSection(apprail.SectionBots)
+							a.InvalidateViews()
+							return
+						}
+					}
+				}
+			}
+		}
 		a.Layout.Lock()
 		for _, p := range a.Layout.AllPanes() {
 			for i, tab := range p.Tabs {

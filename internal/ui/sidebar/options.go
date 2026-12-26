@@ -55,6 +55,16 @@ func (v *view) statusOptions() {
 			saveOptions(cb)
 		}
 	})
+	ui.Show(track(v, func() bool { return v.botsShown() || !st.HideBotWorkspaces }), func() {
+		v.checkOption("Hide bot workspaces", func() bool { return st.HideBotWorkspaces }, func(on bool) {
+			st.HideBotWorkspaces = on
+			if cb.OnHideBotWorkspacesChanged != nil {
+				cb.OnHideBotWorkspacesChanged(on)
+			} else {
+				saveOptions(cb)
+			}
+		})
+	})
 }
 
 // options draws a section header's buttons for Activity and for the options.

@@ -55,6 +55,8 @@ type State struct {
 
 	// HideAutomationWorkspaces hides spaces created by `new_per_run` automations unless active or needing attention.
 	HideAutomationWorkspaces bool
+	// HideBotWorkspaces lists a bot's created/owned workspaces only under the bot, not in their project (default true, matching Orca).
+	HideBotWorkspaces bool
 
 	scopeOwner any
 	scopeOpen  *ui.Signal[bool]
@@ -81,6 +83,7 @@ type State struct {
 func NewState() *State {
 	return &State{
 		Preferences:       Preferences{AgentSortMode: "priority", ShowIdleAgents: true},
+		HideBotWorkspaces: true,
 		CollapsedParents:  make(map[string]bool),
 		optionsOpen:       ui.NewSignal(false),
 		statusOpen:        ui.NewSignal(false),
@@ -194,6 +197,7 @@ func (s *State) ClearFilter() {
 	}
 	s.ProjectScope = Scope{}
 	s.HideAutomationWorkspaces = false
+	s.HideBotWorkspaces = true
 	s.HideSleeping, s.IncludeSleepingMain, s.HideDefault, s.HideDetached = false, false, false, false
 	s.FilterQuery = ""
 	s.FilterAttention, s.FilterRunning = false, false

@@ -201,3 +201,42 @@ func TestBotsSeamDragsAndResets(t *testing.T) {
 		t.Fatalf("a double click left the height at %v", s.BotsHeight)
 	}
 }
+
+func TestHideBotWorkspacesFiltersBotOwnedSpacesFromProjectsByDefault(t *testing.T) {
+	s := NewState()
+	if !s.HideBotWorkspaces {
+		t.Fatal("expected HideBotWorkspaces to default to true (matching Orca)")
+	}
+	snap := state.Snapshot{
+		Projects: []state.Project{{ID: "repo", Name: "Cozy Sort"}},
+		Worktrees: []state.Worktree{
+			{ID: "repo::main", RepoID: "repo", Name: "main", Branch: "main", IsMain: true},
+			{ID: "repo::bot-child", RepoID: "repo", Name: "bot-child-feature", Branch: "bot-child-feature", BotID: "bot_designer", ParentWorktreeID: "folder:home_designer"},
+			{ID: "repo::human-feat", RepoID: "repo", Name: "human-feature", Branch: "human-feature"},
+		},
+	}
+	cb := Callbacks{
+		Palette:    theme.Dark,
+		BotHomes:   rx.Const(map[string]bool{"folder:home_designer": true}),
+		RenderBots: func() { ui.Text("Bots section") },
+		ShowBots:   rx.Const(true),
+	}
+	tester := newTester(t, func() { Render(s, nil, withSnap(snap, cb)) }, 320, 700)
+	tester.Frame()
+
+	// By default (HideBotWorkspaces == true), bot-child-feature is hidden from Projects while human-feature and main stay visible!
+	if tester.HasText("bot-child-feature") {
+		t.Fatalf("expected bot-owned worktree hidden from Projects by default, got texts: %v", tester.Texts())
+	}
+	if !tester.HasText("human-feature") || !tester.HasText("Cozy Sort") {
+		t.Fatalf("expected human worktree and project visible, got texts: %v", tester.Texts())
+	}
+
+	// Turning HideBotWorkspaces off reveals bot-child-feature in Projects!
+	s.HideBotWorkspaces = false
+	s.Rev.Touch()
+	tester.Frame()
+	if !tester.HasText("bot-child-feature") {
+		t.Fatalf("expected bot-owned worktree visible in Projects when HideBotWorkspaces=false, got texts: %v", tester.Texts())
+	}
+}

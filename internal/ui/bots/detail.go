@@ -107,6 +107,17 @@ func (v *view) tabTarget() tabTarget {
 				chat.agent = ch.Agent
 			}
 		}
+		for _, w := range s.Detail(b.ID).Work {
+			if w.SessionID == s.ChatID {
+				if w.Agent != "" {
+					chat.agent = w.Agent
+				}
+				if w.WorktreeID != "" {
+					chat.workspace = w.WorktreeID
+				}
+				break
+			}
+		}
 	}
 	return tabTarget{chat: chat}
 }
@@ -124,7 +135,7 @@ func (v *view) tabBody() {
 				v.editorBar(at.file)
 				v.cb.RenderEditor(b, at.file)
 			case at.tab == TabChat && v.cb.RenderChat != nil:
-				b.ChatSessionID, b.Agent = at.chat.session, at.chat.agent
+				b.ChatSessionID, b.Agent, b.WorkspaceID = at.chat.session, at.chat.agent, at.chat.workspace
 				v.cb.RenderChat(b)
 			}
 		})
@@ -197,7 +208,24 @@ func (v *view) chatTabs() []Chat {
 	})
 	for _, id := range d.open {
 		if !slices.ContainsFunc(tabs, func(ch Chat) bool { return ch.ID == id }) {
-			tabs = append(tabs, Chat{ID: id, Agent: b.Agent})
+			ch := Chat{ID: id, Agent: b.Agent}
+			for _, w := range s.Detail(b.ID).Work {
+				if w.SessionID == id {
+					wTitle := w.Title
+					if wTitle == "" {
+						wTitle = w.TaskID
+					}
+					if wTitle == "" {
+						wTitle = w.DispatchID
+					}
+					ch.Title = "Worker · " + wTitle
+					if w.Agent != "" {
+						ch.Agent = w.Agent
+					}
+					break
+				}
+			}
+			tabs = append(tabs, ch)
 		}
 	}
 	return slices.DeleteFunc(tabs, func(ch Chat) bool { return s.closedTabs[ch.ID] && ch.ID != s.ChatID })

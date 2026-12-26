@@ -95,6 +95,7 @@ func (a *App) sidebarCallbacks(p theme.Palette) sidebar.Callbacks {
 		Snap:             a.snapshot,
 		WorkspaceVisible: func() bool { return a.section() == apprail.SectionWorkspaces },
 		BotHomes:         func() map[string]bool { a.rev.Track(); return a.botHomeIDs() },
+		BotWorkspaces:    func() map[string]bool { a.rev.Track(); return a.botWorkspaceIDs() },
 		BotOf: func(machineID, worktreeID string) *sidebar.BotMark {
 			a.rev.Track()
 			b := a.botOfWorkspace(machineID, worktreeID)
@@ -230,6 +231,12 @@ func (a *App) sidebarCallbacks(p theme.Palette) sidebar.Callbacks {
 		OnHideAutomationsChanged: func(hide bool) {
 			if a.Sidebar != nil {
 				a.Sidebar.HideAutomationWorkspaces = hide
+			}
+			a.saveAppPreferences()
+		},
+		OnHideBotWorkspacesChanged: func(hide bool) {
+			if a.Sidebar != nil {
+				a.Sidebar.HideBotWorkspaces = hide
 			}
 			a.saveAppPreferences()
 		},
