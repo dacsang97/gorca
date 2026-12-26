@@ -103,6 +103,8 @@ func buildTimeline(rows []*orcarpc.ChatItem, expanded map[string]bool) timeline 
 	turnHasNonHumanPrompt := make(map[string]bool)
 	turnHasBotRequest := make(map[string]bool)
 	turnHasBotAction := make(map[string]bool)
+	incomingEnvByID := make(map[string]orcarpc.ChatMailEnvelope)
+	incomingSenderByAddr := make(map[string]orcarpc.ChatMessageSender)
 
 	for _, it := range rows {
 		t.byID[it.ItemID] = it
@@ -126,6 +128,9 @@ func buildTimeline(rows []*orcarpc.ChatItem, expanded map[string]bool) timeline 
 					reqByMsgID[id] = it.Body.BotRequest
 				}
 			}
+			if it.Body.Presentation == "bot-create-offer" && it.Body.BotCreateOfferOf() != nil && turnID != "" {
+				turnHasBotAction[turnID] = true
+			}
 		case "message":
 			if it.Body.Role == "assistant" && it.Body.BotReply && turnID != "" {
 				turnHasBotAction[turnID] = true
@@ -133,6 +138,20 @@ func buildTimeline(rows []*orcarpc.ChatItem, expanded map[string]bool) timeline 
 			if it.Body.Role == "user" && (botCreated(&it.Body) || orcarpc.IsAgentMailBody(&it.Body)) {
 				if turnID != "" {
 					turnHasNonHumanPrompt[turnID] = true
+				}
+				if orcarpc.IsAgentMailBody(&it.Body) {
+					if orch, senders, ok := orcarpc.ParseAgentMailBody(&it.Body); ok && orch != nil {
+						for _, s := range senders {
+							if addr := s.EffectiveAddress(); addr != "" {
+								incomingSenderByAddr[addr] = s
+							}
+						}
+						for _, env := range orch.Messages {
+							if env.MessageID != "" {
+								incomingEnvByID[env.MessageID] = env
+							}
+						}
+					}
 				}
 			} else if it.Body.Role == "user" && turnID != "" {
 				turnHasHumanPrompt[turnID] = true
@@ -185,6 +204,49 @@ func buildTimeline(rows []*orcarpc.ChatItem, expanded map[string]bool) timeline 
 					t.byID[synthID] = synth
 					rawTop = append(rawTop, synth)
 				}
+			} else if rep := orcarpc.ExtractToolBotReply(&it.Body); rep != nil {
+				if turnID != "" {
+					turnHasBotAction[turnID] = true
+				}
+				if rep.ReplyTo != "" {
+					if orig, ok := incomingEnvByID[rep.ReplyTo]; ok {
+						if rep.ToAddress == "" {
+							rep.ToAddress = orig.From
+						}
+						if rep.ToName == "" {
+							rep.ToName = orig.FromName
+						}
+						if rep.Subject == "" && orig.Subject != "" {
+							rep.Subject = "Re: " + orig.Subject
+						}
+					}
+				}
+				if rep.ToAddress != "" {
+					if snd, ok := incomingSenderByAddr[rep.ToAddress]; ok {
+						if rep.ToBotID == "" {
+							rep.ToBotID = snd.BotID
+						}
+						if rep.ToName == "" {
+							rep.ToName = snd.Name
+						}
+						if rep.ChatID == "" {
+							rep.ChatID = snd.ChatID
+						}
+					}
+				}
+				synthID := it.ItemID + ":botreply"
+				synth := &orcarpc.ChatItem{
+					ItemID:     synthID,
+					TurnScope:  it.TurnScope,
+					ObservedAt: it.ObservedAt,
+					Body: orcarpc.ChatBody{
+						Kind:         "status",
+						Presentation: "bot-reply",
+						BotReplyCard: rep,
+					},
+				}
+				t.byID[synthID] = synth
+				rawTop = append(rawTop, synth)
 			}
 		}
 	}
@@ -429,7 +491,7 @@ func keepsOutsideTurnFold(it *orcarpc.ChatItem, answers map[string]bool) bool {
 	case "approval":
 		return promptState(body) == "pending"
 	case "status":
-		return body.Presentation == "plan-document" || body.Presentation == "bot-request" || body.Presentation == "automation-result" || body.Tone == "error" || switchesAgent(body)
+		return body.Presentation == "plan-document" || body.Presentation == "bot-request" || body.Presentation == "bot-reply" || body.Presentation == "bot-create-offer" || body.Presentation == "automation-result" || body.Tone == "error" || switchesAgent(body)
 	}
 	return false
 }
@@ -464,6 +526,8 @@ func blank(it *orcarpc.ChatItem) bool {
 	case "status":
 		return strings.TrimSpace(body.Text) == "" && !switchesAgent(body) &&
 			!(body.Presentation == "bot-request" && body.BotRequest != nil) &&
+			!(body.Presentation == "bot-reply" && body.BotReplyCard != nil) &&
+			!(body.Presentation == "bot-create-offer" && body.BotCreateOfferOf() != nil) &&
 			!(body.Presentation == "automation-result" && body.AutomationResult != nil)
 	case "tool-call", "diff", "approval", "question":
 		return false

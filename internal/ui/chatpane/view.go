@@ -96,6 +96,8 @@ type Callbacks struct {
 	OpenSender func(address, botID, chatID string)
 	// LoadBotRequestOutcome queries bots.request.outcome for an outgoing BotRequestCard.
 	LoadBotRequestOutcome func(botID, messageID string, done func(orcarpc.BotRequestOutcomeResult, error))
+	// OnAcceptBotOffer creates a proposed bot from a `bot-create-offer` status card.
+	OnAcceptBotOffer func(offer orcarpc.ChatBotCreateOffer, done func())
 	// OnStopBot stops one bot's running turn in a group room without stopping the whole room.
 	OnStopBot func(botID string)
 

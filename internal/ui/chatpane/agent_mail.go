@@ -83,6 +83,32 @@ func mailTypeChip(typ string) string {
 	}
 }
 
+func mailTypeAccented(typ string) bool {
+	switch strings.TrimSpace(typ) {
+	case "handoff", "question", "escalation":
+		return true
+	default:
+		return false
+	}
+}
+
+func stripDuplicateSubjectHeading(subject, body string) string {
+	sub := strings.TrimSpace(subject)
+	b := strings.TrimSpace(body)
+	if sub == "" || b == "" {
+		return b
+	}
+	first, rest, hasMore := strings.Cut(b, "\n")
+	cleanFirst := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(first), "#"))
+	if strings.EqualFold(cleanFirst, sub) {
+		if !hasMore {
+			return ""
+		}
+		return strings.TrimSpace(rest)
+	}
+	return b
+}
+
 func friendlySenderFallback(addr, recorded string) string {
 	if s := strings.TrimSpace(recorded); s != "" && s != addr {
 		return s
@@ -132,8 +158,9 @@ func clipRunes(s string, maxRunes int) string {
 func (v *view) resolveMailSender(addr string, senders []orcarpc.ChatMessageSender, fallbackName string) SenderInfo {
 	var recorded orcarpc.ChatMessageSender
 	for _, s := range senders {
-		if s.Address == addr || (addr == "" && s.Address != "") {
-			recorded = s
+		sAddr := s.EffectiveAddress()
+		if sAddr == addr || (addr == "" && sAddr != "") {
+			recorded = s.Normalize()
 			break
 		}
 	}
@@ -146,8 +173,11 @@ func (v *view) resolveMailSender(addr string, senders []orcarpc.ChatMessageSende
 		if key != "" {
 			live = v.cb.ResolveSender(key)
 		}
-		if live.BotID == "" && recorded.BotID != "" {
+		if recorded.BotID != "" && (live.BotID == "" || live.RenderAvatar == nil) {
 			if byBot := v.cb.ResolveSender("bot:" + recorded.BotID); byBot.Name != "" {
+				if live.ChatID != "" && byBot.ChatID == "" {
+					byBot.ChatID = live.ChatID
+				}
 				live = byBot
 			}
 		}
@@ -282,7 +312,12 @@ func (r item) renderSingleAgentMail(parsed *ui.Memo[parsedAgentMail]) {
 		return oneLinePreview(m.Subject, m.Body, 88)
 	})
 	cleanBody := ui.NewMemo(func() string {
-		return strings.TrimSpace(orcarpc.StripQuietBotMarker(msgMemo.Get().Body))
+		m := msgMemo.Get()
+		raw := strings.TrimSpace(orcarpc.StripQuietBotMarker(m.Body))
+		return stripDuplicateSubjectHeading(m.Subject, raw)
+	})
+	hasContent := ui.NewMemo(func() bool {
+		return cleanBody.Get() != "" || strings.TrimSpace(msgMemo.Get().Subject) != ""
 	})
 	folds := ui.NewMemo(func() bool { return cleanBody.Get() != "" })
 	open := follow(s, func() bool { return folds.Get() && s.open(r.id, false) })
@@ -291,6 +326,22 @@ func (r item) renderSingleAgentMail(parsed *ui.Memo[parsedAgentMail]) {
 		ui.Row().Style(style.Width(style.Fill), style.MinHeight(theme.ControlSM), style.Gap(6), style.Align(style.Center)).Children(func() {
 			ui.Text(verb).Style(style.FontSize(theme.FontBase), style.TextColor(p.TextMuted), style.SingleLine(true), style.NoShrink(true))
 			r.renderSenderBadge(addr, senderInfo)
+			ui.DynamicOn(func() string { return msgMemo.Get().Type }, func(typ string) {
+				chip := mailTypeChip(typ)
+				if chip == "Note" || chip == "" {
+					return
+				}
+				accent := mailTypeAccented(typ)
+				bg := p.FillTertiary
+				fg := p.TextSecondary
+				if accent {
+					bg = p.Accent.Alpha(0.14)
+					fg = p.Accent
+				}
+				ui.Row().Style(style.Padding(1, 6), style.Radius(theme.RadiusPill), style.Background(bg), style.NoShrink(true)).Children(func() {
+					ui.Text(chip).Style(style.FontSize(theme.FontXS), style.FontWeight(style.Weight(theme.WeightMedium)), style.TextColor(fg), style.SingleLine(true))
+				})
+			})
 			ui.DynamicOn(folds.Get, func(canFold bool) {
 				toggleLabel := func() string {
 					if preview.Get() != "" {
@@ -317,11 +368,12 @@ func (r item) renderSingleAgentMail(parsed *ui.Memo[parsedAgentMail]) {
 				})
 			})
 		})
+		_ = hasContent
 		ui.Show(open, func() {
 			ui.Column().Style(
 				style.Width(style.Fill),
 				style.Margin(2, 0, 2, 6),
-				style.Padding(8, 12),
+				style.Padding(9, 13),
 				style.Gap(6),
 				style.Radius(theme.RadiusMD),
 				style.Background(p.BgPanel),
@@ -333,7 +385,9 @@ func (r item) renderSingleAgentMail(parsed *ui.Memo[parsedAgentMail]) {
 						Style(style.FontSize(theme.FontSM+0.5), style.FontWeight(style.Weight(theme.WeightMedium)), style.TextColor(p.TextPrimary)).
 						Selectable()
 				})
-				markdown.View(cleanBody, &s.MDOpts).Style(style.Width(style.Fill))
+				ui.Show(func() bool { return cleanBody.Get() != "" }, func() {
+					markdown.View(cleanBody, &s.MDOpts).Style(style.Width(style.Fill))
+				})
 			})
 		})
 	})
@@ -698,6 +752,239 @@ func (r item) renderBotRequest() {
 							Style(style.FontSize(theme.FontXS), style.FontWeight(style.Weight(theme.WeightMedium)), style.TextColor(p.TextSecondary))
 						markdown.View(answerText, &s.MDOpts).Style(style.Width(style.Fill))
 					})
+				})
+			})
+		})
+	})
+}
+
+// renderBotReplyCard renders a synthesized outgoing reply card in a child bot's chat timeline
+// when the bot answered an incoming request via `orchestration reply` and ended its turn quietly.
+func (r item) renderBotReplyCard() {
+	s, p := r.s, r.p
+	repMemo := rx.DeriveDeep(func() orcarpc.ChatBotReply {
+		if rep := r.body().BotReplyCard; rep != nil {
+			return *rep
+		}
+		return orcarpc.ChatBotReply{}
+	}, &s.shown)
+	initRep := ui.Untrack(repMemo.Get)
+	targetAddr := firstNonEmptyString(initRep.ToAddress, "bot:"+firstNonEmptyString(initRep.ToBotID, initRep.ToName))
+	targetInfo := func() SenderInfo {
+		rep := repMemo.Get()
+		var info SenderInfo
+		if r.cb.ResolveSender != nil {
+			if rep.ToAddress != "" {
+				info = r.cb.ResolveSender(rep.ToAddress)
+			}
+			if (info.BotID == "" || info.RenderAvatar == nil) && rep.ToBotID != "" {
+				if byBot := r.cb.ResolveSender("bot:" + rep.ToBotID); byBot.Name != "" {
+					if info.ChatID != "" && byBot.ChatID == "" {
+						byBot.ChatID = info.ChatID
+					}
+					info = byBot
+				}
+			}
+		}
+		if info.BotID == "" {
+			info.BotID = rep.ToBotID
+		}
+		if info.ChatID == "" {
+			info.ChatID = rep.ChatID
+		}
+		if info.Name == "" {
+			info.Name = friendlySenderFallback(rep.ToAddress, rep.ToName)
+		}
+		if info.BotID != "" || strings.HasPrefix(rep.ToAddress, "orca_session_id:") {
+			info.Bot = true
+		}
+		return info
+	}
+	preview := ui.NewMemo(func() string {
+		rep := repMemo.Get()
+		return oneLinePreview(rep.Subject, rep.Body, 84)
+	})
+	bodyText := ui.NewMemo(func() string {
+		rep := repMemo.Get()
+		return stripDuplicateSubjectHeading(rep.Subject, strings.TrimSpace(orcarpc.StripQuietBotMarker(rep.Body)))
+	})
+	folds := ui.NewMemo(func() bool { return bodyText.Get() != "" })
+	open := follow(s, func() bool { return folds.Get() && s.open(r.id, false) })
+
+	ui.Column().Style(style.Width(style.Fill), style.Padding(5, 0, 5, 0), style.Gap(4)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.MinHeight(theme.ControlSM), style.Gap(6), style.Align(style.Center)).Children(func() {
+			ui.Icon(icons.Send).Style(style.Width(rowGlyph-1), style.Height(rowGlyph-1), style.TextColor(p.TextMuted), style.NoShrink(true))
+			ui.Text("Replied to").Style(style.FontSize(theme.FontBase), style.TextColor(p.TextMuted), style.SingleLine(true), style.NoShrink(true))
+			r.renderSenderBadge(targetAddr, targetInfo)
+			ui.DynamicOn(folds.Get, func(canFold bool) {
+				line := rowLine(func() string {
+					return firstNonEmptyString(preview.Get(), "Reply details")
+				}, canFold).Style(style.Grow(1), style.MinWidth(0))
+				if canFold {
+					line.OnClick(r.toggle)
+				}
+				line.Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center), style.MinWidth(0)).Children(func() {
+						ui.Show(func() bool { return preview.Get() != "" }, func() {
+							ui.Text("·").Style(style.FontSize(theme.FontBase), style.TextColor(p.TextMuted), style.NoShrink(true))
+							ui.Text(preview).Style(style.FontSize(theme.FontBase), style.SingleLine(true), style.Shrink(1), style.MinWidth(0), style.Ellipsis("…"), rowInk(p.TextSecondary, p.TextPrimary))
+						})
+						ui.Box().Style(style.Grow(1))
+						r.renderCame("")
+						if canFold {
+							chevron(open, p)
+						}
+					})
+				})
+			})
+		})
+		ui.Show(open, func() {
+			ui.Column().Style(
+				style.Width(style.Fill),
+				style.Margin(2, 0, 2, rowIndent),
+				style.Padding(9, 13),
+				style.Gap(6),
+				style.Radius(theme.RadiusMD),
+				style.Background(p.BgPanel),
+				style.BorderWidth(1),
+				style.BorderColor(p.BorderSubtle),
+			).Children(func() {
+				ui.Show(func() bool { return strings.TrimSpace(repMemo.Get().Subject) != "" }, func() {
+					ui.Text(func() string { return repMemo.Get().Subject }).
+						Style(style.FontSize(theme.FontSM+0.5), style.FontWeight(style.Weight(theme.WeightMedium)), style.TextColor(p.TextPrimary)).
+						Selectable()
+				})
+				markdown.View(bodyText, &s.MDOpts).Style(style.Width(style.Fill))
+			})
+		})
+	})
+}
+
+// renderBotCreateOffer renders an Orca `bot-create-offer` proposal card (`gorca bot create --offer`)
+// with a 1-click "Create bot" action for the owner.
+func (r item) renderBotCreateOffer() {
+	s, p := r.s, r.p
+	offerMemo := rx.DeriveDeep(func() orcarpc.ChatBotCreateOffer {
+		if of := r.body().BotCreateOfferOf(); of != nil {
+			return *of
+		}
+		return orcarpc.ChatBotCreateOffer{}
+	}, &s.shown)
+	creating := ui.NewSignal(false)
+	existingBot := func() SenderInfo {
+		name := strings.TrimSpace(offerMemo.Get().Proposal.Name)
+		if name == "" || r.cb.ResolveSender == nil {
+			return SenderInfo{}
+		}
+		info := r.cb.ResolveSender("bot:" + name)
+		if strings.EqualFold(strings.TrimSpace(info.Name), name) && info.BotID != "" {
+			return info
+		}
+		return SenderInfo{}
+	}
+
+	ui.Column().Style(
+		style.Width(style.Fill),
+		style.Margin(4, 0, 4, 0),
+		style.Padding(11, 14),
+		style.Gap(8),
+		style.Radius(theme.RadiusMD),
+		style.Background(p.BgPanel),
+		style.BorderWidth(1),
+		style.BorderColor(p.BorderSubtle),
+	).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Icon(icons.Bot).Style(style.Width(16), style.Height(16), style.TextColor(p.Accent), style.NoShrink(true))
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+				ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+					ui.Text(func() string { return offerMemo.Get().Proposal.Name }).
+						Style(style.FontSize(theme.FontBase), style.FontWeight(style.Weight(theme.WeightSemibold)), style.TextColor(p.TextPrimary), style.SingleLine(true))
+					ui.Show(func() bool { return offerMemo.Get().Proposal.Agent != "" }, func() {
+						ui.Row().Style(style.Padding(1, 7), style.Radius(theme.RadiusPill), style.Background(p.FillTertiary)).Children(func() {
+							ui.Text(func() string {
+								prop := offerMemo.Get().Proposal
+								parts := []string{orcarpc.AgentCLIName(prop.Agent)}
+								if prop.Launch != nil && prop.Launch.Model != "" {
+									parts = append(parts, prop.Launch.Model)
+								}
+								if prop.Launch != nil && prop.Launch.Options["effort"] != "" {
+									parts = append(parts, prop.Launch.Options["effort"])
+								}
+								return strings.Join(parts, " · ")
+							}).Style(style.FontSize(theme.FontXS), style.TextColor(p.TextSecondary), style.SingleLine(true))
+						})
+					})
+				})
+				ui.Text(func() string { return offerMemo.Get().Proposal.Purpose }).
+					Style(style.FontSize(theme.FontSM+0.5), style.TextColor(p.TextSecondary)).
+					Selectable()
+			})
+			ui.DynamicOn(func() bool { return existingBot().BotID != "" }, func(created bool) {
+				if created {
+					if r.cb.OpenSender != nil {
+						lit := style.Background(p.FillSecondary)
+						ui.ButtonBase().
+							Label(func() string { return "Open " + offerMemo.Get().Proposal.Name }).
+							Style(style.Padding(4, 10), style.Radius(theme.RadiusSM), style.Background(p.FillTertiary), style.Cursor(style.CursorPointer), style.Hover(lit), theme.ButtonTransition).
+							OnClick(func() {
+								ex := ui.Untrack(existingBot)
+								r.cb.OpenSender("bot:"+ex.BotID, ex.BotID, ex.ChatID)
+							}).
+							Children(func() {
+								ui.Text("Open bot").Style(style.FontSize(theme.FontSM), style.FontWeight(style.Weight(theme.WeightMedium)), style.TextColor(p.TextPrimary), style.SingleLine(true))
+							})
+					} else {
+						ui.Row().Style(style.Padding(3, 9), style.Radius(theme.RadiusPill), style.Background(p.FillTertiary)).Children(func() {
+							ui.Text("Created").Style(style.FontSize(theme.FontXS), style.TextColor(p.TextSecondary), style.SingleLine(true))
+						})
+					}
+					return
+				}
+				if r.cb.OnAcceptBotOffer == nil {
+					return
+				}
+				uikit.Button(func() string {
+					if creating.Get() {
+						return "Creating…"
+					}
+					return "Create bot"
+				}, p, uikit.ButtonProps{
+					Variant:  uikit.BtnPrimary,
+					Size:     theme.SizeSM,
+					Disabled: creating.Get,
+				}).OnClick(func() {
+					if ui.Untrack(creating.Get) {
+						return
+					}
+					creating.Set(true)
+					resetTimer := r.c.After(5*time.Second, func() {
+						creating.Set(false)
+					})
+					r.cb.OnAcceptBotOffer(ui.Untrack(offerMemo.Get), func() {
+						if resetTimer != nil {
+							resetTimer()
+						}
+						creating.Set(false)
+					})
+				})
+			})
+		})
+		ui.Show(func() bool {
+			prop := offerMemo.Get().Proposal
+			return prop.Watches != "" || prop.Does != "" || prop.Reports != ""
+		}, func() {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(4, 0, 0, 24), style.Gap(2)).Children(func() {
+				ui.Show(func() bool { return offerMemo.Get().Proposal.Watches != "" }, func() {
+					ui.Text(func() string { return "Watches: " + offerMemo.Get().Proposal.Watches }).
+						Style(style.FontSize(theme.FontSM), style.TextColor(p.TextMuted)).Selectable()
+				})
+				ui.Show(func() bool { return offerMemo.Get().Proposal.Does != "" }, func() {
+					ui.Text(func() string { return "Does: " + offerMemo.Get().Proposal.Does }).
+						Style(style.FontSize(theme.FontSM), style.TextColor(p.TextMuted)).Selectable()
+				})
+				ui.Show(func() bool { return offerMemo.Get().Proposal.Reports != "" }, func() {
+					ui.Text(func() string { return "Reports: " + offerMemo.Get().Proposal.Reports }).
+						Style(style.FontSize(theme.FontSM), style.TextColor(p.TextMuted)).Selectable()
 				})
 			})
 		})

@@ -1542,6 +1542,9 @@ func (a *App) renderBotSession(b bots.Bot, sess *chatpane.SessionState, pal them
 	cb.LoadBotRequestOutcome = func(botID, messageID string, done func(orcarpc.BotRequestOutcomeResult, error)) {
 		a.loadBotRequestOutcomeOn(bot().MachineID, botID, messageID, done)
 	}
+	cb.OnAcceptBotOffer = func(offer orcarpc.ChatBotCreateOffer, done func()) {
+		a.acceptBotCreateOffer(bot().MachineID, offer, done)
+	}
 	chatpane.Render(sess, cb)
 	a.followBots(func() {
 		if a.Bots.ChatID != "" {

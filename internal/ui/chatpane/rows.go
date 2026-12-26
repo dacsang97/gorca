@@ -275,6 +275,8 @@ const (
 	rowBotCreated
 	rowAgentMail
 	rowBotRequest
+	rowBotReply
+	rowBotCreateOffer
 	rowAutomationResult
 	rowAssistant
 	rowReasoning
@@ -319,6 +321,10 @@ func kindOf(body *orcarpc.ChatBody) rowKind {
 			return rowPlan
 		case body.Presentation == "bot-request" && body.BotRequest != nil:
 			return rowBotRequest
+		case body.Presentation == "bot-reply" && body.BotReplyCard != nil:
+			return rowBotReply
+		case body.Presentation == "bot-create-offer" && body.BotCreateOfferOf() != nil:
+			return rowBotCreateOffer
 		case body.Presentation == "automation-result" && body.AutomationResult != nil:
 			return rowAutomationResult
 		case switchesAgent(body):
@@ -355,6 +361,10 @@ func (v *view) renderItem(id string, nested bool) {
 			r.renderAgentMail()
 		case rowBotRequest:
 			r.renderBotRequest()
+		case rowBotReply:
+			r.renderBotReplyCard()
+		case rowBotCreateOffer:
+			r.renderBotCreateOffer()
 		case rowAutomationResult:
 			r.renderAutomationResult()
 		case rowAssistant:

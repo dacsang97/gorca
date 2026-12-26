@@ -674,7 +674,58 @@ func (a *App) chatCallbacks(worktreeID string, p theme.Palette) chatpane.Callbac
 		LoadBotRequestOutcome: func(botID, messageID string, done func(orcarpc.BotRequestOutcomeResult, error)) {
 			a.loadBotRequestOutcomeOn(a.currentActiveMachineID(), botID, messageID, done)
 		},
+		OnAcceptBotOffer: func(offer orcarpc.ChatBotCreateOffer, done func()) {
+			a.acceptBotCreateOffer(a.currentActiveMachineID(), offer, done)
+		},
 	}
+}
+
+func (a *App) acceptBotCreateOffer(machineID string, offer orcarpc.ChatBotCreateOffer, done func()) {
+	prop := offer.Proposal
+	seed := map[string]any{
+		"purpose": prop.Purpose,
+	}
+	if prop.Watches != "" {
+		seed["watches"] = prop.Watches
+	}
+	if prop.Does != "" {
+		seed["does"] = prop.Does
+	}
+	if prop.Reports != "" {
+		seed["reports"] = prop.Reports
+	}
+	if len(prop.Automations) > 0 {
+		seed["automations"] = prop.Automations
+	}
+	if prop.TemplateID != "" {
+		seed["templateId"] = prop.TemplateID
+	}
+	params := map[string]any{
+		"name": prop.Name,
+		"seed": seed,
+		"fromOffer": map[string]any{
+			"botId":   offer.BotID,
+			"offerId": offer.OfferID,
+		},
+	}
+	if prop.Agent != "" {
+		params["agent"] = prop.Agent
+	}
+	if prop.Launch != nil {
+		params["launch"] = prop.Launch
+	}
+	if prop.Mascot != "" {
+		if strings.HasPrefix(prop.Mascot, "mascot:") {
+			params["avatar"] = prop.Mascot
+		} else {
+			params["avatar"] = "mascot:" + prop.Mascot
+		}
+	}
+	a.botsDoFor(machineID, "Creating "+prop.Name, offer.OfferID, "accept-offer", botsCallTimeout, "bots.create", params, func(map[string]any) {
+		if done != nil {
+			done()
+		}
+	})
 }
 
 func (a *App) resolveChatSender(machineID, address string, p theme.Palette) chatpane.SenderInfo {

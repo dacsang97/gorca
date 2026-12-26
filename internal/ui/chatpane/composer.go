@@ -103,6 +103,11 @@ func (v *view) renderComposerState() {
 
 // messageLine is a message in one line, for a chip.
 func messageLine(body *orcarpc.ChatBody) string {
+	if orcarpc.IsAgentMailBody(body) {
+		if summary := orcarpc.AgentMailChipSummary(body); summary != "" {
+			return summary
+		}
+	}
 	_, words := splitReply(body.ShownText())
 	if line := firstLine(words); line != "" {
 		return line
