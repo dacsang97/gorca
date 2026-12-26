@@ -93,6 +93,16 @@ type WorkspaceProvenance struct {
 	CreatedAt int64  `json:"createdAt,omitempty"`
 }
 
+// WorktreeBotOwner mirrors Orca's WorkspaceBotOwner stamp on bot-created or bot-adopted workspaces.
+type WorktreeBotOwner struct {
+	InstallationID      string `json:"installationId,omitempty"`
+	BotID               string `json:"botId"`
+	How                 string `json:"how,omitempty"`       // "created" | "handed"
+	Placement           string `json:"placement,omitempty"` // "top-level" when explicitly unnested
+	OriginChatSessionID string `json:"originChatSessionId,omitempty"`
+	Released            bool   `json:"released,omitempty"`
+}
+
 type WorktreeInfo struct {
 	Comment              string               `json:"comment,omitempty"`
 	PRState              string               `json:"prState,omitempty"`
@@ -101,6 +111,7 @@ type WorktreeInfo struct {
 	CreatorProvenance    *WorkspaceProvenance `json:"creatorProvenance,omitempty"`
 	CLIProvenance        *WorkspaceProvenance `json:"cliProvenance,omitempty"`
 	AutomationProvenance *WorkspaceProvenance `json:"automationProvenance,omitempty"`
+	BotOwner             *WorktreeBotOwner    `json:"botOwner,omitempty"`
 	LastActivityAt       int64                `json:"lastActivityAt,omitempty"`
 	WorkspaceStatus      string               `json:"workspaceStatus,omitempty"`
 	ID                   string               `json:"id"`

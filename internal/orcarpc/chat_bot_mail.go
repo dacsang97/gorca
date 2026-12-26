@@ -95,14 +95,52 @@ type ChatMailContentRanges struct {
 	Payload *[2]int `json:"payload,omitempty"`
 }
 
-// ChatOrchestrationMail carries structured message metadata for a delivered mail turn.
-// `DispatchID` and `Messages` omit `omitempty` so `dispatchId: null` and `messages: [...]`
-// satisfy Orca's strict `mailNoticeSchema`.
+// ChatOrchestrationMail carries structured message metadata for a delivered mail turn or worker task turn.
+// Supports Orca's discriminated union on `message`:
+//   - `"mail-notice"`: `{ message: "mail-notice", mailbox, dispatchId: string|null, messages: [...] }`
+//   - `"task"`: `{ message: "task", runId, taskId, dispatchId }`
 type ChatOrchestrationMail struct {
 	Message    string             `json:"message"`
-	Mailbox    string             `json:"mailbox"`
+	Mailbox    string             `json:"mailbox,omitempty"`
+	RunID      string             `json:"runId,omitempty"`
+	TaskID     string             `json:"taskId,omitempty"`
 	DispatchID *string            `json:"dispatchId"`
-	Messages   []ChatMailEnvelope `json:"messages"`
+	Messages   []ChatMailEnvelope `json:"messages,omitempty"`
+}
+
+func (m ChatOrchestrationMail) MarshalJSON() ([]byte, error) {
+	if m.Message == "task" {
+		var dsp string
+		if m.DispatchID != nil {
+			dsp = *m.DispatchID
+		}
+		return json.Marshal(struct {
+			Message    string `json:"message"`
+			RunID      string `json:"runId"`
+			TaskID     string `json:"taskId"`
+			DispatchID string `json:"dispatchId"`
+		}{
+			Message:    "task",
+			RunID:      m.RunID,
+			TaskID:     m.TaskID,
+			DispatchID: dsp,
+		})
+	}
+	msgs := m.Messages
+	if msgs == nil {
+		msgs = []ChatMailEnvelope{}
+	}
+	return json.Marshal(struct {
+		Message    string             `json:"message"`
+		Mailbox    string             `json:"mailbox"`
+		DispatchID *string            `json:"dispatchId"`
+		Messages   []ChatMailEnvelope `json:"messages"`
+	}{
+		Message:    firstStr(m.Message, "mail-notice"),
+		Mailbox:    m.Mailbox,
+		DispatchID: m.DispatchID,
+		Messages:   msgs,
+	})
 }
 
 // ChatMailEnvelope is one orchestration message delivered in a mail turn.
@@ -207,9 +245,93 @@ type BotRequestOutcomeResult struct {
 	MailIDs   []string `json:"mailIds,omitempty"`
 }
 
-// IsAgentMailText reports whether raw text is an orchestration/bot mail turn prompt block.
+const (
+	orcaDispatchPreamblePrefix = "You are working inside Orca, a multi-agent IDE."
+	orcaDispatchPromptLeadLine = "Please carry out this task from my Orca coordinator by following the brief I pasted below."
+	orcaDispatchTaskMarker     = "=== TASK ==="
+	orcaDispatchTaskIDMarker   = "Your task ID is:"
+	orcaDispatchScanLimit      = 24576
+)
+
+// OrcaDispatchTaskBodyOffset finds the byte offset of the authored task spec inside an Orca/GOrca
+// worker dispatch preamble (`orcaDispatchTaskBodyOffset` in Orca's `orca-dispatch-status-prompt.ts`).
+func OrcaDispatchTaskBodyOffset(value string) (offset int, taskID string, ok bool) {
+	scanEnd := min(len(value), orcaDispatchScanLimit)
+	start := skipASCIIAndUnicodeSpace(value, 0, scanEnd)
+	if strings.HasPrefix(value[start:scanEnd], orcaDispatchPromptLeadLine) {
+		start = skipASCIIAndUnicodeSpace(value, start+len(orcaDispatchPromptLeadLine), scanEnd)
+	}
+	if strings.HasPrefix(value[start:scanEnd], "<pasted_content") {
+		window := value[start:min(scanEnd, start+64)]
+		gt := strings.IndexByte(window, '>')
+		if gt < 0 {
+			return 0, "", false
+		}
+		start = skipASCIIAndUnicodeSpace(value, start+gt+1, scanEnd)
+	}
+	if start+len(orcaDispatchPreamblePrefix) > scanEnd || !strings.HasPrefix(value[start:scanEnd], orcaDispatchPreamblePrefix) {
+		return 0, "", false
+	}
+	scan := value[start:scanEnd]
+	if idIdx := strings.Index(scan, orcaDispatchTaskIDMarker); idIdx >= 0 {
+		after := strings.TrimLeft(scan[idIdx+len(orcaDispatchTaskIDMarker):], " \t\r\n")
+		end := strings.IndexAny(after, " \t\r\n")
+		if end < 0 {
+			taskID = strings.TrimSpace(after)
+		} else {
+			taskID = strings.TrimSpace(after[:end])
+		}
+	}
+	marker := findStandaloneTaskMarker(scan)
+	if marker < 0 {
+		return 0, "", false
+	}
+	off := start + marker + len(orcaDispatchTaskMarker)
+	if off < len(value) && value[off] != '\n' && value[off] != '\r' && strings.ContainsAny(scan, "\r\n") {
+		return 0, "", false
+	}
+	if off < len(value) && value[off] == '\r' {
+		off++
+	}
+	if off < len(value) && value[off] == '\n' {
+		off++
+	}
+	return off, taskID, true
+}
+
+func skipASCIIAndUnicodeSpace(s string, from, end int) int {
+	trimmed := strings.TrimLeft(s[from:end], " \t\r\n\u00a0\ufeff")
+	return end - len(trimmed)
+}
+
+func findStandaloneTaskMarker(scan string) int {
+	searchFrom := 0
+	for searchFrom < len(scan) {
+		idx := strings.Index(scan[searchFrom:], orcaDispatchTaskMarker)
+		if idx < 0 {
+			break
+		}
+		idx += searchFrom
+		end := idx + len(orcaDispatchTaskMarker)
+		startsLine := idx == 0 || scan[idx-1] == '\n' || scan[idx-1] == '\r'
+		endsLine := end == len(scan) || scan[end] == '\n' || scan[end] == '\r'
+		if startsLine && endsLine {
+			return idx
+		}
+		searchFrom = end
+	}
+	if !strings.ContainsAny(scan, "\r\n") {
+		return strings.Index(scan, orcaDispatchTaskMarker)
+	}
+	return -1
+}
+
+// IsAgentMailText reports whether raw text is an orchestration/bot mail turn prompt block or worker task preamble.
 func IsAgentMailText(raw string) bool {
 	text := strings.TrimSpace(raw)
+	if _, _, ok := OrcaDispatchTaskBodyOffset(raw); ok {
+		return true
+	}
 	return strings.HasPrefix(text, "[Orca: mail for you.") ||
 		strings.HasPrefix(text, "[Orca: replies from bots you asked.") ||
 		(strings.HasPrefix(text, "──── From: ") && strings.Contains(text, "\nSubject: ")) ||
@@ -238,8 +360,26 @@ func ParseAgentMailBody(body *ChatBody) (*ChatOrchestrationMail, []ChatMessageSe
 	text := body.MessageText()
 	if body.From != nil && body.From.Kind == "agent" {
 		senders := normalizeSenders(body.From.Senders)
-		parsed, parsedSenders, hasParsed := parseRawOrcaMailText(text)
 		orch := body.From.Orchestration
+		if orch != nil && orch.Message == "task" {
+			taskBody := strings.TrimSpace(text)
+			if off, _, ok := OrcaDispatchTaskBodyOffset(text); ok {
+				taskBody = strings.TrimSpace(text[off:])
+			}
+			env := ChatMailEnvelope{
+				RunID: orch.RunID,
+				Type:  "task",
+				Body:  taskBody,
+			}
+			if len(senders) > 0 {
+				env.From = senders[0].EffectiveAddress()
+				env.FromName = senders[0].Name
+			}
+			out := *orch
+			out.Messages = []ChatMailEnvelope{env}
+			return &out, senders, true
+		}
+		parsed, parsedSenders, hasParsed := parseRawOrcaMailText(text)
 		if orch != nil && len(orch.Messages) > 0 {
 			out := *orch
 			envs := make([]ChatMailEnvelope, len(orch.Messages))
@@ -307,6 +447,16 @@ func normalizeSenders(in []ChatMessageSender) []ChatMessageSender {
 // `ChatMessageSource` values into 100% Orca Desktop & Mobile compatible `AgentMessageSource` objects.
 func AttachAgentMailContentRanges(src *ChatMessageSource, text string) *ChatMessageSource {
 	if src == nil {
+		if _, taskID, ok := OrcaDispatchTaskBodyOffset(text); ok {
+			return &ChatMessageSource{
+				Kind:    "agent",
+				Senders: []ChatMessageSender{},
+				Orchestration: &ChatOrchestrationMail{
+					Message: "task",
+					TaskID:  taskID,
+				},
+			}
+		}
 		orch, senders, ok := parseRawOrcaMailText(text)
 		if !ok || orch == nil {
 			return nil
@@ -322,6 +472,11 @@ func AttachAgentMailContentRanges(src *ChatMessageSource, text string) *ChatMess
 	cp.Senders = normalizeSenders(src.Senders)
 	if cp.Senders == nil {
 		cp.Senders = []ChatMessageSender{}
+	}
+	if src.Orchestration != nil && src.Orchestration.Message == "task" {
+		orchCopy := *src.Orchestration
+		cp.Orchestration = &orchCopy
+		return &cp
 	}
 	parsed, parsedSenders, hasParsed := parseRawOrcaMailText(text)
 	if len(cp.Senders) == 0 && len(parsedSenders) > 0 {
@@ -419,7 +574,12 @@ func AgentMailChipSummary(body *ChatBody) string {
 		who = "Worker"
 	}
 	head := "Mail"
-	if who != "" {
+	if orch.Message == "task" {
+		head = "Task"
+		if who != "" {
+			head = "Task from " + who
+		}
+	} else if who != "" {
 		head = "Mail from " + who
 	}
 	if len(orch.Messages) > 1 {
@@ -529,6 +689,16 @@ func parseRawOrcaMailText(text string) (*ChatOrchestrationMail, []ChatMessageSen
 	if strings.HasPrefix(trimmed, "──── From: ") ||
 		(strings.HasPrefix(trimmed, "[Orca: ") && strings.Contains(trimmed, "\n──── From: ")) {
 		return parseBannerOrcaMailText(text)
+	}
+	if off, taskID, ok := OrcaDispatchTaskBodyOffset(text); ok {
+		return &ChatOrchestrationMail{
+			Message: "task",
+			TaskID:  taskID,
+			Messages: []ChatMailEnvelope{{
+				Type: "task",
+				Body: strings.TrimSpace(text[off:]),
+			}},
+		}, nil, true
 	}
 	return nil, nil, false
 }

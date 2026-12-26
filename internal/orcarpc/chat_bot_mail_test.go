@@ -186,3 +186,58 @@ func TestOrcaWireAgentMessageSourceUTF16RangesAndShownText(t *testing.T) {
 		t.Fatalf("ExtractToolBotReply = %+v", rep)
 	}
 }
+
+func TestWorkerTaskOrchestrationSchemaAndPreambleStrip(t *testing.T) {
+	dsp := "dsp_worker_42"
+	src := &ChatMessageSource{
+		Kind: "agent",
+		Senders: []ChatMessageSender{{
+			Address:  "orca_session_id:sess_5f1c682d419e4c019a0fdcb01a995533",
+			Name:     "Cozy Designer",
+			Bot:      true,
+			BotID:    "bot_designer",
+			Relation: "coordinator",
+		}},
+		Orchestration: &ChatOrchestrationMail{
+			Message:    "task",
+			RunID:      "run_cozy_9",
+			TaskID:     "task_cozy_9",
+			DispatchID: &dsp,
+		},
+	}
+	brief := "You are working inside Orca, a multi-agent IDE. You are a dispatched worker.\n" +
+		"Your coordinator receives mail you send with no recipient.\n" +
+		"Your task ID is: task_cozy_9\n\n" +
+		"=== CLI COMMANDS ===\n```sh\ngorca orchestration check\n```\n\n" +
+		"=== TASK ===\nAudit Cozy Sort card shadows and export tokens."
+
+	upgraded := AttachAgentMailContentRanges(src, brief)
+	rawJSON, err := json.Marshal(upgraded)
+	if err != nil {
+		t.Fatalf("marshal task source: %v", err)
+	}
+	var wire map[string]any
+	if err := json.Unmarshal(rawJSON, &wire); err != nil {
+		t.Fatalf("unmarshal task source: %v", err)
+	}
+	orch, _ := wire["orchestration"].(map[string]any)
+	if orch["message"] != "task" || orch["runId"] != "run_cozy_9" || orch["taskId"] != "task_cozy_9" || orch["dispatchId"] != "dsp_worker_42" {
+		t.Fatalf("Orca taskSchema mismatch: %+v", orch)
+	}
+	if _, hasMessages := orch["messages"]; hasMessages {
+		t.Fatalf("Orca taskSchema must omit messages field, got %+v", orch)
+	}
+
+	body := &ChatBody{
+		Kind:   "message",
+		Role:   "user",
+		Blocks: []ChatBlock{{Type: "text", Text: brief}},
+		From:   upgraded,
+	}
+	if shown := body.ShownText(); shown != "Audit Cozy Sort card shadows and export tokens." {
+		t.Fatalf("expected ShownText to strip worker preamble, got %q", shown)
+	}
+	if chip := AgentMailChipSummary(body); chip != "Task from Cozy Designer · Audit Cozy Sort card shadows and export tokens." {
+		t.Fatalf("AgentMailChipSummary = %q", chip)
+	}
+}
