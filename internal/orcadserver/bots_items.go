@@ -194,17 +194,276 @@ func setItemStatusTx(ctx context.Context, tx *sql.Tx, it *botItem, status string
 
 // ---------- views ----------
 
+func (s *runtimeServer) itemBotDirectory(ctx context.Context) (names map[string]string, homes map[string]string) {
+	names = map[string]string{}
+	homes = map[string]string{}
+	bots, err := s.readBots(ctx)
+	if err != nil {
+		return names, homes
+	}
+	for _, b := range bots {
+		id := botString(b, "id")
+		if id == "" {
+			continue
+		}
+		names[id] = botString(b, "name")
+		homes[id] = botString(b, "chatSessionId")
+	}
+	return names, homes
+}
+
+func nullableItemString(s string) any {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	return s
+}
+
+func formatMobileItemQuestionText(asks []itemAsk) string {
+	if len(asks) == 0 {
+		return ""
+	}
+	var lines []string
+	for i, ask := range asks {
+		q := strings.TrimSpace(ask.Text)
+		if q == "" {
+			continue
+		}
+		if len(asks) > 1 {
+			q = fmt.Sprintf("%d. %s", i+1, q)
+		}
+		if len(ask.Options) > 0 {
+			opts := make([]string, 0, len(ask.Options))
+			for j, opt := range ask.Options {
+				label := strings.TrimSpace(opt)
+				if label == "" {
+					continue
+				}
+				if ask.Recommended == j+1 {
+					label += " (recommended)"
+				}
+				opts = append(opts, label)
+			}
+			if len(opts) > 0 {
+				q += " (" + strings.Join(opts, " / ") + ")"
+			}
+		}
+		lines = append(lines, q)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (s *runtimeServer) enrichItemLink(kind, ref string) map[string]any {
+	switch kind {
+	case "dispatch":
+		var title, latest, agent, workerSID any
+		state := "missing"
+		var startedAt, settledAt, report any
+		if s.orchestration != nil {
+			s.orchestration.mu.Lock()
+			if w := s.orchestration.workerLocked(ref); w != nil {
+				title = nullableItemString(workerTitleOf(w))
+				if w.Agent != "" {
+					agent = w.Agent
+				}
+				if w.WorkerSessionID != "" {
+					workerSID = w.WorkerSessionID
+				}
+				if w.CreatedAt > 0 {
+					startedAt = w.CreatedAt
+				}
+				switch {
+				case workerStillLive(w.Status):
+					state = "working"
+				case w.Status == "failed" || w.Status == "error" || w.Outcome == "failed":
+					state = "failed"
+					if w.UpdatedAt > 0 {
+						settledAt = w.UpdatedAt
+					}
+				case w.Status == "stopped" || w.Status == "abandoned":
+					state = "stopped"
+					if w.UpdatedAt > 0 {
+						settledAt = w.UpdatedAt
+					}
+				default:
+					state = "completed"
+					if w.UpdatedAt > 0 {
+						settledAt = w.UpdatedAt
+					}
+				}
+				for idx := len(s.orchestration.state.Messages) - 1; idx >= 0; idx-- {
+					m := s.orchestration.state.Messages[idx]
+					if m != nil && m.DispatchID == ref {
+						if latest == nil {
+							latest = nullableItemString(firstNonempty(m.Subject, m.Body))
+						}
+						if m.Type == "worker_done" && report == nil {
+							report = map[string]any{
+								"subject": firstNonempty(m.Subject, "Worker finished"),
+								"body":    nullableItemString(m.Body),
+							}
+						}
+					}
+				}
+			}
+			s.orchestration.mu.Unlock()
+		}
+		m := map[string]any{
+			"kind":      "dispatch",
+			"ref":       ref,
+			"latest":    latest,
+			"title":     title,
+			"state":     state,
+			"host":      "local",
+			"startedAt": startedAt,
+			"settledAt": settledAt,
+			"report":    report,
+			"pr":        nil,
+		}
+		if agent != nil {
+			m["agent"] = agent
+		}
+		if workerSID != nil {
+			m["sessionId"] = workerSID
+		}
+		return m
+	case "pr":
+		return map[string]any{"kind": "pr", "ref": ref, "pr": nil}
+	case "automation":
+		var name any
+		active := false
+		if store := s.catalog.currentStore(); store != nil {
+			if raw, err := store.ReadRawDomain(context.Background(), "automations"); err == nil && len(raw) > 0 {
+				var doc struct {
+					Automations []map[string]any `json:"automations"`
+				}
+				if json.Unmarshal(raw, &doc) == nil {
+					for _, a := range doc.Automations {
+						if fmt.Sprint(a["id"]) == ref {
+							if n, _ := a["name"].(string); strings.TrimSpace(n) != "" {
+								name = strings.TrimSpace(n)
+							}
+							if en, ok := a["enabled"].(bool); ok {
+								active = en
+							}
+							break
+						}
+					}
+				}
+			}
+		}
+		return map[string]any{"kind": "automation", "ref": ref, "name": name, "active": active}
+	case "file":
+		return map[string]any{"kind": "file", "ref": ref}
+	default:
+		return map[string]any{"kind": kind, "ref": ref}
+	}
+}
+
+func formatMobileItemEvent(e itemEventRow) map[string]any {
+	kind := e.Kind
+	data := map[string]any{}
+	if len(e.Body) > 0 {
+		_ = json.Unmarshal(e.Body, &data)
+	}
+	if data == nil {
+		data = map[string]any{}
+	}
+	switch kind {
+	case "created":
+		kind = "made"
+	case "closed":
+		kind = "status"
+		if _, ok := data["to"]; !ok {
+			if st, ok := data["status"]; ok {
+				data["to"] = st
+			}
+		}
+	case "made", "edited", "status", "commented", "linked", "reassigned", "snoozed", "unsnoozed", "wait_ended":
+	default:
+		kind = "edited"
+	}
+	var actor map[string]any
+	switch e.Actor.Kind {
+	case "bot":
+		actor = map[string]any{
+			"kind":   "bot",
+			"botId":  e.Actor.BotID,
+			"chatId": e.Actor.SessionID,
+		}
+	case "owner":
+		actor = map[string]any{"kind": "owner"}
+		if e.Actor.Via != "" {
+			actor["device"] = e.Actor.Via
+		}
+	default:
+		why := firstNonempty(e.Actor.Why, e.Actor.From, "system")
+		actor = map[string]any{"kind": "orca", "why": why}
+	}
+	return map[string]any{
+		"id":    strconv.FormatInt(e.ID, 10),
+		"kind":  kind,
+		"actor": actor,
+		"data":  data,
+		"at":    e.At,
+	}
+}
+
 func (s *runtimeServer) itemView(ctx context.Context, q interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }, it botItem, withEvents bool, after int64,
 ) map[string]any {
+	botNames, botHomes := s.itemBotDirectory(ctx)
+	ownerName := nullableItemString(botNames[it.OwnerBotID])
+	chatKind := "chat"
+	var chatTitle any
+	if it.ChatID != "" && it.ChatID == botHomes[it.OwnerBotID] {
+		chatKind = "home"
+	}
+	if s.agentSessions != nil && it.ChatID != "" {
+		s.agentSessions.mu.Lock()
+		if rec := s.agentSessions.sessions[it.ChatID]; rec != nil {
+			if rec.Bot != nil && rec.Bot.Home {
+				chatKind = "home"
+			}
+			if strings.TrimSpace(rec.Title) != "" {
+				chatTitle = strings.TrimSpace(rec.Title)
+			}
+		}
+		s.agentSessions.mu.Unlock()
+	}
+	var madeBy any
+	if it.MadeBy.Valid && it.MadeBy.String != "" {
+		makerBot := s.botOfChat(it.MadeBy.String)
+		if makerBot == "" {
+			makerBot = it.OwnerBotID
+		}
+		madeBy = map[string]any{
+			"botId":  makerBot,
+			"name":   nullableItemString(botNames[makerBot]),
+			"chatId": it.MadeBy.String,
+		}
+	}
+	var othersLast int64
+	_ = q.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM item_events WHERE item_uid = ? AND actor NOT LIKE '%"kind":"owner"%'`, it.UID).Scan(&othersLast)
+
 	v := map[string]any{
 		"uid": it.UID, "number": it.Number, "botId": it.OwnerBotID, "chatId": it.ChatID, "source": it.Source,
-		"title": it.Title, "description": it.Description.String, "doneMeans": it.DoneMeans.String,
-		"status": it.Status, "version": it.Version, "lastActivityAt": it.LastActivityAt,
-		"createdAt": it.CreatedAt, "updatedAt": it.UpdatedAt, "linkAs": fmt.Sprintf("item:%d", it.Number),
+		"owner":    map[string]any{"botId": it.OwnerBotID, "name": ownerName},
+		"assignee": map[string]any{"kind": "bot", "botId": it.OwnerBotID, "name": ownerName},
+		"chat":     map[string]any{"id": it.ChatID, "kind": chatKind, "title": chatTitle},
+		"madeBy":   madeBy,
+		"title":    it.Title, "description": it.Description.String, "doneMeans": it.DoneMeans.String,
+		"status": it.Status, "version": it.Version,
+		"lastEventId":       strconv.FormatInt(it.LastEventID, 10),
+		"othersLastEventId": strconv.FormatInt(othersLast, 10),
+		"lastActivityAt":    it.LastActivityAt,
+		"createdAt":         it.CreatedAt, "updatedAt": it.UpdatedAt, "linkAs": fmt.Sprintf("item:%d", it.Number),
 		"links": []any{}, "questions": []any{},
+		"question":  nil,
+		"wait":      nil,
+		"closeNote": nil,
 	}
 	for k, n := range map[string]sql.NullInt64{"closedAt": it.ClosedAt, "snoozedUntil": it.SnoozedUntil, "openedAt": it.OpenedAt} {
 		if n.Valid {
@@ -221,7 +480,7 @@ func (s *runtimeServer) itemView(ctx context.Context, q interface {
 		for rows.Next() {
 			var kind, ref string
 			if rows.Scan(&kind, &ref) == nil {
-				links = append(links, map[string]any{"kind": kind, "ref": ref})
+				links = append(links, s.enrichItemLink(kind, ref))
 			}
 		}
 		_ = rows.Close()
@@ -238,17 +497,23 @@ func (s *runtimeServer) itemView(ctx context.Context, q interface {
 			if json.Unmarshal([]byte(body), &b) == nil && len(b.Asks) > 0 {
 				v["questions"] = b.Asks
 				v["questionEvent"] = it.QuestionEvent.Int64
+				v["question"] = map[string]any{
+					"eventId": strconv.FormatInt(it.QuestionEvent.Int64, 10),
+					"text":    formatMobileItemQuestionText(b.Asks),
+				}
 			}
 		}
 	}
 	if it.Status == "waiting" && it.WaitEvent.Valid {
 		var body string
-		if q.QueryRowContext(ctx, `SELECT body FROM item_events WHERE id = ?`, it.WaitEvent.Int64).Scan(&body) == nil {
+		var waitAt int64
+		if q.QueryRowContext(ctx, `SELECT body, at FROM item_events WHERE id = ?`, it.WaitEvent.Int64).Scan(&body, &waitAt) == nil {
 			var b struct {
 				Note string `json:"note"`
 			}
 			_ = json.Unmarshal([]byte(body), &b)
 			v["waitingOn"] = b.Note
+			v["wait"] = map[string]any{"text": b.Note, "at": waitAt}
 		}
 	}
 	if withEvents {
@@ -313,7 +578,7 @@ func itemIsStale(it botItem, days map[string]int) bool {
 }
 
 // itemLinksFor reads the links of a page of items in one query.
-func itemLinksFor(ctx context.Context, db *sql.DB, items []botItem) map[string][]any {
+func (s *runtimeServer) itemLinksFor(ctx context.Context, db *sql.DB, items []botItem) map[string][]any {
 	out := map[string][]any{}
 	if len(items) == 0 {
 		return out
@@ -333,7 +598,7 @@ func itemLinksFor(ctx context.Context, db *sql.DB, items []botItem) map[string][
 	for rows.Next() {
 		var uid, kind, ref string
 		if rows.Scan(&uid, &kind, &ref) == nil {
-			out[uid] = append(out[uid], map[string]any{"kind": kind, "ref": ref})
+			out[uid] = append(out[uid], s.enrichItemLink(kind, ref))
 		}
 	}
 	return out
@@ -609,7 +874,31 @@ func (s *runtimeServer) itemShowView(ctx context.Context, ref string, events boo
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"item": s.itemView(ctx, db, it, events, after)}, nil
+	v := s.itemView(ctx, db, it, events, after)
+	res := map[string]any{"item": v}
+	if events {
+		rawEvs, _ := v["events"].([]itemEventRow)
+		mobileEvs := make([]map[string]any, 0, len(rawEvs))
+		for _, e := range rawEvs {
+			mobileEvs = append(mobileEvs, formatMobileItemEvent(e))
+		}
+		res["events"] = mobileEvs
+		if next, ok := v["nextEventsAfter"].(int64); ok && next > 0 {
+			res["nextCursor"] = strconv.FormatInt(next, 10)
+		}
+	}
+	return res, nil
+}
+
+func (s *runtimeServer) botItemsSeenEventID(ctx context.Context, botID string) string {
+	if bots, err := s.readBots(ctx); err == nil {
+		if _, b := findBot(bots, botID); b != nil {
+			if seen := botString(b, "itemsSeenEventId"); seen != "" {
+				return seen
+			}
+		}
+	}
+	return "0"
 }
 
 func (s *runtimeServer) itemsList(ctx context.Context, botID, chat string, p itemParams) (any, error) {
@@ -654,14 +943,30 @@ func (s *runtimeServer) itemsList(ctx context.Context, botID, chat string, p ite
 		items = append(items, it)
 	}
 	_ = rows.Close()
-	out := map[string]any{"items": []any{}, "nextCursor": nil}
+	counts := map[string]int{}
+	if crows, cerr := db.QueryContext(ctx, `SELECT status, COUNT(*) FROM items WHERE owner_bot_id = ? GROUP BY status`, botID); cerr == nil {
+		for crows.Next() {
+			var st string
+			var cnt int
+			if crows.Scan(&st, &cnt) == nil {
+				counts[st] = cnt
+			}
+		}
+		_ = crows.Close()
+	}
+	out := map[string]any{
+		"items":       []any{},
+		"nextCursor":  nil,
+		"counts":      counts,
+		"seenEventId": s.botItemsSeenEventID(ctx, botID),
+	}
 	if len(items) > limit {
 		items = items[:limit]
 		out["nextCursor"] = items[len(items)-1].Number
 	}
 	views := make([]any, 0, len(items))
 	staleDays := s.itemStaleDays(ctx)
-	links := itemLinksFor(ctx, db, items)
+	links := s.itemLinksFor(ctx, db, items)
 	for _, it := range items {
 		v := s.itemView(ctx, db, it, false, 0)
 		v["links"] = links[it.UID]
@@ -1053,15 +1358,24 @@ func (s *runtimeServer) itemsLink(ctx context.Context, raw json.RawMessage) (any
 // ---------- the owner's methods ----------
 
 type ownerItemParams struct {
-	BotID   string   `json:"botId"`
-	Item    any      `json:"item"`
-	ID      string   `json:"id"`
-	Status  string   `json:"status"`
-	All     bool     `json:"all"`
-	ChatID  string   `json:"chatId"`
-	ChatIDs []string `json:"chatIds"`
-	Text    string   `json:"text"`
-	Answer  *struct {
+	BotID        string   `json:"botId"`
+	Item         any      `json:"item"`
+	Items        []any    `json:"items"`
+	ID           string   `json:"id"`
+	Status       string   `json:"status"`
+	All          bool     `json:"all"`
+	ClosedOnly   bool     `json:"closedOnly"`
+	NeedsYouOnly bool     `json:"needsYouOnly"`
+	ClosedCursor string   `json:"closedCursor"`
+	After        any      `json:"after"`
+	Before       any      `json:"before"`
+	Newest       bool     `json:"newest"`
+	ChatID       string   `json:"chatId"`
+	ChatIDs      []string `json:"chatIds"`
+	Text         string   `json:"text"`
+	Note         string   `json:"note"`
+	Reason       string   `json:"reason"`
+	Answer       *struct {
 		Ask    int    `json:"ask"`
 		Option string `json:"option"`
 	} `json:"answer"`
@@ -1074,6 +1388,28 @@ type ownerItemParams struct {
 
 func (p ownerItemParams) ref() string {
 	return itemParams{ID: p.ID, Item: p.Item}.ref()
+}
+
+func (p ownerItemParams) refs() []string {
+	if r := p.ref(); r != "" {
+		return []string{r}
+	}
+	var out []string
+	for _, raw := range p.Items {
+		switch v := raw.(type) {
+		case string:
+			if strings.TrimSpace(v) != "" {
+				out = append(out, strings.TrimSpace(v))
+			}
+		case float64:
+			out = append(out, strconv.FormatInt(int64(v), 10))
+		case map[string]any:
+			if r := (itemParams{Item: v["item"]}).ref(); r != "" {
+				out = append(out, r)
+			}
+		}
+	}
+	return out
 }
 
 func (s *runtimeServer) parseOwnerItemRequest(ctx context.Context, raw json.RawMessage) (ownerItemParams, string, error) {
@@ -1094,11 +1430,112 @@ func (s *runtimeServer) ownerItemsList(ctx context.Context, raw json.RawMessage)
 	if p.BotID == "" {
 		return nil, botErr("invalid_argument", "Missing bot id")
 	}
-	chat := p.ChatID
-	if chat == "" && len(p.ChatIDs) == 1 {
-		chat = p.ChatIDs[0]
+	db, err := s.botItemsDB()
+	if err != nil {
+		return nil, err
 	}
-	return s.itemsList(ctx, p.BotID, chat, itemParams{Status: p.Status, All: p.All, Limit: p.Limit})
+	if p.ChatIDs != nil && len(p.ChatIDs) == 0 && p.ChatID == "" {
+		return map[string]any{
+			"items":       []any{},
+			"nextCursor":  nil,
+			"counts":      map[string]int{},
+			"seenEventId": s.botItemsSeenEventID(ctx, p.BotID),
+		}, nil
+	}
+	query := `SELECT ` + itemColumns + ` FROM items WHERE owner_bot_id = ?`
+	args := []any{p.BotID}
+	countWhere := `owner_bot_id = ?`
+	countArgs := []any{p.BotID}
+	if p.ChatID != "" {
+		query += ` AND chat_id = ?`
+		args = append(args, p.ChatID)
+		countWhere += ` AND chat_id = ?`
+		countArgs = append(countArgs, p.ChatID)
+	} else if len(p.ChatIDs) > 0 {
+		marks := make([]string, len(p.ChatIDs))
+		for i, cid := range p.ChatIDs {
+			marks[i] = "?"
+			args = append(args, cid)
+			countArgs = append(countArgs, cid)
+		}
+		clause := ` AND chat_id IN (` + strings.Join(marks, ",") + `)`
+		query += clause
+		countWhere += clause
+	}
+	switch {
+	case p.NeedsYouOnly:
+		query += ` AND status = 'needs_you'`
+	case p.ClosedOnly:
+		query += ` AND status IN ('done','canceled')`
+	case p.Status != "":
+		if st := itemStatuses[p.Status]; st != "" {
+			query += ` AND status = ?`
+			args = append(args, st)
+		}
+	default:
+		// Owner views (Orca Mobile & Desktop) show open items together with closed items.
+	}
+	if c, ok := intValue64(p.ClosedCursor); ok && c > 0 {
+		query += ` AND number < ?`
+		args = append(args, c)
+	}
+	limit := p.Limit
+	if limit <= 0 || limit > itemListMax {
+		limit = itemListMax
+	}
+	query += ` ORDER BY CASE WHEN status IN ('done','canceled') THEN 1 ELSE 0 END ASC, number DESC LIMIT ?`
+	args = append(args, limit+1)
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	var items []botItem
+	for rows.Next() {
+		it, err := scanItem(rows)
+		if err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		items = append(items, it)
+	}
+	_ = rows.Close()
+
+	counts := map[string]int{}
+	if !p.NeedsYouOnly {
+		if crows, cerr := db.QueryContext(ctx, `SELECT status, COUNT(*) FROM items WHERE `+countWhere+` GROUP BY status`, countArgs...); cerr == nil {
+			for crows.Next() {
+				var st string
+				var cnt int
+				if crows.Scan(&st, &cnt) == nil {
+					counts[st] = cnt
+				}
+			}
+			_ = crows.Close()
+		}
+	}
+	out := map[string]any{
+		"items":       []any{},
+		"nextCursor":  nil,
+		"counts":      counts,
+		"seenEventId": s.botItemsSeenEventID(ctx, p.BotID),
+	}
+	if len(items) > limit {
+		items = items[:limit]
+		lastNum := items[len(items)-1].Number
+		out["nextCursor"] = lastNum
+		out["nextClosedCursor"] = strconv.FormatInt(lastNum, 10)
+	}
+	views := make([]any, 0, len(items))
+	staleDays := s.itemStaleDays(ctx)
+	links := s.itemLinksFor(ctx, db, items)
+	for _, it := range items {
+		v := s.itemView(ctx, db, it, false, 0)
+		v["links"] = links[it.UID]
+		v["stale"] = itemIsStale(it, staleDays)
+		views = append(views, v)
+	}
+	out["items"] = views
+	return out, nil
 }
 
 func (s *runtimeServer) ownerItemsShow(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -1106,7 +1543,8 @@ func (s *runtimeServer) ownerItemsShow(ctx context.Context, raw json.RawMessage)
 	if err != nil {
 		return nil, err
 	}
-	return s.itemShowView(ctx, p.ref(), true, 0)
+	after, _ := intValue64(p.After)
+	return s.itemShowView(ctx, p.ref(), true, after)
 }
 
 // ownerItemsComment: the owner's comment or answer. It owes the bot item mail, and an item that
@@ -1176,72 +1614,125 @@ func (s *runtimeServer) ownerItemsStatus(ctx context.Context, raw json.RawMessag
 	if status == "" {
 		return nil, botErr("invalid_argument", "Unknown status "+p.Status)
 	}
-	var uid string
-	changed := false
+	refs := p.refs()
+	if len(refs) == 0 {
+		return nil, botErr("invalid_argument", "Missing item")
+	}
+	note := strings.TrimSpace(firstNonempty(p.Note, p.Reason, p.Text))
+	if err := checkItemText("note", note, itemTextMax); err != nil {
+		return nil, err
+	}
+	var lastUID string
+	var closedUIDs []string
 	err = s.itemTx(ctx, func(tx *sql.Tx) error {
-		it, err := loadItemTx(ctx, tx, p.ref())
-		if err != nil {
-			return err
+		for _, ref := range refs {
+			it, err := loadItemTx(ctx, tx, ref)
+			if err != nil {
+				return err
+			}
+			lastUID = it.UID
+			if it.Status == status {
+				continue
+			}
+			evBody := map[string]any{"from": it.Status, "to": status}
+			if note != "" {
+				evBody["note"] = note
+			}
+			if _, err := addItemEventTx(ctx, tx, &it, "status", itemActor{Kind: "owner", Via: via}, evBody, true); err != nil {
+				return err
+			}
+			ev := it.LastEventID
+			closed := sql.NullInt64{}
+			closeNote := it.CloseNote
+			if status == "done" || status == "canceled" {
+				closed = sql.NullInt64{Int64: time.Now().UnixMilli(), Valid: true}
+				closedUIDs = append(closedUIDs, it.UID)
+				if note != "" {
+					closeNote = sql.NullString{String: note, Valid: true}
+				}
+			}
+			waitEvent := sql.NullInt64{}
+			if status == "waiting" {
+				waitEvent = sql.NullInt64{Int64: ev, Valid: true} // so the check-back can find it
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE items SET status = ?, closed_at = ?, close_note = ?, question_event = NULL, wait_event = ? WHERE uid = ?`, status, closed, closeNote, waitEvent, it.UID); err != nil {
+				return err
+			}
 		}
-		uid = it.UID
-		if it.Status == status {
-			return nil
-		}
-		changed = true
-		if _, err := addItemEventTx(ctx, tx, &it, "status", itemActor{Kind: "owner", Via: via}, map[string]any{"from": it.Status, "to": status}, true); err != nil {
-			return err
-		}
-		ev := it.LastEventID
-		closed := sql.NullInt64{}
-		if status == "done" || status == "canceled" {
-			closed = sql.NullInt64{Int64: time.Now().UnixMilli(), Valid: true}
-		}
-		waitEvent := sql.NullInt64{}
-		if status == "waiting" {
-			waitEvent = sql.NullInt64{Int64: ev, Valid: true} // so the check-back can find it
-		}
-		_, err = tx.ExecContext(ctx, `UPDATE items SET status = ?, closed_at = ?, question_event = NULL, wait_event = ? WHERE uid = ?`, status, closed, waitEvent, it.UID)
-		return err
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	s.deliverOwedItemMail(ctx)
-	if changed && (status == "done" || status == "canceled") {
+	for _, uid := range closedUIDs {
 		s.journalItemClosed(ctx, uid)
 	}
-	return s.itemShowView(ctx, uid, false, 0)
+	return s.itemShowView(ctx, lastUID, false, 0)
 }
 
 func (s *runtimeServer) ownerItemsSnooze(ctx context.Context, raw json.RawMessage) (any, error) {
-	p, _, err := s.parseOwnerItemRequest(ctx, raw)
+	p, via, err := s.parseOwnerItemRequest(ctx, raw)
 	if err != nil {
 		return nil, err
+	}
+	refs := p.refs()
+	if len(refs) == 0 {
+		return nil, botErr("invalid_argument", "Missing item")
 	}
 	until := sql.NullInt64{}
 	if n, ok := intValue64(p.Until); ok && n > 0 {
 		until = sql.NullInt64{Int64: n, Valid: true}
 	}
-	var uid string
+	var lastUID string
 	err = s.itemTx(ctx, func(tx *sql.Tx) error {
-		it, err := loadItemTx(ctx, tx, p.ref())
-		if err != nil {
-			return err
+		for _, ref := range refs {
+			it, err := loadItemTx(ctx, tx, ref)
+			if err != nil {
+				return err
+			}
+			lastUID = it.UID
+			if _, err := tx.ExecContext(ctx, `UPDATE items SET snoozed_until = ? WHERE uid = ?`, until, it.UID); err != nil {
+				return err
+			}
+			evKind := "unsnoozed"
+			evBody := map[string]any{}
+			if until.Valid {
+				evKind = "snoozed"
+				evBody["until"] = until.Int64
+			}
+			if _, err := addItemEventTx(ctx, tx, &it, evKind, itemActor{Kind: "owner", Via: via}, evBody, false); err != nil {
+				return err
+			}
 		}
-		uid = it.UID
-		_, err = tx.ExecContext(ctx, `UPDATE items SET snoozed_until = ? WHERE uid = ?`, until, it.UID)
-		return err
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return s.itemShowView(ctx, uid, false, 0)
+	return s.itemShowView(ctx, lastUID, false, 0)
 }
 
 func (s *runtimeServer) ownerItemsOpened(ctx context.Context, raw json.RawMessage) (any, error) {
 	p, _, err := s.parseOwnerItemRequest(ctx, raw)
 	if err != nil {
 		return nil, err
+	}
+	if p.ref() == "" && p.BotID != "" {
+		db, err := s.botItemsDB()
+		if err != nil {
+			return nil, err
+		}
+		var maxID int64
+		_ = db.QueryRowContext(ctx, `SELECT COALESCE(MAX(e.id), 0) FROM item_events e JOIN items i ON i.uid = e.item_uid WHERE i.owner_bot_id = ?`, p.BotID).Scan(&maxID)
+		seen := strconv.FormatInt(maxID, 10)
+		_ = s.mutateBotDomains(ctx, func(d *botDomains) error {
+			if _, b := findBot(d.Bots, p.BotID); b != nil {
+				b["itemsSeenEventId"] = seen
+			}
+			return nil
+		})
+		return map[string]any{"opened": true, "seenEventId": seen}, nil
 	}
 	var uid string
 	err = s.itemTx(ctx, func(tx *sql.Tx) error {

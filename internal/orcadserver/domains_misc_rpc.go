@@ -1514,6 +1514,27 @@ func (s *runtimeServer) buildWorktreePSUncoalesced(ctx context.Context, filterWT
 			}
 		}
 	}
+	var workerBySession map[string]orchWorker
+	var runningWorkers []orchWorker
+	if s.orchestration != nil {
+		s.orchestration.mu.Lock()
+		for _, w := range s.orchestration.state.Workers {
+			if w == nil {
+				continue
+			}
+			if w.WorkerSessionID != "" {
+				if workerBySession == nil {
+					workerBySession = make(map[string]orchWorker)
+				}
+				workerBySession[w.WorkerSessionID] = *w
+			}
+			if w.Status == "running" {
+				runningWorkers = append(runningWorkers, *w)
+			}
+		}
+		s.orchestration.mu.Unlock()
+	}
+	emittedSessions := make(map[string]bool)
 	if s.agentSessions != nil {
 		nowSessMS := time.Now().UnixMilli()
 		s.agentSessions.mu.Lock()
@@ -1547,6 +1568,12 @@ func (s *runtimeServer) buildWorktreePSUncoalesced(ctx context.Context, filterWT
 				}
 			}
 			convName := orcarpc.ConversationTitleOrEmpty(rec.Title, rec.Agent)
+			if convName == "" {
+				if w, ok := workerBySession[rec.SessionID]; ok {
+					convName = workerTitleOf(&w)
+				}
+			}
+			emittedSessions[rec.SessionID] = true
 			extraRows = append(extraRows, agentRow{
 				wtID: rec.WorktreeID,
 				row: orcarpc.WorktreeAgentRow{
@@ -1574,37 +1601,62 @@ func (s *runtimeServer) buildWorktreePSUncoalesced(ctx context.Context, filterWT
 		}
 		s.agentSessions.mu.Unlock()
 	}
-	if s.orchestration != nil {
-		s.orchestration.mu.Lock()
-		for _, w := range s.orchestration.state.Workers {
-			if w.Status != "running" {
-				continue
+	for i := range runningWorkers {
+		w := &runningWorkers[i]
+		// Structured chat workers run inside agentSessions with a synthetic mailbox handle
+		// (`term_<hex>`), not a live PTY. Never emit a phantom HasLivePty terminal row for them.
+		if w.ChatLineage || w.WorkerSessionID != "" {
+			if w.WorkerSessionID != "" && !emittedSessions[w.WorkerSessionID] {
+				title := workerTitleOf(w)
+				extraRows = append(extraRows, agentRow{
+					wtID: w.WorktreeID,
+					row: orcarpc.WorktreeAgentRow{
+						PaneKey:             w.WorkerSessionID,
+						OrcaSessionID:       w.WorkerSessionID,
+						State:               "working",
+						AgentType:           firstNonempty(w.Agent, "worker"),
+						ConversationName:    title,
+						Prompt:              w.Prompt,
+						UpdatedAt:           w.UpdatedAt,
+						StructuredHostOwned: true,
+					},
+					proc: orcarpc.WorktreeProcess{
+						ID:         w.WorkerSessionID,
+						WorktreeID: w.WorktreeID,
+						SessionID:  w.WorkerSessionID,
+						Agent:      firstNonempty(w.Agent, "worker"),
+						Name:       firstNonempty(title, w.Agent, "Worker"),
+						Status:     "working",
+						Summary:    w.Prompt,
+						UpdatedAt:  w.UpdatedAt,
+					},
+				})
 			}
-			extraRows = append(extraRows, agentRow{
-				wtID: w.WorktreeID,
-				row: orcarpc.WorktreeAgentRow{
-					PaneKey:     firstNonempty(w.TerminalHandle, w.ID),
-					Address:     w.TerminalHandle,
-					State:       "working",
-					AgentType:   firstNonempty(w.Agent, "worker"),
-					Prompt:      w.Prompt,
-					DisplayName: w.ID,
-					UpdatedAt:   w.UpdatedAt,
-					HasLivePty:  w.TerminalHandle != "",
-				},
-				proc: orcarpc.WorktreeProcess{
-					ID:             w.ID,
-					WorktreeID:     w.WorktreeID,
-					TerminalHandle: w.TerminalHandle,
-					Agent:          firstNonempty(w.Agent, "worker"),
-					Name:           w.ID,
-					Status:         "working",
-					Summary:        w.Prompt,
-					UpdatedAt:      w.UpdatedAt,
-				},
-			})
+			continue
 		}
-		s.orchestration.mu.Unlock()
+		extraRows = append(extraRows, agentRow{
+			wtID: w.WorktreeID,
+			row: orcarpc.WorktreeAgentRow{
+				PaneKey:     firstNonempty(w.TerminalHandle, w.ID),
+				Address:     w.TerminalHandle,
+				State:       "working",
+				AgentType:   firstNonempty(w.Agent, "worker"),
+				Prompt:      w.Prompt,
+				DisplayName: w.ID,
+				UpdatedAt:   w.UpdatedAt,
+				HasLivePty:  w.TerminalHandle != "",
+			},
+			proc: orcarpc.WorktreeProcess{
+				ID:             w.ID,
+				WorktreeID:     w.WorktreeID,
+				TerminalHandle: w.TerminalHandle,
+				Agent:          firstNonempty(w.Agent, "worker"),
+				Name:           w.ID,
+				Status:         "working",
+				Summary:        w.Prompt,
+				UpdatedAt:      w.UpdatedAt,
+			},
+		})
 	}
 
 	childIDsByParent := make(map[string][]string)

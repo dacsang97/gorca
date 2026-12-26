@@ -131,7 +131,7 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 	if botItemMethods[m] {
 		if !enabled {
 			if m == "bots.items.owner.list" || m == "bots.items.list" {
-				return map[string]any{"items": []any{}, "nextCursor": nil}, nil, true
+				return map[string]any{"items": []any{}, "nextCursor": nil, "counts": map[string]int{}, "seenEventId": "0"}, nil, true
 			}
 			return nil, errBotsDisabled(), true
 		}

@@ -435,6 +435,14 @@ func (s *runtimeServer) dispatchOrchestration(ctx context.Context, principal *pa
 	case "orchestration.callerShow":
 		return map[string]any{"caller": nil}, nil, true
 
+	case "orchestration.partyLocation", "orchestration.partyOpen":
+		out, rpcErr := s.orchestrationPartyLocation(ctx, req.Method == "orchestration.partyOpen", req.Params)
+		return out, rpcErr, true
+
+	case "orchestration.sessionWorkers":
+		out := s.orchestrationSessionWorkers(req.Params)
+		return out, nil, true
+
 	case "orchestration.runCreate":
 		var p struct {
 			Title     string `json:"title"`

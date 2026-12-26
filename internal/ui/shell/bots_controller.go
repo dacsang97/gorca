@@ -790,6 +790,7 @@ func (a *App) keepNewerChats(details map[string]*bots.Detail, began time.Time) {
 	for id, d := range details {
 		if shown := a.Bots.Details[id]; shown != nil && a.botsMeta.chatsRead[id].After(began) {
 			d.Chats = shown.Chats
+			d.Work = mergeBotWork(d.Work, shown.Work)
 		}
 	}
 }
@@ -819,7 +820,7 @@ func (a *App) loadBotPage(b bots.Bot) *bots.Detail {
 	var items struct {
 		Items []bots.Item `json:"items"`
 	}
-	if a.botsCallFor(b.MachineID, botsCallTimeout, "bots.items.owner.list", map[string]any{"botId": b.ID}, &items) == nil {
+	if a.botsCallFor(b.MachineID, botsCallTimeout, "bots.items.owner.list", map[string]any{"botId": b.ID, "all": true, "limit": 200}, &items) == nil {
 		d.Items = items.Items
 	}
 	var tools struct {
@@ -1387,32 +1388,402 @@ func (a *App) botOfWorkspace(machineID, worktreeID string) *bots.Bot {
 	return nil
 }
 
-// openBotAgent shows an agent that runs in a bot's home as that bot's chat in Bots, where a
-// bot's chats live, and one that runs in a group's folder as that group's room. It reports false
-// for an agent of any other workspace.
+// openBotAgent shows an agent that belongs to a bot (home chat, side chat, or worker session)
+// in the Bots section, or a group folder/member session in that group's room.
 func (a *App) openBotAgent(ag *state.AgentItem) bool {
-	if b := a.botOfWorkspace(ag.MachineID, ag.WorktreeID); b != nil {
+	if ag == nil || a.Bots == nil {
+		return false
+	}
+	openMatchedBot := func(b bots.Bot, chatID string) bool {
 		id, home := b.ID, b.ChatSessionID
 		a.selectBot(id)
-		// The chat may be newer than the list last read; its tab shows without it.
-		if ag.SessionID != "" && ag.SessionID != home {
-			a.Bots.ChatID = ag.SessionID
+		if chatID != "" && chatID != home {
+			a.Bots.ChatID = chatID
 			go a.refreshBots(false, id)
 		}
 		a.SetActiveSection(apprail.SectionBots)
+		a.touchBots()
 		return true
 	}
-	if a.Bots == nil || ag.WorktreeID == "" {
-		return false
+	if b := a.botOfWorkspace(ag.MachineID, ag.WorktreeID); b != nil {
+		return openMatchedBot(*b, ag.SessionID)
 	}
-	for _, g := range a.Bots.Groups {
-		if g.MachineID == ag.MachineID && g.FolderWorkspaceID != "" && "folder:"+strings.TrimPrefix(g.FolderWorkspaceID, "folder:") == ag.WorktreeID {
-			a.openBotRoom(g.ID, "", 0)
-			a.SetActiveSection(apprail.SectionBots)
-			return true
+	if ag.WorktreeID != "" {
+		for _, g := range a.Bots.Groups {
+			if g.MachineID == ag.MachineID && g.FolderWorkspaceID != "" && "folder:"+strings.TrimPrefix(g.FolderWorkspaceID, "folder:") == ag.WorktreeID {
+				a.openBotRoom(g.ID, "", 0)
+				a.SetActiveSection(apprail.SectionBots)
+				return true
+			}
+		}
+	}
+	if ag.SessionID != "" {
+		for _, g := range a.Bots.Groups {
+			if g.MachineID != ag.MachineID {
+				continue
+			}
+			for _, m := range g.Members {
+				if m.SessionID == ag.SessionID {
+					a.openBotRoom(g.ID, "", 0)
+					a.SetActiveSection(apprail.SectionBots)
+					return true
+				}
+			}
+		}
+		for _, b := range a.Bots.Bots {
+			if b.MachineID != ag.MachineID {
+				continue
+			}
+			if b.ChatSessionID != "" && b.ChatSessionID == ag.SessionID {
+				return openMatchedBot(b, "")
+			}
+			d := a.Bots.Detail(b.ID)
+			for _, ch := range d.Chats {
+				if ch.ID == ag.SessionID {
+					if ch.GroupID != "" {
+						a.openBotRoom(ch.GroupID, "", 0)
+						a.SetActiveSection(apprail.SectionBots)
+						return true
+					}
+					if ch.Home {
+						return openMatchedBot(b, "")
+					}
+					return openMatchedBot(b, ch.ID)
+				}
+			}
+			for _, w := range d.Work {
+				if w.SessionID != "" && w.SessionID == ag.SessionID {
+					return openMatchedBot(b, w.SessionID)
+				}
+			}
+		}
+	}
+	if ag.TerminalHandle != "" {
+		for _, b := range a.Bots.Bots {
+			if b.MachineID != ag.MachineID {
+				continue
+			}
+			d := a.Bots.Detail(b.ID)
+			for _, w := range d.Work {
+				if w.Terminal != "" && w.Terminal == ag.TerminalHandle {
+					if w.SessionID != "" {
+						return openMatchedBot(b, w.SessionID)
+					}
+					if !a.isKnownLiveMachineTerminal(ag.MachineID, ag.TerminalHandle) {
+						return openMatchedBot(b, w.ChatID)
+					}
+				}
+			}
 		}
 	}
 	return false
+}
+
+func (a *App) structuredBotWorkerTerminals() map[string]bots.Work {
+	if a.Bots == nil {
+		return nil
+	}
+	var out map[string]bots.Work
+	for _, b := range a.Bots.Bots {
+		d := a.Bots.Details[b.ID]
+		if d == nil {
+			continue
+		}
+		for _, w := range d.Work {
+			if w.Terminal != "" && w.SessionID != "" {
+				if out == nil {
+					out = make(map[string]bots.Work)
+				}
+				out[sidebar.BotHomeKey(b.MachineID, w.Terminal)] = w
+			}
+		}
+	}
+	return out
+}
+
+func (a *App) filterCatalogAgentsForBotWorkers(machineID string, agents []*state.AgentItem) []*state.AgentItem {
+	workers := a.structuredBotWorkerTerminals()
+	if len(workers) == 0 || len(agents) == 0 {
+		return agents
+	}
+	seenSessions := make(map[string]bool, len(agents))
+	for _, ag := range agents {
+		if ag != nil && ag.SessionID != "" && ag.TerminalHandle == "" {
+			seenSessions[ag.SessionID] = true
+		}
+	}
+	out := make([]*state.AgentItem, 0, len(agents))
+	for _, ag := range agents {
+		if ag == nil {
+			continue
+		}
+		if ag.TerminalHandle != "" {
+			if w, ok := workers[sidebar.BotHomeKey(machineID, ag.TerminalHandle)]; ok && w.SessionID != "" {
+				if seenSessions[w.SessionID] {
+					continue
+				}
+				seenSessions[w.SessionID] = true
+				cp := *ag
+				cp.ID = w.SessionID
+				cp.SessionID = w.SessionID
+				cp.TerminalHandle = ""
+				if w.Title != "" && orcarpc.ConversationTitleOrEmpty(cp.Name, cp.Provider) == "" {
+					cp.Name = w.Title
+				}
+				out = append(out, &cp)
+				continue
+			}
+		}
+		out = append(out, ag)
+	}
+	return out
+}
+
+func (a *App) needsBotPrimeOnMachine(machineID string) bool {
+	if a.Bots == nil || !a.botsMeta.enabled.Load() {
+		return false
+	}
+	hasBot := false
+	for _, b := range a.Bots.Bots {
+		if b.MachineID == machineID {
+			hasBot = true
+			if d := a.Bots.Details[b.ID]; d != nil && (len(d.Chats) > 0 || len(d.Work) > 0) {
+				return false
+			}
+		}
+	}
+	return hasBot
+}
+
+func (a *App) isKnownWorkspaceChatTab(machineID, sessionID string) bool {
+	if sessionID == "" {
+		return false
+	}
+	if a.shownMachine() == machineID {
+		if a.Layout != nil {
+			a.Layout.Lock()
+			for _, pane := range a.Layout.AllWorkspacePanes() {
+				for _, tab := range pane.Tabs {
+					if !tab.SavedOnly && tab.Kind == splittree.TabChat && tab.SessionID == sessionID {
+						a.Layout.Unlock()
+						return true
+					}
+				}
+			}
+			a.Layout.Unlock()
+		}
+		a.mu.RLock()
+		for _, inv := range a.hostTabSnapshots {
+			for _, tab := range inv.snap.Tabs {
+				if !tab.SavedOnly && tab.Type == "agent-session" && tab.SessionID == sessionID {
+					a.mu.RUnlock()
+					return true
+				}
+			}
+		}
+		a.mu.RUnlock()
+	}
+	return false
+}
+
+func (a *App) isKnownLiveMachineTerminal(machineID, handle string) bool {
+	if handle == "" {
+		return false
+	}
+	if a.shownMachine() == machineID {
+		if a.Layout != nil {
+			a.Layout.Lock()
+			for _, pane := range a.Layout.AllWorkspacePanes() {
+				for _, tab := range pane.Tabs {
+					if !tab.SavedOnly && tab.Kind == splittree.TabTerminal && tab.TerminalHandle == handle {
+						a.Layout.Unlock()
+						return true
+					}
+				}
+			}
+			a.Layout.Unlock()
+		}
+		a.mu.RLock()
+		for _, inv := range a.hostTabSnapshots {
+			for _, tab := range inv.snap.Tabs {
+				if !tab.SavedOnly && tab.Type == "terminal" && tab.Terminal == handle {
+					a.mu.RUnlock()
+					return true
+				}
+			}
+		}
+		a.mu.RUnlock()
+	}
+	return false
+}
+
+func (a *App) primeBotsForMachine(ctx context.Context, machineID string) {
+	var raw struct {
+		Enabled bool             `json:"enabled"`
+		Bots    []map[string]any `json:"bots"`
+	}
+	if a.callBotRPCOn(ctx, machineID, "bots.list", nil, &raw) != nil || !raw.Enabled {
+		return
+	}
+	type primedBot struct {
+		bot    bots.Bot
+		detail *bots.Detail
+	}
+	primed := make([]primedBot, 0, len(raw.Bots))
+	for _, entry := range raw.Bots {
+		b := bots.BotFromRecord(entry)
+		b.MachineID = machineID
+		b.MachineName = a.botMachineName(machineID)
+		detail := &bots.Detail{}
+		var chatsOut struct{ Chats []bots.Chat }
+		if a.callBotRPCOn(ctx, machineID, "bots.chats", map[string]any{"botId": b.ID}, &chatsOut) == nil {
+			detail.Chats = chatsOut.Chats
+		}
+		var tree struct {
+			Chats []struct {
+				ChatID, Live      string
+				Unseen            bool
+				Running, Finished []struct {
+					DispatchID, Title, State string
+					SessionID, Terminal      string
+					WorktreeID, Agent        string
+				}
+			}
+		}
+		if a.callBotRPCOn(ctx, machineID, "bots.chatTree", map[string]string{"botId": b.ID}, &tree) == nil {
+			for _, row := range tree.Chats {
+				for _, w := range append(row.Running, row.Finished...) {
+					if w.DispatchID == "" {
+						continue
+					}
+					detail.Work = append(detail.Work, bots.Work{
+						DispatchID:   w.DispatchID,
+						ChatID:       row.ChatID,
+						Title:        w.Title,
+						WorkerStatus: w.State,
+						SessionID:    w.SessionID,
+						Terminal:     w.Terminal,
+						WorktreeID:   w.WorktreeID,
+						Agent:        w.Agent,
+					})
+				}
+			}
+		}
+		primed = append(primed, primedBot{bot: b, detail: detail})
+	}
+	if len(primed) == 0 {
+		return
+	}
+	done := make(chan struct{})
+	a.postUI(func() {
+		defer close(done)
+		if a.Bots == nil {
+			return
+		}
+		a.botsMeta.enabled.Store(true)
+		existing := slices.Clone(a.Bots.Bots)
+		for _, pb := range primed {
+			idx := slices.IndexFunc(existing, func(cur bots.Bot) bool { return cur.ID == pb.bot.ID })
+			if idx >= 0 {
+				existing[idx] = pb.bot
+			} else {
+				existing = append(existing, pb.bot)
+			}
+			d := a.Bots.Details[pb.bot.ID]
+			if d == nil {
+				d = &bots.Detail{}
+				a.Bots.Details[pb.bot.ID] = d
+			}
+			if len(pb.detail.Chats) > 0 {
+				d.Chats = pb.detail.Chats
+			}
+			d.Work = mergeBotWork(d.Work, pb.detail.Work)
+		}
+		a.Bots.SetBots(existing)
+		a.touchBots()
+	})
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+}
+
+func (a *App) resolvePartyOnMachine(ctx context.Context, machineID, address string) (kind, sessionID, worktreeID, lost string) {
+	if address == "" {
+		return "", "", "", ""
+	}
+	var out struct {
+		Location *struct {
+			Kind       string `json:"kind"`
+			SessionID  string `json:"sessionId"`
+			WorktreeID string `json:"worktreeId"`
+			Handle     string `json:"handle"`
+		} `json:"location"`
+		Lost string `json:"lost"`
+	}
+	if a.callBotRPCOn(ctx, machineID, "orchestration.partyLocation", map[string]any{"address": address}, &out) != nil {
+		return "", "", "", ""
+	}
+	if out.Location == nil {
+		return "", "", "", out.Lost
+	}
+	return out.Location.Kind, out.Location.SessionID, out.Location.WorktreeID, out.Lost
+}
+
+func (a *App) tryOpenBotAgentAsync(ag state.AgentItem, fallback func()) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), botsCallTimeout)
+		defer cancel()
+		addr := ag.TerminalHandle
+		if addr == "" && ag.SessionID != "" {
+			addr = "orca_session_id:" + ag.SessionID
+		}
+		kind, resolvedSID, resolvedWT, lost := a.resolvePartyOnMachine(ctx, ag.MachineID, addr)
+		if a.needsBotPrimeOnMachine(ag.MachineID) || kind == "chat" {
+			a.primeBotsForMachine(ctx, ag.MachineID)
+		}
+		terminalMissing := lost == "terminal"
+		if !terminalMissing && ag.TerminalHandle != "" && kind == "" {
+			var termOut struct {
+				Terminals []orcarpc.TerminalInfo `json:"terminals"`
+			}
+			if a.callBotRPCOn(ctx, ag.MachineID, "terminal.list", nil, &termOut) == nil {
+				found := false
+				for _, t := range termOut.Terminals {
+					if t.Handle == ag.TerminalHandle {
+						found = true
+						break
+					}
+				}
+				if !found {
+					terminalMissing = true
+				}
+			}
+		}
+		a.postUI(func() {
+			if kind == "chat" && resolvedSID != "" {
+				resolved := ag
+				resolved.SessionID = resolvedSID
+				resolved.TerminalHandle = ""
+				if resolvedWT != "" {
+					resolved.WorktreeID = resolvedWT
+				}
+				if a.openBotAgent(&resolved) {
+					return
+				}
+			}
+			if a.openBotAgent(&ag) {
+				return
+			}
+			if ag.TerminalHandle != "" && terminalMissing {
+				a.PostToast("This worker session has ended.")
+				return
+			}
+			if fallback != nil {
+				fallback()
+			}
+		})
+	}()
 }
 
 // renderBotChat is the bot's Home Chat in the shell's chat pane, opened on first view.

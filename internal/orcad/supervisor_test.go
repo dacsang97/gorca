@@ -293,11 +293,17 @@ func TestSupervisorStartLiveIncumbentTimeoutDoesNotLaunch(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
+			startupTimeout := 40 * time.Millisecond
+			if tc.cancel {
+				// Avoid racing a 40ms timeout against process-start probing on loaded CI runners
+				// before Probe has a chance to cancel ctx.
+				startupTimeout = 5 * time.Second
+			}
 			sup := NewSupervisor(SupervisorOptions{
 				UserDataDir:    dir,
 				AttachOnly:     tc.attachOnly,
 				GoCompanion:    "must-not-resolve-a-replacement",
-				StartupTimeout: 40 * time.Millisecond,
+				StartupTimeout: startupTimeout,
 				Probe: func(context.Context, *RuntimeMetadata) error {
 					if tc.cancel {
 						cancel()

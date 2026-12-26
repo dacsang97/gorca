@@ -201,17 +201,40 @@ type Question struct {
 	Recommended int      `json:"recommended"`
 }
 
+type ItemLink struct {
+	Kind      string `json:"kind"`
+	Ref       string `json:"ref"`
+	Title     string `json:"title"`
+	State     string `json:"state"`
+	Agent     string `json:"agent"`
+	SessionID string `json:"sessionId"`
+	Latest    string `json:"latest"`
+	Name      string `json:"name"`
+	Active    bool   `json:"active"`
+}
+
 type Item struct {
-	ChatID, WaitingOn string
-	Version           int64
-	Number            int        `json:"number"`
-	Title             string     `json:"title"`
-	Status            string     `json:"status"`
-	Description       string     `json:"description"`
-	DoneMeans         string     `json:"doneMeans"`
-	Questions         []Question `json:"questions"`
-	QuestionEvent     int64      `json:"questionEvent"`
-	Stale             bool       `json:"stale"`
+	UID            string     `json:"uid"`
+	BotID          string     `json:"botId"`
+	ChatID         string     `json:"chatId"`
+	WaitingOn      string     `json:"waitingOn"`
+	CloseNote      string     `json:"closeNote"`
+	Version        int64      `json:"version"`
+	Number         int        `json:"number"`
+	Title          string     `json:"title"`
+	Status         string     `json:"status"`
+	Description    string     `json:"description"`
+	DoneMeans      string     `json:"doneMeans"`
+	Questions      []Question `json:"questions"`
+	QuestionEvent  int64      `json:"questionEvent"`
+	Links          []ItemLink `json:"links"`
+	Stale          bool       `json:"stale"`
+	LastActivityAt int64      `json:"lastActivityAt"`
+	CreatedAt      int64      `json:"createdAt"`
+	UpdatedAt      int64      `json:"updatedAt"`
+	ClosedAt       *int64     `json:"closedAt"`
+	SnoozedUntil   *int64     `json:"snoozedUntil"`
+	OpenedAt       *int64     `json:"openedAt"`
 }
 
 type InheritedTool struct {

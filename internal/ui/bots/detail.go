@@ -27,9 +27,13 @@ type DetailPanel struct {
 	Hidden                 bool
 	split                  *ui.Signal[float32] // percent of the room the panel takes
 	owner, search          string
+	itemSearch             string
+	itemSearchOpen         bool
 	tab, item              int
 	settings, needsOnly    bool
 	folded                 map[string]bool
+	groupRows              map[string]int
+	descOpen               map[int]bool
 	strip                  *tabstrip.State
 	open, files            []string
 	automation, suggestion string

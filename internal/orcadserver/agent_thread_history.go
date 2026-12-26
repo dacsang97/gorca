@@ -152,5 +152,5 @@ func (m *agentSessionManager) revealSession(ctx context.Context, raw json.RawMes
 	if changed {
 		m.server.broadcastSessionTabsUpdated(wt.ID)
 	}
-	return map[string]any{"ok": true, "sessionId": p.SessionID, "workspaceId": wt.ID, "agent": agent}, nil, true
+	return map[string]any{"ok": true, "sessionId": p.SessionID, "workspaceId": wt.ID, "agent": agent, "readable": true}, nil, true
 }

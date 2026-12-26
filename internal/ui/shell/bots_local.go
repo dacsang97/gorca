@@ -58,6 +58,49 @@ func (a *App) localBotActions() bots.LocalActions {
 				}
 			})
 		},
+		OnItemStatus: func(b bots.Bot, it bots.Item, status, note string) {
+			key := fmt.Sprintf("item-status-%s-%d", b.ID, it.Number)
+			params := map[string]any{"botId": b.ID, "item": it.Number, "status": status}
+			if strings.TrimSpace(note) != "" {
+				params["note"] = strings.TrimSpace(note)
+			}
+			run(b.MachineID, key, "bots.items.owner.status", params, nil)
+		},
+		OnItemSnooze: func(b bots.Bot, it bots.Item, until int64) {
+			key := fmt.Sprintf("item-snooze-%s-%d", b.ID, it.Number)
+			params := map[string]any{"botId": b.ID, "item": it.Number}
+			if until > 0 {
+				params["until"] = until
+			} else {
+				params["until"] = nil
+			}
+			run(b.MachineID, key, "bots.items.owner.snooze", params, nil)
+		},
+		OnItemReassign: func(b bots.Bot, it bots.Item, toBotID string) {
+			if toBotID == "" || toBotID == b.ID {
+				return
+			}
+			key := fmt.Sprintf("item-reassign-%s-%d", b.ID, it.Number)
+			run(b.MachineID, key, "bots.items.owner.reassign", map[string]any{"botId": b.ID, "item": it.Number, "to": toBotID}, func(_ map[string]any) {
+				s.Panel.CloseItem(it.Number)
+				go a.refreshBots(false, toBotID)
+			})
+		},
+		OnItemOpened: func(b bots.Bot, it bots.Item) {
+			now := time.Now().UnixMilli()
+			if d := s.Details[b.ID]; d != nil {
+				for i := range d.Items {
+					if d.Items[i].Number == it.Number {
+						d.Items[i].OpenedAt = &now
+						break
+					}
+				}
+			}
+			go func() {
+				var out map[string]any
+				_ = a.botsCallFor(b.MachineID, botsCallTimeout, "bots.items.owner.opened", map[string]any{"botId": b.ID, "item": it.Number}, &out)
+			}()
+		},
 		OnToolSignIn: func(b bots.Bot, t bots.Tool, address string) {
 			key := "sign-in-" + b.ID + "-" + t.Name
 			if s.Busy[key] {

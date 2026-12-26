@@ -28,13 +28,20 @@ func (a *App) HandleSessionStatus(raw json.RawMessage) {
 	machine := a.currentActiveMachineID()
 	a.postUI(func() {
 		botOf := func(s session) string {
-			i := slices.IndexFunc(a.Bots.Bots, func(b bots.Bot) bool {
-				return b.MachineID == machine && b.WorkspaceID != "" && b.WorkspaceID == s.WorktreeID
-			})
-			if i < 0 {
-				return ""
+			for _, b := range a.Bots.Bots {
+				if b.MachineID != machine {
+					continue
+				}
+				if b.WorkspaceID != "" && b.WorkspaceID == s.WorktreeID {
+					return b.ID
+				}
+				if s.SessionID != "" && slices.ContainsFunc(a.Bots.Detail(b.ID).Work, func(w bots.Work) bool {
+					return w.SessionID == s.SessionID && (w.WorktreeID == "" || s.WorktreeID == "" || w.WorktreeID == s.WorktreeID)
+				}) {
+					return b.ID
+				}
 			}
-			return a.Bots.Bots[i].ID
+			return ""
 		}
 		switch ev.Type {
 		case "status":
@@ -87,6 +94,7 @@ func (a *App) loadBotChats(machineID, id string) {
 		}
 		a.botsMeta.chatsRead[id] = began
 		d.Chats = data.Chats
-		a.InvalidateViews()
+		d.Work = mergeBotWork(d.Work, data.Work)
+		a.touchBots()
 	})
 }
