@@ -73,6 +73,8 @@ type Callbacks struct {
 	OnDiscord func(Bot, string, map[string]any, func(map[string]any, error))
 	OnMembers func(Bot, []Member)
 	OpenURL   func(string)
+	// OnLink opens a link in the text of one of the bot's items.
+	OnLink func(Bot, string)
 	// OnReviewSkillProject reads what a project's skills say; OnChangeSkillProject links the
 	// project with the digest the owner approved, or unlinks it when the digest is empty.
 	OnReviewSkillProject func(Bot, string, func(*SkillProjectReview, error))

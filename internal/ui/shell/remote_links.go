@@ -202,9 +202,16 @@ func (a *App) openURLInBrowserTab(worktreeID, rawURL string) {
 }
 
 // openChatLink opens a link in an agent chat's Markdown: web links as
-// OpenAgentURL does, file paths and file:// URLs resolved by the chat's host.
-func (a *App) openChatLink(worktreeID, link string) {
+// OpenAgentURL does, file paths and file:// URLs resolved by the chat's host,
+// and in a bot's or a group's chat item:<number> on machineID, the chat's own.
+func (a *App) openChatLink(machineID, worktreeID, link string) {
 	if strings.HasPrefix(strings.TrimSpace(link), "#") {
+		return
+	}
+	if number, ok := orcarpc.ItemLinkNumber(link); ok {
+		if home, ok := a.itemHomeOf(machineID, worktreeID); ok {
+			a.openItemLink(home, number)
+		}
 		return
 	}
 	linkguard.Open(link, linkguard.Callbacks{

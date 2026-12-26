@@ -205,7 +205,7 @@ func (r item) renderAssistant() {
 				}
 				return orcarpc.ReplaceBotMentions(cleaned, boldMention)
 			})
-			markdown.Stream(text, r.settled(), &s.MDOpts).Style(style.Width(style.Fill))
+			markdown.Stream(s.itemLinks(text.Get), r.settled(), &s.MDOpts).Style(style.Width(style.Fill))
 			ui.Show(acts, func() {
 				ui.DynamicOn(func() bool { return r.bot.Get() != "" }, func(bot bool) { r.renderMessageActions(false, bot) })
 			})
@@ -410,7 +410,7 @@ func (r item) renderReasoning() {
 		ui.Show(open, func() {
 			ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(reasoningMaxHeight), style.Margin(theme.Space1, 0, 0, 0)).Children(func() {
 				ui.Column().Style(style.Width(style.Fill), style.Padding(0, 0, 0, rowIndent), style.Opacity(0.72)).Children(func() {
-					markdown.Stream(text, done, &s.MDOpts).Style(style.Width(style.Fill))
+					markdown.Stream(s.itemLinks(text.Get), done, &s.MDOpts).Style(style.Width(style.Fill))
 				})
 			})
 		})

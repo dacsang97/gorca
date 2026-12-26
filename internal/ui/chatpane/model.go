@@ -122,6 +122,9 @@ type SessionState struct {
 	room GroupRoom
 	// MDOpts shows the Markdown of replies.
 	MDOpts markdown.Options
+	// ItemLinks reports whether an agent's links to its items open from this chat: a bot's or a
+	// group's. In any other, as without it, they are plain words.
+	ItemLinks func() bool
 
 	// Only the UI thread touches the fields down to mu.
 
@@ -269,6 +272,18 @@ func NewSessionState(sessionID, worktreeID, agentID string) *SessionState {
 		drafts:     make(map[string]*questionDraft),
 		derived:    make(map[string]*rowDerived),
 		work:       make(map[string]rowWork),
+	}
+}
+
+// itemLinks is a reply's Markdown with its item links made words where none opens.
+func (s *SessionState) itemLinks(text func() string) func() string {
+	return func() string {
+		md := text()
+		plain := orcarpc.PlainItemLinks(md)
+		if plain != md && s.ItemLinks != nil && s.ItemLinks() {
+			return md
+		}
+		return plain
 	}
 }
 

@@ -123,7 +123,7 @@ func (r item) renderAutomationResult() {
 			ui.Column().Style(style.Width(style.Fill), style.PaddingLeft(rowIndent)).Children(func() {
 				ui.Column().Style(style.Width(style.Fill), style.Padding(10, 12), style.Gap(8), style.Radius(theme.RadiusMD), style.Background(p.BgSurface), style.BorderWidth(1), style.BorderColor(p.BorderSubtle)).Children(func() {
 					ui.DynamicOn(result.Get, func(md string) {
-						markdown.View(md, &s.MDOpts).Style(style.Width(style.Fill))
+						markdown.View(s.itemLinks(func() string { return md }), &s.MDOpts).Style(style.Width(style.Fill))
 					})
 					ui.Text(readNote).Style(style.FontSize(theme.FontXS), style.TextColor(p.TextMuted))
 				})

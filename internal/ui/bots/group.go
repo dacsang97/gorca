@@ -31,10 +31,7 @@ func (s *State) OpenGroup() Group {
 func (v *view) groupDetail() {
 	s, d, p := v.s, &v.s.Panel, v.p
 	id := s.GroupID
-	if owner := "group:" + id; d.owner != owner {
-		d.prefs.generator.stop()
-		*d = DetailPanel{owner: owner, Hidden: d.Hidden, split: d.split, strip: tabstrip.NewState()}
-	}
+	d.own("group:" + id)
 	problem := v.read(func() string { return strings.TrimSpace(s.ActionError) })
 	notice := rx.Derive(func() ActionNotice {
 		if problem() == "" {
@@ -95,14 +92,46 @@ func (v *view) groupDetail() {
 			}
 		})
 	}, func() {
-		ui.DynamicOn(v.read(func() string { return d.member }), func(member string) {
-			if member != "" {
-				v.memberPanel(member)
-				return
+		type side struct {
+			member, itemBot string
+			item            int
+		}
+		ui.DynamicOn(v.read(func() side {
+			if d.member == "" && s.itemNumbered(d.itemBot, d.item) != nil {
+				return side{itemBot: d.itemBot, item: d.item}
 			}
-			v.groupPanel()
+			return side{member: d.member}
+		}), func(at side) {
+			switch {
+			case at.item != 0:
+				v.groupItem(at.itemBot, at.item)
+			case at.member != "":
+				v.memberPanel(at.member)
+			default:
+				v.groupPanel()
+			}
 		})
 	})
+}
+
+// groupItem is a member's item in the group's own panel.
+func (v *view) groupItem(botID string, number int) {
+	ui.Column().Style(fill, style.Height(style.Fill), style.MinWidth(0), style.Background(v.p.BgSidebar), style.Overflow(style.Clip)).Children(func() {
+		v.groupPanelTabs()
+		v.aboutID(botID).itemPage(number)
+	})
+}
+
+// groupPanelTabs heads the group's panel.
+func (v *view) groupPanelTabs() {
+	p, titleBar := v.p, ui.Current().TitleBar()
+	ui.Row().Style(fill, style.Height(theme.HeaderH), style.PaddingLeft(6), style.PaddingRight(func() float32 { return 6 + titleBar.Get().Right }), style.Gap(2), style.NoShrink(true), style.Align(style.Center)).DragWindow().Children(func() {
+		uikit.Button("Home", p, uikit.ButtonProps{Icon: icons.House, Variant: uikit.BtnGhost, Size: theme.SizeSM, Active: uikit.Yes, Label: "Group Home"}).
+			OnClick(func() { v.change(v.s.Panel.home) })
+		ui.Box().Style(style.Grow(1))
+		v.panelToggle()
+	})
+	theme.HDivider(p.BorderSubtle)
 }
 
 // ShowMember shows a member's details in the group's right panel, opening the panel; "" goes
@@ -280,14 +309,8 @@ func (s *State) editGroup(g Group) {
 // groupPanel is a group's right panel: who is in it, how it stands, and its chats.
 func (v *view) groupPanel() {
 	s, p := v.s, v.p
-	titleBar := ui.Current().TitleBar()
 	ui.Column().Style(fill, style.Height(style.Fill), style.MinWidth(0), style.Background(p.BgSidebar), style.Overflow(style.Clip)).Children(func() {
-		ui.Row().Style(fill, style.Height(theme.HeaderH), style.PaddingLeft(6), style.PaddingRight(func() float32 { return 6 + titleBar.Get().Right }), style.Gap(2), style.NoShrink(true), style.Align(style.Center)).DragWindow().Children(func() {
-			uikit.Button("Home", p, uikit.ButtonProps{Icon: icons.House, Variant: uikit.BtnGhost, Size: theme.SizeSM, Active: uikit.Yes, Label: "Group Home"})
-			ui.Box().Style(style.Grow(1))
-			v.panelToggle()
-		})
-		theme.HDivider(p.BorderSubtle)
+		v.groupPanelTabs()
 		ui.Row().Style(fill, style.Padding(14, 12, 12, 16), style.Gap(10), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 			v.groupFaces(s.GroupID, 36)
 			ui.Column().Style(grow, style.Gap(3)).Children(func() {

@@ -19,8 +19,6 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 )
 
-var itemMarkdownOpts = markdown.Options{Theme: theme.MarkdownTheme}
-
 type ItemEvent struct {
 	ID    int64  `json:"id"`
 	Kind  string `json:"kind"`
@@ -70,6 +68,60 @@ func findItem(d *Detail, number int) *Item {
 	return nil
 }
 
+// itemNumbered is the bot's item as its list has it, or as a link opened it when the list lacks it
+// or is behind.
+func (s *State) itemNumbered(botID string, number int) *Item {
+	s.Rev.Track()
+	listed, linked := findItem(s.Detail(botID), number), s.Panel.linked
+	if linked != nil && linked.BotID == botID && linked.Number == number && (listed == nil || listed.Version < linked.Version) {
+		return linked
+	}
+	return listed
+}
+
+// ShowItem opens it in the right panel of the group on screen, or of its bot. A group's panel
+// opens without it when no member has it.
+func (s *State) ShowItem(it Item) {
+	defer s.Rev.Touch()
+	d := &s.Panel
+	if s.GroupID != "" {
+		s.ShowMember("")
+		d.own("group:" + s.GroupID)
+	} else {
+		d.own(it.BotID)
+	}
+	s.Page, d.Hidden, d.tab = "", false, panelHome
+	d.home()
+	if s.GroupID != "" && !slices.ContainsFunc(s.OpenGroup().Members, func(m GroupMember) bool { return m.BotID == it.BotID }) {
+		return
+	}
+	d.activity, d.item, d.itemBot = nil, it.Number, it.BotID
+	if listed := findItem(s.Detail(it.BotID), it.Number); listed == nil || listed.Version < it.Version {
+		d.linked = &it
+	}
+}
+
+// ItemChanged takes in an item the owner changed, when a link opened it.
+func (s *State) ItemChanged(it Item) {
+	if at := s.Panel.linked; at != nil && at.BotID == it.BotID && at.Number == it.Number {
+		s.Panel.linked = &it
+		s.Rev.Touch()
+	}
+}
+
+// itemText shows an item's words, which are Markdown, as the chat shows its own.
+func (v *view) itemText[S ui.StringValue](text S) {
+	markdown.View(text, &markdown.Options{
+		Theme:              theme.MarkdownTheme,
+		PreserveLineBreaks: true,
+		OnLink: func(link string) {
+			if v.cb.OnLink != nil {
+				v.cb.OnLink(ui.Untrack(v.bot), link)
+			}
+		},
+	}).Style(fill)
+}
+
 // itemPage renders one item in Orca's 3-zone detail layout:
 //  1. Top navigation bar (← Home, #number, 1/N ↑↓ stepper, Refresh) + frozen sticky header (title, status/snooze pill, link chips)
 //  2. Scrollable body (Markdown description, close/waiting callout, 2-col metadata grid, Needs-you question card, vertical-rail Activity timeline)
@@ -78,7 +130,7 @@ func (v *view) itemPage(number int) {
 	p, d := v.p, &v.s.Panel
 	last := Item{Number: number}
 	item := rx.DeriveDeep(func() Item {
-		if it := findItem(v.detail(), number); it != nil {
+		if it := v.s.itemNumbered(v.botID, number); it != nil {
 			last = *it
 		}
 		return last
@@ -173,8 +225,12 @@ func (v *view) itemNavBar(number int, reload func()) {
 
 	ui.Row().Style(fill, style.Padding(6, 10, 4, 8), style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 		ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
-			v.panelIcon("Back to bot home", icons.ArrowLeft, home)
-			ui.Textf("Item #%d", number).Style(style.FontSize(theme.FontBase), semibold, style.FontFeatures("tnum"), style.TextColor(p.TextPrimary))
+			back, title := "Back to bot home", fmt.Sprintf("Item #%d", number)
+			if v.s.GroupID != "" && d.member == "" {
+				back, title = "Back to group", ui.Untrack(v.bot).Name+" · "+title
+			}
+			v.panelIcon(back, icons.ArrowLeft, home)
+			ui.Text(title).Style(style.FontSize(theme.FontBase), semibold, style.FontFeatures("tnum"), style.TextColor(p.TextPrimary))
 		})
 
 		ui.Box().Style(style.Grow(1))
@@ -401,6 +457,9 @@ func (v *view) renderItemLinkChip(l ItemLink, item func() Item) {
 				v.cb.RevealFolder(l.Ref)
 			}
 		case "automation":
+			if v.s.GroupID != "" {
+				v.s.ShowMember(v.botID) // the group's own panel has no automation page
+			}
 			v.s.Panel.automation = l.Ref
 			v.s.Panel.item = 0
 		}
@@ -490,7 +549,7 @@ func (v *view) itemDescriptionBlock(item func() Item, number int) {
 				return shown
 			}, func(md string) {
 				if md != "" {
-					markdown.View(md, &itemMarkdownOpts).Style(fill)
+					v.itemText(md)
 				}
 			})
 			needsToggle := func() bool {
@@ -524,10 +583,10 @@ func (v *view) itemStatusCallout(item func() Item) {
 		it := item()
 		if (it.Status == "done" || it.Status == "canceled" || it.Status == "cancelled") && strings.TrimSpace(it.CloseNote) != "" {
 			head := choose(it.Status == "done", "Done note", "Cancel reason")
-			return head, orcarpc.PlainBotMentions(strings.TrimSpace(it.CloseNote))
+			return head, orcarpc.PlainItemLinks(orcarpc.PlainBotMentions(strings.TrimSpace(it.CloseNote)))
 		}
 		if it.Status == "waiting" && strings.TrimSpace(it.WaitingOn) != "" {
-			return "Waiting on", orcarpc.PlainBotMentions(strings.TrimSpace(it.WaitingOn))
+			return "Waiting on", orcarpc.PlainItemLinks(orcarpc.PlainBotMentions(strings.TrimSpace(it.WaitingOn)))
 		}
 		return "", ""
 	}
@@ -649,7 +708,9 @@ func (v *view) itemMetadataGrid(item func() Item) {
 		ui.Show(func() bool { return strings.TrimSpace(item().DoneMeans) != "" }, func() {
 			ui.Row().Style(fill, style.Gap(8), style.Align(style.Start), style.PaddingTop(2)).Children(func() {
 				ui.Text("Done means").Style(style.Width(labelColW), style.NoShrink(true), style.FontSize(theme.FontXS), style.TextColor(p.TextMuted), style.PaddingTop(2))
-				ui.Text(func() string { return orcarpc.PlainBotMentions(strings.TrimSpace(item().DoneMeans)) }).
+				ui.Text(func() string {
+					return orcarpc.PlainItemLinks(orcarpc.PlainBotMentions(strings.TrimSpace(item().DoneMeans)))
+				}).
 					Style(grow, style.FontSize(theme.FontSM), style.TextColor(p.TextPrimary)).Selectable()
 			})
 		})
@@ -867,7 +928,7 @@ func (v *view) buildTimelineEntry(index int, e ItemEvent) timelineEntry {
 		actorBotID: e.Actor.BotID,
 		actorName:  who,
 		timeLabel:  ts,
-		lineText:   orcarpc.PlainBotMentions(line),
+		lineText:   orcarpc.PlainItemLinks(orcarpc.PlainBotMentions(line)),
 		eventKind:  e.Kind,
 		toStatus:   toSt,
 	}
@@ -959,7 +1020,7 @@ func (v *view) renderTimelineCommentCard(e timelineEntry) {
 			uikit.Tag(e.answerChip, p, uikit.TagProps{Tone: uikit.ToneAccent})
 		}
 		if e.bodyMD != "" {
-			markdown.View(e.bodyMD, &itemMarkdownOpts).Style(fill)
+			v.itemText(e.bodyMD)
 		}
 		if e.footnote != "" {
 			ui.Text(e.footnote).Style(style.FontSize(10), style.TextColor(p.TextMuted))

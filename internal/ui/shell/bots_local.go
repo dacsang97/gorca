@@ -52,10 +52,11 @@ func (a *App) localBotActions() bots.LocalActions {
 			} else {
 				params["text"] = text
 			}
-			run(b.MachineID, key, method, params, func(_ map[string]any) {
+			run(b.MachineID, key, method, params, func(out map[string]any) {
 				if s.Drafts[key] == draft {
 					delete(s.Drafts, key)
 				}
+				a.itemChanged(out)
 			})
 		},
 		OnItemStatus: func(b bots.Bot, it bots.Item, status, note string) {
@@ -64,7 +65,7 @@ func (a *App) localBotActions() bots.LocalActions {
 			if strings.TrimSpace(note) != "" {
 				params["note"] = strings.TrimSpace(note)
 			}
-			run(b.MachineID, key, "bots.items.owner.status", params, nil)
+			run(b.MachineID, key, "bots.items.owner.status", params, a.itemChanged)
 		},
 		OnItemSnooze: func(b bots.Bot, it bots.Item, until int64) {
 			key := fmt.Sprintf("item-snooze-%s-%d", b.ID, it.Number)
@@ -74,7 +75,7 @@ func (a *App) localBotActions() bots.LocalActions {
 			} else {
 				params["until"] = nil
 			}
-			run(b.MachineID, key, "bots.items.owner.snooze", params, nil)
+			run(b.MachineID, key, "bots.items.owner.snooze", params, a.itemChanged)
 		},
 		OnItemReassign: func(b bots.Bot, it bots.Item, toBotID string) {
 			if toBotID == "" || toBotID == b.ID {

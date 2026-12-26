@@ -92,7 +92,7 @@ func (v *view) itemCard(item func() Item) {
 	s, p := v.s, v.p
 	number := ui.Untrack(item).Number
 	line := func(get func(Item) string, attrs ...style.Attr) {
-		text := func() string { return orcarpc.PlainBotMentions(get(item())) }
+		text := func() string { return orcarpc.PlainItemLinks(orcarpc.PlainBotMentions(get(item()))) }
 		ui.Show(func() bool { return text() != "" }, func() { ui.Text(text).Style(attrs...) })
 	}
 	after := func(prefix, text string) string { return choose(text == "", "", prefix+text) }
@@ -108,7 +108,7 @@ func (v *view) itemCard(item func() Item) {
 			})
 		})
 		ui.Show(func() bool { return item().Description != "" }, func() {
-			ui.Text(func() string { return orcarpc.PlainBotMentions(item().Description) }).Style(style.FontSize(theme.FontBase), style.TextColor(p.TextPrimary)).Selectable()
+			v.itemText(func() string { return orcarpc.PlainBotMentions(item().Description) })
 		})
 		line(func(it Item) string { return after("Waiting on ", it.WaitingOn) }, v.small(p.TextSecondary))
 		ui.Show(func() bool { return item().Stale }, func() { uikit.Tag("Stale", p, uikit.TagProps{Tone: uikit.ToneWarning}) })
@@ -162,7 +162,7 @@ func (v *view) questions(item func() Item, number int) {
 	ui.For(asks, func(q ask) int { return q.index }, func(q ask) {
 		key := fmt.Sprintf("answer-%s-%d-%d", v.botID, number, q.index)
 		busy := v.busy(key)
-		ui.Text(orcarpc.PlainBotMentions(q.Text)).Style(style.FontSize(theme.FontBase), medium, style.TextColor(v.p.TextPrimary))
+		v.itemText(orcarpc.PlainBotMentions(q.Text))
 		ui.Row().Style(fill, style.Gap(8), style.Wrap(true)).Children(func() {
 			for i, option := range q.Options {
 				label, variant := option, uikit.BtnDefault
