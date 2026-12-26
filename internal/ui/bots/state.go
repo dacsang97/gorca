@@ -100,7 +100,6 @@ type Bot struct {
 	Members                              []Member
 	MachineID                            string // "" for this computer; remote machine ID for paired hosts
 	MachineName                          string
-	FolderPath                           string
 	IsDesktop                            *bool
 	IsOwnerApp                           *bool // whether this caller can perform owner-app actions (permissions, tools, webhooks)
 }
