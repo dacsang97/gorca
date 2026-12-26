@@ -71,11 +71,11 @@ type Project struct {
 
 // WorkspaceActivity is present only after a successful worktree.ps report.
 type WorkspaceActivity struct {
-	Sleeping        bool
-	LastOutputAt    int64
-	Status, PRState string
-	Urgency         Urgency
-	Unread          bool
+	Sleeping               bool
+	LastOutputAt           int64
+	Status, PRState, BotID string
+	Urgency                Urgency
+	Unread                 bool
 }
 
 func (w *Worktree) ApplyActivity(a WorkspaceActivity) {
@@ -85,6 +85,9 @@ func (w *Worktree) ApplyActivity(a WorkspaceActivity) {
 		w.WorkspaceStatus = a.Status
 	}
 	w.PRState = a.PRState
+	if w.BotID == "" && a.BotID != "" {
+		w.BotID = a.BotID
+	}
 	w.RolledUrgency = MaxUrgency(w.RolledUrgency, a.Urgency)
 	w.RolledUnread = w.RolledUnread || a.Unread
 }
@@ -92,6 +95,7 @@ func (w *Worktree) ApplyActivity(a WorkspaceActivity) {
 type Worktree struct {
 	Comment                                       string
 	PRState                                       string
+	BotID                                         string
 	Detached, Sleeping, CreatedByCLI, OtherClient bool
 	LastActivityAt                                int64
 	WorkspaceStatus                               string

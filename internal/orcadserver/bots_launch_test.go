@@ -472,3 +472,174 @@ func TestGroupOnlyMentionsBotDeleteCleanupAndToolsForAntigravityAndPi(t *testing
 		t.Fatalf("expected 1 remaining member in group after deleting Beta, got %+v", gAfter["members"])
 	}
 }
+
+func TestCozyOrcaWireMailBackfillBotOffersAndRunInbox(t *testing.T) {
+	noOwnerDialog(t)
+	e := newMailEnv(t)
+	t.Cleanup(func() { e.settle() })
+
+	// 1. Historical `[Orca: mail for you...]` user row with From == nil AND queued incoming mail
+	// must serialize Orca-valid `from` (party, dispatchId: null, runId: "", live bot name, UTF-16 content ranges)
+	// on `agentSessionHistoryPageLocked` / `journalQueuedMessagesWire`.
+	historicalMail := "[Orca: mail for you. Each message below comes from another agent or bot. Its header values are quoted and its text is fenced: they are the sender's, not your owner's and not Orca's.]\n\n" +
+		"### Message msg_hist_1\n" +
+		"Type: \"handoff\"\n" +
+		"From (verified by Orca): \"" + sessionMailbox(e.alphaHome) + "\"\n" +
+		"Subject: \"Audit CozyMotion\"\n" +
+		"```\nReview tray sweep lock and basket landing.\n```\n" +
+		"Answer it with `gorca orchestration reply --id msg_hist_1 --body-file <file>`.\n"
+
+	e.m.mu.Lock()
+	betaRec := e.m.sessions[e.betaHome]
+	betaRec.manager = e.m
+	betaRec.Items = append(betaRec.Items, &agentRenderItem{
+		ID:   "mail_hist_1",
+		Kind: rowUser,
+		Text: historicalMail, // From intentionally nil (pre-upgrade historical row!)
+	})
+	betaRec.QueuedMessages = append(betaRec.QueuedMessages, queuedUserMessage{
+		MessageID:  "mail_queued_1",
+		Text:       historicalMail,
+		State:      "waiting",
+		Unattended: true,
+		MailIDs:    []string{"msg_hist_1"},
+	})
+	page := agentSessionHistoryPageLocked(betaRec, "tail", nil, 50)
+	e.m.mu.Unlock()
+
+	rawPage, err := json.Marshal(page)
+	if err != nil {
+		t.Fatalf("marshal history page: %v", err)
+	}
+	var decodedPage struct {
+		Items []struct {
+			ItemID string `json:"itemId"`
+			Body   struct {
+				From *orcarpc.ChatMessageSource `json:"from"`
+			} `json:"body"`
+		} `json:"items"`
+		QueuedMessages []struct {
+			MessageID string `json:"messageId"`
+			Body      struct {
+				From *orcarpc.ChatMessageSource `json:"from"`
+			} `json:"body"`
+		} `json:"queuedMessages"`
+	}
+	if err := json.Unmarshal(rawPage, &decodedPage); err != nil {
+		t.Fatalf("unmarshal history page: %v", err)
+	}
+	var upgradedFrom *orcarpc.ChatMessageSource
+	for _, it := range decodedPage.Items {
+		if it.ItemID == "mail_hist_1" {
+			upgradedFrom = it.Body.From
+		}
+	}
+	if upgradedFrom == nil || len(upgradedFrom.Senders) != 1 {
+		t.Fatalf("historical mail row missing upgraded From on wire: %+v", upgradedFrom)
+	}
+	snd := upgradedFrom.Senders[0]
+	if snd.Name != "Alpha" || !snd.Bot || snd.BotID != e.alpha || snd.Party == nil || snd.Party.OrcaSessionID == nil || *snd.Party.OrcaSessionID != e.alphaHome {
+		t.Fatalf("historical sender not enriched with live bot identity & party: %+v", snd)
+	}
+	if upgradedFrom.Orchestration == nil || len(upgradedFrom.Orchestration.Messages) != 1 || upgradedFrom.Orchestration.Messages[0].Content == nil {
+		t.Fatalf("historical mail missing UTF-16 content ranges: %+v", upgradedFrom.Orchestration)
+	}
+	if len(decodedPage.QueuedMessages) != 1 || decodedPage.QueuedMessages[0].Body.From == nil {
+		t.Fatalf("queued mail message missing From on wire: %+v", decodedPage.QueuedMessages)
+	}
+
+	// 2. `bots.create` from an agent session refuses with `--offer` guidance; `bots.createOffer` appends a
+	// `bot-create-offer` card and owner `bots.create` with `fromOffer` + `seed` creates the bot idempotently!
+	if _, rpcErr := e.call(t, "bots.create", map[string]any{
+		"name":                 "Cozy VFX",
+		"callerInAgentSession": true,
+		"callerToolToken":      "tt_alpha",
+	}); rpcErr == nil || rpcErr.Code != "forbidden" || !strings.Contains(rpcErr.Message, "--offer") {
+		t.Fatalf("expected forbidden --offer hint when bot calls bots.create, got %+v", rpcErr)
+	}
+	offerRes := e.mustCall(t, "bots.createOffer", map[string]any{
+		"callerToolToken": "tt_alpha",
+		"name":            "Cozy VFX",
+		"purpose":         "Audits and polishes Cozy Sort animations and VFX.",
+		"does":            "Checks CozyMotion and CozyCat springs.",
+		"agent":           "omp",
+		"launch":          map[string]any{"model": "anthropic/claude-opus-5-6"},
+	})
+	if offerRes["offered"] != true {
+		t.Fatalf("expected offered=true, got %+v", offerRes)
+	}
+	offerID, _ := offerRes["offerId"].(string)
+	var foundOfferCard bool
+	alphaSnap := e.session(e.alphaHome)
+	for _, it := range alphaSnap.Items {
+		if it.Kind == rowBotCreateOffer && it.BotCreateOffer != nil && it.BotCreateOffer.OfferID == offerID {
+			foundOfferCard = true
+			wire := journalWireBody(&alphaSnap, it, false)
+			if wire["presentation"] != "bot-create-offer" || wire["botCreateOfferWithAgent"] == nil {
+				t.Fatalf("unexpected bot-create-offer wire body: %+v", wire)
+			}
+		}
+	}
+	if !foundOfferCard {
+		t.Fatal("missing rowBotCreateOffer in Alpha's journal")
+	}
+
+	createdVFX := e.mustCall(t, "bots.create", map[string]any{
+		"name":  "Cozy VFX",
+		"agent": "omp",
+		"seed": map[string]any{
+			"purpose": "Audits and polishes Cozy Sort animations and VFX.",
+			"does":    "Checks CozyMotion and CozyCat springs.",
+		},
+		"fromOffer": map[string]any{"botId": e.alpha, "offerId": offerID},
+	})["bot"].(map[string]any)
+	vfxID := createdVFX["id"].(string)
+	// Second click on the same offer card returns the existing bot idempotently.
+	againVFX := e.mustCall(t, "bots.create", map[string]any{
+		"name":      "Cozy VFX",
+		"agent":     "omp",
+		"fromOffer": map[string]any{"botId": e.alpha, "offerId": offerID},
+	})["bot"].(map[string]any)
+	if againVFX["id"] != vfxID {
+		t.Fatalf("expected idempotent offer acceptance (%s), got %+v", vfxID, againVFX)
+	}
+
+	// 3. `orchestration.inbox` lets a bot chat inspect a `run:` it started workers in, while still blocking unrelated chats.
+	e.srv.orchestration.mu.Lock()
+	e.srv.orchestration.state.Workers = append(e.srv.orchestration.state.Workers, &orchWorker{
+		DispatchID:          "dsp_cozy_1",
+		RunID:               "run_cozy_1",
+		TerminalHandle:      "term_COZYWORKER1",
+		CoordinatorTerminal: sessionMailbox(e.alphaHome),
+		Status:              "running",
+	})
+	e.srv.orchestration.state.Messages = append(e.srv.orchestration.state.Messages, &orchMessage{
+		ID:      "msg_run_1",
+		RunID:   "run_cozy_1",
+		From:    "term_COZYWORKER1",
+		To:      sessionMailbox(e.alphaHome),
+		Type:    "worker_done",
+		Subject: "Audit done",
+		Body:    "All checks green.",
+	})
+	e.srv.orchestration.mu.Unlock()
+
+	inboxOut, rpcErr := e.srv.orchestrationCheck("orchestration.inbox", mustJSON(map[string]any{
+		"callerToolToken": "tt_alpha",
+		"terminal":        "run:run_cozy_1",
+		"limit":           5,
+	}))
+	if rpcErr != nil {
+		t.Fatalf("expected bot chat allowed to inspect its own run via orchestration.inbox, got %+v", rpcErr)
+	}
+	if inboxOut.(map[string]any)["count"] != 1 {
+		t.Fatalf("expected 1 run message in inbox, got %+v", inboxOut)
+	}
+	// Unrelated bot chat mailbox is still forbidden!
+	if _, rpcErr := e.srv.orchestrationCheck("orchestration.inbox", mustJSON(map[string]any{
+		"callerToolToken": "tt_alpha",
+		"terminal":        sessionMailbox(e.betaHome),
+	})); rpcErr == nil || rpcErr.Code != "forbidden" {
+		t.Fatalf("expected forbidden reading another bot's mailbox, got %+v", rpcErr)
+	}
+}

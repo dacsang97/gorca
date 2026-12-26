@@ -26,6 +26,7 @@ type appPreferences struct {
 	MachineNames             map[string]string `json:"machineNames,omitempty"`
 	ShowAppRail              *bool             `json:"showAppRail,omitempty"`
 	HideAutomationWorkspaces *bool             `json:"hideAutomationWorkspaces,omitempty"`
+	HideBotWorkspaces        *bool             `json:"hideBotCreatedWorkspaces,omitempty"`
 }
 
 // LoadAppPreferences applies the saved theme and font size from
@@ -66,6 +67,9 @@ func (a *App) LoadAppPreferences() {
 	if prefs.HideAutomationWorkspaces != nil && a.Sidebar != nil {
 		a.Sidebar.HideAutomationWorkspaces = *prefs.HideAutomationWorkspaces
 	}
+	if prefs.HideBotWorkspaces != nil && a.Sidebar != nil {
+		a.Sidebar.HideBotWorkspaces = *prefs.HideBotWorkspaces
+	}
 }
 
 // saveAppPreferences writes the current theme and font size beside the app's
@@ -78,9 +82,11 @@ func (a *App) saveAppPreferences() {
 	showRail := a.settings.ShowAppRail
 	var filters *sidebar.Preferences
 	hideAuto := false
+	hideBots := true
 	if a.Sidebar != nil {
 		filters = &a.Sidebar.Preferences
 		hideAuto = a.Sidebar.HideAutomationWorkspaces
+		hideBots = a.Sidebar.HideBotWorkspaces
 	}
 	raw, err := json.MarshalIndent(appPreferences{
 		Sidebar:                  filters,
@@ -89,6 +95,7 @@ func (a *App) saveAppPreferences() {
 		MachineNames:             a.machineNamesSnapshot(),
 		ShowAppRail:              &showRail,
 		HideAutomationWorkspaces: &hideAuto,
+		HideBotWorkspaces:        &hideBots,
 	}, "", "  ")
 	if err != nil {
 		return

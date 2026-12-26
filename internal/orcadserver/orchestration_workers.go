@@ -196,6 +196,8 @@ type workerStartParams struct {
 	BaseBranch      string `json:"baseBranch"`
 	Agent           string `json:"agent"`
 	Model           string `json:"model"`
+	Effort          string `json:"effort"`
+	RetryOf         string `json:"retryOf"`
 	KeepOpen        bool   `json:"keepOpen"`
 	CallerTerminal  string `json:"callerTerminal"`
 	CallerWorktree  string `json:"callerWorktree"`
@@ -212,6 +214,15 @@ func (s *runtimeServer) resolveWorkerWorktree(ctx context.Context, p workerStart
 	switch sel {
 	case "", "current", "active":
 		caller := strings.TrimPrefix(strings.TrimSpace(p.CallerWorktree), "id:")
+		if caller == "" && strings.TrimSpace(p.CallerToolToken) != "" && s.agentSessions != nil {
+			if sid := s.sessionOfToolToken(p.CallerToolToken); sid != "" {
+				s.agentSessions.mu.Lock()
+				if rec := s.agentSessions.sessions[sid]; rec != nil {
+					caller = strings.TrimPrefix(strings.TrimSpace(rec.WorktreeID), "id:")
+				}
+				s.agentSessions.mu.Unlock()
+			}
+		}
 		if caller == "" {
 			return orcarpc.WorktreeInfo{}, false, rpcError("invalid_argument", "--worktree current needs a GOrca terminal; pass --worktree <selector>")
 		}
@@ -237,7 +248,12 @@ func (s *runtimeServer) resolveWorkerWorktree(ctx context.Context, p workerStart
 		if rpcErr != nil {
 			return orcarpc.WorktreeInfo{}, false, rpcErr
 		}
-		return out.(map[string]any)["worktree"].(orcarpc.WorktreeInfo), true, nil
+		wt := out.(map[string]any)["worktree"].(orcarpc.WorktreeInfo)
+		callerSession := s.sessionOfToolToken(p.CallerToolToken)
+		if ownerBot, originChat := s.owningBotOfCaller(callerSession, p.CallerTerminal); ownerBot != "" {
+			s.stampBotCreatedWorktree(ctx, &wt, ownerBot, originChat, sel == "new-top-level")
+		}
+		return wt, true, nil
 	default:
 		wt, rpcErr := s.catalog.resolveWorktree(ctx, sel)
 		return wt, false, rpcErr
@@ -259,6 +275,20 @@ func (s *runtimeServer) orchestrationWorkerStart(ctx context.Context, raw json.R
 	if strings.TrimSpace(p.On) != "" {
 		return nil, rpcError("unsupported", "GOrca starts workers on this computer only; --on is not supported yet")
 	}
+	var prior *orchWorker
+	if retryOf := strings.TrimSpace(p.RetryOf); retryOf != "" {
+		h.mu.Lock()
+		prior = h.workerLocked(retryOf)
+		if prior != nil {
+			cp := *prior
+			prior = &cp
+		}
+		h.mu.Unlock()
+		if prior == nil {
+			return nil, rpcError("not_found", "Dispatch not found: "+retryOf)
+		}
+		withRetryWorkerLaunchDefaults(&p, prior)
+	}
 	spec := strings.TrimSpace(firstNonempty(p.Spec, p.Prompt))
 	if spec == "" {
 		return nil, rpcError("invalid_argument", "--spec or --spec-file is required")
@@ -270,9 +300,24 @@ func (s *runtimeServer) orchestrationWorkerStart(ctx context.Context, raw json.R
 	explicitTitle := firstNonempty(strings.TrimSpace(p.TaskTitle), strings.TrimSpace(p.DisplayName))
 	title := firstNonempty(explicitTitle, taskTitleFromSpec(spec))
 
+	callerSession := s.sessionOfToolToken(p.CallerToolToken)
+	chatLineage := s.startsInChatLineage(callerSession, p.CallerTerminal, prior)
+	useStructuredChat := chatLineage && s.agentSessions != nil && chatAgentFor(agent) != nil
+
 	// Validate the launch before creating anything.
-	if _, _, _, rpcErr := workerLaunchCommand(agent, p.Model, nil); rpcErr != nil {
-		return nil, rpcErr
+	if useStructuredChat {
+		if _, rpcErr := s.workerSessionLaunchOptions(ctx, callerSession, agent, p.Model, p.Effort); rpcErr != nil {
+			return nil, rpcErr
+		}
+		if s.agentSessions.relayTurnForTest == nil && s.agentSessions.relaySendForTest == nil {
+			if _, _, env := detectedAgentCommand(agent, "", nil); env == nil || env["GORCA_TAB_AGENT_EXEC"] == "" {
+				return nil, rpcError("agent_readiness", fmt.Sprintf("The %s CLI was not found on this computer's PATH", agent))
+			}
+		}
+	} else {
+		if _, _, _, rpcErr := workerLaunchCommand(agent, p.Model, nil); rpcErr != nil {
+			return nil, rpcErr
+		}
 	}
 	wt, created, rpcErr := s.resolveWorkerWorktree(ctx, p, title)
 	if rpcErr != nil {
@@ -282,10 +327,13 @@ func (s *runtimeServer) orchestrationWorkerStart(ctx context.Context, raw json.R
 	now := time.Now().UnixMilli()
 	workerID, dispatchID := newOrchID("wrk"), newOrchID("dsp")
 	coordinator := strings.TrimSpace(p.CallerTerminal)
-	callerSession := s.sessionOfToolToken(p.CallerToolToken)
 	if callerSession != "" {
-		// Started from a bot's chat: the worker's reports wake that chat.
-		coordinator = sessionMailbox(callerSession)
+		if callerWorkerTerm := s.workerTerminalOfSession(callerSession); callerWorkerTerm != "" {
+			coordinator = callerWorkerTerm
+		} else {
+			// Started from a bot's chat: the worker's reports wake that chat.
+			coordinator = sessionMailbox(callerSession)
+		}
 	}
 	itemBot := ""
 	if item := strings.TrimSpace(p.Item); item != "" {
@@ -329,46 +377,79 @@ func (s *runtimeServer) orchestrationWorkerStart(ctx context.Context, raw json.R
 	h.saveLocked()
 	h.mu.Unlock()
 
-	brief := buildWorkerBrief(s.cliCommandName(), taskID, dispatchID, spec, coordinator != "")
-	command, shell, env, rpcErr := workerLaunchCommand(agent, p.Model, map[string]string{workerPromptEnv: brief})
-	if rpcErr != nil {
-		return nil, rpcErr
-	}
-	falseVal := false
 	label := orcarpc.AgentCLIName(agent) + " · " + title
-	params := map[string]any{
-		"worktree": "id:" + wt.ID, "agent": agent, "command": command, "shell": shell, "env": env, "activate": &falseVal,
-	}
-	fallbackTitle := label
-	if explicitTitle != "" {
-		params["title"] = label
-		fallbackTitle = ""
-	}
-	out, rpcErr := s.catalog.createTerminalTabWithFallbackTitle(ctx, mustJSON(params), fallbackTitle)
-	if rpcErr != nil {
-		h.mu.Lock()
-		if t := h.taskLocked(taskID); t != nil {
-			t.Status, t.UpdatedAt = "failed", time.Now().UnixMilli()
+	var termHandle, tabID, workerSessionID, effectiveModel, effectiveEffort string
+	if useStructuredChat {
+		brief := buildChatWorkerBrief(s.cliCommandName(), taskID, dispatchID, spec, coordinator != "")
+		var opts map[string]string
+		workerSessionID, termHandle, opts, rpcErr = s.createStructuredWorkerSession(
+			ctx, wt, agent, title, brief, runID, taskID, dispatchID, coordinator, p.Model, p.Effort, callerSession,
+		)
+		if rpcErr != nil {
+			h.mu.Lock()
+			if t := h.taskLocked(taskID); t != nil {
+				t.Status, t.UpdatedAt = "failed", time.Now().UnixMilli()
+			}
+			h.saveLocked()
+			h.mu.Unlock()
+			return nil, rpcErr
 		}
-		h.saveLocked()
-		h.mu.Unlock()
-		return nil, rpcErr
+		effectiveModel = opts["model"]
+		effectiveEffort = opts["effort"]
+	} else {
+		brief := buildWorkerBrief(s.cliCommandName(), taskID, dispatchID, spec, coordinator != "")
+		command, shell, env, launchErr := workerLaunchCommand(agent, p.Model, map[string]string{workerPromptEnv: brief})
+		if launchErr != nil {
+			return nil, launchErr
+		}
+		falseVal := false
+		params := map[string]any{
+			"worktree": "id:" + wt.ID, "agent": agent, "command": command, "shell": shell, "env": env, "activate": &falseVal,
+		}
+		fallbackTitle := label
+		if explicitTitle != "" {
+			params["title"] = label
+			fallbackTitle = ""
+		}
+		out, tabErr := s.catalog.createTerminalTabWithFallbackTitle(ctx, mustJSON(params), fallbackTitle)
+		if tabErr != nil {
+			h.mu.Lock()
+			if t := h.taskLocked(taskID); t != nil {
+				t.Status, t.UpdatedAt = "failed", time.Now().UnixMilli()
+			}
+			h.saveLocked()
+			h.mu.Unlock()
+			return nil, tabErr
+		}
+		tab, _ := out.(map[string]any)["tab"].(orcarpc.SessionTabItem)
+		termHandle, tabID = tab.Terminal, tab.ID
+		effectiveModel = strings.TrimSpace(p.Model)
 	}
-	tab, _ := out.(map[string]any)["tab"].(orcarpc.SessionTabItem)
 
 	h.mu.Lock()
 	w := &orchWorker{
 		ID: workerID, DispatchID: dispatchID, RunID: runID, Party: "default", TaskID: taskID,
-		WorktreeID: wt.ID, Agent: agent, Prompt: spec, Status: "running",
-		TerminalHandle: tab.Terminal, TabID: tab.ID, CoordinatorTerminal: coordinator,
-		KeepOpen: p.KeepOpen, CreatedWorktree: created, CreatedAt: now, UpdatedAt: now,
+		WorktreeID: wt.ID, Agent: agent, Model: effectiveModel, Effort: effectiveEffort,
+		Prompt: spec, Status: "running",
+		TerminalHandle: termHandle, TabID: tabID, CoordinatorTerminal: coordinator,
+		KeepOpen: p.KeepOpen, CreatedWorktree: created,
+		ChatLineage: chatLineage, WorkerSessionID: workerSessionID, SessionID: workerSessionID,
+		CreatedAt: now, UpdatedAt: now,
 	}
 	h.state.Workers = append(h.state.Workers, w)
 	h.saveLocked()
+	mode := "terminal"
+	if workerSessionID != "" {
+		mode = "structured"
+	}
 	receipt := map[string]any{
 		"dispatchId": dispatchID, "taskId": taskID, "workerId": workerID,
-		"terminal": tab.Terminal, "worktree": map[string]any{"id": wt.ID, "path": wt.Path, "created": created},
-		"agent": agent, "status": "running", "worker": *w,
+		"terminal": termHandle, "mode": mode,
+		"worktree": map[string]any{"id": wt.ID, "path": wt.Path, "created": created},
+		"agent":    agent, "status": "running", "worker": *w,
+	}
+	if workerSessionID != "" {
+		receipt["sessionId"] = workerSessionID
 	}
 	h.mu.Unlock()
 	h.broadcastDockUpdate(s.id)
@@ -397,13 +478,22 @@ func (s *runtimeServer) orchestrationSend(ctx context.Context, method string, ra
 	if json.Unmarshal(raw, &p) != nil {
 		return nil, rpcError("invalid_argument", "Invalid message parameters")
 	}
-	// A structured session (a bot's chat) is known by its tool token: it sends as its own mailbox.
+	// A structured session is known by its tool token: a bot's chat sends as its session mailbox,
+	// while a structured chat worker sends as its minted `term_<handle>` (with VerifiedTerminal set).
 	callerMailbox := ""
+	callerWorkerTerm := ""
 	callerSid := s.sessionOfToolToken(p.CallerToolToken)
 	if callerSid != "" {
-		callerMailbox = sessionMailbox(callerSid)
-		p.From = callerMailbox
-		p.SenderVerified, p.SenderTrusted = true, true
+		if wTerm := s.workerTerminalOfSession(callerSid); wTerm != "" {
+			callerWorkerTerm = wTerm
+			p.From = wTerm
+			p.CallerTerminal = wTerm
+			p.SenderVerified, p.SenderTrusted = true, true
+		} else {
+			callerMailbox = sessionMailbox(callerSid)
+			p.From = callerMailbox
+			p.SenderVerified, p.SenderTrusted = true, true
+		}
 	}
 	if files := p.attachedFiles(); len(files) > 0 {
 		base := strings.TrimSpace(firstNonempty(p.Body, p.Message, p.Question))
@@ -419,7 +509,11 @@ func (s *runtimeServer) orchestrationSend(ctx context.Context, method string, ra
 		}
 		p.Body = strings.TrimSpace(fb.String())
 	}
-	p.VerifiedTerminal = s.verifiedTerminal(ctx, p.CallerTerminal, p.CallerTerminalToken)
+	if callerWorkerTerm != "" {
+		p.VerifiedTerminal = callerWorkerTerm
+	} else {
+		p.VerifiedTerminal = s.verifiedTerminal(ctx, p.CallerTerminal, p.CallerTerminalToken)
+	}
 	if to := strings.TrimSpace(p.To); callerMailbox != "" && (strings.HasPrefix(to, "dispatch:") || strings.HasPrefix(to, "term_")) {
 		if rpcErr := s.botMayMessageWorker(strings.TrimPrefix(callerMailbox, botMailboxPrefix), strings.TrimSpace(p.To)); rpcErr != nil {
 			return nil, rpcErr
@@ -526,7 +620,9 @@ func (s *runtimeServer) orchestrationSend(ctx context.Context, method string, ra
 		s.emitClientEvent(struct {
 			Type string `json:"type"`
 		}{Type: "agentOrchestrationChanged"})
-		if settle.KeepOpen {
+		if settle.WorkerSessionID != "" {
+			receipt["next"] = "Done. End your response now; Orca keeps this conversation saved."
+		} else if settle.KeepOpen {
 			receipt["next"] = "Done. Return to an idle prompt; this terminal stays open for the user."
 		} else {
 			s.closeWorkerLater(*settle)
@@ -638,9 +734,15 @@ func (h *orchestrationHub) recordMessageLocked(method string, p orchSendParams, 
 		to, replyTo = orig.From, orig.ID
 		if w := h.workerLocked(orig.DispatchID); w != nil &&
 			(to == w.TerminalHandle || to == "dispatch:"+w.DispatchID) {
-			_, reachable := live[w.TerminalHandle]
-			if w.Status != "running" && !reachable && (live != nil || w.Status == "closed") {
-				return orchMessage{}, nil, rpcError("dispatch_inactive", "Dispatch "+w.DispatchID+" is "+w.Status+"; start new work with worker-start")
+			if w.WorkerSessionID != "" {
+				if w.Status == "stopped" || w.Status == "abandoned" {
+					return orchMessage{}, nil, rpcError("dispatch_inactive", "Dispatch "+w.DispatchID+" is "+w.Status+"; start new work with worker-start")
+				}
+			} else {
+				_, reachable := live[w.TerminalHandle]
+				if w.Status != "running" && !reachable && (live != nil || w.Status == "closed") {
+					return orchMessage{}, nil, rpcError("dispatch_inactive", "Dispatch "+w.DispatchID+" is "+w.Status+"; start new work with worker-start")
+				}
 			}
 			to = firstNonempty(w.TerminalHandle, to)
 		}
@@ -649,7 +751,11 @@ func (h *orchestrationHub) recordMessageLocked(method string, p orchSendParams, 
 		if w == nil {
 			return orchMessage{}, nil, rpcError("not_found", "Dispatch not found: "+p.To)
 		}
-		if w.Status != "running" && w.Status != "done" {
+		if w.WorkerSessionID != "" {
+			if w.Status == "stopped" || w.Status == "abandoned" {
+				return orchMessage{}, nil, rpcError("dispatch_inactive", "Dispatch "+w.DispatchID+" is "+w.Status+"; start new work with worker-start")
+			}
+		} else if w.Status != "running" && w.Status != "done" {
 			return orchMessage{}, nil, rpcError("dispatch_inactive", "Dispatch "+w.DispatchID+" is "+w.Status+"; start new work with worker-start")
 		}
 		to = firstNonempty(w.TerminalHandle, p.To)
@@ -755,6 +861,7 @@ func (s *runtimeServer) orchestrationCheck(method string, raw json.RawMessage) (
 		Terminal        string `json:"terminal"`
 		For             string `json:"for"`
 		To              string `json:"to"`
+		Run             string `json:"run"`
 		Peek            bool   `json:"peek"`
 		All             bool   `json:"all"`
 		Limit           int    `json:"limit"`
@@ -762,21 +869,73 @@ func (s *runtimeServer) orchestrationCheck(method string, raw json.RawMessage) (
 		CallerToolToken string `json:"callerToolToken"`
 	}
 	_ = json.Unmarshal(raw, &p)
+	var botInspectRunID string
+	var botOwnMailbox string
 	if sid := s.sessionOfToolToken(p.CallerToolToken); sid != "" {
-		own := sessionMailbox(sid)
-		// A bot chat reads only its own mail.
-		for _, asked := range []string{p.Terminal, p.For, p.To} {
-			if a := strings.TrimSpace(asked); a != "" && a != own {
+		if wTerm := s.workerTerminalOfSession(sid); wTerm != "" {
+			p.Terminal, p.For, p.To, p.CallerTerminal = "", "", "", wTerm
+		} else {
+			own := sessionMailbox(sid)
+			botOwnMailbox = own
+			// A bot chat consumes only its own mail, but `orchestration.inbox` (read-only) may inspect
+			// a worker terminal or Run that this bot chat started/participates in (matching Orca).
+			allowedTarget := ""
+			for _, asked := range []string{p.Terminal, p.For, p.To} {
+				a := strings.TrimSpace(asked)
+				if a == "" || a == own {
+					continue
+				}
+				if method == "orchestration.inbox" {
+					if strings.HasPrefix(a, "run:") {
+						rid := strings.TrimSpace(strings.TrimPrefix(a, "run:"))
+						if rid != "" && s.botParticipatesInRun(own, rid) {
+							botInspectRunID = rid
+							allowedTarget = a
+							continue
+						}
+					} else if strings.HasPrefix(a, "term_") && s.isWorkerStartedByMailbox(a, own) {
+						allowedTarget = a
+						continue
+					}
+				}
 				return nil, rpcError("forbidden", "A bot chat reads only its own mail")
 			}
+			if allowedTarget != "" {
+				p.Terminal, p.For, p.To, p.CallerTerminal = allowedTarget, "", "", own
+			} else {
+				p.Terminal, p.For, p.To, p.CallerTerminal = "", "", "", own
+			}
+			if r := strings.TrimSpace(p.Run); r != "" && method == "orchestration.inbox" {
+				if strings.HasPrefix(r, "run:") {
+					r = strings.TrimPrefix(r, "run:")
+				}
+				if !s.botParticipatesInRun(own, r) {
+					return nil, rpcError("forbidden", "A bot chat reads only its own mail")
+				}
+				botInspectRunID = r
+			}
 		}
-		p.Terminal, p.For, p.To, p.CallerTerminal = "", "", "", own
 	}
 	mailbox := firstNonempty(strings.TrimSpace(p.Terminal), strings.TrimSpace(p.For), strings.TrimSpace(p.To), strings.TrimSpace(p.CallerTerminal), coordinatorMailbox)
+	runFilter := firstNonempty(botInspectRunID, strings.TrimPrefix(strings.TrimSpace(p.Run), "run:"))
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	// A coordinator in a terminal also owns mail sent before it had one.
 	owns := func(m *orchMessage) bool {
+		if runFilter != "" && m.RunID != runFilter {
+			return false
+		}
+		if botInspectRunID != "" && strings.HasPrefix(mailbox, "run:") {
+			if m.To == mailbox || m.From == botOwnMailbox || m.To == botOwnMailbox {
+				return true
+			}
+			for _, w := range h.state.Workers {
+				if w != nil && w.CoordinatorTerminal == botOwnMailbox && (m.From == w.TerminalHandle || m.To == w.TerminalHandle) {
+					return true
+				}
+			}
+			return false
+		}
 		if m.To == mailbox {
 			return true
 		}
@@ -797,6 +956,42 @@ func (s *runtimeServer) orchestrationCheck(method string, raw json.RawMessage) (
 	}
 	h.saveLocked()
 	return map[string]any{"mailbox": mailbox, "messages": msgs, "count": len(msgs)}, nil
+}
+
+func (s *runtimeServer) isWorkerStartedByMailbox(terminalHandle, coordinatorMailbox string) bool {
+	if s.orchestration == nil || terminalHandle == "" || coordinatorMailbox == "" {
+		return false
+	}
+	s.orchestration.mu.Lock()
+	defer s.orchestration.mu.Unlock()
+	for _, w := range s.orchestration.state.Workers {
+		if w != nil && w.TerminalHandle == terminalHandle && w.CoordinatorTerminal == coordinatorMailbox {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *runtimeServer) botParticipatesInRun(botMailbox, runID string) bool {
+	if s.orchestration == nil || botMailbox == "" || runID == "" {
+		return false
+	}
+	s.orchestration.mu.Lock()
+	defer s.orchestration.mu.Unlock()
+	if s.orchestration.state.CurrentRunID == runID {
+		return true
+	}
+	for _, w := range s.orchestration.state.Workers {
+		if w != nil && w.RunID == runID && w.CoordinatorTerminal == botMailbox {
+			return true
+		}
+	}
+	for _, m := range s.orchestration.state.Messages {
+		if m != nil && m.RunID == runID && (m.From == botMailbox || m.To == botMailbox) {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *orchestrationHub) hasRunningWorkerTerminal(handle string) bool {

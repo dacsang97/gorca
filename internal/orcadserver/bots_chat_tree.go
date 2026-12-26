@@ -33,11 +33,13 @@ func (s *runtimeServer) botChatTreeRows(ctx context.Context, b botRecord, includ
 				agg = &workerAgg{}
 				workers[r.ChatID] = agg
 			}
-			title, worktreeID, agent, workerStatus := "", "", "", ""
+			title, worktreeID, agent, workerStatus, workerSessionID, terminalHandle := "", "", "", "", "", ""
+			blocked := false
 			if h := s.orchestration; h != nil {
 				h.mu.Lock()
 				if w := h.workerLocked(r.DispatchID); w != nil {
 					title, worktreeID, agent, workerStatus = workerTitleOf(w), w.WorktreeID, w.Agent, w.Status
+					workerSessionID, terminalHandle, blocked = w.WorkerSessionID, w.TerminalHandle, w.Blocked
 				}
 				h.mu.Unlock()
 			}
@@ -55,13 +57,20 @@ func (s *runtimeServer) botChatTreeRows(ctx context.Context, b botRecord, includ
 			if agent != "" {
 				row["agent"] = agent
 			}
+			if workerSessionID != "" {
+				row["sessionId"] = workerSessionID
+				row["paneKey"] = "chat:" + workerSessionID
+			}
+			if terminalHandle != "" {
+				row["terminal"] = terminalHandle
+			}
 			live := r.ClosedAt.Valid == false
 			if live && workerStatus != "" && !workerStillLive(workerStatus) {
 				live = false
 			}
 			if live {
 				row["state"] = "running"
-				if workerStatus == "blocked" || workerStatus == "waiting" {
+				if blocked || workerStatus == "blocked" || workerStatus == "waiting" {
 					row["state"] = "needs-you"
 				}
 				agg.running = append(agg.running, row)

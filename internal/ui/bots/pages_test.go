@@ -269,3 +269,62 @@ func TestSidebarStartsABotAndAGroup(t *testing.T) {
 	}
 	checkReactive(t, tt)
 }
+
+func TestStructuredWorkerRowOpensWorkerSessionInsideBotTabStrip(t *testing.T) {
+	s := areaState()
+	s.Details["a"].Chats = []Chat{
+		{ID: "home-a", Home: true, Title: "Home"},
+		{ID: "side-a", Title: "Design polish"},
+	}
+	s.Details["a"].Work = []Work{
+		{
+			DispatchID:   "dsp_structured_1",
+			ChatID:       "side-a",
+			TaskID:       "task_1",
+			Title:        "Audit CozyMotion curves",
+			WorkerStatus: "running",
+			SessionID:    "sess_worker_1",
+			Agent:        "codex",
+			WorktreeID:   "wt_child_1",
+		},
+	}
+	var renderedSession, renderedAgent, renderedWorkspace string
+	cb := Callbacks{
+		Palette: theme.Light,
+		RenderChat: func(b Bot) {
+			renderedSession = b.ChatSessionID
+			renderedAgent = b.Agent
+			renderedWorkspace = b.WorkspaceID
+			ui.Text("chat:" + b.ChatSessionID)
+		},
+	}
+	tt := ui.NewTester(func() { Render(s, cb) }, 1200, 900)
+	settle(tt)
+
+	// Open Bot Chats panel and click the structured worker -> opens `sess_worker_1`
+	// as a tab inside the Bot (NOT jumping to Projects), carrying the worker's agent and workspace!
+	click := clicker(t, tt)
+	click("Bot Chats")
+	click("Audit CozyMotion curves")
+	if s.ChatID != "sess_worker_1" {
+		t.Fatalf("expected clicking structured worker to open sess_worker_1, got %q", s.ChatID)
+	}
+	if renderedSession != "sess_worker_1" || renderedAgent != "codex" || renderedWorkspace != "wt_child_1" {
+		t.Fatalf("expected worker tab rendered with sess_worker_1/codex/wt_child_1, got %q/%q/%q", renderedSession, renderedAgent, renderedWorkspace)
+	}
+	if !tt.HasText("Worker") || !tt.HasText("Audit CozyMotion curves") {
+		t.Fatalf("expected Worker tab title in bot tabstrip, got texts: %v", tt.Texts())
+	}
+	checkReactive(t, tt)
+
+	// Also verify Bots sidebar shows the live worker indented under its chat and opens it on click!
+	s.ChatID = ""
+	s.Rev.Touch()
+	sb := ui.NewTester(func() { RenderSidebar(s, cb, rx.Const(true)) }, 320, 600)
+	settle(sb)
+	clicker(t, sb)("Audit CozyMotion curves")
+	if s.ChatID != "sess_worker_1" {
+		t.Fatalf("expected clicking sidebar worker row to open sess_worker_1, got %q", s.ChatID)
+	}
+	checkReactive(t, sb)
+}

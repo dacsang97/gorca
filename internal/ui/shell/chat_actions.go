@@ -674,7 +674,58 @@ func (a *App) chatCallbacks(worktreeID string, p theme.Palette) chatpane.Callbac
 		LoadBotRequestOutcome: func(botID, messageID string, done func(orcarpc.BotRequestOutcomeResult, error)) {
 			a.loadBotRequestOutcomeOn(a.currentActiveMachineID(), botID, messageID, done)
 		},
+		OnAcceptBotOffer: func(offer orcarpc.ChatBotCreateOffer, done func()) {
+			a.acceptBotCreateOffer(a.currentActiveMachineID(), offer, done)
+		},
 	}
+}
+
+func (a *App) acceptBotCreateOffer(machineID string, offer orcarpc.ChatBotCreateOffer, done func()) {
+	prop := offer.Proposal
+	seed := map[string]any{
+		"purpose": prop.Purpose,
+	}
+	if prop.Watches != "" {
+		seed["watches"] = prop.Watches
+	}
+	if prop.Does != "" {
+		seed["does"] = prop.Does
+	}
+	if prop.Reports != "" {
+		seed["reports"] = prop.Reports
+	}
+	if len(prop.Automations) > 0 {
+		seed["automations"] = prop.Automations
+	}
+	if prop.TemplateID != "" {
+		seed["templateId"] = prop.TemplateID
+	}
+	params := map[string]any{
+		"name": prop.Name,
+		"seed": seed,
+		"fromOffer": map[string]any{
+			"botId":   offer.BotID,
+			"offerId": offer.OfferID,
+		},
+	}
+	if prop.Agent != "" {
+		params["agent"] = prop.Agent
+	}
+	if prop.Launch != nil {
+		params["launch"] = prop.Launch
+	}
+	if prop.Mascot != "" {
+		if strings.HasPrefix(prop.Mascot, "mascot:") {
+			params["avatar"] = prop.Mascot
+		} else {
+			params["avatar"] = "mascot:" + prop.Mascot
+		}
+	}
+	a.botsDoFor(machineID, "Creating "+prop.Name, offer.OfferID, "accept-offer", botsCallTimeout, "bots.create", params, func(map[string]any) {
+		if done != nil {
+			done()
+		}
+	})
 }
 
 func (a *App) resolveChatSender(machineID, address string, p theme.Palette) chatpane.SenderInfo {
@@ -788,6 +839,31 @@ func (a *App) resolveChatSender(machineID, address string, p theme.Palette) chat
 			}
 		}
 	case strings.HasPrefix(address, "term_"):
+		if a.Bots != nil {
+			for _, b := range a.Bots.Bots {
+				if d := a.Bots.Details[b.ID]; d != nil {
+					for _, w := range d.Work {
+						if w.Terminal == address {
+							name := w.Title
+							if name == "" {
+								name = w.TaskID
+							}
+							if name == "" {
+								name = "Worker"
+							}
+							return chatpane.SenderInfo{
+								Name:    name,
+								Agent:   w.Agent,
+								BotID:   b.ID,
+								ChatID:  w.SessionID,
+								Working: w.WorkerStatus == "running" || w.WorkerStatus == "working",
+								Failed:  w.WorkerStatus == "failed" || w.WorkerStatus == "error",
+							}
+						}
+					}
+				}
+			}
+		}
 		snap := a.snapshot()
 		var findTerm func(list []*state.AgentItem) *state.AgentItem
 		findTerm = func(list []*state.AgentItem) *state.AgentItem {
@@ -864,6 +940,21 @@ func (a *App) openChatSender(machineID, address, botID, chatID string) {
 		return
 	}
 	if strings.HasPrefix(address, "term_") {
+		if a.Bots != nil {
+			for _, b := range a.Bots.Bots {
+				if d := a.Bots.Details[b.ID]; d != nil {
+					for _, w := range d.Work {
+						if w.Terminal == address && w.SessionID != "" {
+							a.selectBot(b.ID)
+							a.Bots.ChatID = w.SessionID
+							a.SetActiveSection(apprail.SectionBots)
+							a.InvalidateViews()
+							return
+						}
+					}
+				}
+			}
+		}
 		a.Layout.Lock()
 		for _, p := range a.Layout.AllPanes() {
 			for i, tab := range p.Tabs {

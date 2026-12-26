@@ -16,10 +16,12 @@ type Callbacks struct {
 	Snap func() state.Snapshot
 	// Machines lists every machine; none shows Snap as one machine.
 	Machines func() []MachineCatalog
-	// BotHomes holds the bots' home workspaces of every machine, by BotHomeKey. BotOf is the bot
-	// whose home a workspace is, nil for any other workspace.
-	BotHomes func() map[string]bool
-	BotOf    func(machineID, worktreeID string) *BotMark
+	// BotHomes holds the bots' home workspaces of every machine, by BotHomeKey.
+	// BotWorkspaces holds workspaces created or owned by bots, hidden from Projects when HideBotWorkspaces is on.
+	// BotOf is the bot whose home a workspace is, nil for any other workspace.
+	BotHomes      func() map[string]bool
+	BotWorkspaces func() map[string]bool
+	BotOf         func(machineID, worktreeID string) *BotMark
 	// RenderBots makes the Bots section above Projects, once per mount; nil when this window never
 	// shows bots. ShowBots reports whether the section shows now; nil is always.
 	// BotsFolded reports that section folded to its header.
@@ -106,7 +108,9 @@ type Callbacks struct {
 	OnFilterDismissed func()
 	// OnHideAutomationsChanged persists changes to `HideAutomationWorkspaces`.
 	OnHideAutomationsChanged func(hide bool)
-	OnPreferencesChanged     func()
+	// OnHideBotWorkspacesChanged persists changes to `HideBotWorkspaces`.
+	OnHideBotWorkspacesChanged func(hide bool)
+	OnPreferencesChanged       func()
 }
 
 func workspaceVisible(cb Callbacks) bool {

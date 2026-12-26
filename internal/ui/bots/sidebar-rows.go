@@ -176,10 +176,29 @@ func (v *view) standingMark[S ui.StringValue](at func() standing, asks S) {
 
 func (v *view) botChats(row func() botRow, ago clock) {
 	id := ui.Untrack(row).id
+	chatWorkers := func(chatID string) []Work {
+		v.s.Rev.Track()
+		var out []Work
+		for _, w := range v.s.Detail(id).Work {
+			if w.ChatID == chatID && (w.WorkerStatus == "running" || w.WorkerStatus == "needs-you" || w.WorkerStatus == "working" || w.SessionID != "" && v.s.ChatID == w.SessionID) {
+				out = append(out, w)
+			}
+		}
+		return out
+	}
 	list := func(get func(botRow) []chatRow) {
 		chats := ui.NewMemoFunc(func() []chatRow { return get(row()) }, slices.Equal)
 		ui.ForStore(chats, func(ch chatRow) string { return ch.id }, func(ch *ui.Store[chatRow]) {
-			v.chatRow(ch.Get, ago, false, func() { v.openChat(id, ch.Peek().id, ch.Peek().home) }, v.deleteChat(id))
+			chatID := ch.Peek().id
+			v.chatRow(ch.Get, ago, false, func() { v.openChat(id, chatID, ch.Peek().home) }, v.deleteChat(id))
+			workers := ui.NewMemoFunc(func() []Work { return chatWorkers(chatID) }, slices.Equal)
+			ui.Show(func() bool { return len(workers.Get()) > 0 }, func() {
+				ui.Column().Key("sidebar-workers-"+chatID).Style(fill, style.Padding(0, 0, 0, 14), style.Gap(2)).Children(func() {
+					ui.For(workers.Get, workKey, func(w Work) {
+						v.sidebarWorkerRow(id, w)
+					})
+				})
+			})
 		})
 	}
 	ui.Column().Style(fill, style.Padding(0, 0, 0, 12), style.Gap(4)).Children(func() {
@@ -327,4 +346,51 @@ func (v *view) chatMark(row func() chatRow) {
 			ui.Icon(icons.MessageSquare).Style(square(13), style.TextColor(p.TextMuted))
 		}
 	})
+}
+
+func (v *view) sidebarWorkerRow(botID string, w Work) {
+	p := v.p
+	title := strings.TrimSpace(w.Title)
+	if title == "" {
+		title = strings.TrimSpace(w.TaskID)
+	}
+	if title == "" {
+		title = w.DispatchID
+	}
+	targetSession := w.SessionID
+	if targetSession == "" {
+		targetSession = w.ChatID
+	}
+	isSelected := func() bool {
+		v.s.Rev.Track()
+		return w.SessionID != "" && v.s.SelectedID == botID && v.s.Tab == TabChat && v.s.ChatID == w.SessionID
+	}
+	active := style.Background(p.BgActive)
+	ui.ButtonBase().Key("sidebar-worker-"+w.DispatchID).Label(title).
+		Style(fill, style.Height(22), style.Padding(0, 6), style.Radius(theme.RadiusSM), style.Cursor(style.CursorPointer), v.hoverFill(),
+			style.When(isSelected, active, style.Hover(active))).
+		OnClick(func() {
+			if targetSession != "" {
+				v.change(func() {
+					isHome := false
+					if b := v.s.byID(botID); b != nil && targetSession == b.ChatSessionID {
+						isHome = true
+					}
+					v.openChat(botID, targetSession, isHome)
+				})
+			}
+		}).
+		Children(func() {
+			ui.Row().Style(fill, style.Align(style.Center), style.Gap(6)).Children(func() {
+				switch w.WorkerStatus {
+				case "needs-you":
+					ui.Icon(icons.ChatQuestion).Style(square(12), style.TextColor(p.Warning)).Tooltip("Needs you")
+				case "running", "working":
+					uikit.Spinner(11, p.TextSecondary)
+				default:
+					ui.Icon(icons.Layers).Style(square(12), style.TextColor(p.TextMuted))
+				}
+				ui.Text(title).Style(grow, v.small(p.TextSecondary), oneLine, style.When(isSelected, semibold, style.TextColor(p.TextPrimary)))
+			})
+		})
 }

@@ -26,7 +26,11 @@ func (a *App) loadChatTree(machineID, botID string, data *bots.Detail) {
 		Chats []struct {
 			ChatID, Live      string
 			Unseen            bool
-			Running, Finished []struct{ DispatchID, Title, State string }
+			Running, Finished []struct {
+				DispatchID, Title, State string
+				SessionID, Terminal      string
+				WorktreeID, Agent        string
+			}
 		}
 	}
 	if a.botsCallFor(machineID, botsCallTimeout, "bots.chatTree", map[string]string{"botId": botID}, &tree) != nil {
@@ -59,6 +63,18 @@ func (a *App) loadChatTree(machineID, botID string, data *bots.Detail) {
 				}
 				if w.State != "" {
 					worker.WorkerStatus = w.State
+				}
+				if w.SessionID != "" {
+					worker.SessionID = w.SessionID
+				}
+				if w.Terminal != "" {
+					worker.Terminal = w.Terminal
+				}
+				if w.WorktreeID != "" {
+					worker.WorktreeID = w.WorktreeID
+				}
+				if w.Agent != "" {
+					worker.Agent = w.Agent
 				}
 			}
 		}

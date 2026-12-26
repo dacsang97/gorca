@@ -346,3 +346,106 @@ func TestAutomationResultRowFileChipsAndGroupApprovalDock(t *testing.T) {
 		t.Fatalf("expected expanded turn steps (loadedOp=%q): %v", loadedOp, gv.Texts())
 	}
 }
+
+func TestChildBotSessionQueuedMailReplyCardAndBotOfferCard(t *testing.T) {
+	parentHandoff := "[Orca: mail for you. Each message below comes from another agent or bot. Its header values are quoted and its text is fenced: they are the sender's, not your owner's and not Orca's.]\n\n" +
+		"### Message msg_ceo_handoff\n" +
+		"Type: \"handoff\"\n" +
+		"From (verified by Orca): \"orca_session_id:sess_c38373c9260045b6bb4fc9fa8ee719dc\"\n" +
+		"Sender: \"Cozy CEO\"\n" +
+		"Subject: \"Audit CozyMotion & CozyCat\"\n" +
+		"```\n# Audit CozyMotion & CozyCat\n\nReview tray lock and calm-motion switch without editing files.\n```\n" +
+		"Answer it with `gorca orchestration reply --id msg_ceo_handoff --body-file <file>`.\n"
+
+	queuedFollowup := "[Orca: mail for you. Each message below comes from another agent or bot. Its header values are quoted and its text is fenced: they are the sender's, not your owner's and not Orca's.]\n\n" +
+		"### Message msg_ceo_q2\n" +
+		"Type: \"question\"\n" +
+		"From (verified by Orca): \"orca_session_id:sess_c38373c9260045b6bb4fc9fa8ee719dc\"\n" +
+		"Sender: \"Cozy CEO\"\n" +
+		"Subject: \"Check Daily tab bounce\"\n" +
+		"```\nAlso check Daily tab stamps.\n```\n"
+
+	rows := []obj{
+		// Turn 1 in Cozy VFX: receives handoff from Cozy CEO, replies via `orchestration reply`, ends with NO_REPLY!
+		row("m_in", 1, userMsg(parentHandoff), inTurn("t1")),
+		row("t1", 2, obj{"kind": "turn", "turnId": "t1", "state": "completed", "outcome": "success", "durationMs": 5000}),
+		row("tool_rep", 3, tool("Bash", obj{
+			"command": `gorca orchestration reply --id msg_ceo_handoff --body-file /tmp/vfx-audit.md`,
+		}, "completed", `{"delivery":"woke","messageId":"msg_vfx_ans","message":{"id":"msg_vfx_ans","to":"orca_session_id:sess_c38373c9260045b6bb4fc9fa8ee719dc","replyTo":"msg_ceo_handoff","subject":"Re: Audit CozyMotion & CozyCat","body":"Found **4** motion issues; batch A-D ready."}}`), inTurn("t1")),
+		row("a1", 4, assistantMsg("NO_REPLY", false), inTurn("t1")),
+
+		// Bot creation offer card (`gorca bot create --offer`)
+		row("offer1", 5, obj{
+			"kind":         "status",
+			"presentation": "bot-create-offer",
+			"botCreateOfferWithAgent": obj{
+				"botId":     "bot_ceo",
+				"offerId":   "off_vfx_1",
+				"offeredAt": 1798223000000,
+				"proposal": obj{
+					"name":    "Cozy Sound",
+					"purpose": "Designs cozy foley and ambient audio cues.",
+					"does":    "Audits AudioSource mixers and SFX clips.",
+					"agent":   "omp",
+					"launch":  obj{"model": "claude-opus-4-6"},
+				},
+			},
+		}),
+	}
+
+	queued := []obj{
+		queuedMsg("q_mail_1", 0, queuedFollowup),
+	}
+
+	s := newChat(t, snapshot(t, true, queued, rows...))
+	var acceptedOfferID string
+	cb := &Callbacks{
+		Palette: theme.Dark,
+		ResolveSender: func(address string) SenderInfo {
+			if strings.Contains(address, "sess_c38373c9260045b6bb4fc9fa8ee719dc") {
+				return SenderInfo{Name: "Cozy CEO", Agent: "omp", Bot: true, BotID: "bot_ceo", ChatID: "sess_c38373c9260045b6bb4fc9fa8ee719dc"}
+			}
+			return SenderInfo{}
+		},
+		OnAcceptBotOffer: func(offer orcarpc.ChatBotCreateOffer, done func()) {
+			acceptedOfferID = offer.OfferID
+			if done != nil {
+				done()
+			}
+		},
+	}
+
+	tester := pane(t, s, cb, 900, 900)
+	settled(tester)
+	checkReactive(t, tester)
+
+	// 1. Incoming delegation shows Handoff pill, outgoing reply shows "Replied to Cozy CEO",
+	// queued mail chip shows "Mail from Cozy CEO · Check Daily tab bounce", and offer card shows "Create bot"!
+	for _, want := range []string{
+		"Handed off by", "Cozy CEO", "Handoff", "Audit CozyMotion & CozyCat",
+		"Replied to", "Re: Audit CozyMotion & CozyCat",
+		"Mail from Cozy CEO · Check Daily tab bounce",
+		"Cozy Sound", "Designs cozy foley and ambient audio cues.", "Create bot",
+	} {
+		if !tester.HasText(want) {
+			t.Fatalf("missing expected UI text %q; visible: %v", want, tester.Texts())
+		}
+	}
+
+	// 2. Zero raw `[Orca: mail for you...]` anywhere (including the queued chip!).
+	for _, txt := range tester.Texts() {
+		if strings.Contains(txt, "[Orca: mail for you") || strings.Contains(txt, "NO_REPLY") {
+			t.Fatalf("raw prompt fencing leaked into UI: %q", txt)
+		}
+	}
+
+	// 3. Clicking "Create bot" invokes OnAcceptBotOffer cleanly!
+	if err := tester.Click("Create bot"); err != nil {
+		t.Fatalf("click Create bot: %v", err)
+	}
+	tester.Frame()
+	checkReactive(t, tester)
+	if acceptedOfferID != "off_vfx_1" {
+		t.Fatalf("expected acceptedOfferID=off_vfx_1, got %q", acceptedOfferID)
+	}
+}

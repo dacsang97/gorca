@@ -91,7 +91,7 @@ var botsMobileWriteStubs = map[string]bool{
 // botsBuiltWrites are the writes P1 implements; they too need the switch on.
 var botsBuiltWrites = map[string]bool{
 	"bots.avatar.upload": true, "bots.chats.seen": true,
-	"bots.create": true, "bots.update": true, "bots.set": true, "bots.delete": true,
+	"bots.create": true, "bots.createOffer": true, "bots.update": true, "bots.set": true, "bots.delete": true,
 	"bots.import.orca": true, "bots.chat.open": true, "bots.home.restore": true,
 	"bots.chat.reset": true, "bots.chats.open": true, "bots.session.start": true,
 	"bots.kickoff.retry": true, "bots.memory.save": true,
@@ -204,9 +204,16 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 	case "bots.create":
 		out, err := s.botsCreate(ctx, req.Params)
 		if err == nil {
-			// The bot speaks first: its first-run rules turn Orca's kickoff into a greeting.
-			s.kickoffNewBot(out)
+			if mOut, _ := out.(map[string]any); mOut == nil || mOut["_existingOffer"] != true {
+				// The bot speaks first: its first-run rules turn Orca's kickoff into a greeting.
+				s.kickoffNewBot(out)
+			} else {
+				delete(mOut, "_existingOffer")
+			}
 		}
+		return wrapBots(out, err)
+	case "bots.createOffer":
+		out, err := s.botsCreateOffer(ctx, req.Params)
 		return wrapBots(out, err)
 	case "bots.update":
 		out, err := s.botsUpdate(ctx, req.Params)
@@ -496,6 +503,7 @@ func (s *runtimeServer) normalizedBotsLocked(ctx context.Context) ([]botRecord, 
 		}
 	}
 	if !needs {
+		s.refreshBotSenderCache(bots)
 		return bots, nil
 	}
 	var out []botRecord
@@ -509,6 +517,9 @@ func (s *runtimeServer) normalizedBotsLocked(ctx context.Context) ([]botRecord, 
 		out = d.Bots
 		return nil
 	})
+	if err == nil {
+		s.refreshBotSenderCache(out)
+	}
 	return out, err
 }
 
@@ -613,18 +624,22 @@ func (s *runtimeServer) botsRoster(ctx context.Context, enabled bool) (any, *orc
 // ---------- create / update / delete ----------
 
 type botCreateParams struct {
-	TemplateID     string          `json:"templateId"`
-	OmitSkill      bool            `json:"omitSkill"`
-	Name           string          `json:"name"`
-	Agent          string          `json:"agent"`
-	Launch         json.RawMessage `json:"launch"`
-	Purpose        string          `json:"purpose"`
-	PermissionMode string          `json:"permissionMode"`
-	Avatar         json.RawMessage `json:"avatar"`
-	AvatarOutfit   string          `json:"avatarOutfit"`
-	AvatarColor    json.RawMessage `json:"avatarColor"`
-	Offer          json.RawMessage `json:"offer"`
-	ImportedFrom   json.RawMessage `json:"importedFrom"`
+	TemplateID           string           `json:"templateId"`
+	OmitSkill            bool             `json:"omitSkill"`
+	Name                 string           `json:"name"`
+	Agent                string           `json:"agent"`
+	Launch               json.RawMessage  `json:"launch"`
+	Purpose              string           `json:"purpose"`
+	Seed                 *botProposalSeed `json:"seed"`
+	FromOffer            *botFromOfferRef `json:"fromOffer"`
+	PermissionMode       string           `json:"permissionMode"`
+	Avatar               json.RawMessage  `json:"avatar"`
+	AvatarOutfit         string           `json:"avatarOutfit"`
+	AvatarColor          json.RawMessage  `json:"avatarColor"`
+	Offer                json.RawMessage  `json:"offer"`
+	ImportedFrom         json.RawMessage  `json:"importedFrom"`
+	CallerToolToken      string           `json:"callerToolToken"`
+	CallerInAgentSession bool             `json:"callerInAgentSession"`
 }
 
 func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -633,7 +648,10 @@ func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (an
 		return nil, botErr("invalid_argument", "Invalid bot payload")
 	}
 	if len(p.Offer) > 0 && string(p.Offer) != "false" && string(p.Offer) != "null" {
-		return nil, botErr("not_supported_yet", "Bot offers are not supported in GOrca yet")
+		return s.botsCreateOffer(ctx, raw)
+	}
+	if strings.TrimSpace(p.CallerToolToken) != "" || p.CallerInAgentSession {
+		return nil, botErr("forbidden", "A bot can’t create a bot. Propose one with `gorca bot create --offer`; your owner creates it from the card.")
 	}
 	// A bot made to take over another app's bot (P14): the owner's, and only from a folder the
 	// sources found (checked before the bots lock: it reads the bots).
@@ -670,6 +688,21 @@ func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (an
 	bots, err := s.normalizedBotsLocked(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if p.FromOffer != nil {
+		proposer, existing, already := lookupAcceptedOfferLocked(bots, p.FromOffer)
+		if proposer == nil {
+			return nil, botErr("invalid_argument", "The bot that proposed this bot is gone.")
+		}
+		if already {
+			if existing == nil {
+				return nil, botErr("invalid_argument", "A bot was already created from that card, then deleted.")
+			}
+			return map[string]any{"bot": redactSensitiveRPCValue(existing), "_existingOffer": true}, nil
+		}
+	}
+	if p.TemplateID == "" && p.Seed != nil && p.Seed.TemplateID != "" {
+		p.TemplateID = p.Seed.TemplateID
 	}
 	name = freeBotName(name, bots)
 	if botNameTaken(bots, name, "") {
@@ -767,7 +800,18 @@ func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (an
 		seeded = got.Files
 		b["firstRun"] = false
 	}
-	if strings.TrimSpace(p.Purpose) != "" {
+	if p.Seed != nil && strings.TrimSpace(p.Seed.Purpose) != "" {
+		soul := buildProposalSoul(name, *p.Seed)
+		if old := seeded["SOUL.md"]; len(old) > 0 {
+			soul += "\n" + string(dropSoulHeading(old))
+		}
+		next := map[string][]byte{}
+		for k, v := range seeded {
+			next[k] = v
+		}
+		next["SOUL.md"] = []byte(soul)
+		seeded = next
+	} else if strings.TrimSpace(p.Purpose) != "" {
 		// New identities can span paragraphs. Only the list preview is abbreviated.
 		// Imports keep a short introduction before the existing identity.
 		soul := purposeSoul(name, p.Purpose)
@@ -790,6 +834,12 @@ func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (an
 	}
 	if err := s.homeAndSaveBotLocked(ctx, root, b, seeded, true); err != nil {
 		return nil, err
+	}
+	if p.FromOffer != nil {
+		s.recordAcceptedOfferLocked(ctx, p.FromOffer, botString(b, "id"))
+	}
+	if refreshed, rErr := s.readBots(ctx); rErr == nil {
+		s.refreshBotSenderCache(refreshed)
 	}
 	out := map[string]any{"bot": redactSensitiveRPCValue(b)}
 	if imported != nil {

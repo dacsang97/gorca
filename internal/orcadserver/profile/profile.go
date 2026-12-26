@@ -937,7 +937,7 @@ func projectWorktreeMeta(raw map[string]json.RawMessage) (WorktreeMeta, error) {
 			r.AutomationProvenance = &prov
 		}
 	}
-	r.Payload = projected(raw, "instanceId", "projectId", "hostId", "projectHostSetupId", "displayName", "displayNameIsPinned", "comment", "isArchived", "isUnread", "isPinned", "sortOrder", "manualOrder", "lastActivityAt", "createdAt", "orcaCreatedAt", "orcaCreationSource", "workspaceStatus", "priorWorktreeIds", "automationProvenance", "cliProvenance", "creatorProvenance", "linkedItems", "linkedTaskSourceContext", "linkedTask", "linkedWorkItem", "linkedIssue", "linkedPR", "linkedLinearIssue", "linkedLinearIssueWorkspaceId", "linkedLinearIssueOrganizationUrlKey", "linkedGitLabMR", "linkedGitLabIssue", "linkedBitbucketPR", "linkedAzureDevOpsPR", "linkedGiteaPR")
+	r.Payload = projected(raw, "instanceId", "projectId", "hostId", "projectHostSetupId", "displayName", "displayNameIsPinned", "comment", "isArchived", "isUnread", "isPinned", "sortOrder", "manualOrder", "lastActivityAt", "createdAt", "orcaCreatedAt", "orcaCreationSource", "workspaceStatus", "priorWorktreeIds", "automationProvenance", "cliProvenance", "creatorProvenance", "botOwner", "orchestrationProvenance", "linkedItems", "linkedTaskSourceContext", "linkedTask", "linkedWorkItem", "linkedIssue", "linkedPR", "linkedLinearIssue", "linkedLinearIssueWorkspaceId", "linkedLinearIssueOrganizationUrlKey", "linkedGitLabMR", "linkedGitLabIssue", "linkedBitbucketPR", "linkedAzureDevOpsPR", "linkedGiteaPR")
 	return r, nil
 }
 

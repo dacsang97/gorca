@@ -108,8 +108,10 @@ func (e *botChatEnv) session(sid string) persistedAgentSession {
 	e.m.mu.Lock()
 	defer e.m.mu.Unlock()
 	rec := *e.m.sessions[sid]
-	st := *rec.Bot
-	rec.Bot = &st
+	if rec.Bot != nil {
+		st := *rec.Bot
+		rec.Bot = &st
+	}
 	return rec
 }
 

@@ -82,4 +82,12 @@ func PlainBotMentions(text string) string {
 }
 
 // ShownText is a message's words as they are shown, copied and quoted.
-func (b *ChatBody) ShownText() string { return PlainBotMentions(b.MessageText()) }
+// Incoming agent/bot mail strips prompt-injection fencing and CLI instructions.
+func (b *ChatBody) ShownText() string {
+	if IsAgentMailBody(b) {
+		if clean := AgentMailCleanText(b); clean != "" {
+			return PlainBotMentions(clean)
+		}
+	}
+	return PlainBotMentions(b.MessageText())
+}

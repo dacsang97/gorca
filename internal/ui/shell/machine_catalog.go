@@ -47,9 +47,14 @@ func catalogSpace(w orcarpc.WorktreeInfo, repoName string, cl *orcarpc.Client) s
 	if w.RepoName != "" {
 		repoName = w.RepoName
 	}
+	var botID string
+	if w.BotOwner != nil && !w.BotOwner.Released {
+		botID = w.BotOwner.BotID
+	}
 	return state.Worktree{
 		ID: w.ID, RepoID: w.RepoID, RepoName: repoName, Name: w.Label(), Path: w.Path,
 		Branch: cleanBranchRef(w.Branch), HostKind: w.DerivedHostKind(), ParentWorktreeID: w.ParentWorktreeID,
+		BotID:  botID,
 		IsMain: w.IsMainWorktree, Archived: w.ArchivedFlag(),
 		Detached: cleanBranchRef(w.Branch) == "" && strings.TrimSpace(w.Head) != "", Sleeping: w.Sleeping, OtherClient: other,
 		Comment: w.Comment, PRState: w.PRState, Active: w.Active, LastActivityAt: w.LastActivityAt, WorkspaceStatus: w.WorkspaceStatus,
@@ -104,6 +109,9 @@ func readMachineAgents(ctx context.Context, cl *orcarpc.Client, machineID string
 	activity := make(map[string]state.WorkspaceActivity, len(summaries))
 	for _, wt := range summaries {
 		a := state.WorkspaceActivity{Sleeping: !wt.HasHostSidebarActivity && wt.LiveTerminalCount == 0 && !wt.HasAttachedPty && len(wt.Agents) == 0, Status: wt.WorkspaceStatus, Unread: wt.Unread}
+		if wt.Bot != nil {
+			a.BotID = wt.Bot.ID
+		}
 		if wt.LinkedPR != nil {
 			a.PRState = wt.LinkedPR.State
 		}

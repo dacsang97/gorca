@@ -55,6 +55,8 @@ func (v *view) projectsModel() projectsModel {
 	f := st.filter()
 	f.scope = f.scope.resolved(d.machines)
 	botHomes := get(v.cb.BotHomes)
+	botWorkspaces := get(v.cb.BotWorkspaces)
+	hideBots := st.HideBotWorkspaces && v.botsShown()
 	model := projectsModel{rows: make(map[string]projectRow), filtered: f.active(), narrowed: f.active() || scoped}
 	add := func(r projectRow) {
 		key, kind := rowKey(r), rowSpace
@@ -81,9 +83,38 @@ func (v *view) projectsModel() projectsModel {
 	}
 	for i := range machines {
 		m := &machines[i]
-		if len(botHomes) > 0 {
+		if len(botHomes) > 0 || hideBots {
+			parentOf := make(map[string]string, len(m.Spaces))
+			botOwned := make(map[string]bool)
+			for _, w := range m.Spaces {
+				if w.ParentWorktreeID != "" {
+					parentOf[w.ID] = w.ParentWorktreeID
+				}
+				if w.BotID != "" || botWorkspaces[agentMachineKey(m.ID, w.ID)] {
+					botOwned[w.ID] = true
+				}
+			}
+			isBotOwned := func(w state.Worktree) bool {
+				if w.IsMain {
+					return false
+				}
+				if botOwned[w.ID] {
+					return true
+				}
+				for cur, depth := w.ParentWorktreeID, 0; cur != "" && depth < 16; cur, depth = parentOf[cur], depth+1 {
+					if botHomes[agentMachineKey(m.ID, cur)] || botOwned[cur] {
+						return true
+					}
+				}
+				return false
+			}
 			visible := *m
-			visible.Spaces = slices.DeleteFunc(slices.Clone(m.Spaces), func(w state.Worktree) bool { return botHomes[agentMachineKey(m.ID, w.ID)] })
+			visible.Spaces = slices.DeleteFunc(slices.Clone(m.Spaces), func(w state.Worktree) bool {
+				if botHomes[agentMachineKey(m.ID, w.ID)] {
+					return true
+				}
+				return hideBots && isBotOwned(w)
+			})
 			m = &visible
 		}
 		children, shown, all := st.workspaceRows(m, d.snap.HostFilter, f)

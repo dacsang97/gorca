@@ -113,7 +113,7 @@ func (s *State) activitySnapshot(snap state.Snapshot, cb Callbacks) state.Snapsh
 // activityAgents narrows the agents to those Activity shows. exempt is the
 // focused agent when it shows only because it is focused.
 func (s *State) activityAgents(snap state.Snapshot, all []MachineCatalog, cb Callbacks) (shown state.Snapshot, exempt *state.AgentItem) {
-	botHomes, inbox := get(cb.BotHomes), get(cb.RailVisible)
+	botHomes, botWorkspaces, inbox := get(cb.BotHomes), get(cb.BotWorkspaces), get(cb.RailVisible)
 	scope := s.ActivityScope.resolved(all)
 	query := newProjectFilter(s.activityQuery, false, false)
 	machines := scopedMachines(s.ActivityMachines, all)
@@ -135,12 +135,14 @@ func (s *State) activityAgents(snap state.Snapshot, all []MachineCatalog, cb Cal
 			projects[proj.ID] = proj.Name
 		}
 		for _, a := range m.Agents {
-			if home := botHomes[agentMachineKey(m.ID, a.WorktreeID)]; home && (!inbox || botsOwnWork(a, m.ID, botHomes)) {
-				// A bot's chats live in Bots, on whichever machine the bot runs. The inbox still
-				// lists what a bot asks of the owner, and a failure only they can fix.
+			wt := byID[a.WorktreeID]
+			home := botHomes[agentMachineKey(m.ID, a.WorktreeID)]
+			botOwned := s.HideBotWorkspaces && !wt.IsMain && (wt.BotID != "" || botWorkspaces[agentMachineKey(m.ID, a.WorktreeID)])
+			if (home || botOwned) && (!inbox || (a.RolledUrgency != state.UrgencyBlocked && !agentFailed(a))) {
+				// A bot's chats and bot-owned worker spaces live in Bots, on whichever machine the bot runs.
+				// The inbox still lists what a bot asks of the owner, and a failure only they can fix.
 				continue
 			}
-			wt := byID[a.WorktreeID]
 			if !visible || !scope.includes(m.key(), wt.RepoID) || scope.hides(wt) || scope.HideAutomation && wt.CreatedByAutomation {
 				if !m.Active || !isAgentActive(a, m.ID, cb) {
 					continue

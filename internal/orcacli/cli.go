@@ -1509,6 +1509,26 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 					p["launch"] = launch
 				}
 			}
+			if tmpl, ok := p["template"].(string); ok && strings.TrimSpace(tmpl) != "" {
+				if _, hasID := p["templateId"]; !hasID {
+					p["templateId"] = strings.TrimSpace(tmpl)
+				}
+				delete(p, "template")
+			}
+			if rawOffer, hasOffer := p["offer"]; hasOffer {
+				isOffer := false
+				switch v := rawOffer.(type) {
+				case bool:
+					isOffer = v
+				case string:
+					s := strings.TrimSpace(strings.ToLower(v))
+					isOffer = s == "" || s == "true" || s == "1"
+				}
+				if isOffer {
+					delete(p, "offer")
+					return "bots.createOffer", p, nil, nil
+				}
+			}
 			return "bots.create", p, nil, nil
 		case "bot set":
 			return "bots.set", p, nil, nil

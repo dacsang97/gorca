@@ -621,6 +621,20 @@ func (c catalog) resolveWorktree(ctx context.Context, selector string) (orcarpc.
 	}
 	repoID, path, instance, ok := workspace.SplitWorktreeID(selector)
 	if !ok {
+		// Accept unprefixed filesystem paths (`/path/to/repo`) and bare workspace names (`cozy-sort`)
+		// when agents pass them directly to `--worktree` without `path:` or `name:`.
+		if selector != "" {
+			if filepath.IsAbs(selector) || strings.HasPrefix(selector, "~/") || strings.ContainsAny(selector, `/\`) {
+				if row, found, rpcErr := c.resolveNamedWorktree(ctx, "path:"+selector); rpcErr == nil && found {
+					return row, nil
+				}
+			}
+			if !strings.Contains(selector, ":") {
+				if row, found, rpcErr := c.resolveNamedWorktree(ctx, "name:"+selector); rpcErr == nil && found {
+					return row, nil
+				}
+			}
+		}
 		return orcarpc.WorktreeInfo{}, rpcError("invalid_argument", "An explicit worktree ID is required")
 	}
 	if instance != "" {
@@ -853,11 +867,15 @@ func applyWorktreeMeta(row *orcarpc.WorktreeInfo, ws profile.Workspace) {
 			row.IsPinned = matched.IsPinned
 			row.Comment = matched.Comment
 			var origins struct {
-				CLI     *orcarpc.WorkspaceProvenance `json:"cliProvenance"`
-				Creator *orcarpc.WorkspaceProvenance `json:"creatorProvenance"`
+				CLI      *orcarpc.WorkspaceProvenance `json:"cliProvenance"`
+				Creator  *orcarpc.WorkspaceProvenance `json:"creatorProvenance"`
+				BotOwner *orcarpc.WorktreeBotOwner    `json:"botOwner"`
 			}
 			if json.Unmarshal(matched.Payload, &origins) == nil {
 				row.CLIProvenance, row.CreatorProvenance = origins.CLI, origins.Creator
+				if origins.BotOwner != nil && !origins.BotOwner.Released && origins.BotOwner.BotID != "" {
+					row.BotOwner = origins.BotOwner
+				}
 			}
 			if matched.LastActivityAt != nil {
 				row.LastActivityAt = *matched.LastActivityAt
