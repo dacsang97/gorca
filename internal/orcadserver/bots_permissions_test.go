@@ -360,19 +360,36 @@ func TestBotsListReportsIsOwnerAppForConfirmedPairedDesktop(t *testing.T) {
 	e := setupBotsTestServer(t, map[string]string{"settings": botsOn}, nil)
 	id := e.mustCall(t, "bots.create", map[string]any{"name": "Scout", "agent": "omp"})["bot"].(map[string]any)["id"].(string)
 
-	legacyDesktop := &paired.Principal{DeviceID: "legacy-mac", Scope: "runtime", Grants: []string{"desktop-control"}}
-	if out, rpcErr := e.callAs(t, legacyDesktop, "bots.list", nil); rpcErr != nil || out["isOwnerApp"] != false || out["isDesktop"] != false {
-		t.Fatalf("legacy paired desktop without owner-app should report isOwnerApp=false: out=%v err=%v", out, rpcErr)
+	// Local loopback WebSocket runtime credential (reach="this-computer") is never treated as a person's app.
+	localRuntimeCred := &paired.Principal{DeviceID: "gorca-local", Scope: "runtime", PairingReach: "this-computer", SourceClass: "loopback", Grants: []string{"desktop-control"}}
+	if out, rpcErr := e.callAs(t, localRuntimeCred, "bots.list", nil); rpcErr != nil || out["isOwnerApp"] != false || out["isDesktop"] != false {
+		t.Fatalf("local loopback runtime credential should report isOwnerApp=false: out=%v err=%v", out, rpcErr)
 	}
-	if _, rpcErr := e.callAs(t, legacyDesktop, "bots.update", map[string]any{"botId": id, "updates": map[string]any{"permissionMode": "full-access"}}); rpcErr == nil || rpcErr.Code != "forbidden" || strings.Contains(rpcErr.Message, "Only the owner does this:") {
-		t.Fatalf("expected non-stuttering forbidden refusal for legacy paired desktop, got %+v", rpcErr)
+	if _, rpcErr := e.callAs(t, localRuntimeCred, "bots.update", map[string]any{"botId": id, "updates": map[string]any{"permissionMode": "full-access"}}); rpcErr == nil || rpcErr.Code != "forbidden" || strings.Contains(rpcErr.Message, "Only the owner does this:") {
+		t.Fatalf("expected non-stuttering forbidden refusal for local loopback runtime credential, got %+v", rpcErr)
 	}
 
-	confirmedDesktop := &paired.Principal{DeviceID: "owner-mac", Scope: "runtime", Grants: []string{"desktop-control", "owner-app"}}
-	if out, rpcErr := e.callAs(t, confirmedDesktop, "bots.list", nil); rpcErr != nil || out["isOwnerApp"] != true || out["isDesktop"] != false {
-		t.Fatalf("owner-confirmed paired desktop should report isOwnerApp=true, isDesktop=false: out=%v err=%v", out, rpcErr)
+	// Orca-migrated or network-paired remote desktop (without owner-app grant) CAN change permissions, matching Orca's isPersonRpcCaller.
+	orcaPairedDesktop := &paired.Principal{DeviceID: "orca-mac", Scope: "runtime", PairingReach: "network", Grants: []string{"desktop-control"}}
+	if out, rpcErr := e.callAs(t, orcaPairedDesktop, "bots.list", nil); rpcErr != nil || out["isOwnerApp"] != true || out["isDesktop"] != false {
+		t.Fatalf("paired remote desktop should report isOwnerApp=true, isDesktop=false: out=%v err=%v", out, rpcErr)
 	}
-	if _, rpcErr := e.callAs(t, confirmedDesktop, "bots.update", map[string]any{"botId": id, "updates": map[string]any{"permissionMode": "full-access"}}); rpcErr != nil {
-		t.Fatalf("owner-confirmed paired desktop should update permissionMode: %+v", rpcErr)
+	if _, rpcErr := e.callAs(t, orcaPairedDesktop, "bots.update", map[string]any{"botId": id, "updates": map[string]any{"permissionMode": "full-access"}}); rpcErr != nil {
+		t.Fatalf("paired remote desktop should update permissionMode like Orca: %+v", rpcErr)
+	}
+
+	// A CLI caller over the same paired device credential (declaring caller.orca-cli.v1) is refused, matching Orca's isAgentRpcCaller.
+	pairedCLI := &paired.Principal{
+		DeviceID:           "orca-mac",
+		Scope:              "runtime",
+		PairingReach:       "network",
+		Grants:             []string{"desktop-control", "owner-app"},
+		ClientCapabilities: []string{orcarpc.CLIAgentCallerClientCapability},
+	}
+	if out, rpcErr := e.callAs(t, pairedCLI, "bots.list", nil); rpcErr != nil || out["isOwnerApp"] != false {
+		t.Fatalf("paired CLI with caller.orca-cli.v1 should report isOwnerApp=false: out=%v err=%v", out, rpcErr)
+	}
+	if _, rpcErr := e.callAs(t, pairedCLI, "bots.update", map[string]any{"botId": id, "updates": map[string]any{"permissionMode": "ask"}}); rpcErr == nil || rpcErr.Code != "forbidden" {
+		t.Fatalf("paired CLI with caller.orca-cli.v1 should be refused permissionMode changes: %+v", rpcErr)
 	}
 }

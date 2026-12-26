@@ -561,7 +561,7 @@ func cloneBot(b botRecord) botRecord {
 
 func (s *runtimeServer) botsList(ctx context.Context, enabled bool) (any, *orcarpc.RPCError, bool) {
 	isDesktop := s.isDesktopPeer(ctx)
-	isOwnerApp := isDesktop || rpcPrincipalOf(ctx) != nil
+	isOwnerApp := s.isBotPermissionPersonCaller(ctx)
 	if !enabled {
 		return map[string]any{"bots": []any{}, "roster": []any{}, "botsEnabled": false, "hideBotCreatedWorkspaces": true, "hasDesktop": s.hasDesktop(), "isDesktop": isDesktop, "isOwnerApp": isOwnerApp}, nil, true
 	}

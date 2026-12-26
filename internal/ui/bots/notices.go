@@ -35,11 +35,12 @@ func botHostLabel(b *Bot) string {
 }
 
 // PermissionLockNotice returns the proactive read-only explanation shown in the composer's
-// permission menu and Bot Settings -> Permissions when this connection lacks owner-app authority.
+// permission menu and Bot Settings -> Permissions when this connection lacks owner-app authority
+// (for example, an older remote gorcad before paired-desktop permission parity, or an uninstalled local build).
 func PermissionLockNotice(b Bot) (title, detail string) {
 	if host := botHostLabel(&b); host != "" {
 		return "Managed on " + host,
-			"Change permissions in GOrca on " + host + " or on your paired phone. To allow this computer, pair " + host + " again from GOrca and confirm the prompt."
+			"Update GOrca on " + host + " to change permissions from this computer, or change them in GOrca on " + host + " or on your paired phone."
 	}
 	return "Owner confirmation required",
 		"Install GOrca in Applications or use your paired phone to change bot permissions."

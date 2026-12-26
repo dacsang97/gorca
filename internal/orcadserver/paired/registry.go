@@ -40,6 +40,7 @@ type Principal struct {
 	DeviceID           string
 	Name               string
 	Scope              string   // "mobile" | "runtime"
+	PairingReach       string   // "this-computer" | "network" | "relay"
 	Grants             []string // e.g. ["desktop-control"]
 	CredentialKind     string   // "" (bearer) | "device-key"
 	CredentialRevision int64
@@ -746,6 +747,7 @@ func (r *DeviceRegistry) authenticateBearer(
 		DeviceID:           d.DeviceID,
 		Name:               d.Name,
 		Scope:              d.Scope,
+		PairingReach:       d.PairingReach,
 		Grants:             clipStrings(d.Grants),
 		CredentialKind:     "",
 		CredentialRevision: max(d.CredentialRevision, 1),
@@ -860,6 +862,7 @@ func (r *DeviceRegistry) authenticateDeviceKey(
 		DeviceID:           d.DeviceID,
 		Name:               d.Name,
 		Scope:              d.Scope,
+		PairingReach:       d.PairingReach,
 		Grants:             clipStrings(d.Grants),
 		CredentialKind:     "device-key",
 		CredentialRevision: max(d.CredentialRevision, 1),
