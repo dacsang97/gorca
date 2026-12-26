@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.34.1](https://github.com/dacsang97/gorca/compare/v0.34.0...v0.34.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **bots:** keep folder lookups off background pollers ([#379](https://github.com/dacsang97/gorca/issues/379)) ([03a617f](https://github.com/dacsang97/gorca/commit/03a617f461fb5b7d15d618d6d7bf857e48707fc1))
+* **desktop:** prevent frozen startup and windowless processes on exit ([#382](https://github.com/dacsang97/gorca/issues/382)) ([977279d](https://github.com/dacsang97/gorca/commit/977279db75f4c54e1e2f26c724d505c3db75e584)), refs [#381](https://github.com/dacsang97/gorca/issues/381)
+
 ## [0.34.0](https://github.com/dacsang97/gorca/compare/v0.33.0...v0.34.0) (2026-12-26)
 
 
