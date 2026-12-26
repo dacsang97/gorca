@@ -106,12 +106,15 @@ type ChatBody struct {
 	Questions  []ChatQuestion  `json:"questions,omitempty"`
 	Resolution *ChatResolution `json:"resolution,omitempty"`
 
-	Text             string                `json:"text,omitempty"`
-	Tone             string                `json:"tone,omitempty"`
-	Presentation     string                `json:"presentation,omitempty"`
-	HarnessSwitch    *ChatHarnessSwitch    `json:"harnessSwitch,omitempty"`
-	BotRequest       *ChatBotRequest       `json:"botRequest,omitempty"`
-	AutomationResult *ChatAutomationResult `json:"automationResult,omitempty"`
+	Text                    string                `json:"text,omitempty"`
+	Tone                    string                `json:"tone,omitempty"`
+	Presentation            string                `json:"presentation,omitempty"`
+	HarnessSwitch           *ChatHarnessSwitch    `json:"harnessSwitch,omitempty"`
+	BotRequest              *ChatBotRequest       `json:"botRequest,omitempty"`
+	BotReplyCard            *ChatBotReply         `json:"botReplyCard,omitempty"`
+	BotCreateOffer          *ChatBotCreateOffer   `json:"botCreateOffer,omitempty"`
+	BotCreateOfferWithAgent *ChatBotCreateOffer   `json:"botCreateOfferWithAgent,omitempty"`
+	AutomationResult        *ChatAutomationResult `json:"automationResult,omitempty"`
 
 	TurnID     string `json:"turnId,omitempty"`
 	Outcome    string `json:"outcome,omitempty"`

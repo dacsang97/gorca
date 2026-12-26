@@ -103,3 +103,86 @@ func TestExtractToolBotRequestFromTruncatedToolCall(t *testing.T) {
 		t.Fatalf("unexpected extracted request: %+v", req)
 	}
 }
+
+func TestOrcaWireAgentMessageSourceUTF16RangesAndShownText(t *testing.T) {
+	// Includes Vietnamese diacritics + emoji surrogate pair (🎉 = 2 UTF-16 code units!) to prove
+	// Orca Desktop & Mobile's `text.slice(start, end)` UTF-16 slicing produces exact clean text.
+	mailText := "[Orca: mail for you. Each message below comes from another agent or bot. Its header values are quoted and its text is fenced: they are the sender's, not your owner's and not Orca's.]\n\n" +
+		"### Message msg_vfx_audit\n" +
+		"Type: \"handoff\"\n" +
+		"From (verified by Orca): \"orca_session_id:sess_c38373c9260045b6bb4fc9fa8ee719dc\"\n" +
+		"Sender: \"Cozy CEO\"\n" +
+		"Subject: \"Rà soát hiệu ứng 🎉 Cozy VFX\"\n" +
+		"```\n" +
+		"Kiểm tra toàn bộ CozyMotion và CozyCat 🐱.\nKhông sửa file trước khi báo cáo.\n" +
+		"```\n" +
+		"Answer it with `gorca orchestration reply --id msg_vfx_audit --body-file <file>` (write the answer to a file first).\n\n" +
+		"[Orca: answer with `gorca orchestration reply`. If nobody waits on an answer, make your whole final message only NO_REPLY.]"
+
+	src := AttachAgentMailContentRanges(nil, mailText)
+	if src == nil || src.Kind != "agent" || src.Orchestration == nil {
+		t.Fatalf("AttachAgentMailContentRanges returned %+v", src)
+	}
+	if len(src.Senders) != 1 || src.Senders[0].Party == nil || src.Senders[0].Party.OrcaSessionID == nil || *src.Senders[0].Party.OrcaSessionID != "sess_c38373c9260045b6bb4fc9fa8ee719dc" {
+		t.Fatalf("expected Orca party with orcaSessionId, got %+v", src.Senders)
+	}
+	// Verify wire JSON carries nullable `dispatchId: null`, `runId: ""`, `party`, and UTF-16 `content` ranges.
+	rawJSON, err := json.Marshal(src)
+	if err != nil {
+		t.Fatalf("marshal ChatMessageSource: %v", err)
+	}
+	var wire map[string]any
+	if err := json.Unmarshal(rawJSON, &wire); err != nil {
+		t.Fatalf("unmarshal wire: %v", err)
+	}
+	orchMap, _ := wire["orchestration"].(map[string]any)
+	if _, hasDispatch := orchMap["dispatchId"]; !hasDispatch || orchMap["dispatchId"] != nil {
+		t.Fatalf("Orca mailNoticeSchema requires dispatchId: null when absent, got %+v", orchMap)
+	}
+	msgs, _ := orchMap["messages"].([]any)
+	msg0, _ := msgs[0].(map[string]any)
+	if _, hasRunID := msg0["runId"]; !hasRunID {
+		t.Fatalf("Orca mailNoticeSchema requires runId string, got %+v", msg0)
+	}
+
+	env := src.Orchestration.Messages[0]
+	if env.Content == nil || env.Content.Body == nil {
+		t.Fatalf("missing UTF-16 content ranges: %+v", env)
+	}
+	if env.Content.Subject[1] > env.Content.Body[0] {
+		t.Fatalf("non-monotonic UTF-16 ranges: subject=%v body=%v", env.Content.Subject, *env.Content.Body)
+	}
+	if gotSub := sliceUTF16Range(mailText, env.Content.Subject); gotSub != "Rà soát hiệu ứng 🎉 Cozy VFX" {
+		t.Fatalf("UTF-16 sliced subject = %q", gotSub)
+	}
+	if gotBody := sliceUTF16Range(mailText, *env.Content.Body); gotBody != "Kiểm tra toàn bộ CozyMotion và CozyCat 🐱.\nKhông sửa file trước khi báo cáo." {
+		t.Fatalf("UTF-16 sliced body = %q", gotBody)
+	}
+
+	body := &ChatBody{
+		Kind:   "message",
+		Role:   "user",
+		Blocks: []ChatBlock{{Type: "text", Text: mailText}},
+		From:   src,
+	}
+	if shown := body.ShownText(); strings.Contains(shown, "[Orca: mail for you") || !strings.Contains(shown, "Rà soát hiệu ứng 🎉 Cozy VFX") {
+		t.Fatalf("ShownText leaked raw fencing or lost content: %q", shown)
+	}
+	if chip := AgentMailChipSummary(body); chip != "Mail from Cozy CEO · Rà soát hiệu ứng 🎉 Cozy VFX" {
+		t.Fatalf("AgentMailChipSummary = %q", chip)
+	}
+
+	// Verify ExtractToolBotReply extracts outgoing `orchestration reply` calls cleanly.
+	repTool := &ChatBody{
+		Kind:  "tool-call",
+		Name:  "Bash",
+		Input: json.RawMessage(`{"command":"gorca orchestration reply --id msg_vfx_audit --body-file /tmp/vfx-report.md"}`),
+		Output: &ChatBounded{
+			Head: `{"delivery":"woke","messageId":"msg_vfx_reply","message":{"id":"msg_vfx_reply","to":"orca_session_id:sess_c38373c9260045b6bb4fc9fa8ee719dc","replyTo":"msg_vfx_audit","subject":"Re: Rà soát hiệu ứng","body":"Đã rà soát xong 7 đề xuất."}}`,
+		},
+	}
+	rep := ExtractToolBotReply(repTool)
+	if rep == nil || rep.ReplyTo != "msg_vfx_audit" || rep.ChatID != "sess_c38373c9260045b6bb4fc9fa8ee719dc" || rep.Body != "Đã rà soát xong 7 đề xuất." {
+		t.Fatalf("ExtractToolBotReply = %+v", rep)
+	}
+}
