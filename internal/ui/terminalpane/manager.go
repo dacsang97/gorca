@@ -140,6 +140,9 @@ type ManagerCallbacks struct {
 	OnOpenFilePath func(worktreeID, terminalHandle, rawLink string)
 	OnToast        func(msg string)
 	OnTitleChanged func(handle, title string)
+	// OnSizingOwnerChanged runs when the daemon-reported client controlling a
+	// terminal's viewport changes. It may run from any goroutine.
+	OnSizingOwnerChanged func()
 }
 
 // Manager owns the pool of active *terminal.Terminal panes backed by orcad's terminal.multiplex.
@@ -540,6 +543,9 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 	conn.SetOnMobileStateChanged(func() {
 		if active() {
 			m.sessionsChanged()
+			if m.cb.OnSizingOwnerChanged != nil {
+				m.cb.OnSizingOwnerChanged()
+			}
 		}
 	})
 
@@ -797,6 +803,30 @@ func (m *Manager) CloseAll() {
 	}
 	m.mu.Unlock()
 	m.DetachAll()
+}
+
+// SizingOwner reports the other client the daemon says controls handle's
+// viewport: "mobile" for a paired phone, "desktop" for another desktop window,
+// or "" when this client owns it. A phone's fit held after it disconnects is
+// not ownership and reports "".
+func (m *Manager) SizingOwner(handle string) string {
+	sess := m.Get(handle)
+	if sess == nil {
+		return ""
+	}
+	st := sess.MobileState()
+	switch {
+	case st.MobileDriving:
+		return "mobile"
+	case st.RemoteDesktopFit:
+		return "desktop"
+	}
+	return ""
+}
+
+// RestoreFit runs the daemon reclaim action for handle.
+func (m *Manager) RestoreFit(handle string) {
+	m.restoreFitAsync(context.Background(), handle)
 }
 
 // MobileHoldCount returns the number of attached terminal panes currently controlled by or sized for mobile.

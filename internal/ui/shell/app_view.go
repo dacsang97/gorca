@@ -225,6 +225,16 @@ type editorDocLoad struct {
 	_ byte
 }
 
+// TerminalSizingOwner names another client the daemon reports as controlling a
+// terminal's viewport. It never carries a client-supplied name.
+type TerminalSizingOwner uint8
+
+const (
+	TerminalSizingNone TerminalSizingOwner = iota
+	TerminalSizingMobile
+	TerminalSizingOtherWindow
+)
+
 // TerminalAdapter decouples headless shell tests (which don't load libghostty-vt)
 // from live desktop terminal sessions.
 type TerminalAdapter struct {
@@ -238,6 +248,11 @@ type TerminalAdapter struct {
 	ClearErr          func(handle string)
 	SetFontSize       func(size int)
 	OpenPeek          func(ctx context.Context, client *orcarpc.Client, ownClient bool, machineID, handle string, onDismiss func()) (render func(theme.Palette), close func(), err error)
+	// SizingOwner reports the other client the daemon says controls handle's
+	// viewport. It is followed.
+	SizingOwner func(handle string) TerminalSizingOwner
+	// RestoreFit runs the daemon reclaim action for handle.
+	RestoreFit func(handle string)
 }
 
 // TerminalViewProps is what the shell gives a terminal's view. Its conditions are followed.
