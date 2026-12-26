@@ -508,6 +508,9 @@ type persistedAgentSession struct {
 	AwaitingTurnEnd   bool                                  `json:"awaitingTurnEnd,omitempty"`
 	// Bot is set on a bot's chats (bots_chat.go); nil on every other session.
 	Bot *botSessionState `json:"bot,omitempty"`
+	// WorkerDispatchID and WorkerTerminal are set on structured chat workers (`orchestration_structured_workers.go`).
+	WorkerDispatchID string `json:"workerDispatchId,omitempty"`
+	WorkerTerminal   string `json:"workerTerminal,omitempty"`
 	// ForkedFrom names the chat and reply this chat was forked from (agent_session_fork.go).
 	ForkedFrom *sessionForkOrigin `json:"forkedFrom,omitempty"`
 	// NativeFork is the provider's own copy a forked chat's first turn asks for, until the

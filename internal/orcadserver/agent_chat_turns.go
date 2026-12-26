@@ -477,6 +477,12 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 			rec.Bot.TurnPermissionMode = ""
 		}
 		opts.Permission = botWirePermission(rec.Agent, opts.BotMode)
+	} else if rec.WorkerDispatchID != "" {
+		opts.BotMode = strings.TrimSpace(rec.Options["permissionMode"])
+		if !validStoredBotPermissionMode(opts.BotMode) {
+			opts.BotMode = "default"
+		}
+		opts.Permission = botWirePermission(rec.Agent, opts.BotMode)
 	}
 
 	wtID := rec.WorktreeID
@@ -1512,6 +1518,10 @@ func (m *agentSessionManager) afterReduce(rec *persistedAgentSession, fx reduceE
 	}
 	for _, id := range fx.botPrompts {
 		m.onBotPromptOpened(sid, id)
+		m.onWorkerPromptOpened(sid, id)
+	}
+	if fx.statusChanged {
+		m.clearWorkerPromptBlocked(sid)
 	}
 	switch fx.notify {
 	case "done":
@@ -1822,6 +1832,9 @@ func recordTurnReceiptLocked(rec *persistedAgentSession, receipt agentTurnComple
 	rec.TurnReceipts[receipt.TurnID] = receipt
 	if rec.Bot != nil {
 		notifyBotTurnEnded(rec.SessionID, receipt)
+	}
+	if rec.WorkerDispatchID != "" {
+		notifyWorkerTurnEnded(rec.SessionID, receipt)
 	}
 }
 

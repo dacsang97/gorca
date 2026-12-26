@@ -1518,7 +1518,7 @@ func (s *runtimeServer) buildWorktreePSUncoalesced(ctx context.Context, filterWT
 		nowSessMS := time.Now().UnixMilli()
 		s.agentSessions.mu.Lock()
 		for _, rec := range s.agentSessions.sessions {
-			if rec.TabClosed {
+			if rec.TabClosed && (rec.WorkerDispatchID == "" || (!rec.AwaitingTurnEnd && rec.Status != "running" && !promptOpenLocked(rec))) {
 				continue
 			}
 			st := "idle"

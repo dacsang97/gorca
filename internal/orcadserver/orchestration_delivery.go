@@ -268,19 +268,28 @@ func (h *orchestrationHub) pendingMailLocked(now time.Time) map[string][]*orchMe
 }
 
 func (s *runtimeServer) orchestrationPass(ctx context.Context) {
-	// Bot chats take their mail as turns; they need no terminal view.
+	// Bot chats and structured chat workers take their mail as turns; they need no terminal view.
 	h := s.orchestration
 	h.mu.Lock()
 	var sessionBoxes []string
+	var chatWorkerBoxes []*orchWorker
 	for mailbox := range h.pendingMailLocked(time.Now()) {
 		if strings.HasPrefix(mailbox, botMailboxPrefix) {
 			sessionBoxes = append(sessionBoxes, mailbox)
+		} else if strings.HasPrefix(mailbox, "term_") {
+			if w := h.workerLocked(mailbox); w != nil && w.WorkerSessionID != "" {
+				cp := *w
+				chatWorkerBoxes = append(chatWorkerBoxes, &cp)
+			}
 		}
 	}
 	h.mu.Unlock()
 	sort.Strings(sessionBoxes)
 	for _, mailbox := range sessionBoxes {
 		s.deliverSessionMail(ctx, mailbox)
+	}
+	for _, cw := range chatWorkerBoxes {
+		s.deliverChatWorkerMail(ctx, cw)
 	}
 	views, ok := s.liveTerminals(ctx)
 	if !ok {
@@ -296,6 +305,9 @@ func (s *runtimeServer) orchestrationPass(ctx context.Context) {
 	mailboxes := make([]string, 0)
 	for mailbox := range h.pendingMailLocked(time.Now()) {
 		if strings.HasPrefix(mailbox, "term_") {
+			if w := h.workerLocked(mailbox); w != nil && w.WorkerSessionID != "" {
+				continue
+			}
 			mailboxes = append(mailboxes, mailbox)
 		}
 	}
@@ -316,6 +328,21 @@ func (s *runtimeServer) deliverMail(ctx context.Context, msg orchMessage, views 
 	if !strings.HasPrefix(mailbox, "term_") {
 		return "queued", ""
 	}
+	h := s.orchestration
+	h.mu.Lock()
+	var chatWorker *orchWorker
+	if w := h.workerLocked(mailbox); w != nil && w.WorkerSessionID != "" {
+		cp := *w
+		chatWorker = &cp
+	}
+	h.mu.Unlock()
+	if chatWorker != nil {
+		delivery, hold = s.deliverChatWorkerMail(ctx, chatWorker)
+		if delivery != "woke" && hold != "" {
+			h.kickDelivery()
+		}
+		return delivery, hold
+	}
 	if views == nil {
 		views, _ = s.liveTerminals(ctx)
 	}
@@ -327,7 +354,6 @@ func (s *runtimeServer) deliverMail(ctx context.Context, msg orchMessage, views 
 			return "woke", ""
 		}
 	}
-	h := s.orchestration
 	h.kickDelivery()
 	if hold != "" {
 		h.mu.Lock()
@@ -450,7 +476,7 @@ func (s *runtimeServer) superviseWorkers(views map[string]terminalView) bool {
 		h.agentMisses = map[string]int{}
 	}
 	for _, w := range h.state.Workers {
-		if w.Status != "running" || w.TerminalHandle == "" {
+		if w.Status != "running" || w.TerminalHandle == "" || w.WorkerSessionID != "" {
 			continue
 		}
 		view, alive := views[w.TerminalHandle]

@@ -2425,6 +2425,9 @@ func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Reque
 			BranchNameOverride string `json:"branchNameOverride"`
 			BaseBranch         string `json:"baseBranch"`
 			WorkspaceMode      string `json:"workspaceMode"`
+			NoParent           bool   `json:"noParent"`
+			CallerToolToken    string `json:"callerToolToken"`
+			CallerTerminal     string `json:"callerTerminal"`
 		}
 		if json.Unmarshal(req.Params, &p) != nil || strings.TrimSpace(p.Repo) == "" {
 			return nil, rpcError("invalid_argument", "repo selector is required"), true
@@ -2513,6 +2516,12 @@ func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Reque
 					wtInfo = row
 					break
 				}
+			}
+		}
+		if c.server != nil && (strings.TrimSpace(p.CallerToolToken) != "" || strings.TrimSpace(p.CallerTerminal) != "") {
+			callerSession := c.server.sessionOfToolToken(p.CallerToolToken)
+			if ownerBot, originChat := c.server.owningBotOfCaller(callerSession, p.CallerTerminal); ownerBot != "" {
+				c.server.stampBotCreatedWorktree(ctx, &wtInfo, ownerBot, originChat, p.NoParent)
 			}
 		}
 		resp := map[string]any{"worktree": wtInfo}

@@ -623,6 +623,7 @@ func (m *agentSessionManager) observeBotSessions() {
 	for _, id := range ids {
 		m.server.observeBotSession(id)
 	}
+	m.observeWorkerSessions()
 }
 
 // botTurnEnded records how a bot chat's turn ended and ends first run after the owner's first
@@ -1672,8 +1673,12 @@ func scrubBotHomeAgentConfig(botsRoot, home string) {
 }
 
 // botWantsDoneNotification: a bot chat notifies on a finished turn only when its bot asks for
-// taskComplete and the reply was not NO_REPLY. Every other session keeps its notification.
+// taskComplete and the reply was not NO_REPLY. Bot-spawned structured workers mute turn-done
+// notifications (`bot-spawned-agent-mute.ts`). Every other session keeps its notification.
 func (m *agentSessionManager) botWantsDoneNotification(sessionID string) bool {
+	if m.isMutedBotSpawnedWorkerSession(sessionID, "done") {
+		return false
+	}
 	m.mu.Lock()
 	rec := m.sessions[sessionID]
 	if rec == nil || rec.Bot == nil {
@@ -1695,6 +1700,9 @@ func (m *agentSessionManager) botWantsDoneNotification(sessionID string) bool {
 }
 
 func (m *agentSessionManager) botWantsPermissionNotification(sessionID string) bool {
+	if m.isMutedBotSpawnedWorkerSession(sessionID, "waiting") {
+		return false
+	}
 	m.mu.Lock()
 	rec := m.sessions[sessionID]
 	isBot := rec != nil && rec.Bot != nil
@@ -1710,6 +1718,9 @@ func (m *agentSessionManager) botWantsPermissionNotification(sessionID string) b
 }
 
 func (m *agentSessionManager) botWantsFailureNotification(sessionID string) bool {
+	if m.isMutedBotSpawnedWorkerSession(sessionID, "error") {
+		return false
+	}
 	m.mu.Lock()
 	rec := m.sessions[sessionID]
 	isBot := rec != nil && rec.Bot != nil

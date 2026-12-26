@@ -1059,8 +1059,11 @@ func (s *runtimeServer) buildMailMessageSource(ctx context.Context, mailbox stri
 				h.mu.Lock()
 				for _, w := range h.state.Workers {
 					if w != nil && w.TerminalHandle == addr {
-						out.Name = firstNonempty(w.TaskID, w.DispatchID, addr)
+						out.Name = firstNonempty(workerTitleOf(w), w.TaskID, w.DispatchID, addr)
 						out.Agent = w.Agent
+						if w.WorkerSessionID != "" {
+							out.ChatID = w.WorkerSessionID
+						}
 						if w.CoordinatorTerminal == mailbox {
 							out.Relation = "worker"
 						}

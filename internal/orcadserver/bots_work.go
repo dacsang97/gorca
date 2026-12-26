@@ -485,18 +485,36 @@ func githubRepoOfRemote(url string) string {
 
 func (s *runtimeServer) botWorkView(ctx context.Context, r botWorkRow, ghBudget *int) map[string]any {
 	workerStatus := "gone"
-	var worktreeID string
+	var worktreeID, sessionID, terminalHandle, agent, title string
+	var blocked bool
 	if h := s.orchestration; h != nil {
 		h.mu.Lock()
 		if w := h.workerLocked(r.DispatchID); w != nil {
 			workerStatus, worktreeID = w.Status, w.WorktreeID
+			sessionID, terminalHandle, agent = w.WorkerSessionID, w.TerminalHandle, w.Agent
+			title, blocked = workerTitleOf(w), w.Blocked
 		}
 		h.mu.Unlock()
+	}
+	if workerStatus == "running" && blocked {
+		workerStatus = "needs-you"
 	}
 	v := map[string]any{
 		"dispatchId": r.DispatchID, "chatId": r.ChatID, "status": r.Status, "workerStatus": workerStatus,
 		"taskId": r.TaskID.String, "worktreeId": worktreeID, "createdAt": r.CreatedAt,
 		"ageMs": time.Now().UnixMilli() - r.CreatedAt, "pr": nil,
+	}
+	if title != "" {
+		v["title"] = title
+	}
+	if sessionID != "" {
+		v["sessionId"] = sessionID
+	}
+	if terminalHandle != "" {
+		v["terminal"] = terminalHandle
+	}
+	if agent != "" {
+		v["agent"] = agent
 	}
 	if r.ClosedAt.Valid {
 		v["closedAt"], v["closeReason"] = r.ClosedAt.Int64, r.CloseReason.String
@@ -824,6 +842,17 @@ func (s *runtimeServer) worktreeBots(ctx context.Context) map[string]*orcarpc.Wo
 			h.mu.Unlock()
 			if wt != "" && names[r.BotID] != "" {
 				out[wt] = &orcarpc.WorktreeBot{ID: r.BotID, Name: names[r.BotID]}
+			}
+		}
+	}
+	ws := s.catalog.currentWorkspace()
+	for id, meta := range ws.WorktreeMeta {
+		var payload struct {
+			BotOwner *orcarpc.WorktreeBotOwner `json:"botOwner"`
+		}
+		if len(meta.Payload) > 0 && json.Unmarshal(meta.Payload, &payload) == nil && payload.BotOwner != nil && !payload.BotOwner.Released {
+			if name := names[payload.BotOwner.BotID]; name != "" {
+				out[id] = &orcarpc.WorktreeBot{ID: payload.BotOwner.BotID, Name: name}
 			}
 		}
 	}

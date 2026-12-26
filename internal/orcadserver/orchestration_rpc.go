@@ -49,6 +49,8 @@ type orchWorker struct {
 	TaskID         string `json:"taskId,omitempty"`
 	WorktreeID     string `json:"worktreeId,omitempty"`
 	Agent          string `json:"agent,omitempty"`
+	Model          string `json:"model,omitempty"`
+	Effort         string `json:"effort,omitempty"`
 	Prompt         string `json:"prompt,omitempty"`
 	Status         string `json:"status"` // "running" | "done" | "closed" | "exited" | "stopped" | "abandoned"
 	Outcome        string `json:"outcome,omitempty"`
@@ -58,6 +60,9 @@ type orchWorker struct {
 	CoordinatorTerminal string `json:"coordinatorTerminal,omitempty"`
 	KeepOpen            bool   `json:"keepOpen,omitempty"`
 	CreatedWorktree     bool   `json:"createdWorktree,omitempty"`
+	// ChatLineage: started from a bot chat or chat-lineage worker as a structured chat session.
+	ChatLineage     bool   `json:"chatLineage,omitempty"`
+	WorkerSessionID string `json:"workerSessionId,omitempty"`
 	// SeenAgent: its agent was seen running, so a bare shell later means it exited.
 	SeenAgent bool `json:"seenAgent,omitempty"`
 	// Blocked: the coordinator was told the agent waits on a prompt.
@@ -367,19 +372,26 @@ func (s *runtimeServer) dispatchOrchestration(ctx context.Context, principal *pa
 		if target == "" {
 			return nil, rpcError("invalid_argument", "dispatch or workerId is required"), true
 		}
-		var termToKill string
+		var termToKill, sessToCancel string
 		stopped := false
 		h.mu.Lock()
 		for _, w := range h.state.Workers {
 			if w.ID == target || w.DispatchID == target {
 				w.Status = "stopped"
 				w.UpdatedAt = now
-				termToKill = w.TerminalHandle
+				if w.WorkerSessionID != "" {
+					sessToCancel = w.WorkerSessionID
+				} else {
+					termToKill = w.TerminalHandle
+				}
 				stopped = true
 			}
 		}
 		h.saveLocked()
 		h.mu.Unlock()
+		if sessToCancel != "" && s.agentSessions != nil {
+			s.agentSessions.cancelTurn(ctx, sessToCancel)
+		}
 		if termToKill != "" && s.terminal != nil && s.terminal.host != nil {
 			_ = s.terminal.host.Kill(ctx, termToKill)
 		}
