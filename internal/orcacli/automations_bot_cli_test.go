@@ -122,9 +122,18 @@ func TestBotAutomationOnRulesAndWatchPR(t *testing.T) {
 	if pm["pr"] != "o/r#5" || pm["bot"] != "Alpha" || pm["by"] == nil || pm["runsIn"] != "chat" || pm["chat"] == nil {
 		t.Fatalf("watch-pr: %+v", pm)
 	}
-	pm, err = prepareAutomation(t, nil, "automations", "watch-pr", "o/r#5", "--bot", "Alpha", "--for", "1h30m")
-	if err != nil || pm["forMs"] != int64(90*60*1000) {
-		t.Fatalf("--for: %+v %v", pm, err)
+	if _, supplied := pm["prompt"]; supplied {
+		t.Fatalf("omitted --prompt was sent: %+v", pm)
+	}
+	pm, err = prepareAutomation(t, nil, "automations", "watch-pr", "o/r#5", "--bot", "Alpha", "--for", "1h30m", "--prompt", "Check CI")
+	if err != nil || pm["forMs"] != int64(90*60*1000) || pm["prompt"] != "Check CI" {
+		t.Fatalf("watch with deadline and custom prompt: %+v %v", pm, err)
+	}
+	for _, prompt := range []string{"", " \t "} {
+		_, err := prepareAutomation(t, nil, "automations", "watch-pr", "o/r#5", "--bot", "Alpha", "--prompt", prompt)
+		if err == nil || err.Code != "invalid_argument" {
+			t.Errorf("watch with blank prompt %q: %+v", prompt, err)
+		}
 	}
 	for _, bad := range [][]string{
 		{"o/r#5"},

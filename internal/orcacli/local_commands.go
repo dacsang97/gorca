@@ -942,6 +942,12 @@ func prepareWatchPRParams(params map[string]any) *CLIError {
 	if bot, _ := params["bot"].(string); strings.TrimSpace(bot) == "" {
 		return newCLIError("invalid_argument", "watch-pr needs --bot <name>", nil)
 	}
+	if raw, ok := params["prompt"]; ok {
+		prompt, _ := raw.(string)
+		if strings.TrimSpace(prompt) == "" {
+			return newCLIError("invalid_argument", "--prompt requires a non-empty value.", nil)
+		}
+	}
 	for _, k := range []string{"agent", "model", "effort"} {
 		if _, ok := params[k]; ok {
 			return newCLIError("invalid_argument", "A watch runs on the bot's own agent in GOrca; --agent, --model and --effort are not supported yet.", nil)
