@@ -164,3 +164,169 @@ func TestRightPanelItemsGroupsSearchAndDetailActions(t *testing.T) {
 		t.Fatalf("Escape did not leave item detail: item=%d", s.Panel.item)
 	}
 }
+
+func TestItemDetailInlineNeedsYouQuickRepliesFoldingAndAutoScroll(t *testing.T) {
+	bot := Bot{ID: "b1", Name: "Cozy CEO", Agent: "claude", ChatSessionID: "home-1"}
+	var answers []string
+	var revealedFile string
+
+	s := NewState()
+	s.SetBots([]Bot{bot})
+	s.Details["b1"] = &Detail{
+		Chats: []Chat{{ID: "home-1", Home: true}},
+		Items: []Item{{
+			UID: "u4", Number: 4, BotID: "b1", ChatID: "home-1",
+			Title:         "Màn mẫu diorama: phòng đọc sách (màn 1)",
+			Status:        "needs_you",
+			QuestionEvent: 25,
+			Questions: []Question{{
+				Text:        "Anh cho dùng AI tạo ảnh để vẽ ý tưởng phòng không?",
+				Options:     []string{"Chỉ dùng Gemini", "Cho dùng OpenAI có sẵn", "Không dùng AI tạo ảnh"},
+				Recommended: 2,
+			}},
+		}},
+	}
+
+	cb := Callbacks{
+		LoadItemEvents: func(_ Bot, _ Item, done func([]ItemEvent, bool, error)) {
+			var events []ItemEvent
+			ev1 := ItemEvent{ID: 1, Kind: "created", At: time.Now().Add(-3 * time.Hour).UnixMilli()}
+			ev1.Actor.Kind, ev1.Actor.BotID = "bot", "b1"
+			ev1.Body.Status = "planned"
+			events = append(events, ev1)
+
+			// Historical clamped 5-line comment
+			ev2 := ItemEvent{ID: 2, Kind: "commented", At: time.Now().Add(-2 * time.Hour).UnixMilli()}
+			ev2.Actor.Kind, ev2.Actor.BotID = "bot", "b1"
+			ev2.Body.Text = "Line 1 old update\nLine 2 old update\nLine 3 old update\nLine 4 hidden behind show more\nLine 5 hidden"
+			ev2.Body.Files = []string{"/tmp/room-sketch.png"}
+			events = append(events, ev2)
+
+			// Historical answered ask -> folds to "Answered"
+			ev3 := ItemEvent{ID: 3, Kind: "commented", At: time.Now().Add(-90 * time.Minute).UnixMilli()}
+			ev3.Actor.Kind, ev3.Actor.BotID = "bot", "b1"
+			ev3.Body.Text = "Chọn tỉ lệ khung hình cho màn 1"
+			ev3.Body.Asks = []Question{{Text: "Dùng tỉ lệ nào?", Options: []string{"16:9", "4:3"}, Recommended: 1}}
+			events = append(events, ev3)
+
+			ev4 := ItemEvent{ID: 4, Kind: "commented", At: time.Now().Add(-89 * time.Minute).UnixMilli()}
+			ev4.Actor.Kind = "owner"
+			ev4.Body.Text = "16:9"
+			ev4.Body.Answer = &struct {
+				Ask    int    `json:"ask"`
+				Option string `json:"option"`
+			}{Ask: 0, Option: "16:9"}
+			events = append(events, ev4)
+
+			// Filler status history so the pane overflows vertically and tests auto-scroll to latest
+			for i := 5; i < 24; i++ {
+				ev := ItemEvent{ID: int64(i), Kind: "status", At: time.Now().Add(-time.Duration(80-i) * time.Minute).UnixMilli()}
+				ev.Actor.Kind, ev.Actor.BotID = "bot", "b1"
+				ev.Body.To = "waiting"
+				ev.Body.Note = "Waiting step"
+				events = append(events, ev)
+			}
+
+			// Live open ask at the end of Activity + redundant paired status event
+			evAsk := ItemEvent{ID: 25, Kind: "commented", At: time.Now().Add(-1 * time.Minute).UnixMilli()}
+			evAsk.Actor.Kind, evAsk.Actor.BotID = "bot", "b1"
+			evAsk.Body.Text = "Em cần anh quyết một việc trước khi vẽ concept."
+			evAsk.Body.Asks = s.Details["b1"].Items[0].Questions
+			events = append(events, evAsk)
+
+			evRedundant := ItemEvent{ID: 26, Kind: "status", At: evAsk.At}
+			evRedundant.Actor.Kind, evRedundant.Actor.BotID = "bot", "b1"
+			evRedundant.Body.To = "needs_you"
+			events = append(events, evRedundant)
+
+			done(events, false, nil)
+		},
+		OnAnswer: func(_ Bot, _ Item, _ int, option, key string) {
+			delete(s.Busy, key)
+			answers = append(answers, option)
+		},
+		RevealFolder: func(p string) {
+			revealedFile = p
+		},
+	}
+
+	tt := mountBot(t, s, cb, "b1", func(v *view) { v.itemPage(4) }, 390, 560)
+	click := clicker(t, tt)
+
+	// 1. Recommended option ("Cho dùng OpenAI có sẵn", Recommended=2) is placed FIRST with "Suggested" badge,
+	//    inline in Activity, and composer shows "Replying to: Anh cho dùng AI tạo ảnh để vẽ ý tưởng phòng không?".
+	recAt, ok1 := tt.Find("Cho dùng OpenAI có sẵn")
+	firstOrigAt, ok2 := tt.Find("Chỉ dùng Gemini")
+	if !ok1 || !ok2 {
+		t.Fatalf("quick-reply options missing: %v", tt.Texts())
+	}
+	if recAt.Y >= firstOrigAt.Y {
+		t.Fatalf("recommended option (Y=%v) should render above non-recommended option (Y=%v)", recAt.Y, firstOrigAt.Y)
+	}
+	for _, want := range []string{"Needs you", "Suggested", "Replying to:", "Em cần anh quyết một việc trước khi vẽ concept."} {
+		if !tt.HasText(want) {
+			t.Fatalf("missing %q in inline ask / composer view: %v", want, tt.Texts())
+		}
+	}
+
+	// 2. Pressing key "1" picks the #1 displayed option (the recommended one!).
+	tt.Key(0, ui.Key1)
+	settle(tt)
+	if len(answers) != 1 || answers[0] != "Cho dùng OpenAI có sẵn" {
+		t.Fatalf("pressing 1 did not pick recommended option #1: got %v", answers)
+	}
+
+	// 3. Typing a custom answer into inline "Other…" and pressing Enter submits it via OnAnswer.
+	click("Other answer")
+	tt.Type("Dùng Nano Banana local trước")
+	settle(tt)
+	tt.Key(0, ui.KeyEnter)
+	settle(tt)
+	if len(answers) != 2 || answers[1] != "Dùng Nano Banana local trước" {
+		t.Fatalf("submitting Other… did not send custom answer: got %v", answers)
+	}
+
+	// 4. Older 5-line comment is clamped to 3 lines behind "Show more", historical ask is folded to "Answered",
+	//    and file attachment chip triggers RevealFolder.
+	if tt.HasText("Line 4 hidden behind show more") {
+		t.Fatalf("older multi-line comment should be clamped initially: %v", tt.Texts())
+	}
+	if !tt.HasText("Answered") || !tt.HasText("Dùng tỉ lệ nào?") {
+		t.Fatalf("historical answered ask did not fold to Answered summary: %v", tt.Texts())
+	}
+	// Scroll up to top of Activity to reveal "Jump to latest", "Show more", and file chip.
+	if tt.HasText("Jump to latest") {
+		t.Fatalf("Jump to latest should be hidden when already pinned at bottom: %v", tt.Texts())
+	}
+	tt.Scroll(ui.Point{X: 180, Y: 280}, 0, -2000)
+	settle(tt)
+	if !tt.HasText("Jump to latest") {
+		// Try opposite wheel sign if platform wheel convention uses positive dy for upward scroll.
+		tt.Scroll(ui.Point{X: 180, Y: 280}, 0, 4000)
+		settle(tt)
+	}
+	if !tt.HasText("Jump to latest") {
+		t.Fatalf("scrolling up did not reveal Jump to latest button: %v", tt.Texts())
+	}
+
+	click("room-sketch.png")
+	if revealedFile != "/tmp/room-sketch.png" {
+		t.Fatalf("clicking comment file chip did not reveal path: got %q", revealedFile)
+	}
+	click("Show more")
+	if !tt.HasText("Line 4 hidden behind show more") {
+		t.Fatalf("clicking Show more did not expand clamped comment: %v", tt.Texts())
+	}
+
+	// Clicking "Jump to latest" scrolls back down to the bottom and hides the floating pill.
+	click("Jump to latest")
+	if tt.HasText("Jump to latest") {
+		t.Fatalf("Jump to latest should hide after jumping back to bottom: %v", tt.Texts())
+	}
+
+	// 5. Dismissing "Replying to:" hides the composer reply banner.
+	click("Hide replying to")
+	if tt.HasText("Replying to:") {
+		t.Fatalf("Hide replying to did not dismiss banner: %v", tt.Texts())
+	}
+}
