@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
 // botReplyLocked reports whether msg is a bot's answer to a request the receiving chat sent it.
@@ -97,7 +99,9 @@ func (s *runtimeServer) deliverChatReplies(ctx context.Context, sid string, ids 
 		taken[i] = msg.ID
 	}
 	src, senderNames := s.buildMailMessageSource(ctx, sessionMailbox(sid), msgs)
-	body, _ := json.Marshal(chatReplyTurnText(msgs, m.server.cliCommandName(), senderNames))
+	replyText := chatReplyTurnText(msgs, m.server.cliCommandName(), senderNames)
+	src = orcarpc.AttachAgentMailContentRanges(src, replyText)
+	body, _ := json.Marshal(replyText)
 	if _, rpcErr := m.submitTurnHeld(withBotTurnMailSource(withBotTurnMail(ctx, taken), src), sid, body, "mail_"+taken[0]); rpcErr != nil {
 		if rpcErr.Code == "conflict" {
 			// The chat changed since it was looked at: a later pass tries again.

@@ -216,6 +216,7 @@ func TestLocalBotBridgeCommands(t *testing.T) {
 		{"chat rename --session orca_session_id:sess_123 --name Thread", "agentSession.rename", map[string]any{"sessionId": "sess_123", "title": "Thread"}},
 		{"chat rename --session structured-agent-session-sess_123 --name Thread", "agentSession.rename", map[string]any{"sessionId": "sess_123", "title": "Thread"}},
 		{"chat rename --session agent-session:sess_123 --name Thread", "agentSession.rename", map[string]any{"sessionId": "sess_123", "title": "Thread"}},
+		{"bot create --offer --name CozyVFX --purpose AuditMotion --agent omp --model anthropic/claude-opus-5-6 --does CheckCozyMotion", "bots.createOffer", map[string]any{"name": "CozyVFX", "purpose": "AuditMotion", "agent": "omp", "does": "CheckCozyMotion"}},
 	} {
 		parsed := NormalizeCommandPositionals(CommandSpecs(), ParseArgs(strings.Fields(tc.args+" --environment local --json"), CommandSpecs()))
 		method, p, _, err := mapCLICommandToRPC(strings.Join(parsed.CommandPath, " "), parsed, ".", strings.NewReader(""))

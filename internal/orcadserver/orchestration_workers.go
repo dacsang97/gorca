@@ -212,6 +212,15 @@ func (s *runtimeServer) resolveWorkerWorktree(ctx context.Context, p workerStart
 	switch sel {
 	case "", "current", "active":
 		caller := strings.TrimPrefix(strings.TrimSpace(p.CallerWorktree), "id:")
+		if caller == "" && strings.TrimSpace(p.CallerToolToken) != "" && s.agentSessions != nil {
+			if sid := s.sessionOfToolToken(p.CallerToolToken); sid != "" {
+				s.agentSessions.mu.Lock()
+				if rec := s.agentSessions.sessions[sid]; rec != nil {
+					caller = strings.TrimPrefix(strings.TrimSpace(rec.WorktreeID), "id:")
+				}
+				s.agentSessions.mu.Unlock()
+			}
+		}
 		if caller == "" {
 			return orcarpc.WorktreeInfo{}, false, rpcError("invalid_argument", "--worktree current needs a GOrca terminal; pass --worktree <selector>")
 		}
@@ -755,6 +764,7 @@ func (s *runtimeServer) orchestrationCheck(method string, raw json.RawMessage) (
 		Terminal        string `json:"terminal"`
 		For             string `json:"for"`
 		To              string `json:"to"`
+		Run             string `json:"run"`
 		Peek            bool   `json:"peek"`
 		All             bool   `json:"all"`
 		Limit           int    `json:"limit"`
@@ -762,21 +772,69 @@ func (s *runtimeServer) orchestrationCheck(method string, raw json.RawMessage) (
 		CallerToolToken string `json:"callerToolToken"`
 	}
 	_ = json.Unmarshal(raw, &p)
+	var botInspectRunID string
+	var botOwnMailbox string
 	if sid := s.sessionOfToolToken(p.CallerToolToken); sid != "" {
 		own := sessionMailbox(sid)
-		// A bot chat reads only its own mail.
+		botOwnMailbox = own
+		// A bot chat consumes only its own mail, but `orchestration.inbox` (read-only) may inspect
+		// a worker terminal or Run that this bot chat started/participates in (matching Orca).
+		allowedTarget := ""
 		for _, asked := range []string{p.Terminal, p.For, p.To} {
-			if a := strings.TrimSpace(asked); a != "" && a != own {
+			a := strings.TrimSpace(asked)
+			if a == "" || a == own {
+				continue
+			}
+			if method == "orchestration.inbox" {
+				if strings.HasPrefix(a, "run:") {
+					rid := strings.TrimSpace(strings.TrimPrefix(a, "run:"))
+					if rid != "" && s.botParticipatesInRun(own, rid) {
+						botInspectRunID = rid
+						allowedTarget = a
+						continue
+					}
+				} else if strings.HasPrefix(a, "term_") && s.isWorkerStartedByMailbox(a, own) {
+					allowedTarget = a
+					continue
+				}
+			}
+			return nil, rpcError("forbidden", "A bot chat reads only its own mail")
+		}
+		if allowedTarget != "" {
+			p.Terminal, p.For, p.To, p.CallerTerminal = allowedTarget, "", "", own
+		} else {
+			p.Terminal, p.For, p.To, p.CallerTerminal = "", "", "", own
+		}
+		if r := strings.TrimSpace(p.Run); r != "" && method == "orchestration.inbox" {
+			if strings.HasPrefix(r, "run:") {
+				r = strings.TrimPrefix(r, "run:")
+			}
+			if !s.botParticipatesInRun(own, r) {
 				return nil, rpcError("forbidden", "A bot chat reads only its own mail")
 			}
+			botInspectRunID = r
 		}
-		p.Terminal, p.For, p.To, p.CallerTerminal = "", "", "", own
 	}
 	mailbox := firstNonempty(strings.TrimSpace(p.Terminal), strings.TrimSpace(p.For), strings.TrimSpace(p.To), strings.TrimSpace(p.CallerTerminal), coordinatorMailbox)
+	runFilter := firstNonempty(botInspectRunID, strings.TrimPrefix(strings.TrimSpace(p.Run), "run:"))
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	// A coordinator in a terminal also owns mail sent before it had one.
 	owns := func(m *orchMessage) bool {
+		if runFilter != "" && m.RunID != runFilter {
+			return false
+		}
+		if botInspectRunID != "" && strings.HasPrefix(mailbox, "run:") {
+			if m.To == mailbox || m.From == botOwnMailbox || m.To == botOwnMailbox {
+				return true
+			}
+			for _, w := range h.state.Workers {
+				if w != nil && w.CoordinatorTerminal == botOwnMailbox && (m.From == w.TerminalHandle || m.To == w.TerminalHandle) {
+					return true
+				}
+			}
+			return false
+		}
 		if m.To == mailbox {
 			return true
 		}
@@ -797,6 +855,42 @@ func (s *runtimeServer) orchestrationCheck(method string, raw json.RawMessage) (
 	}
 	h.saveLocked()
 	return map[string]any{"mailbox": mailbox, "messages": msgs, "count": len(msgs)}, nil
+}
+
+func (s *runtimeServer) isWorkerStartedByMailbox(terminalHandle, coordinatorMailbox string) bool {
+	if s.orchestration == nil || terminalHandle == "" || coordinatorMailbox == "" {
+		return false
+	}
+	s.orchestration.mu.Lock()
+	defer s.orchestration.mu.Unlock()
+	for _, w := range s.orchestration.state.Workers {
+		if w != nil && w.TerminalHandle == terminalHandle && w.CoordinatorTerminal == coordinatorMailbox {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *runtimeServer) botParticipatesInRun(botMailbox, runID string) bool {
+	if s.orchestration == nil || botMailbox == "" || runID == "" {
+		return false
+	}
+	s.orchestration.mu.Lock()
+	defer s.orchestration.mu.Unlock()
+	if s.orchestration.state.CurrentRunID == runID {
+		return true
+	}
+	for _, w := range s.orchestration.state.Workers {
+		if w != nil && w.RunID == runID && w.CoordinatorTerminal == botMailbox {
+			return true
+		}
+	}
+	for _, m := range s.orchestration.state.Messages {
+		if m != nil && m.RunID == runID && (m.From == botMailbox || m.To == botMailbox) {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *orchestrationHub) hasRunningWorkerTerminal(handle string) bool {

@@ -621,6 +621,20 @@ func (c catalog) resolveWorktree(ctx context.Context, selector string) (orcarpc.
 	}
 	repoID, path, instance, ok := workspace.SplitWorktreeID(selector)
 	if !ok {
+		// Accept unprefixed filesystem paths (`/path/to/repo`) and bare workspace names (`cozy-sort`)
+		// when agents pass them directly to `--worktree` without `path:` or `name:`.
+		if selector != "" {
+			if filepath.IsAbs(selector) || strings.HasPrefix(selector, "~/") || strings.ContainsAny(selector, `/\`) {
+				if row, found, rpcErr := c.resolveNamedWorktree(ctx, "path:"+selector); rpcErr == nil && found {
+					return row, nil
+				}
+			}
+			if !strings.Contains(selector, ":") {
+				if row, found, rpcErr := c.resolveNamedWorktree(ctx, "name:"+selector); rpcErr == nil && found {
+					return row, nil
+				}
+			}
+		}
 		return orcarpc.WorktreeInfo{}, rpcError("invalid_argument", "An explicit worktree ID is required")
 	}
 	if instance != "" {

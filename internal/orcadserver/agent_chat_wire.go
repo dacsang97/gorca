@@ -33,6 +33,8 @@ const (
 	rowAutomationResult = "automation-result"
 	// rowBotRequest is Orca's status card in the sending chat for an outgoing bot question/handoff.
 	rowBotRequest = "bot-request"
+	// rowBotCreateOffer is Orca's status card when a bot proposes creating a new bot (`gorca bot create --offer`).
+	rowBotCreateOffer = "bot-create-offer"
 )
 
 type agentPlanEntry struct {
@@ -101,6 +103,8 @@ type agentRenderItem struct {
 	AutomationResult *automationResultNote `json:"automationResult,omitempty"`
 	// BotRequest is set on a rowBotRequest outgoing bot request card.
 	BotRequest *orcarpc.ChatBotRequest `json:"botRequest,omitempty"`
+	// BotCreateOffer is set on a rowBotCreateOffer status card (`gorca bot create --offer`).
+	BotCreateOffer *orcarpc.ChatBotCreateOffer `json:"botCreateOffer,omitempty"`
 
 	RequestID string                   `json:"requestId,omitempty"`
 	Revision  int                      `json:"revision,omitempty"`
@@ -258,6 +262,93 @@ func journalTextBlocks(text string) []any {
 	return []any{map[string]any{"type": "text", "text": text}}
 }
 
+// wireAgentMailSource upgrades structured or legacy `[Orca: mail for you...]` user rows into
+// Orca's exact `AgentMessageSource` wire schema (with `party`, nullable `dispatchId`, UTF-16
+// `content` ranges, and live bot names/avatars from memory without taking extra locks).
+func wireAgentMailSource(rec *persistedAgentSession, text string, from *orcarpc.ChatMessageSource) *orcarpc.ChatMessageSource {
+	if from == nil && !orcarpc.IsAgentMailText(text) {
+		return nil
+	}
+	src := orcarpc.AttachAgentMailContentRanges(from, text)
+	if src == nil {
+		return nil
+	}
+	if rec != nil {
+		if src.Orchestration != nil && src.Orchestration.Mailbox == "" && rec.SessionID != "" {
+			orch := *src.Orchestration
+			orch.Mailbox = sessionMailbox(rec.SessionID)
+			src.Orchestration = &orch
+		}
+		if m := rec.manager; m != nil {
+			botsByID := m.cachedBotSenders()
+			enriched := make([]orcarpc.ChatMessageSender, len(src.Senders))
+			copy(enriched, src.Senders)
+			nameByAddr := make(map[string]string, len(enriched))
+			for i := range enriched {
+				s := enriched[i].Normalize()
+				addr := s.EffectiveAddress()
+				if strings.HasPrefix(addr, botMailboxPrefix) {
+					sid := strings.TrimPrefix(addr, botMailboxPrefix)
+					if senderRec := m.sessions[sid]; senderRec != nil {
+						if s.Agent == "" {
+							s.Agent = senderRec.Agent
+						}
+						if senderRec.Bot != nil && senderRec.Bot.BotID != "" {
+							s.Bot = true
+							if s.BotID == "" {
+								s.BotID = senderRec.Bot.BotID
+							}
+						} else if (s.Name == "" || s.Name == addr) && senderRec.Title != "" {
+							s.Name = senderRec.Title
+						}
+					}
+				}
+				if s.BotID != "" {
+					if snap, ok := botsByID[s.BotID]; ok {
+						s.Bot = true
+						if s.Name == "" || s.Name == addr || s.Name == s.BotID || s.Name == "Bot" {
+							s.Name = snap.Name
+						}
+						if s.Agent == "" {
+							s.Agent = snap.Agent
+						}
+						if s.BotAvatar == "" {
+							s.BotAvatar = snap.Avatar
+						}
+						if s.BotColor == "" {
+							s.BotColor = snap.Color
+						}
+						if s.BotOutfit == "" {
+							s.BotOutfit = snap.Outfit
+						}
+					}
+				}
+				if s.Name == "" {
+					s.Name = addr
+				}
+				enriched[i] = s.Normalize()
+				if addr != "" && s.Name != "" {
+					nameByAddr[addr] = s.Name
+				}
+			}
+			src.Senders = enriched
+			if src.Orchestration != nil && len(nameByAddr) > 0 {
+				orch := *src.Orchestration
+				envs := make([]orcarpc.ChatMailEnvelope, len(orch.Messages))
+				copy(envs, orch.Messages)
+				for i := range envs {
+					if (envs[i].FromName == "" || envs[i].FromName == envs[i].From) && nameByAddr[envs[i].From] != "" {
+						envs[i].FromName = nameByAddr[envs[i].From]
+					}
+				}
+				orch.Messages = envs
+				src.Orchestration = &orch
+			}
+		}
+	}
+	return src
+}
+
 // journalWireBody maps one row onto an Orca AgentJournalItemBody wire form.
 // whole lifts the head limit of a tool call's output.
 func journalWireBody(rec *persistedAgentSession, it *agentRenderItem, whole bool) map[string]any {
@@ -271,7 +362,11 @@ func journalWireBody(rec *persistedAgentSession, it *agentRenderItem, whole bool
 		if it.Origin != "" {
 			body["origin"] = it.Origin
 		}
-		if it.From != nil {
+		if it.Origin == "" {
+			if src := wireAgentMailSource(rec, it.Text, it.From); src != nil {
+				body["from"] = src
+			}
+		} else if it.From != nil {
 			body["from"] = it.From
 		}
 		return body
@@ -356,6 +451,20 @@ func journalWireBody(rec *persistedAgentSession, it *agentRenderItem, whole bool
 		body := map[string]any{"kind": "status", "text": text, "presentation": "bot-request"}
 		if it.BotRequest != nil {
 			body["botRequest"] = it.BotRequest
+		}
+		return body
+	case rowBotCreateOffer:
+		text := it.Text
+		if text == "" && it.BotCreateOffer != nil {
+			text = botCreateOfferWireText(it.BotCreateOffer, "")
+		}
+		body := map[string]any{"kind": "status", "text": text, "presentation": "bot-create-offer"}
+		if it.BotCreateOffer != nil {
+			if it.BotCreateOffer.Proposal.Agent != "" {
+				body["botCreateOfferWithAgent"] = it.BotCreateOffer
+			} else {
+				body["botCreateOffer"] = it.BotCreateOffer
+			}
 		}
 		return body
 	case rowApproval:
@@ -459,11 +568,17 @@ func journalQueuedMessagesWire(rec *persistedAgentSession) []any {
 		for _, path := range q.Paths {
 			blocks = append(blocks, map[string]any{"type": "image-ref", "path": path})
 		}
+		body := map[string]any{"kind": "message", "role": "user", "blocks": blocks}
+		if q.Kickoff {
+			body["origin"] = botCreatedOrigin
+		} else if src := wireAgentMailSource(rec, q.Text, q.From); src != nil {
+			body["from"] = src
+		}
 		out = append(out, map[string]any{
 			"messageId": q.MessageID,
 			"position":  i + 1,
 			"state":     "waiting",
-			"body":      map[string]any{"kind": "message", "role": "user", "blocks": blocks},
+			"body":      body,
 		})
 	}
 	return out
@@ -588,6 +703,7 @@ func agentSessionHistoryPageLocked(rec *persistedAgentSession, direction string,
 // stream: the chat-open window of the journal. Older rows page in through
 // `agentSession.history`.
 func (m *agentSessionManager) snapshotEventLocked(rec *persistedAgentSession) map[string]any {
+	rec.manager = m
 	page := agentSessionHistoryPageLocked(rec, "tail", nil, journalHistoryInitialLimit)
 	return map[string]any{
 		"type":           "snapshot",
@@ -800,6 +916,7 @@ func (m *agentSessionManager) publishLocked(sessionID string) {
 	if rec == nil || !m.hasStreamsLocked(sessionID) {
 		return
 	}
+	rec.manager = m
 	position := make(map[string]int, len(b.order))
 	for i, it := range rec.Items {
 		if _, changed := b.dirty[it.ID]; changed {

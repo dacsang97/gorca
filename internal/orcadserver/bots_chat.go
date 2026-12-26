@@ -845,6 +845,7 @@ func (s *runtimeServer) createBotSessionLocked(ctx context.Context, b botRecord,
 			}
 		}
 	}
+	rec.manager = m
 	m.sessions[sid] = rec
 	saveErr := m.saveSessionLocked(rec)
 	m.mu.Unlock()

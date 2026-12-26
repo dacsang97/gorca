@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcad"
@@ -513,7 +514,8 @@ type persistedAgentSession struct {
 	// provider has made it or failed to (agent_session_fork_native.go).
 	NativeFork *nativeForkSource `json:"nativeFork,omitempty"`
 
-	queuedDispatches int // Protected by agentSessionManager.mu; includes queue handoffs waiting for the turn lock.
+	queuedDispatches int                  // Protected by agentSessionManager.mu; includes queue handoffs waiting for the turn lock.
+	manager          *agentSessionManager // Back-pointer for lock-free sender enrichment on wire serialization.
 }
 
 type attachmentUploadState struct {
@@ -539,6 +541,7 @@ type agentSessionManager struct {
 	// permissionSync orders the changes of bots' permission modes sent to live
 	// processes. Taken before a driver's lock and mu.
 	permissionSync sync.Mutex
+	botSenders     atomic.Pointer[map[string]botSenderIdentity]
 
 	mu            sync.Mutex
 	sessions      map[string]*persistedAgentSession
@@ -715,6 +718,7 @@ func (m *agentSessionManager) loadPersistedSessions() {
 			if rec.Receipts == nil {
 				rec.Receipts = make(map[string]operationReceipt)
 			}
+			rec.manager = m
 			m.sessions[rec.SessionID] = &rec
 			if rec.ToolToken != "" {
 				m.toolTokens[rec.ToolToken] = toolTokenEnv(&rec, rec.SessionID, rec.WorktreeID)
@@ -822,6 +826,7 @@ func (m *agentSessionManager) importLegacySQLiteSessions() {
 				if rec.Options == nil {
 					rec.Options = make(map[string]string)
 				}
+				rec.manager = m
 				m.sessions[sid] = rec
 			}
 			_ = rows.Close()
@@ -1595,6 +1600,7 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			m.mu.Unlock()
 			return nil, rpcError("not_found", "Session not found"), true
 		}
+		rec.manager = m
 		stored := storedItemsLocked(rec)
 		// An out-of-epoch cursor cannot page this journal; answer with Orca's reset
 		// shape so a phone reloads from the current tail page.
@@ -1620,6 +1626,7 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 		var found any
 		m.mu.Lock()
 		if rec := m.sessions[p.SessionID]; rec != nil {
+			rec.manager = m
 			for i, it := range rec.Items {
 				if it.ID == p.ItemID {
 					found = journalWireItem(rec, it, i+1, true)
@@ -1871,6 +1878,7 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			m.mu.Unlock()
 			return nil, rpcError("not_found", "Session not found"), true
 		}
+		rec.manager = m
 		if reply := mutationReplyLocked(rec, p.Envelope, callerKey, false); reply != nil {
 			m.mu.Unlock()
 			return reply, nil, true
@@ -1958,6 +1966,7 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			m.mu.Unlock()
 			return nil, rpcError("not_found", "Session not found"), true
 		}
+		rec.manager = m
 		cur := journalCursor{Epoch: rec.Epoch, Sequence: rec.Sequence}
 		recordReceiptLocked(rec, p.Envelope, callerKey, val)
 		m.saveSessionLocked(rec)
@@ -1986,6 +1995,7 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			m.mu.Unlock()
 			return nil, rpcError("not_found", "Session not found"), true
 		}
+		rec.manager = m
 		if reply := mutationReplyLocked(rec, p.Envelope, callerKey, false); reply != nil {
 			m.mu.Unlock()
 			return reply, nil, true
@@ -2020,6 +2030,7 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			m.mu.Unlock()
 			return nil, rpcError("not_found", "Session not found"), true
 		}
+		rec.manager = m
 		val := map[string]any{"deleted": false, "messageId": p.MessageID, "disposition": "missing"}
 		for i, q := range rec.QueuedMessages {
 			if q.MessageID == p.MessageID {
@@ -2057,6 +2068,7 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			m.mu.Unlock()
 			return nil, rpcError("not_found", "Session not found"), true
 		}
+		rec.manager = m
 		if reply := mutationReplyLocked(rec, p.Envelope, callerKey, false); reply != nil {
 			m.mu.Unlock()
 			return reply, nil, true
@@ -2163,6 +2175,7 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			m.mu.Unlock()
 			return nil, rpcError("not_found", "Session not found"), true
 		}
+		rec.manager = m
 		if reply := mutationReplyLocked(rec, p.Envelope, callerKey, false); reply != nil {
 			m.mu.Unlock()
 			return reply, nil, true
@@ -2252,6 +2265,7 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			m.mu.Unlock()
 			return nil, rpcError("not_found", "Session not found"), true
 		}
+		rec.manager = m
 		rec.Title = strings.TrimSpace(p.Title)
 		rec.TitleFrom = "user"
 		rec.UpdatedAt = now

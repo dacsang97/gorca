@@ -310,6 +310,7 @@ func (m *agentSessionManager) deliverBotMailTurn(ctx context.Context, sid string
 			text += "\n\n" + strings.Join(extraMentions, "\n")
 		}
 	}
+	src = orcarpc.AttachAgentMailContentRanges(src, text)
 	rememberBotMailLocked(rec.Bot, ids)
 	if rec.Status == "running" || rec.AwaitingTurnEnd {
 		for _, q := range rec.QueuedMessages {
@@ -977,6 +978,22 @@ func (s *runtimeServer) groupPeerSession(ctx context.Context, callerSid, targetB
 	return ""
 }
 
+// botAvatarWireString extracts an Orca-compatible avatar identifier string (such as "mascot:cat")
+// from a stored bot record's `avatar` value, returning "" for custom image objects or nil.
+func botAvatarWireString(raw any) string {
+	switch v := raw.(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case map[string]any:
+		kind, _ := v["kind"].(string)
+		id, _ := v["id"].(string)
+		if kind == "mascot" && strings.TrimSpace(id) != "" {
+			return "mascot:" + strings.TrimSpace(id)
+		}
+	}
+	return ""
+}
+
 // buildMailMessageSource builds the structured sender & envelope provenance carried by an incoming
 // bot/agent mail turn so chat timelines render Orca's left-aligned agent mail cards instead of user bubbles.
 func (s *runtimeServer) buildMailMessageSource(ctx context.Context, mailbox string, msgs []orchMessage) (*orcarpc.ChatMessageSource, map[string]string) {
@@ -984,12 +1001,22 @@ func (s *runtimeServer) buildMailMessageSource(ctx context.Context, mailbox stri
 		return nil, nil
 	}
 	bots, _ := s.normalizedBots(ctx)
+	recipientSid := strings.TrimPrefix(strings.TrimSpace(mailbox), botMailboxPrefix)
+	recipientBotID := s.botOfChat(recipientSid)
 	senderNames := make(map[string]string, len(msgs))
 	seenSenders := make(map[string]bool, len(msgs))
 	senders := make([]orcarpc.ChatMessageSender, 0, len(msgs))
-	resolveSender := func(addr string) orcarpc.ChatMessageSender {
+	resolveSender := func(addr, msgType string) orcarpc.ChatMessageSender {
 		addr = strings.TrimSpace(addr)
-		out := orcarpc.ChatMessageSender{Address: addr, Name: addr}
+		out := orcarpc.ChatMessageSender{
+			Party:    orcarpc.MakeChatMessageParty(addr),
+			Address:  addr,
+			Name:     addr,
+			Relation: "none",
+		}
+		if msgType == "handoff" || msgType == "question" {
+			out.Relation = "coordinator"
+		}
 		switch {
 		case strings.HasPrefix(addr, botMailboxPrefix):
 			sid := strings.TrimPrefix(addr, botMailboxPrefix)
@@ -1012,10 +1039,10 @@ func (s *runtimeServer) buildMailMessageSource(ctx context.Context, mailbox stri
 					if _, b := findBot(bots, botID); b != nil {
 						out.Name = firstNonempty(botString(b, "name"), botID)
 						out.Agent = firstNonempty(botString(b, "agent"), agent)
-						out.BotAvatar = botString(b, "avatar")
+						out.BotAvatar = botAvatarWireString(b["avatar"])
 						out.BotColor = botString(b, "avatarColor")
 						out.BotOutfit = botString(b, "avatarOutfit")
-						return out
+						return out.Normalize()
 					}
 				}
 				if title != "" {
@@ -1025,12 +1052,18 @@ func (s *runtimeServer) buildMailMessageSource(ctx context.Context, mailbox stri
 				}
 			}
 		case strings.HasPrefix(addr, "term_"):
+			if s.isBotsWorkerTerminal(addr, recipientBotID) || msgType == "worker_done" {
+				out.Relation = "worker"
+			}
 			if h := s.orchestration; h != nil {
 				h.mu.Lock()
 				for _, w := range h.state.Workers {
 					if w != nil && w.TerminalHandle == addr {
 						out.Name = firstNonempty(w.TaskID, w.DispatchID, addr)
 						out.Agent = w.Agent
+						if w.CoordinatorTerminal == mailbox {
+							out.Relation = "worker"
+						}
 						break
 					}
 				}
@@ -1040,13 +1073,15 @@ func (s *runtimeServer) buildMailMessageSource(ctx context.Context, mailbox stri
 			out.Name = "Owner"
 		case addr == coordinatorMailbox:
 			out.Name = "Coordinator"
+			out.Relation = "coordinator"
 		}
-		return out
+		return out.Normalize()
 	}
 
 	envelopes := make([]orcarpc.ChatMailEnvelope, 0, len(msgs))
 	for _, msg := range msgs {
-		sender := resolveSender(msg.From)
+		typ := firstNonempty(msg.Type, "status")
+		sender := resolveSender(msg.From, typ)
 		senderNames[msg.From] = sender.Name
 		if !seenSenders[msg.From] {
 			seenSenders[msg.From] = true
@@ -1055,7 +1090,7 @@ func (s *runtimeServer) buildMailMessageSource(ctx context.Context, mailbox stri
 		envelopes = append(envelopes, orcarpc.ChatMailEnvelope{
 			MessageID:  msg.ID,
 			RunID:      msg.RunID,
-			Type:       firstNonempty(msg.Type, "status"),
+			Type:       typ,
 			From:       msg.From,
 			FromName:   sender.Name,
 			Verified:   msg.SenderVerified,
