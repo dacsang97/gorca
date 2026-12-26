@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcahelpers"
@@ -100,10 +102,18 @@ func TestAutoRestartDeferralAndFailure(t *testing.T) {
 	h.refresh()
 	h.run(t.Context(), "auto-restart", func(context.Context) error {
 		h.stopTarget = &orcad.RuntimeMetadata{PID: os.Getpid(), StartedAt: started, RuntimeID: "test"}
-		return errors.Join(errRuntimeUpdateBusy, errors.New("active turn"))
+		return fmt.Errorf("%w: %s", errRuntimeUpdateBusy, "A bot is looking around.")
 	})
 	if !shown.BusyRefused || shown.Error != "" || shown.RestartFailed || !shown.RestartRequired {
 		t.Fatalf("busy update state = %+v", shown)
+	}
+	if shown.BusyReason != "A bot is looking around." || shown.RestartOverdue {
+		t.Fatalf("a short wait = %+v", shown)
+	}
+	h.busySince = time.Now().Add(-restartOverdueAfter)
+	h.run(t.Context(), "auto-restart", func(context.Context) error { return errRuntimeUpdateBusy })
+	if !shown.RestartOverdue {
+		t.Fatalf("a retry started the wait over: %+v", shown)
 	}
 	h.run(t.Context(), "auto-restart", func(context.Context) error {
 		return errors.New("runtime did not stop")

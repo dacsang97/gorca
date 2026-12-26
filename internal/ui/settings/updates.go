@@ -342,6 +342,8 @@ func (v *view) runtimeRecovery(u *ui.Memo[updates]) {
 					switch now := u.Get(); {
 					case !now.canRestart:
 						return "Restart local Orcad manually to apply the update."
+					case now.st.BusyRefused && now.st.BusyReason != "":
+						return now.st.BusyReason + " GOrca will retry automatically."
 					case now.st.BusyRefused:
 						return "GOrca will retry automatically when agents, approvals and terminals are ready."
 					case now.st.RestartFailed:

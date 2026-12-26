@@ -1594,6 +1594,28 @@ func (s *runtimeServer) reconcileBotGroupTurns(ctx context.Context) {
 	}
 }
 
+// groupRoomsServing reports whether any room has posts being answered. A restart cuts those off
+// (reconcileBotGroupTurns).
+func (s *runtimeServer) groupRoomsServing() bool {
+	s.metaMu.Lock()
+	rt := s.groupRuntime
+	s.metaMu.Unlock()
+	if rt == nil {
+		return false
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	for _, q := range rt.rooms {
+		q.mu.Lock()
+		serving := q.running || len(q.work) > 0
+		q.mu.Unlock()
+		if serving {
+			return true
+		}
+	}
+	return false
+}
+
 // stopGroupRooms cancels every room's running post and drops the posts waiting (shutdown, tests).
 func (s *runtimeServer) stopGroupRooms() {
 	s.metaMu.Lock()

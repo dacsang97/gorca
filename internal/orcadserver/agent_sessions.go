@@ -573,7 +573,13 @@ type agentSessionManager struct {
 	permissionSync sync.Mutex
 	botSenders     atomic.Pointer[map[string]botSenderIdentity]
 
-	mu            sync.Mutex
+	// relayGate is held for reading while relay lines are applied, and for writing by an update
+	// that hands the chats over. Taken before every other lock here.
+	relayGate sync.RWMutex
+
+	mu sync.Mutex
+	// updating: the chats are being handed over to the next gorcad (agent_sessions_update.go).
+	updating      bool
 	sessions      map[string]*persistedAgentSession
 	turnLocks     map[string]*sync.Mutex
 	watchers      map[string]*relayWatcher

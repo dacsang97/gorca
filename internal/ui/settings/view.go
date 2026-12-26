@@ -37,8 +37,12 @@ type HelperStatus struct {
 	CoreOutdated                   bool
 	HelpersOutdated                bool
 	BusyRefused                    bool
-	RestartFailed                  bool
-	ForceTargetPID                 int
+	// BusyReason is what Orcad said the update waits for, while BusyRefused.
+	BusyReason string
+	// RestartOverdue: the update has waited so long that it is worth telling the user.
+	RestartOverdue bool
+	RestartFailed  bool
+	ForceTargetPID int
 }
 
 // State is what Settings shows. The app changes its plain fields on the UI

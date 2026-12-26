@@ -2,7 +2,9 @@ package orcadserver
 
 // The bot tools front (P13): a loopback HTTP server of orcad's.
 //   - /mcp/<key> forwards a bot's MCP requests to its remote tool, adding the bot's sign-in. The
-//     key (random, per bot and tool, new each time orcad starts) is all the agent holds.
+//     key (random, per bot and tool) is all the agent holds. The front's port and its keys are
+//     kept across restarts (bots_tools_front_address.go): an agent in the middle of a turn holds
+//     an address it was given once.
 //   - /callback ends a sign-in begun with `orca bot tools connect`: MCP OAuth (protected-resource
 //     and authorization-server metadata, dynamic client registration, PKCE). A sign-in finished
 //     on another computer is pasted back with --finish.
@@ -18,7 +20,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -45,6 +46,9 @@ const (
 type botToolsState struct {
 	mu         sync.Mutex
 	secretsMu  sync.Mutex
+	saved      string // file that keeps the front's port and keys; "" keeps none
+	updating   bool   // gorcad is being replaced: no new call starts
+	calls      int    // requests being forwarded to a remote tool
 	front      string // http://127.0.0.1:<port>, once listening
 	srv        *http.Server
 	keys       map[string]botToolKey // key -> tool
@@ -69,8 +73,13 @@ type botToolFlow struct {
 
 func (s *runtimeServer) botToolsState() *botToolsState {
 	s.botToolsOnce.Do(func() {
+		saved := ""
+		if s.root != "" {
+			saved = filepath.Join(s.root, botToolFrontFile)
+		}
 		s.botToolsSt = &botToolsState{
-			keys: map[string]botToolKey{}, keyOf: map[string]string{}, flows: map[string]*botToolFlow{}, refreshing: map[string]*sync.Mutex{}, pipes: map[*exec.Cmd]bool{}, pipeCount: map[string]int{},
+			saved: saved,
+			keys:  map[string]botToolKey{}, keyOf: map[string]string{}, flows: map[string]*botToolFlow{}, refreshing: map[string]*sync.Mutex{}, pipes: map[*exec.Cmd]bool{}, pipeCount: map[string]int{},
 			client: &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		}
 	})
@@ -92,6 +101,7 @@ func (st *botToolsState) keyFor(botID, name string) string {
 	}
 	k := randomHex(24)
 	st.keyOf[id], st.keys[k] = k, botToolKey{botID, name}
+	st.saveFrontLocked()
 	return k
 }
 
@@ -110,6 +120,7 @@ func (st *botToolsState) cancelFlows(botID, name string) {
 				delete(st.keyOf, t.botID+"\x00"+t.name)
 			}
 		}
+		st.saveFrontLocked()
 	}
 }
 
@@ -120,7 +131,7 @@ func (st *botToolsState) ensureFront(s *runtimeServer) (string, error) {
 	if st.front != "" {
 		return st.front, nil
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := st.listenFrontLocked()
 	if err != nil {
 		return "", err
 	}
@@ -142,6 +153,7 @@ func (st *botToolsState) ensureFront(s *runtimeServer) (string, error) {
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 	}
+	st.saveFrontLocked()
 	go func() { _ = st.srv.Serve(ln) }()
 	return st.front, nil
 }
@@ -243,6 +255,11 @@ func (s *runtimeServer) serveBotToolPipe(w http.ResponseWriter, r *http.Request)
 	// At most a few at once per tool: an agent that opens pipes in a loop gets no more.
 	id := tk.botID + "\x00" + tk.name
 	st.mu.Lock()
+	if st.updating {
+		st.mu.Unlock()
+		refuseToolDuringUpdate(w)
+		return
+	}
 	if st.pipeCount[id] >= botToolPipesMax {
 		st.mu.Unlock()
 		http.Error(w, "too many", http.StatusTooManyRequests)
@@ -324,6 +341,15 @@ func (s *runtimeServer) serveBotToolFront(w http.ResponseWriter, r *http.Request
 	if !ok || strings.Contains(key, "/") {
 		http.NotFound(w, r)
 		return
+	}
+	// A tool's GET is a stream it may keep open for good, and its client opens it again; only a
+	// request in progress is a call.
+	if r.Method == http.MethodPost {
+		if !st.beginCall() {
+			refuseToolDuringUpdate(w)
+			return
+		}
+		defer st.endCall()
 	}
 	ctx := r.Context()
 	t, err := s.botTool(ctx, tk.botID, tk.name)

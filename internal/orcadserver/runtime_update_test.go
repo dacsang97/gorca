@@ -2,11 +2,14 @@ package orcadserver
 
 import (
 	"context"
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcad"
+	"github.com/dacsang97/gorca/internal/orcadserver/agentwire"
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
@@ -66,32 +69,129 @@ func TestRuntimeUpdateDefersAnInFlightRequestAndReleasesFailedReply(t *testing.T
 	s.updateAdmission.RUnlock()
 }
 
-func TestRuntimeUpdateWaitsForTurnAndApproval(t *testing.T) {
-	rec := &persistedAgentSession{Status: "running"}
-	s := &runtimeServer{
-		updateStop:    make(chan struct{}),
-		agentSessions: &agentSessionManager{sessions: map[string]*persistedAgentSession{"live": rec}},
+// newUpdateTestServer has one chat in the middle of a turn whose agent, in its own process, can
+// be taken over.
+func newUpdateTestServer(t *testing.T) (*runtimeServer, *persistedAgentSession) {
+	t.Helper()
+	s := &runtimeServer{root: t.TempDir(), updateStop: make(chan struct{})}
+	m := newAgentSessionManager(s)
+	s.agentSessions = m
+	t.Cleanup(m.Close)
+	rec := &persistedAgentSession{
+		SessionID: "live", Title: "Build", Agent: "claude", Status: "running", AwaitingTurnEnd: true, ActiveTurnID: "turn",
+		DriverState: json.RawMessage(`{}`), PendingPrompts: map[string]*pendingPromptState{},
 	}
-	assertBusy := func() {
-		t.Helper()
-		if _, err := s.restartIfIdle(t.Context()); err == nil || err.Code != "update_busy" {
-			t.Fatalf("unsettled agent work did not defer the update: %v", err)
-		}
+	m.sessions["live"] = rec
+	m.drivers["live"] = &liveDriver{drv: &scriptedDriver{}}
+	dir := filepath.Join(m.relayRoot, "live")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
 	}
-	assertBusy()
-	rec.Status = "idle"
-	rec.PendingPrompts = map[string]*pendingPromptState{"input": {}}
-	assertBusy()
-	rec.PendingPrompts["input"].Resolved = true
-	reply, err := s.restartIfIdle(t.Context())
+	if err := os.WriteFile(filepath.Join(dir, "stdout.ndjson"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return s, rec
+}
+
+func TestRuntimeUpdateGoesAheadDuringATurn(t *testing.T) {
+	for name, change := range map[string]func(*persistedAgentSession){
+		"running":              func(*persistedAgentSession) {},
+		"waiting for approval": func(r *persistedAgentSession) { r.PendingPrompts["input"] = &pendingPromptState{} },
+		"messages waiting":     func(r *persistedAgentSession) { r.QueuedMessages = []queuedUserMessage{{MessageID: "next"}} },
+		"bot chat":             func(r *persistedAgentSession) { r.Bot = &botSessionState{BotID: "b"} },
+		"idle with a row left open": func(r *persistedAgentSession) {
+			r.Status, r.AwaitingTurnEnd, r.Items = "idle", false, []*agentRenderItem{{ID: "old", Streaming: true}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, rec := newUpdateTestServer(t)
+			change(rec)
+			reply, err := s.restartIfIdle(t.Context())
+			if err != nil {
+				t.Fatalf("work the next gorcad takes over deferred the update: %v", err)
+			}
+			if _, err := s.agentSessions.submitTurn(t.Context(), "live", json.RawMessage(`"more"`), "m"); err == nil || err.Code != "update_busy" {
+				t.Fatalf("a turn started while the chats were handed over: %v", err)
+			}
+			reply.(localrpc.AfterReply).Finish(true)
+			select {
+			case <-s.updateStop:
+			default:
+				t.Fatal("the acknowledged update did not stop gorcad")
+			}
+			if !s.agentSessions.takeUpdateHandover() || s.agentSessions.takeUpdateHandover() {
+				t.Fatal("the next gorcad is told of the update exactly once")
+			}
+		})
+	}
+}
+
+func TestRuntimeUpdateWaitsForWorkOnlyThisProcessHolds(t *testing.T) {
+	for name, change := range map[string]func(*runtimeServer, *persistedAgentSession){
+		"no agent process": func(s *runtimeServer, _ *persistedAgentSession) { delete(s.agentSessions.drivers, "live") },
+		"no driver state":  func(_ *runtimeServer, r *persistedAgentSession) { r.DriverState = nil },
+		"message leaving the queue": func(_ *runtimeServer, r *persistedAgentSession) {
+			r.Status, r.AwaitingTurnEnd, r.queuedDispatches = "idle", false, 1
+		},
+		"look around": func(_ *runtimeServer, r *persistedAgentSession) {
+			r.Bot = &botSessionState{BotID: "b", LookAround: true}
+		},
+		"group": func(_ *runtimeServer, r *persistedAgentSession) {
+			r.Bot = &botSessionState{BotID: "b", GroupID: "g"}
+		},
+		"stopping background turn": func(_ *runtimeServer, r *persistedAgentSession) {
+			r.Bot = &botSessionState{BotID: "b", Stopping: true}
+		},
+		"command tool": func(s *runtimeServer, r *persistedAgentSession) {
+			r.Bot = &botSessionState{BotID: "b"}
+			s.botToolsState().pipeCount["b\x00tool"] = 1
+		},
+		"remote tool call": func(s *runtimeServer, _ *persistedAgentSession) { s.botToolsState().beginCall() },
+		"turn starting":    func(s *runtimeServer, _ *persistedAgentSession) { s.agentSessions.sessionTurnMutex("live").Lock() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, rec := newUpdateTestServer(t)
+			change(s, rec)
+			if _, err := s.restartIfIdle(t.Context()); err == nil || err.Code != "update_busy" {
+				t.Fatalf("the update would lose work: %v", err)
+			}
+			if s.agentSessions.updating || s.botToolsState().updating {
+				t.Fatal("a refused update still holds the chats or the tools")
+			}
+		})
+	}
+}
+
+// Between the update's check and gorcad's exit nothing an agent writes is applied: a turn that
+// ended there would take the next message off its queue with nobody left to send it.
+func TestRuntimeUpdateLeavesAgentOutputToTheNextGorcad(t *testing.T) {
+	c := newScriptedChat(t)
+	c.rec.DriverState = json.RawMessage(`{}`)
+	c.rec.QueuedMessages = []queuedUserMessage{{MessageID: "next", Text: "next"}}
+	c.s.updateStop = make(chan struct{})
+	c.s.agentSessions = c.m
+	dir := filepath.Join(c.m.relayRoot, "chat")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	spool := filepath.Join(dir, "stdout.ndjson")
+	c.drv.script["end"] = []agentwire.Event{{Kind: agentwire.TurnEnded, Outcome: agentwire.Completed}}
+	if err := os.WriteFile(spool, []byte("end\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reply, err := c.s.restartIfIdle(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	reply.(localrpc.AfterReply).Finish(true)
-	select {
-	case <-s.updateStop:
-	default:
-		t.Fatal("restart stayed blocked after the approval was resolved")
+	c.m.followRelayOnce(t.Context(), "chat", dir, spool, 0)
+	if !c.rec.AwaitingTurnEnd || len(c.rec.QueuedMessages) != 1 || c.rec.AppliedRelayBytes != 0 {
+		t.Fatalf("a line was applied during the update: %+v", c.rec)
+	}
+	reply.(localrpc.AfterReply).Finish(false)
+	c.rec.QueuedMessages = nil // or it would start an agent
+	c.m.followRelayOnce(t.Context(), "chat", dir, spool, 0)
+	if c.rec.AppliedRelayBytes == 0 {
+		t.Fatal("the chat stayed still after the update was not acknowledged")
 	}
 }
 

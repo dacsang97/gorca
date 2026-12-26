@@ -519,7 +519,7 @@ func (m *agentSessionManager) onBotPromptOpened(sessionID, itemID string) {
 // cancelled (its open prompts with it) and recorded as could not finish.
 func (m *agentSessionManager) botApprovalTimedOut(sessionID, turnID, itemID string) {
 	m.mu.Lock()
-	if m.closed {
+	if m.closed || m.updating {
 		m.mu.Unlock()
 		return
 	}
@@ -611,6 +611,10 @@ func (m *agentSessionManager) observeBotSessions() {
 		if rec.Bot != nil {
 			ids = append(ids, id)
 			m.rearmBotApprovalTimeoutsLocked(rec)
+			if rec.AwaitingTurnEnd && rowByID(rec, rec.ActiveTurnID) == nil {
+				// Only a background turn has no row of its own (beginBotBackgroundTurn).
+				m.startBotWatchdogLocked(id, rec.ActiveTurnID, botBackgroundQuietAfter)
+			}
 			m.reconcileBotMailLocked(rec)
 			if rec.ToolToken != "" && !m.relayMayBeAlive(id) {
 				delete(m.toolTokens, rec.ToolToken)
@@ -1860,7 +1864,7 @@ func (m *agentSessionManager) startBotWatchdogLocked(sessionID, turnID string, a
 func (m *agentSessionManager) botBackgroundTurnQuiet(sessionID, turnID string) {
 	m.mu.Lock()
 	rec := m.sessions[sessionID]
-	if m.closed || rec == nil || rec.Bot == nil || rec.ActiveTurnID != turnID || !rec.AwaitingTurnEnd {
+	if m.closed || m.updating || rec == nil || rec.Bot == nil || rec.ActiveTurnID != turnID || !rec.AwaitingTurnEnd {
 		m.mu.Unlock()
 		return
 	}

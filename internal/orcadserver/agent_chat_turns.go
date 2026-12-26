@@ -318,6 +318,10 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 	// A session whose folder is Orca's (an imported Orca bot chat) is history only: GOrca never
 	// starts an agent there.
 	m.mu.Lock()
+	if rpcErr := m.refuseDuringUpdateLocked(); rpcErr != nil {
+		m.mu.Unlock()
+		return nil, rpcErr
+	}
 	var importedPath, importedWtID string
 	var importedAddDirs []string
 	if r := m.sessions[sessionID]; r != nil {
@@ -879,8 +883,7 @@ func (m *agentSessionManager) startRelayTailer(parentCtx context.Context, sessio
 				return
 			default:
 			}
-			m.drainRelaySpoolOnce(sessionID, spoolPath, replayBytes)
-			if relayExited(relayDir) && m.tryFinalizeRelayFromTailer(tCtx, sessionID, spoolPath, replayBytes) {
+			if m.followRelayOnce(tCtx, sessionID, relayDir, spoolPath, replayBytes) {
 				return
 			}
 			select {
@@ -890,6 +893,21 @@ func (m *agentSessionManager) startRelayTailer(parentCtx context.Context, sessio
 			}
 		}
 	}()
+}
+
+// followRelayOnce applies what the relay wrote since the last look and settles the chat once the
+// relay ended, which it reports. During an update it leaves both to the next gorcad.
+func (m *agentSessionManager) followRelayOnce(ctx context.Context, sessionID, relayDir, spoolPath string, replayBytes int64) (ended bool) {
+	m.relayGate.RLock()
+	defer m.relayGate.RUnlock()
+	m.mu.Lock()
+	updating := m.updating
+	m.mu.Unlock()
+	if updating {
+		return false
+	}
+	m.drainRelaySpoolOnce(sessionID, spoolPath, replayBytes)
+	return relayExited(relayDir) && m.tryFinalizeRelayFromTailer(ctx, sessionID, spoolPath, replayBytes)
 }
 
 // Finalize only outside turn admission. The old relay can exit after a new
@@ -1176,7 +1194,8 @@ func (m *agentSessionManager) reduceEventsLocked(rec *persistedAgentSession, eve
 				}
 			}
 			rec.Items = append(rec.Items, it)
-			if live && rec.Bot != nil {
+			if rec.Bot != nil {
+				// Also one asked while no gorcad ran: it still needs its answer or its timeout.
 				fx.botPrompts = append(fx.botPrompts, itemID)
 			}
 			rec.PendingPrompts[itemID] = &pendingPromptState{ItemID: itemID, Kind: it.Kind, RequestID: p.RequestID, Revision: 1}
@@ -1890,7 +1909,8 @@ func (m *agentSessionManager) turnStopping(sessionID, turnID string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	rec := m.sessions[sessionID]
-	return rec != nil && rec.AwaitingTurnEnd && rec.Stopping && rec.ActiveTurnID == turnID
+	// During an update the next gorcad ends the turn: it sets the stop's deadline again.
+	return !m.updating && rec != nil && rec.AwaitingTurnEnd && rec.Stopping && rec.ActiveTurnID == turnID
 }
 
 // forceEndTurn ends the process of a turn that ignored its stop.
@@ -2048,6 +2068,7 @@ func (m *agentSessionManager) resolvePromptResponse(
 func (m *agentSessionManager) startRecovery(ctx context.Context) {
 	m.endOrphanedRelays(ctx)
 	builtAt := m.relayBuiltAt()
+	updated := m.takeUpdateHandover()
 	var outdated []string
 	m.mu.Lock()
 	var ids []string
@@ -2075,7 +2096,11 @@ func (m *agentSessionManager) startRecovery(ctx context.Context) {
 				m.drivers[sid] = &liveDriver{drv: drv, relayDir: relayDir}
 				stopping, turnID := rec.Stopping && rec.AwaitingTurnEnd, rec.ActiveTurnID
 				m.mu.Unlock()
-				m.startRelayTailer(ctx, sid, relayDir, spool.Size())
+				replayBytes := spool.Size()
+				if updated {
+					replayBytes = 0 // an update's gap is seconds long: what ended in it is news
+				}
+				m.startRelayTailer(ctx, sid, relayDir, replayBytes)
 				if relayOutdated(relayDir, builtAt) {
 					outdated = append(outdated, sid)
 				}

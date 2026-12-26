@@ -314,9 +314,9 @@ func TestAutomationGuardrailsTimeoutAndCancelRun(t *testing.T) {
 		t.Fatal("timed out waiting for run to enter dispatched state")
 	}
 
-	// Verify `hasUnsettledAgentWork()` reports true while the automation run is active!
-	if !s.hasUnsettledAgentWork() {
-		t.Fatal("expected hasUnsettledAgentWork() == true while automation run is active")
+	// An update waits while the automation run is active, and leaves chats and tools free.
+	if _, waitingFor := s.holdAgentWork(); waitingFor == "" {
+		t.Fatal("an update would cut off an active automation run")
 	}
 
 	// Invoke `automation.cancelRun`
