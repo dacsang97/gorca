@@ -102,6 +102,7 @@ type Bot struct {
 	MachineName                          string
 	FolderPath                           string
 	IsDesktop                            *bool
+	IsOwnerApp                           *bool // whether this caller can perform owner-app actions (permissions, tools, webhooks)
 }
 
 // Member is a person (or, from Discord, a role) allowed to ask the bot.
@@ -346,13 +347,26 @@ func (s *State) Detail(id string) *Detail {
 	return &Detail{}
 }
 
-// BotIsDesktop reports whether owner-only actions on b can run from this desktop.
+// BotIsDesktop reports whether local-desktop-only owner actions on b can run from here.
 func (s *State) BotIsDesktop(b Bot) bool {
 	if !s.IsDesktop {
 		return false
 	}
 	if b.IsDesktop != nil {
 		return *b.IsDesktop
+	}
+	return true
+}
+
+// CanChangeBotPermissions reports whether this connection has owner-app authority on b's host.
+// For older remote runtimes that do not emit isOwnerApp on bots.list yet, this stays true until
+// a refusal teaches the client that the pairing predates owner-app confirmation.
+func (s *State) CanChangeBotPermissions(b Bot) bool {
+	if b.IsOwnerApp != nil {
+		return *b.IsOwnerApp
+	}
+	if b.MachineID == "" {
+		return s.BotIsDesktop(b)
 	}
 	return true
 }

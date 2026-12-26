@@ -234,8 +234,19 @@ func (v *view) topBar() {
 				Key("back-workspace").OnClick(cb.OnBack)
 		}
 		ui.Text("Bots").Style(style.FontSize(theme.FontBase), semibold, style.TextColor(p.TextPrimary))
-		problem(func() string { return s.ActionError })
-		problem(func() string { return s.Err })
+		// Page and group sheets already show a structured dismissible banner for ActionError/Err.
+		problem(func() string {
+			if s.HasDetail() || s.NewBot != nil {
+				return ""
+			}
+			return FormatActionProblem(s.Selected(), "", s.ActionError).Short()
+		})
+		problem(func() string {
+			if s.HasDetail() {
+				return ""
+			}
+			return FormatActionProblem(s.Selected(), "", s.Err).Short()
+		})
 		ui.Box().Style(style.Grow(1))
 		ui.Show(v.read(func() bool { return s.Page == "" && s.Unavailable == "" }), func() {
 			v.action("import", "Import", nil, func() {

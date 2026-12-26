@@ -126,6 +126,19 @@ var LoopbackRuntimeClientCapabilities = func() []string {
 	return out
 }()
 
+// CLIAgentCallerClientCapability mirrors CLI_AGENT_CALLER_CLIENT_CAPABILITY in
+// ref/orca/src/shared/remote-runtime/cli-agent-caller-capability.ts: declared by the CLI on a
+// paired WebSocket so the host distinguishes an agent/CLI command from the person's desktop app.
+const CLIAgentCallerClientCapability = "caller.orca-cli.v1"
+
+// CLIRuntimeClientCapabilities is the capability set sent by the CLI over paired WebSockets.
+var CLIRuntimeClientCapabilities = func() []string {
+	out := make([]string, 0, len(WebRuntimeClientCapabilities)+1)
+	out = append(out, WebRuntimeClientCapabilities...)
+	out = append(out, CLIAgentCallerClientCapability)
+	return out
+}()
+
 var (
 	rePairingCode = regexp.MustCompile(`orca://pair\?code=[A-Za-z0-9_-]+`)
 	reTokenField  = regexp.MustCompile(`("(?:authToken|deviceToken|exchangeToken|token|pairingUrl|inviteToken)"\s*:\s*")[^"]+(")`)

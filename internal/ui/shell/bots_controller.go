@@ -73,8 +73,9 @@ type botsMeta struct {
 	layoutSaving bool
 	// chatsRead is when the read of a bot's chats now shown began, for those read on their own;
 	// rereads are the bots about to be read so. Both belong to the UI thread.
-	chatsRead map[string]time.Time
-	rereads   map[string]bool
+	chatsRead           map[string]time.Time
+	rereads             map[string]bool
+	ownerLockedMachines map[string]bool
 	// lookPolls: bots whose running look has a reload on its way.
 	lookPolls      sync.Map
 	kickoffChecked sync.Map
@@ -564,6 +565,7 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 				Bots        []map[string]any `json:"bots"`
 				BotsEnabled bool             `json:"botsEnabled"`
 				IsDesktop   *bool            `json:"isDesktop"`
+				IsOwnerApp  *bool            `json:"isOwnerApp"`
 			}
 			if err := a.botsCallFor(tgt.id, botsCallTimeout, "bots.list", map[string]any{}, &list); err != nil {
 				res.err = err
@@ -600,6 +602,10 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 				if list.IsDesktop != nil {
 					desk := *list.IsDesktop
 					b.IsDesktop = &desk
+				}
+				if list.IsOwnerApp != nil {
+					ownerApp := *list.IsOwnerApp
+					b.IsOwnerApp = &ownerApp
 				}
 				b.FolderPath = a.botWorkspacePath(b)
 				if strings.HasPrefix(b.Avatar, "upload:") && bots.Picture(b.Avatar) == nil {
@@ -741,6 +747,17 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 			}
 		}
 		r.Bots = keepUnreadMachines(a.Bots.Bots, r.Bots, func(b bots.Bot) string { return b.MachineID }, read, order)
+		for i := range r.Bots {
+			mID := r.Bots[i].MachineID
+			if r.Bots[i].IsOwnerApp != nil {
+				if *r.Bots[i].IsOwnerApp && a.botsMeta.ownerLockedMachines != nil {
+					delete(a.botsMeta.ownerLockedMachines, mID)
+				}
+			} else if a.botsMeta.ownerLockedMachines[mID] {
+				locked := false
+				r.Bots[i].IsOwnerApp = &locked
+			}
+		}
 		anyEnabled = anyEnabled || len(kept) > 0
 		a.botsMeta.enabled.Store(anyEnabled)
 		a.Bots.Groups = keepUnreadMachines(a.Bots.Groups, allGroups, func(g bots.Group) string { return g.MachineID }, read, order)
@@ -966,12 +983,24 @@ func (a *App) botsDoWith(machineID, what, bot, busyKey string, timeout time.Dura
 			}
 			if err != nil {
 				a.Bots.ActionError = err.Error()
-				text := what + " failed: " + err.Error()
+				var target *bots.Bot
+				if bot != "" {
+					target = a.botByID(bot)
+				}
+				if target == nil && machineID != "" {
+					target = &bots.Bot{MachineID: machineID, MachineName: a.botMachineName(machineID)}
+				}
+				notice := bots.FormatActionProblem(target, what, err.Error())
+				if notice.OwnerLocked {
+					a.markMachineOwnerAppLocked(machineID)
+				}
+				text := notice.Toast
 				if failed != nil {
 					if own := failed(err); own != "" {
 						text = own
 					}
 				}
+				a.Bots.Rev.Touch()
 				a.PostToast(text)
 			} else if after != nil {
 				after(out)

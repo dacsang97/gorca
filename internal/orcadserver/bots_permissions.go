@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/dacsang97/gorca/internal/orcadserver/paired"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
@@ -280,19 +281,45 @@ func botAgentLabel(agent string) string {
 	return orcarpc.BotAgentShortLabel(agent)
 }
 
-// botPermissionOwnerCall checks a permission change comes from the owner's app (the GOrca desktop
-// or a paired phone), not an agent, a worker, a runtime or workspace credential or a bare socket.
+// isBotPermissionPersonCaller mirrors Orca's isPersonRpcCaller (rpc-caller-identity.ts):
+// the local recognized GOrca desktop, a paired phone, or a paired remote desktop (including
+// Orca-migrated pairings without the GOrca-only "owner-app" grant), excluding CLI callers
+// declaring caller.orca-cli.v1 and this computer's own loopback WebSocket runtime credential.
+func (s *runtimeServer) isBotPermissionPersonCaller(ctx context.Context) bool {
+	p, _ := ctx.Value(rpcPrincipalKey{}).(*paired.Principal)
+	if p != nil {
+		if p.HasCapability(orcarpc.CLIAgentCallerClientCapability) {
+			return false
+		}
+		if appGrade(p) {
+			return true
+		}
+		if p.Scope == "runtime" {
+			if p.PairingReach == "network" {
+				return true
+			}
+			if p.PairingReach == "" && p.DeviceID != "" && p.SourceClass != "loopback" {
+				return true
+			}
+		}
+		return false
+	}
+	return fromDesktopApp(ctx) || s.isDesktopPeer(ctx)
+}
+
+// botPermissionOwnerCall checks a permission change comes from a person's app (the local GOrca
+// desktop, a paired phone, or a paired remote desktop), not an agent, a worker, a CLI connection
+// (local socket or paired caller.orca-cli.v1), or this computer's loopback runtime credential.
 func (s *runtimeServer) botPermissionOwnerCall(ctx context.Context, raw []byte) error {
-	kind, err := s.itemOwnerCall(ctx, raw)
-	if err != nil {
+	if _, err := s.itemOwnerCall(ctx, raw); err != nil {
 		return err
 	}
-	if kind == "app" {
+	if s.isBotPermissionPersonCaller(ctx) {
 		return nil
 	}
-	guidance := appOnlyGuidance
+	guidance := strings.TrimPrefix(appOnlyGuidance, "Only the owner does this: ")
 	if !s.hasDesktop() {
-		guidance = appOnlyNoDesktop
+		guidance = strings.TrimPrefix(appOnlyNoDesktop, "Only the owner does this, and ")
 	}
 	return botErr("forbidden", "Only the owner changes a bot's permissions: "+guidance)
 }
