@@ -62,6 +62,9 @@ type relayExitRecord struct {
 	Error string `json:"error,omitempty"`
 }
 
+// relayOrphanCheck is how often a relay checks that its folder still exists.
+const relayOrphanCheck = 2 * time.Second
+
 // RunAgentRelayWorker executes a detached provider process (`claude` stream-json or `codex app-server`),
 // durably spooling stdout NDJSON lines to `<relayDir>/stdout.ndjson` and accepting stdin control frames
 // over an owner-only local socket/pipe so active agent turns and pending tool approvals survive `orcad` restarts.
@@ -180,6 +183,27 @@ func RunAgentRelayWorker(relayDir string) error {
 	defer cancel()
 	exitRecorded := make(chan struct{})
 
+	// Once its folder is deleted no orcad can reach this relay again: end the
+	// provider instead of leaving both running for good.
+	var orphaned atomic.Bool
+	go func() {
+		ticker := time.NewTicker(relayOrphanCheck)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			if _, err := os.Stat(relayDir); errors.Is(err, os.ErrNotExist) {
+				orphaned.Store(true)
+				_ = childCmd.Process.Kill()
+				_ = stdoutPipe.Close() // a grandchild may still hold the other end
+				return
+			}
+		}
+	}()
+
 	go func() {
 		_ = localrpc.Serve(ctx, ln, runtimeID, auth, func(callCtx context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
 			switch req.Method {
@@ -262,6 +286,9 @@ func RunAgentRelayWorker(relayDir string) error {
 	_ = spoolFile.Sync()
 
 	waitErr := childCmd.Wait()
+	if orphaned.Load() {
+		return nil // writing the exit record would create the folder again
+	}
 	ec := 0
 	if waitErr != nil {
 		var exitErr *exec.ExitError

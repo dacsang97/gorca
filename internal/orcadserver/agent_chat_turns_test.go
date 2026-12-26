@@ -619,6 +619,32 @@ func TestRelayWriteFailureWaitsForProviderExitDiagnostics(t *testing.T) {
 	}
 }
 
+// A relay whose folder was deleted can never be reached again, so it and its provider end, even
+// when something the provider started still holds its output open.
+func TestRelayEndsWhenItsFolderIsDeleted(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in provider is a POSIX shell command")
+	}
+	dir := filepath.Join(makeShortTestDir(t, "gp-relay-"), "relay")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	exited := startTestRelayWorker(t, ctx, dir, `sleep 15 & cat >/dev/null`)
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-exited:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the relay outlived its folder")
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("the relay created its folder again: %v", err)
+	}
+}
+
 func startTestRelayWorker(t *testing.T, ctx context.Context, dir string, scriptArgs ...string) <-chan struct{} {
 	t.Helper()
 	launch, err := json.Marshal(relayLaunchSpec{

@@ -3,9 +3,12 @@ package orcad
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestRuntimeImageSurvivesBundleReplacement(t *testing.T) {
@@ -187,6 +190,52 @@ func TestActivateRuntimeImageKeepsStablePathAcrossUpdates(t *testing.T) {
 	}
 	if rolled != wantPath || RuntimeImageDigest(profile, rolled) != d1 {
 		t.Fatalf("rollback failed: path=%q digest=%q", rolled, RuntimeImageDigest(profile, rolled))
+	}
+}
+
+func TestPruneRuntimeImagesKeepsWhatARollbackNeeds(t *testing.T) {
+	profile := t.TempDir()
+	cache := filepath.Join(profile, runtimeImageDir)
+	digest := func(c string) string { return strings.Repeat(c, 64) }
+	// Oldest first: the running and replaced builds are kept whatever their age.
+	names := []string{digest("a"), digest("b"), digest("c"), digest("d"), digest("e"), runtimeImageCurrentDir, ".stage-1", "notes"}
+	for i, name := range names {
+		dir := filepath.Join(cache, name)
+		if err := os.MkdirAll(filepath.Join(dir, "conpty"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "gorcad"), []byte(name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Now().Add(time.Duration(i-len(names)) * time.Hour)
+		if err := os.Chtimes(dir, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remaining := func() map[string]bool {
+		entries, err := os.ReadDir(cache)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]bool{}
+		for _, entry := range entries {
+			got[entry.Name()] = true
+		}
+		return got
+	}
+	pruneRuntimeImages(profile, digest("a"), digest("b"))
+	want := map[string]bool{
+		digest("a"): true, digest("b"): true, digest("e"): true,
+		runtimeImageCurrentDir: true, ".stage-1": true, "notes": true,
+	}
+	if got := remaining(); !maps.Equal(got, want) {
+		t.Fatalf("after pruning: %v, want %v", got, want)
+	}
+	// A plain restart replaces nothing and still keeps one build to go back to.
+	pruneRuntimeImages(profile, digest("a"), digest("a"))
+	delete(want, digest("b"))
+	if got := remaining(); !maps.Equal(got, want) {
+		t.Fatalf("after a restart: %v, want %v", got, want)
 	}
 }
 

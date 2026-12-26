@@ -678,7 +678,8 @@ func (m *agentSessionManager) spawnRelay(
 		if agent == "claude" || agent == "codex" || agent == "omp" {
 			args = relayAgentArgs(agent, opts.Model, opts.Effort, opts.BotMode, opts.AddDirs, opts.ResumeID, true, opts.Cwd)
 		}
-		if !readOnly && m.server != nil {
+		// A bot's worker runs in a bot mode too, but is no bot: it has no tools of its own to set up.
+		if botID != "" && !readOnly && m.server != nil {
 			// The bot's own tools (P13), and whether its owner's reach it.
 			toolSpec, tErr := m.server.botToolsLaunchSpec(ctx, botID, agent, relayDir, true)
 			if tErr != nil {
@@ -2032,7 +2033,12 @@ func (m *agentSessionManager) resolvePromptResponse(
 // startRecovery reattaches to the provider processes that outlived the
 // previous manager. A relay whose driver state was saved keeps running; one
 // from a build that kept none is ended, as its protocol state is unknown.
+// Relays of deleted chats end too, and those an update left on the old build
+// end once their chat is at rest.
 func (m *agentSessionManager) startRecovery(ctx context.Context) {
+	m.endOrphanedRelays(ctx)
+	builtAt := m.relayBuiltAt()
+	var outdated []string
 	m.mu.Lock()
 	var ids []string
 	for id := range m.sessions {
@@ -2060,6 +2066,9 @@ func (m *agentSessionManager) startRecovery(ctx context.Context) {
 				stopping, turnID := rec.Stopping && rec.AwaitingTurnEnd, rec.ActiveTurnID
 				m.mu.Unlock()
 				m.startRelayTailer(ctx, sid, relayDir, spool.Size())
+				if relayOutdated(relayDir, builtAt) {
+					outdated = append(outdated, sid)
+				}
 				if stopping {
 					// The stop's deadline was a timer of the daemon that went away.
 					time.AfterFunc(cancelGrace, func() { m.forceEndTurn(sid, turnID) })
@@ -2074,6 +2083,112 @@ func (m *agentSessionManager) startRecovery(ctx context.Context) {
 		}
 		m.settleOrphanedTurn(sid)
 	}
+	if len(outdated) > 0 {
+		m.server.botWork.Add(1)
+		go func() {
+			defer m.server.botWork.Done()
+			m.retireOutdatedRelays(ctx, outdated)
+		}()
+	}
+}
+
+// endOrphanedRelays ends relays whose chat no longer exists. Nothing else
+// would: every other path reaches a relay through its chat.
+func (m *agentSessionManager) endOrphanedRelays(ctx context.Context) {
+	entries, err := os.ReadDir(m.relayRoot)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !isValidSafeIdentifier(entry.Name()) {
+			continue
+		}
+		m.mu.Lock()
+		known := m.sessions[entry.Name()] != nil
+		m.mu.Unlock()
+		if known {
+			continue
+		}
+		relayDir := filepath.Join(m.relayRoot, entry.Name())
+		killCtx, cancel := context.WithTimeout(ctx, relayWriteTimeout)
+		killRelayAndChild(killCtx, relayDir)
+		cancel()
+		_ = os.RemoveAll(relayDir)
+	}
+}
+
+// relayBuiltAt is when the gorcad that new relays run was written, in Unix ms,
+// or 0 when unknown.
+func (m *agentSessionManager) relayBuiltAt() int64 {
+	exe, err := m.server.resolveRelayExecutable()
+	if err != nil {
+		return 0
+	}
+	st, err := os.Stat(exe)
+	if err != nil {
+		return 0
+	}
+	return st.ModTime().UnixMilli()
+}
+
+// relayOutdated reports whether gorcad was replaced after the relay started.
+// An update writes the new build to the same path, so the path cannot tell.
+func relayOutdated(relayDir string, builtAt int64) bool {
+	raw, err := os.ReadFile(filepath.Join(relayDir, "relay-meta.json"))
+	var wm relayWorkerMeta
+	return err == nil && json.Unmarshal(raw, &wm) == nil && wm.RelayStartedAt > 0 && wm.RelayStartedAt < builtAt
+}
+
+// retireOutdatedRelays ends the relays an update left running on the old
+// build. Each chat's next turn starts its agent again on the new one and
+// resumes the conversation.
+func (m *agentSessionManager) retireOutdatedRelays(ctx context.Context, ids []string) {
+	for _, sid := range ids {
+		// The reader may still be applying what the agent wrote meanwhile.
+		for range 100 {
+			if m.retireOutdatedRelay(ctx, sid) {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+	}
+}
+
+// retireOutdatedRelay ends one chat's relay if the chat is at rest and can be
+// resumed. It returns false while that cannot be decided yet.
+func (m *agentSessionManager) retireOutdatedRelay(ctx context.Context, sid string) bool {
+	turnMu := m.sessionTurnMutex(sid)
+	if !turnMu.TryLock() {
+		return false
+	}
+	defer turnMu.Unlock()
+	relayDir := filepath.Join(m.relayRoot, sid)
+	spool, err := os.Stat(filepath.Join(relayDir, "stdout.ndjson"))
+	if err != nil {
+		return true
+	}
+	m.mu.Lock()
+	rec := m.sessions[sid]
+	if rec != nil && rec.AppliedRelayBytes != spool.Size() {
+		m.mu.Unlock()
+		return false
+	}
+	atRest := rec != nil && rec.ProviderSessionID != "" && sessionCanSleep(rec) && (rec.Bot == nil || !rec.Bot.Stopping)
+	m.mu.Unlock()
+	if !atRest {
+		return true
+	}
+	m.retireRelay(ctx, sid, relayDir)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.toolTokens, rec.ToolToken)
+	rec.ToolToken = ""
+	_ = m.saveSessionLocked(rec)
+	return true
 }
 
 // settleOrphanedTurn ends a turn that no provider process will finish.

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -309,6 +310,43 @@ func TestManagedInventoryHonorsUpdateDeadline(t *testing.T) {
 	err := host.appendSessions(ctx, &ListResult{})
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("blocked update returned %v", err)
+	}
+}
+
+// A worker that was killed leaves its records behind; the next start clears that generation.
+func TestManagedStartClearsKilledGenerations(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := makeShortPtyTestDir(t)
+	dead := filepath.Join(base, generationPrefix+"dead")
+	if err := os.Mkdir(dead, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gone := exec.Command(self, "-test.run=^$")
+	if err := gone.Run(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(Identity{PID: gone.Process.Pid, StartedAtMS: 1, LaunchNonce: "killed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{"host.pid": raw, "host.token": []byte("token\n")} {
+		if err := os.WriteFile(filepath.Join(dead, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	client, err := StartManagedWithWorkerExec(ctx, self, NativePTYBinarySentinel, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	defer client.RetireIdle(ctx, client.Identity())
+	if _, err := os.Stat(dead); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("killed generation still there: %v", err)
 	}
 }
 

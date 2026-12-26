@@ -290,15 +290,29 @@ func (s *runtimeServer) orchestrationWorkerStart(ctx context.Context, raw json.R
 		withRetryWorkerLaunchDefaults(&p, prior)
 	}
 	spec := strings.TrimSpace(firstNonempty(p.Spec, p.Prompt))
+	taskTitle := ""
+	if id := firstNonempty(p.Task, p.TaskID); spec == "" && id != "" {
+		// --task alone starts the Task as it was written.
+		h.mu.Lock()
+		t := h.taskLocked(id)
+		if t != nil {
+			taskTitle = t.Title
+			spec = strings.TrimSpace(firstNonempty(t.Description, t.Title))
+		}
+		h.mu.Unlock()
+		if t == nil {
+			return nil, rpcError("not_found", "Task not found: "+id)
+		}
+	}
 	if spec == "" {
-		return nil, rpcError("invalid_argument", "--spec or --spec-file is required")
+		return nil, rpcError("invalid_argument", "--task, --spec or --spec-file is required")
 	}
 	agent := normalizeAgentSlug(p.Agent)
 	if agent == "" {
 		return nil, rpcError("invalid_argument", "--agent is required (for example --agent claude)")
 	}
 	explicitTitle := firstNonempty(strings.TrimSpace(p.TaskTitle), strings.TrimSpace(p.DisplayName))
-	title := firstNonempty(explicitTitle, taskTitleFromSpec(spec))
+	title := firstNonempty(explicitTitle, taskTitle, taskTitleFromSpec(spec))
 
 	callerSession := s.sessionOfToolToken(p.CallerToolToken)
 	chatLineage := s.startsInChatLineage(callerSession, p.CallerTerminal, prior)
