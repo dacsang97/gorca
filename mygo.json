@@ -10,6 +10,9 @@
   "resources": [
     "internal/ui/terminalpane/SymbolsNerdFontMono-LICENSE.txt"
   ],
+  "urlSchemes": [
+    "gorca"
+  ],
   "main": "./cmd/gorca-desktop",
   "out": "dist",
   "macos": {

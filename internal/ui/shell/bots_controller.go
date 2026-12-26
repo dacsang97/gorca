@@ -47,6 +47,9 @@ type botsMeta struct {
 	files       botFilesPanel
 	focusNewBot string
 	roomSeq     uint64
+	itemOpen    *itemOpen // the item link being opened
+	deepLink    func()    // opens the link that waits for the bots to be read
+	answers     map[string]botsAnswer
 	editorSeq   uint64
 	enabled     atomic.Bool
 	lastPoll    atomic.Int64
@@ -650,6 +653,7 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		listener    *bots.Listener
 		sidebarBots []bots.Bot
 		read        = map[string]bool{} // the machines that answered this time
+		answers     = map[string]botsAnswer{}
 	)
 	for _, res := range results {
 		if res.err != nil {
@@ -659,13 +663,17 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 			if res.target.active {
 				activeErr = res.err
 			}
+			var refused *orcarpc.RPCError
+			if errors.As(res.err, &refused) && refused.Code == "method_not_found" {
+				answers[res.target.id] = botsNotListed
+			}
 			if !errors.Is(res.err, errBotsNotHere) {
 				log.Printf("gorca: bots (%s): %v", res.target.id, res.err)
 			}
 			continue
 		}
 		succeeded++
-		read[res.target.id] = true
+		read[res.target.id], answers[res.target.id] = true, botsListed
 		if res.botsEnabled || len(res.bots) > 0 {
 			anyEnabled = true
 		}
@@ -710,6 +718,7 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 				return
 			}
 			a.Bots.Loading = false
+			a.botsMeta.answers = answers
 			if errors.Is(err, errBotsNotHere) {
 				a.Bots.Unavailable = err.Error()
 			} else {
@@ -735,6 +744,7 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		if seq <= a.Bots.Applied {
 			return
 		}
+		a.botsMeta.answers = answers
 		// A machine that did not answer keeps the bots it last listed, as Orca keeps an offline
 		// host's: the list must not shrink to the machines that happen to be reachable now.
 		order := a.botMachineOrder(read)
@@ -1112,8 +1122,9 @@ func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 			a.botsDo("Answering", b.ID, key, botsCallTimeout, "bots.items.owner.comment", map[string]any{
 				"botId": b.ID, "item": it.Number, "text": option,
 				"answer": map[string]any{"ask": ask, "option": option}, "questionEvent": it.QuestionEvent,
-			}, nil)
+			}, a.itemChanged)
 		},
+		OnLink: a.openBotLink,
 		OnApproveTool: func(b bots.Bot, t bots.Tool) {
 			a.botsDo("Approving "+t.Name, b.ID, "approve-"+b.ID+"-"+t.Name, botsConfirmTimeout, "bots.tools.update", map[string]any{"botId": b.ID, "name": t.Name, "version": t.Version, "approve": true}, nil)
 		},
@@ -1408,14 +1419,10 @@ func (a *App) openBotAgent(ag *state.AgentItem) bool {
 	if b := a.botOfWorkspace(ag.MachineID, ag.WorktreeID); b != nil {
 		return openMatchedBot(*b, ag.SessionID)
 	}
-	if ag.WorktreeID != "" {
-		for _, g := range a.Bots.Groups {
-			if g.MachineID == ag.MachineID && g.FolderWorkspaceID != "" && "folder:"+strings.TrimPrefix(g.FolderWorkspaceID, "folder:") == ag.WorktreeID {
-				a.openBotRoom(g.ID, "", 0)
-				a.SetActiveSection(apprail.SectionBots)
-				return true
-			}
-		}
+	if g := a.groupOfWorkspace(ag.MachineID, ag.WorktreeID); g != nil {
+		a.openBotRoom(g.ID, "", 0)
+		a.SetActiveSection(apprail.SectionBots)
+		return true
 	}
 	if ag.SessionID != "" {
 		for _, g := range a.Bots.Groups {
@@ -1784,6 +1791,19 @@ func (a *App) tryOpenBotAgentAsync(ag state.AgentItem, fallback func()) {
 			}
 		})
 	}()
+}
+
+// groupOfWorkspace is the group whose room a workspace of a machine is, nil for any other workspace.
+func (a *App) groupOfWorkspace(machineID, worktreeID string) *bots.Group {
+	if a.Bots == nil || worktreeID == "" {
+		return nil
+	}
+	for i := range a.Bots.Groups {
+		if g := &a.Bots.Groups[i]; g.MachineID == machineID && g.FolderWorkspaceID != "" && "folder:"+strings.TrimPrefix(g.FolderWorkspaceID, "folder:") == worktreeID {
+			return g
+		}
+	}
+	return nil
 }
 
 // renderBotChat is the bot's Home Chat in the shell's chat pane, opened on first view.

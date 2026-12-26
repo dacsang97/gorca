@@ -28,6 +28,15 @@ type agentSurfaceCache struct {
 	permissions map[string]agentPermissionCache
 }
 
+// keepPermissions stores what machineID answered. A new host starts the cache over, also while an
+// answer is on its way.
+func (c *agentSurfaceCache) keepPermissions(machineID string, entry agentPermissionCache) {
+	if c.permissions == nil {
+		c.permissions = map[string]agentPermissionCache{}
+	}
+	c.permissions[machineID] = entry
+}
+
 // agentSurfaces is how agents opened from this computer start: its own
 // setting, whichever machine's workspace is open.
 func (a *App) agentSurfaces() orcarpc.AgentSurfaces {
@@ -104,9 +113,11 @@ func (a *App) refreshAgentsStatus(rescan bool) {
 		return nil
 	})
 	if err == nil && rescan {
-		// The + menu lists the agents found now, not the ones it cached.
+		// The + menu lists the agents found now, not the ones it cached. A read still on its way
+		// writes to the map, so it stays.
 		a.mu.Lock()
-		a.launcher.inventory, a.launcher.chat = nil, chatAgentInventory{}
+		clear(a.launcher.inventory)
+		a.launcher.chat = chatAgentInventory{}
 		a.mu.Unlock()
 	}
 	mygo.RunOnMain(func() {
@@ -195,9 +206,6 @@ func keptSurfaceNotice(st *settings.AgentsStatus, next orcarpc.AgentSurfaces) st
 // refreshing asynchronously when stale so Bots and Settings stay reactive.
 func (a *App) hostAgentPermissions(machineID string) (orcarpc.AgentPermissions, bool) {
 	a.mu.Lock()
-	if a.launcher.surfaces.permissions == nil {
-		a.launcher.surfaces.permissions = map[string]agentPermissionCache{}
-	}
 	entry := a.launcher.surfaces.permissions[machineID]
 	if entry.loading || time.Since(entry.checked) < agentInventoryTTL {
 		a.mu.Unlock()
@@ -207,7 +215,7 @@ func (a *App) hostAgentPermissions(machineID string) (orcarpc.AgentPermissions, 
 		return entry.permissions.Clone(), true
 	}
 	entry.loading = true
-	a.launcher.surfaces.permissions[machineID] = entry
+	a.launcher.surfaces.keepPermissions(machineID, entry)
 	a.mu.Unlock()
 
 	go func() {
@@ -235,7 +243,7 @@ func (a *App) hostAgentPermissions(machineID string) (orcarpc.AgentPermissions, 
 		if err == nil {
 			cur.permissions, cur.ready = perms, true
 		}
-		a.launcher.surfaces.permissions[machineID] = cur
+		a.launcher.surfaces.keepPermissions(machineID, cur)
 		a.mu.Unlock()
 		a.InvalidateViews()
 	}()
@@ -247,14 +255,11 @@ func (a *App) hostAgentPermissions(machineID string) (orcarpc.AgentPermissions, 
 
 func (a *App) noteAgentPermissions(machineID string, perms orcarpc.AgentPermissions) {
 	a.mu.Lock()
-	if a.launcher.surfaces.permissions == nil {
-		a.launcher.surfaces.permissions = map[string]agentPermissionCache{}
-	}
-	a.launcher.surfaces.permissions[machineID] = agentPermissionCache{
+	a.launcher.surfaces.keepPermissions(machineID, agentPermissionCache{
 		permissions: perms.Clone(),
 		checked:     time.Now(),
 		ready:       true,
-	}
+	})
 	a.mu.Unlock()
 	a.InvalidateViews()
 }

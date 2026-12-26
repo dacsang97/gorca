@@ -48,6 +48,10 @@ func (a *App) Refresh() {
 			a.saveAppPreferences()
 		}
 	}
+	if at := a.botsMeta.itemOpen; at != nil {
+		a.itemOpening(at)
+	}
+	a.openHeldDeepLink()
 	a.syncVisibleTerminals()
 	a.titles = nil
 	a.touchModels()

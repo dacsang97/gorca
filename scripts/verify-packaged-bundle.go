@@ -159,13 +159,14 @@ func verifyDeb(debPath, desktopDigest string) error {
 			fields[k] = v
 		}
 	}
-	for k, want := range map[string]string{"Type": "Application", "Name": "GOrca", "Icon": "gorca", "Terminal": "false", "StartupWMClass": "gorca"} {
+	// Exec takes the gorca:// links that MimeType registers the app for.
+	for k, want := range map[string]string{
+		"Type": "Application", "Name": "GOrca", "Icon": "gorca", "Terminal": "false", "StartupWMClass": "gorca",
+		"Exec": "/" + installDir + "/gorca %U", "MimeType": "x-scheme-handler/gorca;",
+	} {
 		if fields[k] != want {
 			return fmt.Errorf("gorca.desktop has %s=%q, want %q", k, fields[k], want)
 		}
-	}
-	if fields["Exec"] != "/"+installDir+"/gorca" {
-		return fmt.Errorf("gorca.desktop has Exec=%q, want /%s/gorca", fields["Exec"], installDir)
 	}
 	for _, size := range []string{"256x256", "512x512"} {
 		icon, err := os.ReadFile(filepath.Join(root, "usr/share/icons/hicolor", size, "apps/gorca.png"))

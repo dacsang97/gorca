@@ -492,7 +492,7 @@ func (a *App) openAutomationRunLink(machineID, workspaceID, link string) {
 		}
 		a.SetActiveSection(apprail.SectionWorkspaces)
 		a.activateWorktree(workspaceID)
-		a.openChatLink(workspaceID, link)
+		a.openChatLink(machineID, workspaceID, link)
 	}
 	if machineID == a.currentActiveMachineID() {
 		open()

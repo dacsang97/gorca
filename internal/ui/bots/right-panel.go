@@ -188,7 +188,7 @@ func (v *view) panelPage() panelPage {
 		return panelPage{automation: d.automation}
 	case findSuggestion(data, d.suggestion) != nil:
 		return panelPage{suggestion: d.suggestion}
-	case findItem(data, d.item) != nil:
+	case v.s.itemNumbered(v.botID, d.item) != nil:
 		return panelPage{item: d.item}
 	}
 	return panelPage{}
@@ -325,7 +325,7 @@ func (v *view) panelTab(tab int, label string, icon *ui.SVG) {
 
 func (d *DetailPanel) home() {
 	d.prefs.generator.stop()
-	d.settings, d.item, d.automation, d.suggestion = false, 0, "", ""
+	d.settings, d.item, d.automation, d.suggestion, d.itemBot, d.linked = false, 0, "", "", "", nil
 }
 
 // panelBack heads a page of the panel, which Escape leaves too.
@@ -723,10 +723,10 @@ func (v *view) panelItemRow(store *ui.Store[Item], groupID string, ago clock, nu
 	subtitle := func() string {
 		it := item()
 		if groupID == "needs_you" && len(it.Questions) > 0 {
-			return orcarpc.PlainBotMentions(it.Questions[0].Text)
+			return orcarpc.PlainItemLinks(orcarpc.PlainBotMentions(it.Questions[0].Text))
 		}
 		if groupID == "waiting" && strings.TrimSpace(it.WaitingOn) != "" {
-			return orcarpc.PlainBotMentions(it.WaitingOn)
+			return orcarpc.PlainItemLinks(orcarpc.PlainBotMentions(it.WaitingOn))
 		}
 		return ""
 	}

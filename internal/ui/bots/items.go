@@ -98,7 +98,7 @@ func (v *view) itemCard(item func() Item) {
 	s, p := v.s, v.p
 	number := ui.Untrack(item).Number
 	line := func(get func(Item) string, attrs ...style.Attr) {
-		text := func() string { return orcarpc.PlainBotMentions(get(item())) }
+		text := func() string { return orcarpc.PlainItemLinks(orcarpc.PlainBotMentions(get(item()))) }
 		ui.Show(func() bool { return text() != "" }, func() { ui.Text(text).Style(attrs...) })
 	}
 	after := func(prefix, text string) string { return choose(text == "", "", prefix+text) }
@@ -114,7 +114,7 @@ func (v *view) itemCard(item func() Item) {
 			})
 		})
 		ui.Show(func() bool { return item().Description != "" }, func() {
-			ui.Text(func() string { return orcarpc.PlainBotMentions(item().Description) }).Style(style.FontSize(theme.FontBase), style.TextColor(p.TextPrimary)).Selectable()
+			v.itemText(func() string { return orcarpc.PlainBotMentions(item().Description) })
 		})
 		line(func(it Item) string { return after("Waiting on ", it.WaitingOn) }, v.small(p.TextSecondary))
 		ui.Show(func() bool { return item().Stale }, func() { uikit.Tag("Stale", p, uikit.TagProps{Tone: uikit.ToneWarning}) })
@@ -174,7 +174,7 @@ func orderedQuestionOptions(q Question) []orderedQuickReply {
 }
 
 func firstPlainQuestionLine(text string) string {
-	plain := strings.TrimSpace(orcarpc.PlainBotMentions(text))
+	plain := strings.TrimSpace(orcarpc.PlainItemLinks(orcarpc.PlainBotMentions(text)))
 	for line := range strings.SplitSeq(plain, "\n") {
 		line = strings.TrimSpace(line)
 		line = strings.TrimLeft(line, "#>-*+ ")
@@ -261,8 +261,7 @@ func (v *view) questionsWithOtherFocus(item func() Item, number int, focusOther 
 			}
 
 			ui.Column().Style(fill, style.Gap(6)).Children(func() {
-				ui.Text(orcarpc.PlainBotMentions(q.Text)).
-					Style(fill, style.FontSize(theme.FontBase), semibold, style.TextColor(p.TextPrimary)).Selectable()
+				v.itemText(orcarpc.PlainBotMentions(q.Text)).Style(semibold)
 
 				ui.Column().Style(
 					fill,
@@ -276,7 +275,7 @@ func (v *view) questionsWithOtherFocus(item func() Item, number int, focusOther 
 					for dispIdx, opt := range ordered {
 						optCopy := opt
 						keyNum := strconv.Itoa(dispIdx + 1)
-						plainLabel := orcarpc.PlainBotMentions(optCopy.label)
+						plainLabel := orcarpc.PlainItemLinks(orcarpc.PlainBotMentions(optCopy.label))
 
 						rowBtn := ui.ButtonBase().
 							Key(fmt.Sprintf("%s-%d", key, optCopy.origIdx)).

@@ -856,6 +856,19 @@ func main() {
 		app.OnActivateMachine(shell.MachineActivation{MachineID: strings.TrimPrefix(id, "id:")})
 	}
 
+	mygo.App.OnOpenURL(func(link string) {
+		if !app.OpenDeepLink(link) {
+			return
+		}
+		winMu.Lock()
+		w := win
+		winMu.Unlock()
+		if w != nil {
+			w.Show()
+			w.Focus()
+		}
+	})
+
 	mygo.App.WhenReady(func() {
 		if helpers != nil {
 			app.SetHelperStatus(settings.HelperStatus{Managed: true, Busy: !nsDev})

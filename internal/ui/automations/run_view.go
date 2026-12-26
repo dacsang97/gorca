@@ -317,7 +317,7 @@ func (v *view) runOutput() {
 	p, run := v.p, v.currentRun
 	content := func() string {
 		if out := run().OutputSnapshot; out != nil {
-			return out.Content
+			return orcarpc.PlainItemLinks(out.Content) // no item opens from here
 		}
 		return ""
 	}

@@ -40,10 +40,22 @@ type DetailPanel struct {
 	strip                  *tabstrip.State
 	open, files            []string
 	automation, suggestion string
+	// itemBot has the item a link opened, which a group's panel shows as its own.
+	itemBot string
+	// linked is that item while the bot's list lacks it (a closed item) or has it older.
+	linked *Item
 }
 
 func newDetailPanel() DetailPanel {
 	return DetailPanel{split: ui.NewSignal[float32](32), strip: tabstrip.NewState()}
+}
+
+// own makes the panel owner's: a bot's id, or "group:" and a group's. Another owner starts afresh.
+func (d *DetailPanel) own(owner string) {
+	if d.owner != owner {
+		d.prefs.generator.stop()
+		*d = DetailPanel{owner: owner, Hidden: d.Hidden, split: d.split, strip: tabstrip.NewState()}
+	}
 }
 
 func (s *State) HasDetail() bool {
@@ -59,11 +71,8 @@ func (s *State) HasDetail() bool {
 
 // page is one bot's page: its tabs, what the open one shows, and the bot's panel.
 func (v *view) page() {
-	s, d, p := v.s, &v.s.Panel, v.p
-	if d.owner != v.botID {
-		d.prefs.generator.stop()
-		*d = DetailPanel{owner: v.botID, Hidden: d.Hidden, split: d.split, strip: tabstrip.NewState()}
-	}
+	s, p := v.s, v.p
+	s.Panel.own(v.botID)
 	rawProblem := v.read(func() string { return cmp.Or(strings.TrimSpace(s.ActionError), strings.TrimSpace(s.Err)) })
 	notice := rx.Derive(func() ActionNotice {
 		raw := rawProblem()

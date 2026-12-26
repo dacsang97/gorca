@@ -390,7 +390,7 @@ func (r item) renderSingleAgentMail(parsed *ui.Memo[parsedAgentMail]) {
 						Selectable()
 				})
 				ui.Show(func() bool { return cleanBody.Get() != "" }, func() {
-					markdown.View(cleanBody, &s.MDOpts).Style(style.Width(style.Fill))
+					markdown.View(s.itemLinks(cleanBody.Get), &s.MDOpts).Style(style.Width(style.Fill))
 				})
 			})
 		})
@@ -486,7 +486,7 @@ func (r item) renderFoldedAgentMail(parsed *ui.Memo[parsedAgentMail], count int)
 							})
 						})
 						ui.Show(itemOpen, func() {
-							markdown.View(bodyText, &s.MDOpts).Style(style.Width(style.Fill))
+							markdown.View(s.itemLinks(bodyText.Get), &s.MDOpts).Style(style.Width(style.Fill))
 						})
 					})
 				}
@@ -747,14 +747,14 @@ func (r item) renderBotRequest() {
 				ui.Show(func() bool { return reqBody.Get() != "" }, func() {
 					ui.Column().Style(style.Width(style.Fill), style.Gap(3)).Children(func() {
 						ui.Text("Request").Style(style.FontSize(theme.FontXS), style.FontWeight(style.Weight(theme.WeightMedium)), style.TextColor(p.TextMuted))
-						markdown.View(reqBody, &s.MDOpts).Style(style.Width(style.Fill))
+						markdown.View(s.itemLinks(reqBody.Get), &s.MDOpts).Style(style.Width(style.Fill))
 					})
 				})
 				ui.Show(func() bool { return answerText.Get() != "" }, func() {
 					ui.Column().Style(style.Width(style.Fill), style.Gap(3)).Children(func() {
 						ui.Text(func() string { return targetInfo().Name + " replied" }).
 							Style(style.FontSize(theme.FontXS), style.FontWeight(style.Weight(theme.WeightMedium)), style.TextColor(p.TextSecondary))
-						markdown.View(answerText, &s.MDOpts).Style(style.Width(style.Fill))
+						markdown.View(s.itemLinks(answerText.Get), &s.MDOpts).Style(style.Width(style.Fill))
 					})
 				})
 			})
@@ -858,7 +858,7 @@ func (r item) renderBotReplyCard() {
 						Style(style.FontSize(theme.FontSM+0.5), style.FontWeight(style.Weight(theme.WeightMedium)), style.TextColor(p.TextPrimary)).
 						Selectable()
 				})
-				markdown.View(bodyText, &s.MDOpts).Style(style.Width(style.Fill))
+				markdown.View(s.itemLinks(bodyText.Get), &s.MDOpts).Style(style.Width(style.Fill))
 			})
 		})
 	})

@@ -135,8 +135,13 @@ func (a *App) ensureChatSessionOn(machineID string, tab splittree.Tab, fence int
 	sess := a.Chats[tab.SessionID]
 	if sess == nil {
 		sess = chatpane.NewSessionState(tab.SessionID, tab.WorktreeID, tab.Agent)
-		wtID := tab.WorktreeID
-		sess.MDOpts.OnLink = func(link string) { a.openChatLink(wtID, link) }
+		id, wtID := tab.SessionID, tab.WorktreeID
+		sess.MDOpts.OnLink = func(link string) { a.openChatLink(a.chatMachineID(id), wtID, link) }
+		sess.ItemLinks = func() bool {
+			a.Bots.Rev.Track()
+			_, ok := a.itemHomeOf(a.chatMachineID(id), wtID)
+			return ok
+		}
 		if fence > 0 {
 			sess.Fence = fence
 		}
@@ -202,13 +207,18 @@ func (a *App) stopChatStreamsLocked(cl *orcarpc.Client) {
 	}
 }
 
-func (a *App) chatClientForSession(ctx context.Context, sessionID string) (*orcarpc.Client, string, error) {
+// chatMachineID is the machine a chat runs on.
+func (a *App) chatMachineID(sessionID string) string {
 	a.mu.RLock()
-	machineID, ok := a.chatMachines[sessionID]
-	if !ok {
-		machineID = a.activeMachineID
+	defer a.mu.RUnlock()
+	if machineID, ok := a.chatMachines[sessionID]; ok {
+		return machineID
 	}
-	a.mu.RUnlock()
+	return a.activeMachineID
+}
+
+func (a *App) chatClientForSession(ctx context.Context, sessionID string) (*orcarpc.Client, string, error) {
+	machineID := a.chatMachineID(sessionID)
 	cl, err := a.botClientFor(ctx, machineID)
 	return cl, machineID, err
 }

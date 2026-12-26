@@ -523,6 +523,11 @@ func (s *State) Apply(r Refresh) bool {
 		next[b.ID] = d
 	}
 	s.Details = next
+	if it := s.Panel.linked; it != nil {
+		if listed := findItem(s.Detail(it.BotID), it.Number); listed != nil && listed.Version >= it.Version {
+			s.Panel.linked = nil
+		}
+	}
 	return true
 }
 

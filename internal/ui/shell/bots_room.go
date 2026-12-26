@@ -57,7 +57,7 @@ func (a *App) renderBotThread(groupID, thread string, p theme.Palette) {
 			a.touchBots()
 			return
 		}
-		a.openChatLink("folder:"+last.FolderWorkspaceID, link)
+		a.openChatLink(last.MachineID, "folder:"+last.FolderWorkspaceID, link)
 	}
 	reload := func() {
 		a.postUI(func() {
