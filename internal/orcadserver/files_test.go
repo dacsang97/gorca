@@ -15,11 +15,217 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
 	"github.com/dacsang97/gorca/internal/orcadserver/paired"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
+
+func TestBOMUTF16FilePreviewAndGuardedWrite(t *testing.T) {
+	root := t.TempDir()
+	cat := catalog{repos: []orcarpc.RepoInfo{{Path: root, ID: "folder", Kind: "folder"}}}
+	worktree := "id:folder::" + root
+	dispatch := func(method string, params map[string]any) (any, *orcarpc.RPCError) {
+		t.Helper()
+		return cat.dispatchFiles(t.Context(), nil, localrpc.Request{Method: method, Params: mustJSON(params)})
+	}
+	readFile := func(name string) orcarpc.FileReadResult {
+		t.Helper()
+		out, rpcErr := dispatch("files.read", map[string]any{"worktree": worktree, "relativePath": name})
+		if rpcErr != nil {
+			t.Fatalf("files.read %s: %v", name, rpcErr)
+		}
+		var res orcarpc.FileReadResult
+		data, _ := json.Marshal(out)
+		if err := json.Unmarshal(data, &res); err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	type writeResult struct {
+		OK           bool   `json:"ok"`
+		Unchanged    bool   `json:"unchanged"`
+		DiskConflict string `json:"diskConflict"`
+	}
+	writeFile := func(method, name, content, expectedSig string) writeResult {
+		t.Helper()
+		params := map[string]any{"worktree": worktree, "relativePath": name, "content": content}
+		if expectedSig != "" {
+			params["diskPrecondition"] = map[string]string{"expectedSignature": expectedSig}
+		}
+		out, rpcErr := dispatch(method, params)
+		if rpcErr != nil {
+			t.Fatalf("%s %s: %v", method, name, rpcErr)
+		}
+		var res writeResult
+		data, _ := json.Marshal(out)
+		if err := json.Unmarshal(data, &res); err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+
+	const original = "Hello, 世界 — 𝄞\r\nsecond line\n"
+	for _, tc := range []struct {
+		name string
+		enc  fileEncoding
+		wire string
+	}{
+		{"le", fileEncodingUTF16LE, "utf-16le"},
+		{"be", fileEncodingUTF16BE, "utf-16be"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			name := tc.name + ".txt"
+			path := filepath.Join(root, name)
+			if err := os.WriteFile(path, encodeUTF16(original, tc.enc), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			read := readFile(name)
+			if read.Content != original || read.Encoding != tc.wire || read.Truncated {
+				t.Fatalf("preview = %+v, want content %q encoding %s", read, original, tc.wire)
+			}
+
+			edited := original + "edited 𝄞"
+			res := writeFile("files.writeIfUnchanged", name, edited, orcarpc.DiskBaselineSignature(original))
+			if !res.OK || res.Unchanged || res.DiskConflict != "" {
+				t.Fatalf("guarded write = %+v", res)
+			}
+			raw, err := os.ReadFile(path)
+			if err != nil || !slices.Equal(raw, encodeUTF16(edited, tc.enc)) {
+				t.Fatalf("disk bytes after guarded write = %x (%v), want UTF-16 with BOM preserved", raw, err)
+			}
+			if read := readFile(name); read.Content != edited || read.Encoding != tc.wire {
+				t.Fatalf("preview after save = %+v", read)
+			}
+
+			// Stale signature: concurrent disk edit must conflict and leave disk untouched.
+			res = writeFile("files.writeIfUnchanged", name, "stale overwrite", orcarpc.DiskBaselineSignature(original))
+			if res.OK || res.DiskConflict != "changed" {
+				t.Fatalf("stale guarded write = %+v", res)
+			}
+			if raw, _ := os.ReadFile(path); !slices.Equal(raw, encodeUTF16(edited, tc.enc)) {
+				t.Fatalf("stale write modified disk: %x", raw)
+			}
+
+			// Saving the preview content unchanged is a no-op that keeps the bytes.
+			res = writeFile("files.writeIfUnchanged", name, edited, orcarpc.DiskBaselineSignature(edited))
+			if !res.OK || !res.Unchanged {
+				t.Fatalf("unchanged guarded write = %+v", res)
+			}
+			if raw, _ := os.ReadFile(path); !slices.Equal(raw, encodeUTF16(edited, tc.enc)) {
+				t.Fatalf("unchanged save rewrote disk bytes: %x", raw)
+			}
+
+			// Unguarded writes preserve the existing BOM and encoding too.
+			res = writeFile("files.write", name, "forced 𝄞", "")
+			if !res.OK {
+				t.Fatalf("unguarded write = %+v", res)
+			}
+			if raw, _ := os.ReadFile(path); !slices.Equal(raw, encodeUTF16("forced 𝄞", tc.enc)) {
+				t.Fatalf("disk bytes after unguarded write = %x", raw)
+			}
+		})
+	}
+
+	// UTF-8 previews keep reporting no encoding and write plain UTF-8.
+	if err := os.WriteFile(filepath.Join(root, "utf8.txt"), []byte("plain"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if read := readFile("utf8.txt"); read.Content != "plain" || read.Encoding != "" {
+		t.Fatalf("utf8 preview = %+v", read)
+	}
+	if res := writeFile("files.writeIfUnchanged", "utf8.txt", "plain edit", orcarpc.DiskBaselineSignature("plain")); !res.OK {
+		t.Fatalf("utf8 guarded write = %+v", res)
+	}
+	if raw, _ := os.ReadFile(filepath.Join(root, "utf8.txt")); string(raw) != "plain edit" {
+		t.Fatalf("utf8 disk bytes = %q", raw)
+	}
+}
+
+func TestMalformedAndAmbiguousUTF16StaysBinary(t *testing.T) {
+	root := t.TempDir()
+	files := map[string][]byte{
+		"odd.txt":      {0xFF, 0xFE, 0x41, 0x00, 0x42},
+		"lone-le.txt":  {0xFF, 0xFE, 0x00, 0xD8, 0x41, 0x00},
+		"lone-be.txt":  {0xFE, 0xFF, 0xDC, 0x00, 0x00, 0x41},
+		"no-bom.txt":   {0x41, 0x00, 0x42, 0x00},
+		"utf32-le.txt": {0xFF, 0xFE, 0x00, 0x00, 0x41, 0x00, 0x00, 0x00},
+		"utf32-be.txt": {0x00, 0x00, 0xFE, 0xFF, 0x00, 0x00, 0x00, 0x41},
+	}
+	for name, raw := range files {
+		if err := os.WriteFile(filepath.Join(root, name), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cat := catalog{repos: []orcarpc.RepoInfo{{Path: root, ID: "folder", Kind: "folder"}}}
+	worktree := "id:folder::" + root
+	for name := range files {
+		_, rpcErr := cat.dispatchFiles(t.Context(), nil, localrpc.Request{
+			Method: "files.read",
+			Params: mustJSON(map[string]any{"worktree": worktree, "relativePath": name}),
+		})
+		if rpcErr == nil || rpcErr.Message != "binary_file" {
+			t.Fatalf("%s preview error = %v, want binary_file", name, rpcErr)
+		}
+	}
+	for _, name := range []string{"odd.txt", "lone-le.txt", "utf32-le.txt"} {
+		out, rpcErr := cat.dispatchFiles(t.Context(), nil, localrpc.Request{
+			Method: "files.writeIfUnchanged",
+			Params: mustJSON(map[string]any{
+				"worktree":         worktree,
+				"relativePath":     name,
+				"content":          "overwrite",
+				"diskPrecondition": map[string]string{"expectedSignature": orcarpc.DiskBaselineSignature("overwrite")},
+			}),
+		})
+		if rpcErr != nil {
+			t.Fatalf("%s guarded write: %v", name, rpcErr)
+		}
+		data, _ := json.Marshal(out)
+		var res struct {
+			OK           bool   `json:"ok"`
+			DiskConflict string `json:"diskConflict"`
+		}
+		_ = json.Unmarshal(data, &res)
+		if res.OK || res.DiskConflict != "not-utf8" {
+			t.Fatalf("%s guarded write = %s, want not-utf8 conflict", name, data)
+		}
+		if got, _ := os.ReadFile(filepath.Join(root, name)); !slices.Equal(got, files[name]) {
+			t.Fatalf("%s was modified: %x", name, got)
+		}
+	}
+}
+
+func TestUTF16PreviewTruncationDoesNotSplitSurrogatePair(t *testing.T) {
+	root := t.TempDir()
+	// Fill up to the raw preview limit so the cut lands on a high surrogate.
+	prefix := strings.Repeat("a", maxFilePreviewBytes/2-2)
+	raw := encodeUTF16(prefix+"😀tail", fileEncodingUTF16LE)
+	if len(raw) <= maxFilePreviewBytes {
+		t.Fatalf("fixture too small: %d bytes", len(raw))
+	}
+	if err := os.WriteFile(filepath.Join(root, "big.txt"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cat := catalog{repos: []orcarpc.RepoInfo{{Path: root, ID: "folder", Kind: "folder"}}}
+	out, rpcErr := cat.dispatchFiles(t.Context(), nil, localrpc.Request{
+		Method: "files.read",
+		Params: mustJSON(map[string]any{"worktree": "id:folder::" + root, "relativePath": "big.txt"}),
+	})
+	if rpcErr != nil {
+		t.Fatal(rpcErr)
+	}
+	data, _ := json.Marshal(out)
+	var res orcarpc.FileReadResult
+	if err := json.Unmarshal(data, &res); err != nil {
+		t.Fatal(err)
+	}
+	if !res.Truncated || res.Encoding != "utf-16le" || res.Content != prefix || strings.ContainsRune(res.Content, utf8.RuneError) {
+		t.Fatalf("truncated preview: truncated=%v encoding=%q len=%d suffix=%q",
+			res.Truncated, res.Encoding, len(res.Content), res.Content[max(0, len(res.Content)-2):])
+	}
+}
 
 func TestImportedWorktreeDirectoryAndFileBoundary(t *testing.T) {
 	root := t.TempDir()
