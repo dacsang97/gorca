@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.34.0](https://github.com/dacsang97/gorca/compare/v0.33.0...v0.34.0) (2026-12-26)
+
+
+### Features
+
+* **files:** preview and save BOM-marked UTF-16 files ([#372](https://github.com/dacsang97/gorca/issues/372)) ([009fa6a](https://github.com/dacsang97/gorca/commit/009fa6a6be8f1ccbdd826297b088c2d271339605)), refs [#370](https://github.com/dacsang97/gorca/issues/370)
+
+
+### Bug Fixes
+
+* **chat:** group bot activity and make the composer queue collapsible ([#378](https://github.com/dacsang97/gorca/issues/378)) ([1011157](https://github.com/dacsang97/gorca/commit/101115702d7883dad5d2b6861aa18dc9bd3d4882))
+* **cli:** reject blank watch-pr prompts ([#374](https://github.com/dacsang97/gorca/issues/374)) ([3277fa5](https://github.com/dacsang97/gorca/commit/3277fa5d3f7fe0ea8c1e6f1abb5908498b6d9579))
+* **runtime:** update Orcad while agents are working ([#375](https://github.com/dacsang97/gorca/issues/375)) ([024b1fd](https://github.com/dacsang97/gorca/commit/024b1fd02c317a9db5ee009bd711a4181cd3fb83))
+
 ## [0.33.0](https://github.com/dacsang97/gorca/compare/v0.32.1...v0.33.0) (2026-12-26)
 
 
