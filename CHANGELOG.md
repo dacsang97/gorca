@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.32.1](https://github.com/dacsang97/gorca/compare/v0.32.0...v0.32.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **bots:** route worker threads, polish items UI, and align mobile bot RPCs ([#364](https://github.com/dacsang97/gorca/issues/364)) ([71161f4](https://github.com/dacsang97/gorca/commit/71161f442beb84833898ae416fd77c04d0418851))
+
 ## [0.32.0](https://github.com/dacsang97/gorca/compare/v0.31.0...v0.32.0) (2026-12-26)
 
 
