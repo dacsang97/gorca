@@ -497,6 +497,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	go s.mobileNotifications.push.runCleanup(pushCtx)
 	s.agentHooks.Start(ctx)
 	defer s.agentHooks.Close()
+	s.restoreBotToolsFront()
 	s.agentSessions.startRecovery(ctx)
 	defer s.agentSessions.Close()
 	defer func() {

@@ -2,6 +2,7 @@ package orcadserver
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
@@ -62,9 +63,6 @@ func (s *runtimeServer) restartIfIdle(ctx context.Context) (any, *orcarpc.RPCErr
 	if s.updateCommitted || s.updateStop == nil {
 		return nil, runtimeUpdateBusy("Orcad is already restarting or cannot admit updates.")
 	}
-	if s.hasUnsettledAgentWork() {
-		return nil, runtimeUpdateBusy("An agent is running or waiting for input. Finish the turn before applying the Orcad update.")
-	}
 	// Live terminals do not block the restart: the PTY host is a separate,
 	// detached process that the next Orcad reattaches to, and a busy host is
 	// kept until its terminals close. Only an unreachable host is refused.
@@ -75,11 +73,17 @@ func (s *runtimeServer) restartIfIdle(ctx context.Context) (any, *orcarpc.RPCErr
 			return nil, runtimeUpdateBusy("Orcad could not verify its terminal sessions. The update was not applied.")
 		}
 	}
+	release, waitingFor := s.holdAgentWork()
+	if waitingFor != "" {
+		return nil, runtimeUpdateBusy(strings.ToUpper(waitingFor[:1]) + waitingFor[1:] + ".")
+	}
 	if ctx.Err() != nil {
+		release(false)
 		return nil, runtimeUpdateBusy("The update check was canceled. Orcad is still running.")
 	}
 	reserved = true
 	return localrpc.AfterReply{Result: struct{}{}, Finish: func(delivered bool) {
+		release(delivered)
 		if delivered {
 			s.updateCommitted = true
 			close(s.updateStop)
@@ -113,20 +117,32 @@ func (s *runtimeServer) lockUpdateAdmission(ctx context.Context) bool {
 	}
 }
 
-func (s *runtimeServer) hasUnsettledAgentWork() bool {
-	if s.automations != nil && s.automations.HasActiveTransition() {
-		return true
+// holdAgentWork keeps agents' work still while gorcad is replaced. A running turn does not stop an
+// update: its agent runs in a detached relay the next gorcad reads on from. When some work lives
+// only in this process it holds nothing and says what that is.
+func (s *runtimeServer) holdAgentWork() (release func(committed bool), waitingFor string) {
+	releaseTools, waitingFor := s.botToolsState().holdForUpdate()
+	if waitingFor != "" {
+		return nil, waitingFor
 	}
-	m := s.agentSessions
-	if m == nil {
-		return false
+	releaseChats, waitingFor := s.agentSessions.holdForUpdate()
+	if waitingFor != "" {
+		releaseTools(false)
+		return nil, waitingFor
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, rec := range m.sessions {
-		if (rec.Status != "idle" && rec.Status != "error") || sessionHasUnsettledWork(rec) {
-			return true
-		}
+	release = func(committed bool) {
+		releaseChats(committed)
+		releaseTools(committed)
 	}
-	return false
+	// Last: neither can start another turn now.
+	switch {
+	case s.automations != nil && s.automations.HasActiveTransition():
+		waitingFor = "an automation is running"
+	case s.groupRoomsServing():
+		waitingFor = "a group chat is being answered"
+	default:
+		return release, ""
+	}
+	release(false)
+	return nil, waitingFor
 }

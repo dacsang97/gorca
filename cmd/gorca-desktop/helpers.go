@@ -20,6 +20,10 @@ import (
 
 var errRuntimeUpdateBusy = errors.New("Orcad deferred the update")
 
+// restartOverdueAfter is how long an update may wait for Orcad before the main window says so.
+// Shorter waits stay quiet: they end by themselves.
+const restartOverdueAfter = 10 * time.Minute
+
 func helperGeneration(set orcahelpers.Set) string {
 	if set.WebRoot != "" {
 		return filepath.Base(filepath.Dir(set.WebRoot))
@@ -39,6 +43,8 @@ type desktopHelpers struct {
 	status  settings.HelperStatus
 	// Pin the failed stop, not whichever daemon happens to publish next.
 	stopTarget *orcad.RuntimeMetadata
+	// busySince is when Orcad first deferred the update that still waits.
+	busySince time.Time
 }
 
 func (h *desktopHelpers) refresh() {
@@ -71,8 +77,9 @@ func (h *desktopHelpers) publishCurrent(set orcahelpers.Set, err error) {
 		h.status.RestartRequired = h.status.CoreOutdated
 	}
 	if !h.status.RestartRequired {
-		h.status.BusyRefused = false
+		h.status.BusyRefused, h.status.BusyReason, h.busySince = false, "", time.Time{}
 	}
+	h.status.RestartOverdue = !h.busySince.IsZero() && time.Since(h.busySince) >= restartOverdueAfter
 	h.status.ForceTargetPID = 0
 	if target := h.stopTarget; target != nil && (h.status.RestartFailed || h.status.BusyRefused) && orcad.IsSameLiveProcess(target.PID, target.StartedAt) {
 		h.status.ForceTargetPID = target.PID
@@ -101,6 +108,10 @@ func (h *desktopHelpers) complete(err error) {
 	h.status.Operation = ""
 	if errors.Is(err, errRuntimeUpdateBusy) {
 		h.status.BusyRefused = true
+		h.status.BusyReason = strings.TrimSpace(strings.TrimPrefix(err.Error(), errRuntimeUpdateBusy.Error()+":"))
+		if h.busySince.IsZero() {
+			h.busySince = time.Now()
+		}
 	} else if err != nil {
 		h.status.Error = err.Error()
 	} else {

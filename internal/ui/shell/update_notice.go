@@ -109,6 +109,18 @@ func (a *App) helperUpdateNotice(st settings.HelperStatus) (updateNotice, bool) 
 		}
 	}
 	switch {
+	// Retries make it busy every few seconds; the notice stays through them.
+	case st.RestartRequired && st.RestartOverdue && (st.BusyRefused || st.Operation == "auto-restart"):
+		hint := "GOrca's background service still runs the old version. GOrca will update it when its work allows."
+		if st.BusyReason != "" {
+			hint = st.BusyReason + " GOrca's background service still runs the old version until then."
+		}
+		return updateNotice{noticeText: noticeText{
+			ID:     "runtime-waiting:" + st.DesktopVersion,
+			Text:   "Update is still waiting to finish",
+			Action: "Details",
+			Hint:   hint,
+		}, run: a.openUpdatesSettings}, true
 	case st.Busy && a.updates.helperRunning:
 		text := "Downloading Orca Web Shell…"
 		if st.Operation == "restart" {

@@ -234,7 +234,7 @@ func (svc *AutomationService) AutomaticWorkStatus(resume bool) map[string]any {
 }
 
 // HasActiveTransition reports whether any automation run is actively running precheck, provisioning a workspace,
-// or awaiting turn dispatch/completion (`runtime_update.go` `hasUnsettledAgentWork`).
+// or awaiting turn dispatch/completion (`runtime_update.go` `holdAgentWork`).
 func (svc *AutomationService) HasActiveTransition() bool {
 	if svc == nil {
 		return false

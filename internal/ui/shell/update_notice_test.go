@@ -4,6 +4,7 @@ import (
 	"image/png"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/state"
@@ -48,10 +49,25 @@ func TestUpdateNoticesOfferDesktopAndHelperReleases(t *testing.T) {
 		t.Fatalf("a running helper download shows its progress, got %+v", got[0])
 	}
 
-	// Downloaded updates apply quietly, including while an agent is busy.
+	// Downloaded updates apply quietly, including while Orcad defers them for a while.
 	app.settings.Helpers = settings.HelperStatus{Managed: true, Installed: "1.3.0", Available: "1.3.0", RestartRequired: true, BusyRefused: true}
 	if got = app.updateNotices(); len(got) != 0 {
 		t.Fatalf("deferred restart showed a notice: %+v", got)
+	}
+
+	// One that waits for long says so, and why, also while a retry runs.
+	app.settings.Helpers.RestartOverdue, app.settings.Helpers.BusyReason = true, "A bot is looking around."
+	for _, retrying := range []bool{false, true} {
+		app.settings.Helpers.Busy, app.settings.Helpers.BusyRefused = retrying, !retrying
+		app.settings.Helpers.Operation = map[bool]string{true: "auto-restart"}[retrying]
+		got = app.updateNotices()
+		if len(got) != 1 || got[0].Action != "Details" || !strings.Contains(got[0].Hint, "A bot is looking around.") {
+			t.Fatalf("overdue restart (retrying=%v) = %+v", retrying, got)
+		}
+	}
+	got[0].run()
+	if app.settings.ActiveTab != settings.TabUpdates {
+		t.Fatal("the notice does not lead to Updates")
 	}
 }
 
