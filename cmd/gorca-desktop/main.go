@@ -391,11 +391,12 @@ func main() {
 	}
 
 	termMgr := terminalpane.NewManager(nil, terminalpane.ManagerCallbacks{
-		OnAppShortcut:  app.HandleAppShortcut,
-		OnOpenURL:      app.OpenAgentURL,
-		OnOpenFilePath: app.OpenTerminalFileLink,
-		OnTitleChanged: app.UpdateTerminalTitle,
-		OnToast:        app.PostToast,
+		OnAppShortcut:        app.HandleAppShortcut,
+		OnOpenURL:            app.OpenAgentURL,
+		OnOpenFilePath:       app.OpenTerminalFileLink,
+		OnTitleChanged:       app.UpdateTerminalTitle,
+		OnToast:              app.PostToast,
+		OnSizingOwnerChanged: app.InvalidateViews,
 	})
 	cache.forget = termMgr.ForgetClient
 	app.SetTerminalAdapter(shell.TerminalAdapter{
@@ -439,6 +440,16 @@ func main() {
 			termMgr.ClearError(handle)
 		},
 		SetFontSize: termMgr.SetFontSize,
+		SizingOwner: func(handle string) shell.TerminalSizingOwner {
+			switch termMgr.SizingOwner(handle) {
+			case "mobile":
+				return shell.TerminalSizingMobile
+			case "desktop":
+				return shell.TerminalSizingOtherWindow
+			}
+			return shell.TerminalSizingNone
+		},
+		RestoreFit: termMgr.RestoreFit,
 		OpenPeek: func(ctx context.Context, client *orcarpc.Client, ownClient bool, _, handle string, onDismiss func()) (func(theme.Palette), func(), error) {
 			ps, err := terminalpane.OpenPeek(ctx, client, ownClient, handle, termMgr.FontSize(), onDismiss)
 			if err != nil {

@@ -13,6 +13,7 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/tabstrip"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -378,6 +379,7 @@ func (a *App) renderWorkspaceTabs(p theme.Palette) {
 				return a.newTabLauncher(pane, a.snapshot().ActiveWorktreeID, isZoomed, several)
 			},
 			Trailing: func() {
+				a.renderTerminalSizingIndicator(p)
 				ui.Show(multiPane, func() { a.renderPaneSwitcher(p) })
 				ui.Show(func() bool { a.rev.Track(); return !a.Layout.RightPanelVisible }, func() { a.renderRightSidebarToggle(p) })
 			},
@@ -409,6 +411,44 @@ func (a *App) renderWorkspaceTabs(p theme.Palette) {
 				a.layoutChanged()
 				a.publishCurrentSessionLayoutAsync()
 			},
+		})
+	})
+}
+
+// renderTerminalSizingIndicator shows which other client the daemon reports as
+// controlling the active terminal's viewport, with the reclaim action beside
+// it. A held phone fit whose client disconnected is not ownership and shows
+// nothing here.
+func (a *App) renderTerminalSizingIndicator(p theme.Palette) {
+	state := func() (string, TerminalSizingOwner) {
+		a.rev.Track()
+		h, ok := a.tabHeader()
+		if !ok || h.leaf.ActiveTab < 0 || h.leaf.ActiveTab >= len(h.leaf.Tabs) || a.TermManager == nil || a.TermManager.SizingOwner == nil {
+			return "", TerminalSizingNone
+		}
+		tab := h.leaf.Tabs[h.leaf.ActiveTab]
+		if tab.Kind != splittree.TabTerminal || tab.TerminalHandle == "" {
+			return "", TerminalSizingNone
+		}
+		return tab.TerminalHandle, a.TermManager.SizingOwner(tab.TerminalHandle)
+	}
+	ui.Show(func() bool {
+		_, owner := state()
+		return owner != TerminalSizingNone
+	}, func() {
+		handle, owner := state()
+		label, action, icon := "Sized by phone", "Take back", icons.Smartphone
+		if owner == TerminalSizingOtherWindow {
+			label, action, icon = "Sized by another window", "Fit this window", icons.Desktop
+		}
+		ui.Row().Style(s.Height(theme.TabH), s.Padding(0, 4, 0, 8), s.Gap(6), s.Radius(theme.RadiusPill), s.Align(s.Center), s.Background(p.FillTertiary)).Children(func() {
+			ui.Icon(icon).Style(s.Width(13), s.Height(13), s.TextColor(p.Accent), s.NoShrink(true))
+			ui.Text(label).Style(s.FontSize(theme.FontSM), s.FontWeight(s.Weight(theme.WeightMedium)), s.TextColor(p.TextPrimary), s.SingleLine(true))
+			uikit.Button(action, p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeSM}).OnClick(func() {
+				if a.TermManager != nil && a.TermManager.RestoreFit != nil {
+					a.TermManager.RestoreFit(handle)
+				}
+			})
 		})
 	})
 }
