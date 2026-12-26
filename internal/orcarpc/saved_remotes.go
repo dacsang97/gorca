@@ -382,15 +382,16 @@ func (c SavedRemoteCatalog) Connect(ctx context.Context, id string, opts Connect
 
 func (c SavedRemoteCatalog) ConnectResolved(ctx context.Context, resolved ResolvedRemoteEnvironment, opts ConnectOptions) (*Client, error) {
 	ws := NewWSClient(WSClientConfig{
-		HTTPClient:       opts.RemoteHTTPClient,
-		Endpoint:         resolved.URL,
-		DeviceToken:      resolved.DeviceToken,
-		PinnedDesktopPub: resolved.PinnedDesktopPub,
-		DisableReconnect: opts.DisableReconnect,
-		ConnectTimeout:   opts.ConnectTimeout,
-		OnConnected:      opts.OnConnected,
-		OnDisconnected:   opts.OnDisconnected,
-		Logger:           opts.Logger,
+		HTTPClient:         opts.RemoteHTTPClient,
+		Endpoint:           resolved.URL,
+		DeviceToken:        resolved.DeviceToken,
+		PinnedDesktopPub:   resolved.PinnedDesktopPub,
+		ClientCapabilities: opts.ClientCapabilities,
+		DisableReconnect:   opts.DisableReconnect,
+		ConnectTimeout:     opts.ConnectTimeout,
+		OnConnected:        opts.OnConnected,
+		OnDisconnected:     opts.OnDisconnected,
+		Logger:             opts.Logger,
 	})
 	if err := ws.Connect(ctx); err != nil {
 		ws.Close()

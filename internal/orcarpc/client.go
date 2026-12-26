@@ -44,16 +44,17 @@ type Client struct {
 }
 
 type ConnectOptions struct {
-	RuntimeInfo      *orcad.RuntimeInfo
-	CredentialDir    string // Gorca-local dir (mygo.PathUserData) for persisted local desktop runtime cred
-	ClientID         string
-	EnsureRuntime    func(context.Context) (*orcad.RuntimeMetadata, error)
-	RemoteHTTPClient *http.Client // optional transport for a saved remote, not the local runtime
-	DisableReconnect bool
-	ConnectTimeout   time.Duration
-	OnConnected      func()
-	OnDisconnected   func(err error)
-	Logger           func(format string, args ...any)
+	RuntimeInfo        *orcad.RuntimeInfo
+	CredentialDir      string // Gorca-local dir (mygo.PathUserData) for persisted local desktop runtime cred
+	ClientID           string
+	ClientCapabilities []string // optional override for paired WebSocket clientCapabilities (e.g. CLI caller tag)
+	EnsureRuntime      func(context.Context) (*orcad.RuntimeMetadata, error)
+	RemoteHTTPClient   *http.Client // optional transport for a saved remote, not the local runtime
+	DisableReconnect   bool
+	ConnectTimeout     time.Duration
+	OnConnected        func()
+	OnDisconnected     func(err error)
+	Logger             func(format string, args ...any)
 }
 
 // Connect establishes both local NDJSON and E2EE v2 WebSocket connections to orcad.

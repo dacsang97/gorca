@@ -227,12 +227,13 @@ func connectViaPairingCode(ctx context.Context, userDataPath, rawCode string) (*
 		connTimeout = cliOneShotConnectTimeout
 	}
 	ws := orcarpc.NewWSClient(orcarpc.WSClientConfig{
-		HTTPClient:       httpCli,
-		Endpoint:         payload.Endpoint,
-		DeviceToken:      tok,
-		PinnedDesktopPub: pin,
-		DisableReconnect: true,
-		ConnectTimeout:   connTimeout,
+		HTTPClient:         httpCli,
+		Endpoint:           payload.Endpoint,
+		DeviceToken:        tok,
+		PinnedDesktopPub:   pin,
+		ClientCapabilities: orcarpc.CLIRuntimeClientCapabilities,
+		DisableReconnect:   true,
+		ConnectTimeout:     connTimeout,
 	})
 	if err := ws.Connect(ctx); err != nil {
 		ws.Close()
@@ -274,9 +275,10 @@ func connectViaSavedEnvironment(ctx context.Context, userDataPath, selector stri
 		connTimeout = cliOneShotConnectTimeout
 	}
 	cli, err := cat.ConnectResolved(ctx, resolved, orcarpc.ConnectOptions{
-		RemoteHTTPClient: httpCli,
-		DisableReconnect: true,
-		ConnectTimeout:   connTimeout,
+		RemoteHTTPClient:   httpCli,
+		ClientCapabilities: orcarpc.CLIRuntimeClientCapabilities,
+		DisableReconnect:   true,
+		ConnectTimeout:     connTimeout,
 	})
 	if err != nil {
 		return nil, newCLIError("runtime_unavailable", err.Error(), nil)
