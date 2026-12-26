@@ -116,7 +116,10 @@ func TestItemPageWrapsLongAnswers(t *testing.T) {
 	if !ok {
 		t.Fatalf("no short answer: %v", tt.Texts())
 	}
-	for _, label := range []string{long + " (recommended)", other} {
+	if !tt.HasText("Suggested") {
+		t.Fatalf("missing Suggested badge on recommended row: %v", tt.Texts())
+	}
+	for _, label := range []string{long, other} {
 		at, ok := tt.Find(label)
 		if !ok {
 			t.Fatalf("%q missing: %v", label, tt.Texts())
@@ -142,7 +145,7 @@ func TestItemPageWrapsLongAnswers(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	click(long + " (recommended)")
+	click(long)
 	if answered != long {
 		t.Fatalf("answered %q", answered)
 	}
