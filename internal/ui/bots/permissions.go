@@ -204,11 +204,17 @@ func RenderPermissionPicker(s *State, b Bot, enabled func() bool, running func()
 		return ""
 	})
 	label := func() string {
+		cur := v.bot()
 		eff := effective()
-		text := "Permissions for " + v.bot().Name + ": " + PermissionName(eff)
+		text := "Permissions for " + cur.Name + ": " + PermissionName(eff)
+		if !s.CanChangeBotPermissions(cur) && !orcarpc.ChatAsksNoApprovals(cur.Agent) {
+			title, _ := PermissionLockNotice(cur)
+			text += " (" + title + ")"
+			return text
+		}
 		if mode := held.Get(); mode != "" {
 			text += " applies to your next message; currently using " + PermissionName(mode)
-			if v.bot().Agent == "codex" {
+			if cur.Agent == "codex" {
 				text += ". Codex can't change permissions while a turn runs"
 			}
 		}
@@ -238,7 +244,25 @@ func RenderPermissionPicker(s *State, b Bot, enabled func() bool, running func()
 			}))
 	})
 	m.Popup(func(panel ui.Element) {
-		uikit.StyleMenuPopup(panel, 296, p)
+		width := float32(296)
+		if !s.CanChangeBotPermissions(ui.Untrack(v.bot)) {
+			width = 320
+		}
+		uikit.StyleMenuPopup(panel, width, p)
+		ui.Show(v.read(func() bool { return !s.CanChangeBotPermissions(v.bot()) }), func() {
+			ui.Column().Style(fill, style.Padding(8, 10, 10, 10), style.Gap(4), style.Radius(theme.RadiusSM), style.Background(p.FillQuaternary)).Children(func() {
+				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					ui.Icon(icons.Shield).Style(square(13), style.TextColor(p.Warning), style.NoShrink(true))
+					ui.Text(v.read(func() string { title, _ := PermissionLockNotice(v.bot()); return title })).
+						Style(style.FontSize(theme.FontSM), semibold, style.TextColor(p.TextPrimary))
+				})
+				ui.Text(v.read(func() string { _, detail := PermissionLockNotice(v.bot()); return detail })).
+					Style(style.FontSize(theme.FontXS+0.5), style.TextColor(p.TextSecondary), style.Pretty(true))
+			})
+			ui.Box().Style(style.Height(4))
+			theme.HDivider(p.BorderSubtle)
+			ui.Box().Style(style.Height(4))
+		})
 		chosen := rx.Mirror(func() string {
 			cur := v.bot()
 			if cur.PermissionMode == "" {
@@ -248,6 +272,7 @@ func RenderPermissionPicker(s *State, b Bot, enabled func() bool, running func()
 		})
 		choices := rx.DeriveDeep(func() []PermissionChoice {
 			cur := v.bot()
+			rowLocked := !s.CanChangeBotPermissions(cur)
 			hp, known := readHost()
 			list := PermissionChoicesForHost(cur.Agent, cur.PermissionMode, hp, known)
 			if !orcarpc.ChatAsksNoApprovals(cur.Agent) {
@@ -262,10 +287,18 @@ func RenderPermissionPicker(s *State, b Bot, enabled func() bool, running func()
 				}
 				list = append([]PermissionChoice{defRow}, list...)
 			}
+			if rowLocked {
+				for i := range list {
+					list[i].Disabled = true
+				}
+			}
 			return list
 		})
 		ui.For(choices, func(ch PermissionChoice) string { return ch.ID }, func(ch PermissionChoice) {
 			permissionMenuRow(m, ch, chosen, p).OnClick(func() {
+				if ch.Disabled || !s.CanChangeBotPermissions(v.bot()) {
+					return
+				}
 				pickID := ch.ID
 				if pickID == "__default__" {
 					pickID = ""
@@ -282,25 +315,34 @@ func RenderPermissionPicker(s *State, b Bot, enabled func() bool, running func()
 func permissionMenuRow(m *ui.MenuParts, ch PermissionChoice, chosen *ui.Signal[string], p theme.Palette) ui.Element {
 	lit := style.Background(p.FillTertiary)
 	ink, iconInk := p.TextPrimary, p.TextSecondary
-	if ch.ID == FullAccess {
+	if ch.Disabled {
+		ink, iconInk = p.TextSecondary, p.TextMuted
+	} else if ch.ID == FullAccess {
 		ink, iconInk = p.Warning, p.Warning
 	}
 	glyphID := ch.ID
 	if glyphID == "__default__" {
 		glyphID = orcarpc.PermAsk
 	}
-	return m.RadioItem(chosen, ch.ID).Label(ch.Name).Tooltip(ch.Detail).
+	row := m.RadioItem(chosen, ch.ID).Label(ch.Name).Tooltip(ch.Detail).Disabled(ch.Disabled).
 		Style(style.MinHeight(26), style.Padding(5, 10), style.Radius(theme.RadiusSM), style.Gap(8), style.Align(style.Center), style.AlignSelf(style.Stretch),
-			theme.MenuItemTransition, style.Hover(lit), style.Focused(lit), style.Pressed(style.Background(p.FillSecondary))).
-		Children(func() {
-			ui.Row().Style(style.Width(14), style.NoShrink(true), style.Justify(style.Center)).Children(func() {
-				ui.Show(func() bool { return chosen.Get() == ch.ID }, func() {
-					ui.Box().Style(square(8), style.Radius(theme.RadiusPill), style.Background(p.TextPrimary))
-				})
-			})
-			ui.Row().Style(style.Gap(6), grow, style.Align(style.Center)).Children(func() {
-				ui.Icon(permissionIcon(glyphID)).Style(square(14), style.TextColor(iconInk))
-				ui.Text(ch.Name).Style(style.FontSize(theme.FontBase), style.TextColor(ink), style.SingleLine(true))
+			theme.MenuItemTransition)
+	if !ch.Disabled {
+		row.Style(style.Hover(lit), style.Focused(lit), style.Pressed(style.Background(p.FillSecondary)))
+	}
+	return row.Children(func() {
+		ui.Row().Style(style.Width(14), style.NoShrink(true), style.Justify(style.Center)).Children(func() {
+			ui.Show(func() bool { return chosen.Get() == ch.ID }, func() {
+				dotInk := p.TextPrimary
+				if ch.Disabled {
+					dotInk = p.TextSecondary
+				}
+				ui.Box().Style(square(8), style.Radius(theme.RadiusPill), style.Background(dotInk))
 			})
 		})
+		ui.Row().Style(style.Gap(6), grow, style.Align(style.Center)).Children(func() {
+			ui.Icon(permissionIcon(glyphID)).Style(square(14), style.TextColor(iconInk))
+			ui.Text(ch.Name).Style(style.FontSize(theme.FontBase), style.TextColor(ink), style.SingleLine(true))
+		})
+	})
 }

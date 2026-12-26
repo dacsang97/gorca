@@ -213,6 +213,20 @@ func (v *view) agentPage() {
 
 func (v *view) permissionsPage() {
 	p, cb := v.p, v.cb
+	locked := v.read(func() bool {
+		b := v.bot()
+		return !v.s.CanChangeBotPermissions(b) && !orcarpc.ChatAsksNoApprovals(b.Agent)
+	})
+	ui.Show(locked, func() {
+		uikit.Alert(
+			v.read(func() string { title, _ := PermissionLockNotice(v.bot()); return title }),
+			p,
+			uikit.AlertProps{
+				Tone:        uikit.ToneWarning,
+				Description: v.read(func() string { _, detail := PermissionLockNotice(v.bot()); return detail }),
+			},
+		)
+	})
 	hostState := func() (orcarpc.AgentPermissions, bool) {
 		if cb.HostPermissions != nil {
 			return cb.HostPermissions(v.bot().MachineID)
@@ -222,7 +236,13 @@ func (v *view) permissionsPage() {
 	choices := rx.DeriveDeep(func() []PermissionChoice {
 		b := v.bot()
 		hp, known := hostState()
-		return PermissionChoicesForHost(b.Agent, b.PermissionMode, hp, known)
+		list := PermissionChoicesForHost(b.Agent, b.PermissionMode, hp, known)
+		if !v.s.CanChangeBotPermissions(b) {
+			for i := range list {
+				list[i].Disabled = true
+			}
+		}
+		return list
 	})
 	v.inset("", func() {
 		ui.For(choices, func(ch PermissionChoice) string { return ch.ID }, func(ch PermissionChoice) {
@@ -240,33 +260,44 @@ func (v *view) permissionsPage() {
 				}
 				return ch.IsDefault
 			}
+			rowCursor := style.CursorPointer
+			if ch.Disabled {
+				rowCursor = style.CursorDefault
+			}
 			ui.Row().Style(fill, style.Align(style.Center), style.PaddingRight(8)).Children(func() {
-				ui.ButtonBase().Key("choice-"+ch.Name).Label(ch.Name).Disabled(ch.Disabled).
-					Style(grow, style.Padding(12), style.Cursor(style.CursorPointer), v.hoverFill(), style.Disabled(style.Background(style.Transparent))).
-					OnClick(func() {
-						if ch.Disabled {
-							return
+				btn := ui.ButtonBase().Key("choice-"+ch.Name).Label(ch.Name).Disabled(ch.Disabled).
+					Style(grow, style.Padding(12), style.Cursor(rowCursor), style.Disabled(style.Background(style.Transparent)))
+				if !ch.Disabled {
+					btn.Style(v.hoverFill())
+				}
+				btn.OnClick(func() {
+					if ch.Disabled {
+						return
+					}
+					b := ui.Untrack(v.bot)
+					if !v.s.CanChangeBotPermissions(b) || (b.PermissionMode != "" && ui.Untrack(checked)) {
+						return
+					}
+					v.change(func() {
+						if cb.OnSetPermMode != nil {
+							cb.OnSetPermMode(v.bot(), ch.ID)
 						}
-						b := ui.Untrack(v.bot)
-						if b.PermissionMode != "" && ui.Untrack(checked) {
-							return
-						}
-						v.change(func() {
-							if cb.OnSetPermMode != nil {
-								cb.OnSetPermMode(v.bot(), ch.ID)
-							}
-							v.prefs().page = ""
-						})
-					}).
+						v.prefs().page = ""
+					})
+				}).
 					Children(func() {
 						ui.Row().Style(fill, style.Align(style.Center), style.Gap(8)).Children(func() {
 							iconInk := p.TextSecondary
-							if ch.ID == FullAccess && !ch.Disabled {
+							titleInk := p.TextPrimary
+							if ch.Disabled {
+								iconInk = p.TextMuted
+								titleInk = p.TextSecondary
+							} else if ch.ID == FullAccess {
 								iconInk = p.Warning
 							}
 							ui.Icon(permissionIcon(ch.ID)).Style(square(15), style.TextColor(iconInk))
 							ui.Column().Style(grow, style.Gap(4)).Children(func() {
-								ui.Text(ch.Name).Style(style.FontSize(theme.FontBase), medium, style.TextColor(p.TextPrimary))
+								ui.Text(ch.Name).Style(style.FontSize(theme.FontBase), medium, style.TextColor(titleInk))
 								if ch.Detail != "" {
 									v.note(ch.Detail)
 								}
@@ -274,7 +305,7 @@ func (v *view) permissionsPage() {
 						})
 					})
 				if ch.IsDefault {
-					if cb.OnOpenAgentSettings != nil {
+					if cb.OnOpenAgentSettings != nil && !ch.Disabled {
 						uikit.Button("Default", p, uikit.ButtonProps{
 							Variant: uikit.BtnGhost, Size: theme.SizeSM, Tooltip: ch.DefaultNote,
 						}).Key("default-badge-" + ch.ID).OnClick(func() { cb.OnOpenAgentSettings() })
@@ -298,13 +329,15 @@ func (v *view) permissionsPage() {
 				b := v.bot()
 				return b.Name + " always starts in " + PermissionName(b.PermissionMode)
 			}).Style(v.small(p.TextMuted))
-			uikit.Button("Reset to default", p, uikit.ButtonProps{
-				Variant: uikit.BtnGhost, Size: theme.SizeSM,
-			}).Key("reset-bot-permission").OnClick(func() {
-				v.change(func() {
-					if cb.OnSetPermMode != nil {
-						cb.OnSetPermMode(v.bot(), "")
-					}
+			ui.Show(rx.Not(locked), func() {
+				uikit.Button("Reset to default", p, uikit.ButtonProps{
+					Variant: uikit.BtnGhost, Size: theme.SizeSM,
+				}).Key("reset-bot-permission").OnClick(func() {
+					v.change(func() {
+						if cb.OnSetPermMode != nil {
+							cb.OnSetPermMode(v.bot(), "")
+						}
+					})
 				})
 			})
 		})

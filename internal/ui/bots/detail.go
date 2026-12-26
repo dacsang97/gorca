@@ -57,9 +57,42 @@ func (v *view) page() {
 		d.prefs.generator.stop()
 		*d = DetailPanel{owner: v.botID, Hidden: d.Hidden, split: d.split, strip: tabstrip.NewState()}
 	}
-	problem := v.read(func() string { return strings.TrimSpace(s.ActionError + " " + s.Err) })
+	rawProblem := v.read(func() string { return cmp.Or(strings.TrimSpace(s.ActionError), strings.TrimSpace(s.Err)) })
+	notice := rx.Derive(func() ActionNotice {
+		raw := rawProblem()
+		if raw == "" {
+			return ActionNotice{}
+		}
+		b := v.bot()
+		return FormatActionProblem(&b, "", raw)
+	}, &s.Rev)
 	v.split(v.tabs, func() {
-		ui.Show(func() bool { return problem() != "" }, func() { uikit.Alert(problem, p, uikit.AlertProps{Tone: uikit.ToneDanger}) })
+		ui.DynamicOn(func() uikit.Tone {
+			if rawProblem() == "" {
+				return -1
+			}
+			return notice.Get().Tone
+		}, func(tone uikit.Tone) {
+			if tone < 0 {
+				return
+			}
+			var onDismiss func()
+			if strings.TrimSpace(s.ActionError) != "" {
+				onDismiss = func() {
+					v.change(func() { s.ActionError = "" })
+				}
+			}
+			uikit.Alert(
+				func() string { return notice.Get().Title },
+				p,
+				uikit.AlertProps{
+					Tone:        tone,
+					Flush:       true,
+					Description: func() string { return notice.Get().Description },
+					OnDismiss:   onDismiss,
+				},
+			)
+		})
 		v.tabBody()
 	}, v.rightPanel)
 }

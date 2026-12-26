@@ -16,7 +16,8 @@ func (a *App) setBotPermission(b bots.Bot, mode string) {
 		return
 	}
 	if a.Client() == nil && a.ConnectMachine == nil {
-		a.PostToast("Changing permissions failed: " + errBotsNotHere.Error())
+		notice := bots.FormatActionProblem(&b, "Changing permissions", errBotsNotHere.Error())
+		a.PostToast(notice.Toast)
 		return
 	}
 	a.Bots.PermPending[b.ID] = mode
@@ -36,12 +37,36 @@ func (a *App) setBotPermission(b bots.Bot, mode string) {
 			now := a.botByID(b.ID)
 			saved := now != nil && now.PermissionMode == mode && now.PermissionRevision > b.PermissionRevision
 			if !saved && callErr != nil {
+				target := b
+				if now != nil {
+					target = *now
+				}
+				notice := bots.FormatActionProblem(&target, "Changing permissions", callErr.Error())
+				if notice.OwnerLocked {
+					a.markMachineOwnerAppLocked(b.MachineID)
+				}
 				a.Bots.ActionError = callErr.Error()
-				a.PostToast("Changing permissions failed: " + callErr.Error())
+				a.Bots.Rev.Touch()
+				a.PostToast(notice.Toast)
 			}
 			a.InvalidateViews()
 		})
 	}()
+}
+
+// markMachineOwnerAppLocked records that a host refused an owner-app call (useful when connected to
+// an older remote gorcad that does not emit isOwnerApp in bots.list yet).
+func (a *App) markMachineOwnerAppLocked(machineID string) {
+	if a.botsMeta.ownerLockedMachines == nil {
+		a.botsMeta.ownerLockedMachines = map[string]bool{}
+	}
+	a.botsMeta.ownerLockedMachines[machineID] = true
+	for i := range a.Bots.Bots {
+		if a.Bots.Bots[i].MachineID == machineID && a.Bots.Bots[i].IsOwnerApp == nil {
+			locked := false
+			a.Bots.Bots[i].IsOwnerApp = &locked
+		}
+	}
 }
 
 func (a *App) botByID(id string) *bots.Bot {

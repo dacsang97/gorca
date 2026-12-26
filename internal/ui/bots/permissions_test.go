@@ -9,6 +9,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -125,4 +126,70 @@ func TestPermissionPickerSaysWhenTheNewModeApplies(t *testing.T) {
 		}
 	}
 	checkReactive(t, tt)
+}
+
+func TestRemoteUnconfirmedConnectionShowsPolishedPermissionLockAndNotice(t *testing.T) {
+	locked := false
+	s := NewState()
+	b := Bot{
+		ID:          "remote-ceo",
+		Name:        "CEO",
+		Agent:       "omp",
+		MachineID:   "mini-1",
+		MachineName: "GHTs-Mac-mini.local",
+		IsOwnerApp:  &locked,
+	}
+	s.SetBots([]Bot{b})
+	if s.CanChangeBotPermissions(b) {
+		t.Fatal("expected CanChangeBotPermissions=false when IsOwnerApp=false")
+	}
+
+	picked := "untouched"
+	tt := ui.NewTester(func() {
+		RenderPermissionPicker(s, b, rx.Const(true), nil, theme.Dark, func(m string) { picked = m })
+	}, 480, 420)
+	tt.Frame()
+	if err := tt.Click("Permissions for CEO: Ask for approval (Managed on GHTs-Mac-mini.local)"); err != nil {
+		t.Fatalf("expected locked picker trigger with host notice, err=%v texts=%v", err, tt.Texts())
+	}
+	settle(tt)
+	if !tt.HasText("Managed on GHTs-Mac-mini.local") {
+		t.Fatalf("expected host lock card in popup, got %v", tt.Texts())
+	}
+	_ = tt.Click("Full access")
+	settle(tt)
+	if picked != "untouched" {
+		t.Fatalf("disabled remote choice should not mutate permissionMode, got %q", picked)
+	}
+	checkReactive(t, tt)
+
+	rawLegacyErr := "orca rpc error [forbidden]: Only the owner changes a bot's permissions: Only the owner does this: in the GOrca app installed on this computer, or on a paired phone. A connection paired before GOrca checked this is not enough: pair again from the GOrca app (it asks you to confirm)."
+	notice := FormatActionProblem(&b, "Changing permissions", rawLegacyErr)
+	if !notice.OwnerLocked || notice.Tone != uikit.ToneWarning {
+		t.Fatalf("expected OwnerLocked warning notice, got %+v", notice)
+	}
+	if strings.Contains(notice.Title, "orca rpc error") || strings.Contains(notice.Description, "Only the owner does this") {
+		t.Fatalf("expected stripped wire prefix and stutter-free copy, got %+v", notice)
+	}
+	if !strings.Contains(notice.Title, "GHTs-Mac-mini.local") || !strings.Contains(notice.Description, "GHTs-Mac-mini.local") || !strings.Contains(notice.Toast, "GHTs-Mac-mini.local") {
+		t.Fatalf("expected remote host name in humanized notice, got %+v", notice)
+	}
+
+	// Bot detail sheet renders a structured, dismissible banner instead of raw RPC wire errors.
+	s.SelectedID = b.ID
+	s.ActionError = rawLegacyErr
+	pageTester := ui.NewTester(func() {
+		Render(s, Callbacks{Palette: theme.Dark})
+	}, 900, 600)
+	pageTester.Frame()
+	if pageTester.HasText(rawLegacyErr) {
+		t.Fatalf("expected raw RPC error stripped from bot page, got %v", pageTester.Texts())
+	}
+	if !pageTester.HasText(notice.Title) || !pageTester.HasText("Dismiss") {
+		t.Fatalf("expected structured title and Dismiss action on bot page, got %v", pageTester.Texts())
+	}
+	if err := pageTester.Click("Dismiss"); err != nil || s.ActionError != "" {
+		t.Fatalf("expected Dismiss button to clear ActionError: err=%v actionErr=%q", err, s.ActionError)
+	}
+	checkReactive(t, pageTester)
 }

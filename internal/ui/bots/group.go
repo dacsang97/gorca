@@ -35,14 +35,43 @@ func (v *view) groupDetail() {
 		d.prefs.generator.stop()
 		*d = DetailPanel{owner: owner, Hidden: d.Hidden, split: d.split, strip: tabstrip.NewState()}
 	}
-	problem := v.read(func() string { return s.ActionError })
+	problem := v.read(func() string { return strings.TrimSpace(s.ActionError) })
+	notice := rx.Derive(func() ActionNotice {
+		if problem() == "" {
+			return ActionNotice{}
+		}
+		g := s.OpenGroup()
+		b := Bot{MachineID: g.MachineID, MachineName: g.MachineName}
+		return FormatActionProblem(&b, "", problem())
+	}, &s.Rev)
 	const (
 		opening = iota
 		failed
 		open
 	)
 	v.split(v.groupTabs, func() {
-		ui.Show(func() bool { return problem() != "" }, func() { uikit.Alert(problem, p, uikit.AlertProps{Tone: uikit.ToneDanger}) })
+		ui.DynamicOn(func() uikit.Tone {
+			if problem() == "" {
+				return -1
+			}
+			return notice.Get().Tone
+		}, func(tone uikit.Tone) {
+			if tone < 0 {
+				return
+			}
+			uikit.Alert(
+				func() string { return notice.Get().Title },
+				p,
+				uikit.AlertProps{
+					Tone:        tone,
+					Flush:       true,
+					Description: func() string { return notice.Get().Description },
+					OnDismiss: func() {
+						v.change(func() { s.ActionError = "" })
+					},
+				},
+			)
+		})
 		ui.DynamicOn(v.read(func() int {
 			switch {
 			case s.Room.Group.ID == id:
