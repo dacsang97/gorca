@@ -579,18 +579,31 @@ func (s *runtimeServer) botsRequestOutcome(raw json.RawMessage) (any, error) {
 			}
 		}
 	}
+	var wireOutcome any
+	switch {
+	case msg.BotOutcome == "":
+		wireOutcome = nil
+	case msg.BotOutcome == "answered" || msg.BotOutcome == "posted" || msg.BotOutcome == "unanswered" || msg.BotOutcome == "dropped":
+		wireOutcome = msg.BotOutcome
+	case msg.BotOutcome == "quiet":
+		wireOutcome = "posted"
+	default:
+		wireOutcome = "dropped"
+	}
+	var wireAnswer any
+	if answer != "" {
+		wireAnswer = answer
+	}
 	res := map[string]any{
 		"messageId": id,
-		"outcome":   msg.BotOutcome,
+		"outcome":   wireOutcome,
+		"answer":    wireAnswer,
 		"settled":   msg.BotOutcome != "",
 		"delivered": msg.Woken,
 		"mailIds":   mailIDs,
 	}
 	if strings.HasPrefix(msg.To, botMailboxPrefix) {
 		res["chatId"] = strings.TrimPrefix(msg.To, botMailboxPrefix)
-	}
-	if answer != "" {
-		res["answer"] = answer
 	}
 	return res, nil
 }

@@ -57,7 +57,26 @@ func (a *App) loadChatTree(machineID, botID string, data *bots.Detail) {
 			ch.Status = "running"
 		}
 		for _, w := range append(row.Running, row.Finished...) {
-			if worker := workers[w.DispatchID]; worker != nil && worker.ChatID == ch.ID {
+			if w.DispatchID == "" {
+				continue
+			}
+			worker := workers[w.DispatchID]
+			if worker == nil {
+				data.Work = append(data.Work, bots.Work{
+					DispatchID:   w.DispatchID,
+					ChatID:       ch.ID,
+					Title:        w.Title,
+					WorkerStatus: w.State,
+					SessionID:    w.SessionID,
+					Terminal:     w.Terminal,
+					WorktreeID:   w.WorktreeID,
+					Agent:        w.Agent,
+				})
+				workers[w.DispatchID] = &data.Work[len(data.Work)-1]
+				continue
+			}
+			if worker.ChatID == "" || worker.ChatID == ch.ID {
+				worker.ChatID = ch.ID
 				if w.Title != "" && w.Title != "Worker" {
 					worker.Title = w.Title
 				}
@@ -79,6 +98,63 @@ func (a *App) loadChatTree(machineID, botID string, data *bots.Detail) {
 			}
 		}
 	}
+}
+
+func mergeBotWork(existing, incoming []bots.Work) []bots.Work {
+	if len(incoming) == 0 {
+		return existing
+	}
+	if len(existing) == 0 {
+		out := make([]bots.Work, len(incoming))
+		copy(out, incoming)
+		return out
+	}
+	byDispatch := make(map[string]int, len(existing))
+	out := make([]bots.Work, len(existing))
+	copy(out, existing)
+	for i := range out {
+		if out[i].DispatchID != "" {
+			byDispatch[out[i].DispatchID] = i
+		}
+	}
+	for _, w := range incoming {
+		if idx, ok := byDispatch[w.DispatchID]; ok && w.DispatchID != "" {
+			cur := &out[idx]
+			if w.ChatID != "" {
+				cur.ChatID = w.ChatID
+			}
+			if w.Title != "" && (cur.Title == "" || w.Title != "Worker") {
+				cur.Title = w.Title
+			}
+			if w.WorkerStatus != "" {
+				cur.WorkerStatus = w.WorkerStatus
+			}
+			if w.SessionID != "" {
+				cur.SessionID = w.SessionID
+			}
+			if w.Terminal != "" {
+				cur.Terminal = w.Terminal
+			}
+			if w.WorktreeID != "" {
+				cur.WorktreeID = w.WorktreeID
+			}
+			if w.Agent != "" {
+				cur.Agent = w.Agent
+			}
+			if w.TaskID != "" {
+				cur.TaskID = w.TaskID
+			}
+			if w.PR != "" {
+				cur.PR = w.PR
+			}
+			continue
+		}
+		if w.DispatchID != "" {
+			byDispatch[w.DispatchID] = len(out)
+		}
+		out = append(out, w)
+	}
+	return out
 }
 
 func (a *App) searchBotChats(b bots.Bot, q string, finish func([]string, int, error)) {

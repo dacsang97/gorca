@@ -189,6 +189,7 @@ func (a *App) machineCatalogsForSidebar(snap state.Snapshot) []sidebar.MachineCa
 			}
 			foundActive = true
 		}
+		m.Agents = a.filterCatalogAgentsForBotWorkers(m.ID, m.Agents)
 		out = append(out, m)
 	}
 	if !foundActive && a.client != nil {
@@ -196,7 +197,7 @@ func (a *App) machineCatalogsForSidebar(snap state.Snapshot) []sidebar.MachineCa
 		if name == "" {
 			name = "Remote machine"
 		}
-		m := sidebar.MachineCatalog{ID: a.activeMachineID, Name: name, SavedName: name, Active: true, Projects: snap.Projects, Spaces: snap.Worktrees, Agents: snap.Agents}
+		m := sidebar.MachineCatalog{ID: a.activeMachineID, Name: name, SavedName: name, Active: true, Projects: snap.Projects, Spaces: snap.Worktrees, Agents: a.filterCatalogAgentsForBotWorkers(a.activeMachineID, snap.Agents)}
 		if !snap.Runtime.Connected {
 			m.Status = "Offline"
 		}

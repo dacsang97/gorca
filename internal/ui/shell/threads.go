@@ -100,6 +100,34 @@ func (a *App) loadThreads(machines []sidebar.MachineCatalog) ([]sidebar.Thread, 
 		}
 		a.Layout.Unlock()
 	}
+	if workers := a.structuredBotWorkerTerminals(); len(workers) > 0 {
+		machineByID := make(map[string]sidebar.MachineCatalog, len(inputs))
+		for _, in := range inputs {
+			machineByID[in.machine.ID] = in.machine
+		}
+		for key, row := range rows {
+			if row.Agent.TerminalHandle == "" {
+				continue
+			}
+			w, ok := workers[sidebar.BotHomeKey(row.Agent.MachineID, row.Agent.TerminalHandle)]
+			if !ok || w.SessionID == "" {
+				continue
+			}
+			delete(rows, key)
+			m, ok := machineByID[row.Agent.MachineID]
+			if !ok {
+				continue
+			}
+			ag := row.Agent
+			ag.ID = w.SessionID
+			ag.SessionID = w.SessionID
+			ag.TerminalHandle = ""
+			if w.Title != "" && orcarpc.ConversationTitleOrEmpty(ag.Name, ag.Provider) == "" {
+				ag.Name = w.Title
+			}
+			putThread(rows, m, ag, row.Closed, "")
+		}
+	}
 	out := make([]sidebar.Thread, 0, len(rows))
 	a.mu.RLock()
 	for key, row := range rows {
@@ -294,6 +322,9 @@ func (a *App) threadNavigationOrigin() [3]string {
 
 func (a *App) openThread(row sidebar.Thread) {
 	ag := row.Agent
+	if a.openBotAgent(&ag) {
+		return
+	}
 	key := row.Key()
 	if ag.TerminalHandle == "" && !a.threadPending(key, true) {
 		return
@@ -302,6 +333,14 @@ func (a *App) openThread(row sidebar.Thread) {
 	seq := a.threads.openSequence
 	a.cancelMachineSwitch()
 	if ag.TerminalHandle != "" {
+		if a.needsBotPrimeOnMachine(ag.MachineID) && strings.HasPrefix(ag.TerminalHandle, "term_") && !a.isKnownLiveMachineTerminal(ag.MachineID, ag.TerminalHandle) {
+			a.tryOpenBotAgentAsync(ag, func() {
+				if a.threads.openSequence == seq {
+					a.jumpToAgent(&ag)
+				}
+			})
+			return
+		}
 		a.jumpToAgent(&ag)
 		return
 	}
@@ -309,6 +348,9 @@ func (a *App) openThread(row sidebar.Thread) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), machineActionTimeout)
 		defer cancel()
+		if a.needsBotPrimeOnMachine(ag.MachineID) {
+			a.primeBotsForMachine(ctx, ag.MachineID)
+		}
 		err := a.withMachineClient(ctx, ag.MachineID, func(ctx context.Context, host *orcarpc.Client) error {
 			return resolveThreadOpen(ctx, host, &ag)
 		})
@@ -316,6 +358,9 @@ func (a *App) openThread(row sidebar.Thread) {
 			a.threadPending(key, false)
 			a.InvalidateViews()
 			if a.threads.openSequence != seq || a.Client() != cl || a.currentSection() != section || a.threadNavigationOrigin() != origin {
+				return
+			}
+			if a.openBotAgent(&ag) {
 				return
 			}
 			if err != nil {

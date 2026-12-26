@@ -152,12 +152,16 @@ type LocalState struct {
 	picks map[string]*uikit.MentionPicks
 }
 type LocalActions struct {
-	OnSchedule   func(Bot, string, string, string)
-	OnAutomation func(Automation, string)
-	OnToolSignIn func(Bot, Tool, string)
-	LoadTool     func(Bot, *ToolEditor)
-	SaveTool     func(Bot, *ToolEditor)
-	OnItemChange func(Bot, Item, string, string)
+	OnSchedule     func(Bot, string, string, string)
+	OnAutomation   func(Automation, string)
+	OnToolSignIn   func(Bot, Tool, string)
+	LoadTool       func(Bot, *ToolEditor)
+	SaveTool       func(Bot, *ToolEditor)
+	OnItemChange   func(Bot, Item, string, string)
+	OnItemStatus   func(Bot, Item, string, string)
+	OnItemSnooze   func(Bot, Item, int64)
+	OnItemReassign func(Bot, Item, string)
+	OnItemOpened   func(Bot, Item)
 
 	OnLook           func(b Bot, avatar, color, outfit string)
 	GenerateAvatar   func(context.Context, string, string, func([]byte, error))

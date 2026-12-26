@@ -54,12 +54,21 @@ func (v *view) itemRows() {
 	})
 	work := rx.DeriveDeep(func() []Work { return slices.Clone(v.detail().Work) })
 	ui.For(work, func(w Work) string { return w.DispatchID }, func(w Work) {
-		title := w.TaskID
+		title := w.Title
+		if title == "" {
+			title = w.TaskID
+		}
 		if title == "" {
 			title = w.DispatchID
 		}
-		uikit.SettingRow(title, w.WorkerStatus+" "+w.PR, nil, v.p, func() {
-			v.action("work-"+w.DispatchID, "Open chat", rx.Const(w.ChatID == ""), func() { v.s.ChatID, v.s.Tab = w.ChatID, TabChat })
+		targetChat := w.SessionID
+		if targetChat == "" {
+			targetChat = w.ChatID
+		}
+		uikit.SettingRow(title, strings.TrimSpace(w.WorkerStatus+" "+w.PR), nil, v.p, func() {
+			v.action("work-"+w.DispatchID, "Open chat", rx.Const(targetChat == ""), func() {
+				v.openChat(v.botID, targetChat, targetChat == v.bot().ChatSessionID)
+			})
 		})
 	})
 	items := rx.DeriveDeep(func() []Item { return slices.Clone(v.detail().Items) })
@@ -78,7 +87,7 @@ func (v *view) suggestionActions(id string, noStart func() bool) {
 	}
 }
 
-// itemCard shows one item, which it follows, with the owner's reply and answers.
+// itemCard shows one item on the full Items tab, with status icon, reply box, and answers.
 func (v *view) itemCard(item func() Item) {
 	s, p := v.s, v.p
 	number := ui.Untrack(item).Number
@@ -89,7 +98,10 @@ func (v *view) itemCard(item func() Item) {
 	after := func(prefix, text string) string { return choose(text == "", "", prefix+text) }
 	ui.Column().Style(fill, style.Padding(12, 10), style.Gap(8), style.Radius(theme.RadiusMD), style.Background(p.BgSurface), style.BorderWidth(1), style.BorderColor(p.BorderSubtle)).Children(func() {
 		ui.Row().Style(fill, style.Gap(8), style.Align(style.Center)).Children(func() {
-			ui.Textf("#%d", number).Style(v.small(p.TextMuted), style.NoShrink(true))
+			ui.DynamicOn(func() string { return item().Status }, func(st string) {
+				v.renderItemStatusIcon(st, false)
+			})
+			ui.Textf("#%d", number).Style(v.small(p.TextMuted), style.FontFeatures("tnum"), style.NoShrink(true))
 			ui.Text(func() string { return orcarpc.PlainBotMentions(item().Title) }).Style(style.FontSize(theme.FontBase), medium, style.TextColor(p.TextPrimary), grow)
 			ui.DynamicOn(func() string { return item().Status }, func(status string) {
 				uikit.StatusBadge(strings.ReplaceAll(status, "_", " "), statusTone(status), p)
@@ -108,20 +120,21 @@ func (v *view) itemCard(item func() Item) {
 		unready := func() bool { return busy() || strings.TrimSpace(draft()) == "" }
 		reply := func() {
 			if !unready() {
-				// The draft reads "@Name"; the comment carries the picked bot's link.
 				text := draft()
 				if picks := s.picks[key]; picks != nil {
 					picks.Sync(text, -1)
 					text = uikit.LinkMentions(text, picks.List())
 				}
-				v.cb.OnItemChange(v.bot(), item(), key, text)
+				if v.cb.OnItemChange != nil {
+					v.cb.OnItemChange(v.bot(), item(), key, text)
+				}
 			}
 		}
 		v.itemReply(key, draft, func() { v.change(reply) })
 		ui.Row().Style(fill, style.Gap(theme.Space2), style.Wrap(true)).Children(func() {
 			v.action(key+"-comment", "Reply", unready, reply)
 			ui.Show(func() bool { st := item().Status; return st != "done" && st != "canceled" }, func() {
-				v.action(key+"-done", "Mark done", busy, func() { v.cb.OnItemChange(v.bot(), item(), key, "") })
+				v.action(key+"-done", "Mark done", busy, func() { v.setItemStatus(item(), "done", "") })
 			})
 		})
 		v.questions(item, number)
@@ -149,7 +162,7 @@ func (v *view) questions(item func() Item, number int) {
 	ui.For(asks, func(q ask) int { return q.index }, func(q ask) {
 		key := fmt.Sprintf("answer-%s-%d-%d", v.botID, number, q.index)
 		busy := v.busy(key)
-		ui.Text(orcarpc.PlainBotMentions(q.Text)).Style(style.FontSize(theme.FontBase), style.TextColor(v.p.TextPrimary))
+		ui.Text(orcarpc.PlainBotMentions(q.Text)).Style(style.FontSize(theme.FontBase), medium, style.TextColor(v.p.TextPrimary))
 		ui.Row().Style(fill, style.Gap(8), style.Wrap(true)).Children(func() {
 			for i, option := range q.Options {
 				label, variant := option, uikit.BtnDefault
@@ -173,6 +186,10 @@ func (v *view) questions(item func() Item, number int) {
 // itemReply is the owner's comment box, where "@" picks another bot. Its draft and picks stay
 // until the comment is posted.
 func (v *view) itemReply(key string, draft func() string, post func()) {
+	v.itemReplyWithClose(key, draft, post, nil)
+}
+
+func (v *view) itemReplyWithClose(key string, draft func() string, post func(), closeFn *func()) {
 	s, p := v.s, v.p
 	value, changed := control(v, draft, func(text string) { s.Drafts[key] = text })
 	picks := s.picks[key]
@@ -190,7 +207,7 @@ func (v *view) itemReply(key string, draft func() string, post func()) {
 		return v.cb.Mentions(v.botID)
 	}
 	var picker *uikit.MentionPicker
-	field := uikit.Input(value, p, uikit.InputProps{Label: "Reply to item", Placeholder: "Leave a comment"})
+	field := uikit.Input(value, p, uikit.InputProps{Label: "Reply to item", Placeholder: "Leave a comment…", Size: theme.SizeSM})
 	sync := func() {
 		_, caret := field.TextSelection()
 		picks.Sync(value.Peek(), caret)
@@ -213,6 +230,9 @@ func (v *view) itemReply(key string, draft func() string, post func()) {
 			picks.Add(value.Peek(), uikit.MentionPick{Start: start, End: start + 1 + utf8.RuneCountInString(c.Name), ID: c.ID, Name: c.Name}, caret)
 		},
 	})
+	if closeFn != nil {
+		*closeFn = picker.Close
+	}
 	field.OnChange(func() { changed(value.Peek()) })
 	// Before the input takes a key, so that Enter picks rather than posts.
 	field.OnTextKey(func(k ui.TextKey) bool {

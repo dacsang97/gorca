@@ -3,6 +3,7 @@ package shell
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
@@ -192,9 +193,16 @@ func (a *App) sidebarCallbacks(p theme.Palette) sidebar.Callbacks {
 			})
 		},
 		OnJumpToAgent: func(ag *state.AgentItem) {
-			if !a.openBotAgent(ag) {
-				a.jumpToAgent(ag)
+			if a.openBotAgent(ag) {
+				return
 			}
+			if ag != nil && a.needsBotPrimeOnMachine(ag.MachineID) &&
+				((ag.SessionID != "" && !a.isKnownWorkspaceChatTab(ag.MachineID, ag.SessionID)) ||
+					(strings.HasPrefix(ag.TerminalHandle, "term_") && !a.isKnownLiveMachineTerminal(ag.MachineID, ag.TerminalHandle))) {
+				a.tryOpenBotAgentAsync(*ag, func() { a.jumpToAgent(ag) })
+				return
+			}
+			a.jumpToAgent(ag)
 		},
 		OnPeekAgent:          a.peekAgent,
 		OnSetAgentUnread:     a.setAgentUnread,

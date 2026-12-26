@@ -205,8 +205,16 @@ func (m *MentionPicker) Follow(field ui.Element) {
 func (m *MentionPicker) Render(field ui.Element, p theme.Palette) {
 	ui.Show(m.Open, func() {
 		ui.AttachTo(field, ui.Placement{Side: ui.SideTop, Offset: 8}, func(panel ui.Element) {
+			panelScroll := ui.NewScrollState()
 			StyleMenuPopup(panel, 320, p)
 			panel.Role(ui.RoleListBox).Label("Mention suggestions").
+				TrackScroll(panelScroll).
+				OnScroll(func(ui.ScrollEvent) bool {
+					if panelScroll.MaxY() <= 0 {
+						m.Close()
+					}
+					return false
+				}).
 				Style(style.MaxHeight(264), style.Overflow(style.Scroll), style.BorderWidth(1), style.BorderColor(p.BorderSubtle))
 			panel.Children(func() {
 				ui.DynamicOn(func() int { return m.menu.Get().version }, func(int) {
