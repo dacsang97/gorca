@@ -179,6 +179,7 @@ type SessionState struct {
 	pending *unconfirmedDraft
 	tl      timeline
 	tlDirty bool
+	botChat bool
 	f       frame
 
 	// orderMu guards the requests InOrder runs one after the other.
@@ -673,7 +674,7 @@ func (s *SessionState) sync(offline bool) {
 	f := &s.f
 	rebuilt := !f.built || f.version != j.Version || s.tlDirty
 	if rebuilt {
-		s.tl = buildTimeline(j.Rows(), s.expanded)
+		s.tl = buildTimeline(j.Rows(), s.expanded, s.botChat)
 		s.tlDirty = false
 		f.version, f.built = j.Version, true
 		s.forget()

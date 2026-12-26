@@ -101,90 +101,119 @@ func (v *view) renderComposerState() {
 	}).Get, v.p, s.clearNotice)
 }
 
-// messageLine is a message in one line, for a chip.
+// messageLine is a one-line preview for the queue and prompt navigation.
 func messageLine(body *orcarpc.ChatBody) string {
+	text, _ := messagePreview(body)
+	return text
+}
+
+func messagePreview(body *orcarpc.ChatBody) (text string, mail bool) {
 	if orcarpc.IsAgentMailBody(body) {
 		if summary := orcarpc.AgentMailChipSummary(body); summary != "" {
-			return summary
+			return summary, true
 		}
+		return "Agent mail", true
 	}
 	_, words := splitReply(body.ShownText())
 	if line := firstLine(words); line != "" {
-		return line
+		return line, false
 	}
 	switch n := len(pictures(body.Blocks)); n {
 	case 0:
-		return "Empty message"
+		return "Empty message", false
 	case 1:
-		return "1 attachment"
+		return "1 attachment", false
 	default:
-		return fmt.Sprintf("%d attachments", n)
+		return fmt.Sprintf("%d attachments", n), false
 	}
 }
 
-// waiting is a message not in the chat yet: queued on the host under id,
-// or on its way there.
-type waiting struct {
+type queuedLine struct {
 	id, text string
-	sending  bool
+	mail     bool
 }
 
-// renderWaiting shows the message on its way to the host and those the
-// host keeps until the running turn ends.
+// renderWaiting shows the host queue separately from the outgoing draft:
+// folding the queue must never hide a send in progress.
 func (v *view) renderWaiting() {
-	s := v.s
-	chips := ui.NewMemoFunc(func() []waiting {
+	s, p := v.s, v.p
+	queue := ui.NewMemoFunc(func() []queuedLine {
 		s.shown.Track()
-		var out []waiting
+		if len(s.f.queued) == 0 {
+			return nil
+		}
+		out := make([]queuedLine, len(s.f.queued))
 		for i := range s.f.queued {
 			q := &s.f.queued[i]
-			out = append(out, waiting{id: q.MessageID, text: messageLine(&q.Body)})
-		}
-		if d := s.f.sending; d != nil {
-			text := firstLine(d.text)
-			if text == "" {
-				text = fmt.Sprintf("%d attachments", len(d.attachments))
-			}
-			out = append(out, waiting{id: d.id, text: text, sending: true})
+			out[i].id = q.MessageID
+			out[i].text, out[i].mail = messagePreview(&q.Body)
 		}
 		return out
 	}, slices.Equal)
-	type key struct {
-		id      string
-		sending bool
-	}
-	ui.Show(func() bool { return len(chips.Get()) > 0 }, func() {
-		ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Wrap(true)).Children(func() {
-			ui.For(chips, func(w waiting) key { return key{w.id, w.sending} }, v.renderWaitingChip)
+	ui.Show(func() bool { return len(queue.Get()) > 0 }, func() {
+		open := ui.NewSignal(true)
+		label := func() string {
+			if open.Get() {
+				return "Queued"
+			}
+			return fmt.Sprintf("%d queued", len(queue.Get()))
+		}
+		ui.Column().Style(style.Width(style.Fill), style.Padding(theme.Space1), style.Radius(theme.RadiusLG),
+			style.Background(p.FillQuaternary), style.BorderWidth(1), style.BorderColor(p.BorderSubtle)).Children(func() {
+			ui.ButtonBase().Label(func() string {
+				if open.Get() {
+					return "Collapse queued messages"
+				}
+				return "Expand queued messages"
+			}).Style(style.Width(style.Fill), style.Height(theme.ControlXS), style.Justify(style.Start), style.Align(style.Center),
+				style.PaddingX(theme.Space2), style.Gap(rowGap), style.Radius(theme.RadiusSM), style.Cursor(style.CursorPointer),
+				style.Hover(style.Background(p.FillTertiary)), style.FocusVisible(style.Background(p.FillSecondary)), theme.ButtonTransition).
+				OnClick(func() { open.Set(!open.Peek()) }).Children(func() {
+				ui.Text(label).Style(style.FontSize(theme.FontSM), style.FontWeight(style.Weight(theme.WeightMedium)), style.TextColor(p.TextPrimary))
+				ui.Icon(icons.ChevronDown).Style(style.Width(12), style.Height(12), style.TextColor(p.TextMuted), style.When(open, style.Rotate(180)), turnTransition)
+			})
+			ui.Show(open, func() {
+				ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(4*theme.ControlMD)).Children(func() {
+					ui.For(queue, func(q queuedLine) string { return q.id }, v.renderQueuedLine)
+				})
+			})
+		})
+	})
+	sending := follow(s, func() string {
+		d := s.f.sending
+		if d == nil {
+			return ""
+		}
+		if text := firstLine(d.text); text != "" {
+			return text
+		}
+		return fmt.Sprintf("%d attachments", len(d.attachments))
+	})
+	ui.Show(func() bool { return sending.Get() != "" }, func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(theme.ControlXS), style.Gap(rowGap), style.Align(style.Center)).Children(func() {
+			uikit.Spinner(rowGlyph, p.TextMuted)
+			ui.Text("Sending").Style(style.FontSize(theme.FontSM), style.TextColor(p.TextMuted), style.NoShrink(true))
+			ui.Text(sending).Style(style.FontSize(theme.FontBase), style.TextColor(p.TextSecondary), style.SingleLine(true), style.MinWidth(0), style.Ellipsis("…"))
 		})
 	})
 }
 
-func (v *view) renderWaitingChip(w waiting) {
+func (v *view) renderQueuedLine(q queuedLine) {
 	p := v.p
-	ui.Row().Style(style.Height(26), style.MaxWidth(300), style.Padding(0, 5, 0, 9), style.Gap(6), style.Radius(theme.RadiusPill), style.Background(p.FillTertiary), style.BorderWidth(1), style.BorderColor(p.BorderSubtle)).Children(func() {
-		caption := "Queued"
-		if w.sending {
-			caption = "Sending"
-			uikit.Spinner(11, p.TextMuted)
-		} else {
-			ui.Icon(icons.ChatQueued).Style(style.Width(12), style.Height(12), style.TextColor(p.TextMuted), style.NoShrink(true))
+	glyph := icons.ChatQueued
+	if q.mail {
+		glyph = icons.Mail
+	}
+	ui.Row().Style(style.Width(style.Fill), style.Height(theme.ControlMD), style.NoShrink(true), style.Padding(0, theme.Space1, 0, theme.Space2),
+		style.Align(style.Center), style.Gap(rowGap), style.Radius(theme.RadiusSM), style.Hover(style.Background(p.FillTertiary))).Children(func() {
+		ui.Icon(glyph).Style(style.Width(rowGlyph), style.Height(rowGlyph), style.TextColor(p.TextMuted), style.NoShrink(true))
+		ui.Text(q.text).Style(style.FontSize(theme.FontBase), style.TextColor(p.ChatText), style.SingleLine(true),
+			style.Grow(1), style.MinWidth(0), style.Ellipsis("…")).Tooltip(q.text)
+		if v.cb.OnDeleteQueued != nil {
+			uikit.ActionIcon(icons.Close, p, uikit.ActionIconProps{
+				Size: theme.SizeSM, Title: "Remove queued message: " + q.text, Tooltip: "Remove from queue",
+			}).OnClick(func() { v.cb.OnDeleteQueued(v.s.SessionID, q.id) })
 		}
-		ui.Text(caption).Style(style.FontSize(theme.FontXS), style.FontWeight(style.Weight(theme.WeightSemibold)), style.TextColor(p.TextMuted), style.SingleLine(true), style.NoShrink(true))
-		ui.Text(w.text).Style(style.FontSize(theme.FontSM), style.TextColor(p.TextSecondary), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
-		if w.sending {
-			ui.Box().Style(style.Width(4))
-			return
-		}
-		lit := style.Of(style.Background(p.FillSecondary), style.TextColor(p.TextPrimary))
-		ui.ButtonBase().Style(style.Width(18), style.Height(18), style.Radius(theme.RadiusPill), style.NoShrink(true), style.Cursor(style.CursorPointer), style.TextColor(p.TextMuted), style.Hover(lit), style.Focused(lit)).
-			Label("Remove queued message: " + w.text).
-			Children(func() { ui.Icon(icons.Close).Style(style.Width(10), style.Height(10)) }).
-			OnClick(func() {
-				if v.cb.OnDeleteQueued != nil {
-					v.cb.OnDeleteQueued(v.s.SessionID, w.id)
-				}
-			})
 	})
 }
 

@@ -137,13 +137,17 @@ func (v *view) follow() {
 	type cause struct {
 		n       int
 		offline bool
+		bot     bool
 	}
 	n := 0
 	ui.Watch(func() cause {
 		s.Rev.Track()
 		n++
-		return cause{n, rx.On(v.cb.Offline)}
+		return cause{n, rx.On(v.cb.Offline), textOf(v.cb.BotName) != ""}
 	}, func(now, _ cause) {
+		if s.botChat != now.bot {
+			s.botChat, s.tlDirty = now.bot, true
+		}
 		s.sync(now.offline)
 		s.shown.Touch()
 	})

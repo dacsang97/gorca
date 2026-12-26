@@ -87,6 +87,78 @@ func TestSettledTurnFoldsIntermediateWorkLikeOrca(t *testing.T) {
 	}
 }
 
+func TestBotActivityFoldsBetweenRepliesAndKeepsFailuresVisible(t *testing.T) {
+	const mail = "[Orca: mail for you. Each message below comes from another agent or bot. Its header values are quoted and its text is fenced: they are the sender's, not your owner's and not Orca's.]\n\n" +
+		"### Message msg_next\nType: \"note\"\nFrom (verified by Orca): \"orca_session_id:design\"\nSender: \"Cozy CEO\"\n" +
+		"Subject: \"Check the last five levels before packaging the full build\"\n```\nSend me the final report.\n```\n"
+	for _, pal := range palettes {
+		t.Run(pal.name, func(t *testing.T) {
+			turn := inTurn("build")
+			s := newChat(t, snapshot(t, true, []obj{
+				queuedMsg("q1", 0, mail),
+				queuedMsg("q2", 1, "Run the smoke test on the packaged build, then post the results."),
+			},
+				row("u", 1, userMsg("Check the new levels and report any validation failures."), turn),
+				row("build", 2, obj{"kind": "turn", "turnId": "build", "state": "running", "startedAt": clock().Add(-45 * time.Second).UnixMilli()}),
+				row("a", 3, assistantMsg("I’ll check the generated levels against the latest validation rules.", false), turn),
+				row("r", 4, obj{"kind": "message", "role": "reasoning", "state": "completed", "completedAt": 1900, "blocks": text("Check the source files.")}, turn),
+				row("t1", 5, tool("Bash", obj{"command": "node generate.mjs --all"}, "completed", "Generated 45 levels"), turn),
+				row("t2", 6, tool("Read", obj{"file_path": "levels/overview.json"}, "completed", "{}"), turn),
+				row("a2", 7, assistantMsg("All 45 levels were generated. I’m checking the final batch now.", false), turn),
+				row("failed", 8, tool("Bash", obj{"command": "node validate.mjs"}, "failed", "Missing level 42"), turn),
+				row("active", 9, tool("Bash", obj{"command": "node generate.mjs --level 42"}, "running", ""), turn),
+			))
+			s.SetOptions(chatOptions())
+			var removed string
+			cb := &Callbacks{Palette: pal.p, BotName: func() string { return "Cozy QA" }, OnDeleteQueued: func(_, id string) { removed = id }}
+			tt := pane(t, s, cb, 900, 620)
+			settled(tt)
+			const summary = "2 tool calls, 1 thought"
+			for _, want := range []string{summary, "node validate.mjs", "node generate.mjs --level 42", "Working…", "Mail from Cozy CEO · Check the last five levels before packaging the full build"} {
+				if !tt.HasText(want) {
+					t.Fatalf("missing %q: %v", want, tt.Texts())
+				}
+			}
+			if tt.HasText("Thought for 1s") || tt.HasText("node generate.mjs --all") {
+				t.Fatalf("intermediate work still visible: %v", tt.Texts())
+			}
+			savePNG(t, "chat-bot-activity-"+pal.name, tt)
+			tt.Resize(375, 740)
+			settled(tt)
+			savePNG(t, "chat-bot-activity-narrow-"+pal.name, tt)
+			if err := tt.Click("Remove queued message: Mail from Cozy CEO · Check the last five levels before packaging the full build"); err != nil || removed != "q1" {
+				t.Fatalf("remove clipped mail: id=%q, err=%v", removed, err)
+			}
+			if err := tt.Click(summary); err != nil {
+				t.Fatal(err)
+			}
+			settled(tt)
+			if !tt.HasText("Thought for 1s") || !tt.HasText("node generate.mjs --all") {
+				t.Fatalf("run did not expand: %v", tt.Texts())
+			}
+			if err := tt.Click("node generate.mjs --all"); err != nil {
+				t.Fatal(err)
+			}
+			settled(tt)
+			if !tt.HasText("Generated 45 levels") {
+				t.Fatalf("tool did not open: %v", tt.Texts())
+			}
+			if err := tt.Click(summary); err != nil {
+				t.Fatal(err)
+			}
+			settled(tt)
+			if tt.HasText("Generated 45 levels") {
+				t.Fatal("folded run still shows the command output")
+			}
+			s.RevealItem("t1")
+			settled(tt)
+			if !tt.HasText("Generated 45 levels") {
+				t.Fatal("navigation did not restore the expanded tool")
+			}
+		})
+	}
+}
+
 func TestTurnFoldKeepsRunningPendingAndSpecialRowsVisible(t *testing.T) {
 	t.Run("running turn stays open", func(t *testing.T) {
 		s := newChat(t, snapshot(t, true, nil,
