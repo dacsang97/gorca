@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.32.0](https://github.com/dacsang97/gorca/compare/v0.31.0...v0.32.0) (2026-12-26)
+
+
+### Features
+
+* **bots:** match Orca paired-desktop permission changes and polish alerts ([#360](https://github.com/dacsang97/gorca/issues/360)) ([eace8e6](https://github.com/dacsang97/gorca/commit/eace8e6a94b62247ef8829b160dd8cc1d79988c2))
+
+
+### Bug Fixes
+
+* **cli:** reject diffs for nonexistent files ([#359](https://github.com/dacsang97/gorca/issues/359)) ([07ee5a9](https://github.com/dacsang97/gorca/commit/07ee5a98302398445d83f1655ea3eb9cc9f73c63))
+
 ## [0.31.0](https://github.com/dacsang97/gorca/compare/v0.30.1...v0.31.0) (2026-12-26)
 
 
