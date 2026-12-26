@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.0](https://github.com/dacsang97/gorca/compare/v0.30.1...v0.31.0) (2026-12-26)
+
+
+### Features
+
+* **bots:** align Orca wire mail, structured bot workers, and bot workspaces 1:1 ([#356](https://github.com/dacsang97/gorca/issues/356)) ([a90081d](https://github.com/dacsang97/gorca/commit/a90081d4abee17ab3c8c2926512e7efd29f9c314))
+
 ## [0.30.1](https://github.com/dacsang97/gorca/compare/v0.30.0...v0.30.1) (2026-12-25)
 
 
