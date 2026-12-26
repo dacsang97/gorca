@@ -6,12 +6,15 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/bots"
+	"github.com/dacsang97/gorca/internal/ui/chatpane"
+	"github.com/egoist/mygo/ui"
 )
 
 func TestRoomPostsKeepsReplyAndAnswerOnceAndSaysHowAWordlessTurnEnded(t *testing.T) {
@@ -198,4 +201,141 @@ func TestGroupDetailsFollowTheBotClicked(t *testing.T) {
 		}
 	}
 	tt.checkRetained(t)
+}
+
+// Group room prompt actions run their RPC on a background chat queue, so completion must post
+// signal writes and bot touches back to the UI thread instead of mutating reactive links mid-paint.
+func TestGroupRoomPromptRepliesPostSignalUpdatesToUIThread(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		item   string
+		method string
+		act    func(*testing.T, *appTester)
+	}{
+		{
+			name:   "approve",
+			item:   `{"itemId":"ap1","revision":7,"sequence":2,"observedAt":1002,"turnScope":{"kind":"turn","turnItemId":"t1"},"body":{"kind":"approval","title":"Run a command?","toolName":"bash","detail":"echo ok","options":[{"id":"allow","label":"Allow once","intent":"allow_once"}],"resolution":{"state":"pending"}}}`,
+			method: "agentSession.respondToApproval",
+			act: func(t *testing.T, tt *appTester) {
+				if err := tt.Click("Allow once"); err != nil {
+					t.Fatal(err, tt.Texts())
+				}
+			},
+		},
+		{
+			name:   "answer",
+			item:   `{"itemId":"q1","revision":3,"sequence":2,"observedAt":1002,"turnScope":{"kind":"turn","turnItemId":"t1"},"body":{"kind":"question","question":"Which env?","questions":[{"id":"env","question":"Which env?","multiSelect":false,"options":[{"id":"prod","label":"Prod"}]}],"resolution":{"state":"pending"}}}`,
+			method: "agentSession.respondToQuestion",
+			act: func(t *testing.T, tt *appTester) {
+				if err := tt.Click("Prod"); err != nil {
+					t.Fatal(err, tt.Texts())
+				}
+				if err := tt.Click("Submit"); err != nil {
+					t.Fatal(err, tt.Texts())
+				}
+			},
+		},
+		{
+			name:   "dismiss",
+			item:   `{"itemId":"ap1","revision":7,"sequence":2,"observedAt":1002,"turnScope":{"kind":"turn","turnItemId":"t1"},"body":{"kind":"approval","title":"Run a command?","toolName":"bash","detail":"echo ok","options":[{"id":"allow","label":"Allow once","intent":"allow_once"}],"resolution":{"state":"pending"}}}`,
+			method: "agentSession.cancel",
+			act: func(t *testing.T, tt *appTester) {
+				if err := tt.Click("Dismiss"); err != nil {
+					t.Fatal(err, tt.Texts())
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := sampleBotsApp(t)
+			called := make(chan struct{}, 1)
+			release := make(chan struct{})
+			app.client = newTestLocalClient(t, func(_ context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
+				if req.Method == tc.method {
+					called <- struct{}{}
+					<-release
+					return nil, &orcarpc.RPCError{Code: "conflict", Message: "prompt changed"}
+				}
+				return nil, nil
+			})
+
+			var onUIThread atomic.Bool
+			onUIThread.Store(true)
+			queued := make(chan func(), 64)
+			app.PostUI = func(fn func()) { queued <- fn }
+
+			sess := chatpane.NewSessionState("sess_alpha", "ws1", "claude")
+			app.Chats["sess_alpha"] = sess
+			frames := make(chan json.RawMessage, 1)
+			frames <- json.RawMessage(`{"type":"snapshot","sessionId":"sess_alpha","fence":3,"page":{"sessionId":"sess_alpha","epoch":"e1","hasOlder":false,"working":true,"queuedMessages":[],` +
+				`"items":[{"itemId":"t1","revision":1,"sequence":1,"observedAt":1001,"body":{"kind":"turn","turnId":"t1","state":"running"}},` + tc.item + `]}}`)
+			applied := make(chan struct{}, 8)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			go sess.Follow(ctx, chatpane.Stream{
+				Subscribe: func(context.Context) (<-chan json.RawMessage, func(context.Context), error) { return frames, nil, nil },
+				Changed:   func() { applied <- struct{}{} },
+			})
+			select {
+			case <-applied:
+			case <-time.After(3 * time.Second):
+				t.Fatal("prompt snapshot was not applied")
+			}
+
+			g := bots.Group{ID: "g1", Name: "Platform", Members: []bots.GroupMember{{BotID: "b1", SessionID: "sess_alpha"}}}
+			post := bots.Message{ID: "m1", Sequence: 1, Text: "deploy", Turns: []bots.Turn{{BotID: "b1", BotName: "Alpha", State: "running"}}}
+			app.Bots.Groups = []bots.Group{g}
+			app.Bots.EnterRoom(g.ID, "")
+			app.Bots.Room = bots.Room{Group: g, Messages: []bots.Message{post}}
+
+			var offThreadTouches atomic.Int32
+			tt := newAppTester(app, func() {
+				ui.Watch(func() uint64 {
+					app.rev.Track()
+					app.Bots.Rev.Track()
+					return uint64(offThreadTouches.Load())
+				}, func(_, _ uint64) {
+					if !onUIThread.Load() {
+						offThreadTouches.Add(1)
+					}
+				})
+				app.View()
+			}, 1500, 900)
+			tt.changed()
+
+			tc.act(t, tt)
+			select {
+			case <-called:
+			case <-time.After(3 * time.Second):
+				t.Fatalf("%s was not called", tc.method)
+			}
+
+			// Complete the RPC on the background queue while PostUI callbacks remain queued.
+			onUIThread.Store(false)
+			close(release)
+			deadline := time.Now().Add(3 * time.Second)
+			for len(queued) < 2 && time.Now().Before(deadline) {
+				time.Sleep(5 * time.Millisecond)
+			}
+			if got := offThreadTouches.Load(); got != 0 {
+				t.Fatalf("reactive bot signals were touched %d time(s) off the UI thread", got)
+			}
+			if len(queued) == 0 {
+				t.Fatal("completion did not post UI work")
+			}
+
+			onUIThread.Store(true)
+			for len(queued) > 0 {
+				(<-queued)()
+			}
+			tt.Frame()
+			if got := offThreadTouches.Load(); got != 0 {
+				t.Fatalf("reactive bot signals were touched off the UI thread: %d", got)
+			}
+			if !tt.HasText("prompt changed") {
+				t.Fatalf("refusal notice missing after UI drain: %q", tt.Texts())
+			}
+			tt.checkRetained(t)
+		})
+	}
 }

@@ -110,8 +110,8 @@ func (s *State) ItemChanged(it Item) {
 }
 
 // itemText shows an item's words, which are Markdown, as the chat shows its own.
-func (v *view) itemText[S ui.StringValue](text S) {
-	markdown.View(text, &markdown.Options{
+func (v *view) itemText[S ui.StringValue](text S) ui.Element {
+	return markdown.View(text, &markdown.Options{
 		Theme:              theme.MarkdownTheme,
 		PreserveLineBreaks: true,
 		OnLink: func(link string) {
@@ -123,9 +123,9 @@ func (v *view) itemText[S ui.StringValue](text S) {
 }
 
 // itemPage renders one item in Orca's 3-zone detail layout:
-//  1. Top navigation bar (← Home, #number, 1/N ↑↓ stepper, Refresh) + frozen sticky header (title, status/snooze pill, link chips)
-//  2. Scrollable body (Markdown description, close/waiting callout, 2-col metadata grid, Needs-you question card, vertical-rail Activity timeline)
-//  3. Bottom-docked chat-style comment composer with @mention picker
+//  1. Top navigation bar (← Item #number, 1/N ↑↓ stepper, Refresh) + frozen sticky header (title, status/snooze pill, link chips)
+//  2. Auto-following scrollable body (Markdown description, close note, 2-col metadata grid, Activity timeline with inline Needs-you quick replies, folded answered asks, clamped older comments, and floating Jump-to-latest pill)
+//  3. Bottom-docked chat-style comment composer with "Replying to: <question>" context pill and @mention picker
 func (v *view) itemPage(number int) {
 	p, d := v.p, &v.s.Panel
 	last := Item{Number: number}
@@ -141,6 +141,17 @@ func (v *view) itemPage(number int) {
 		ui.Current().After(0, func() {
 			v.cb.OnItemOpened(b, cur)
 		})
+	}
+
+	var closeMentionPicker func()
+	var focusOtherInput func()
+	scroll := ui.NewScrollState()
+	following := ui.NewSignal(true)
+	jumpToLatest := func() {
+		following.Set(true)
+		if maxY := ui.Untrack(scroll.MaxY); maxY > 0 {
+			scroll.ScrollTo(0, maxY)
+		}
 	}
 
 	loadEvents := func() {
@@ -166,14 +177,79 @@ func (v *view) itemPage(number int) {
 		})
 	}
 
-	var closeMentionPicker func()
-	ui.Shortcut(0, ui.KeyEscape, func() { v.change(d.home) })
-	scroll := ui.NewScrollState()
+	// Keep the viewport pinned to the latest activity / open Needs-you question on open and when new events arrive,
+	// unless the user scrolled up to inspect older history (matching Orca's useBotTranscriptFollow).
+	ui.Watch(func() [2]float32 {
+		v.s.Rev.Track()
+		var cnt float32
+		if d.activity != nil && !d.activity.loading {
+			cnt = float32(len(d.activity.events))
+		}
+		return [2]float32{scroll.MaxY(), cnt}
+	}, func(cur, _ [2]float32) {
+		if ui.Untrack(following.Get) && cur[0] > 0 {
+			scroll.ScrollTo(0, cur[0])
+		}
+	})
+
 	ui.Watch(scroll.Y, func(y, prev float32) {
 		if y != prev && closeMentionPicker != nil {
 			closeMentionPicker()
 		}
+		maxY := ui.Untrack(scroll.MaxY)
+		if maxY <= 0 {
+			return
+		}
+		atBottom := maxY-y <= 48
+		if y < prev && !atBottom {
+			following.Set(false)
+		} else if atBottom {
+			following.Set(true)
+		}
 	})
+
+	stepItem := func(delta int) {
+		items := ui.Untrack(v.detail).Items
+		idx := slices.IndexFunc(items, func(it Item) bool { return it.Number == number })
+		targetIdx := idx + delta
+		if idx >= 0 && targetIdx >= 0 && targetIdx < len(items) {
+			target := items[targetIdx].Number
+			v.change(func() { d.activity, d.item = nil, target })
+		}
+	}
+
+	// Keyboard shortcuts matching Orca's BotItemPane & BotItemQuickReplyRows:
+	// Esc / Cmd+[ returns to Bot Home; Alt+Cmd+Up/Down steps items; 1..9 picks quick replies or focuses Other…
+	ui.Shortcut(0, ui.KeyEscape, func() { v.change(d.home) })
+	ui.Shortcut(ui.Cmd, ui.KeyBracketLeft, func() { v.change(d.home) })
+	ui.Shortcut(ui.Cmd|ui.Alt, ui.KeyUp, func() { stepItem(-1) })
+	ui.Shortcut(ui.Cmd|ui.Alt, ui.KeyDown, func() { stepItem(1) })
+	digitKeys := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9}
+	for idx, dk := range digitKeys {
+		slot := idx
+		ui.Shortcut(0, dk, func() {
+			cur := ui.Untrack(item)
+			if cur.Status != "needs_you" || len(cur.Questions) == 0 {
+				return
+			}
+			ordered := orderedQuestionOptions(cur.Questions[0])
+			if slot < len(ordered) {
+				busyKey := fmt.Sprintf("answer-%s-%d-0", v.botID, number)
+				v.change(func() {
+					v.submitQuestionAnswer(cur, 0, ordered[slot].label, busyKey)
+				})
+				jumpToLatest()
+			} else if slot == len(ordered) && focusOtherInput != nil {
+				focusOtherInput()
+			}
+		})
+	}
+
+	farFromLatest := func() bool {
+		maxY := scroll.MaxY()
+		y := scroll.Y()
+		return maxY > 72 && maxY-y > 72
+	}
 
 	ui.Column().Style(fill, style.Height(style.Fill), style.MinHeight(0)).
 		OnScroll(func(ui.ScrollEvent) bool {
@@ -187,22 +263,46 @@ func (v *view) itemPage(number int) {
 			v.itemStickyHeader(item, number)
 			theme.HDivider(p.BorderSubtle)
 
-			ui.ScrollView().Key("detail-item").
-				TrackScroll(scroll).
-				Style(fill, style.Grow(1), style.MinHeight(0)).
-				Children(func() {
-					ui.Column().Style(fill, style.Padding(12, 12, 18, 12), style.Gap(12)).Children(func() {
-						v.itemDescriptionBlock(item, number)
-						v.itemStatusCallout(item)
-						v.itemMetadataGrid(item)
-						v.itemQuestionCard(item, number)
-						if v.cb.LoadItemEvents != nil {
-							v.itemActivitySection(loadEvents)
-						}
+			ui.Column().Style(fill, style.Grow(1), style.MinHeight(0), style.Position(style.Relative)).Children(func() {
+				ui.ScrollView().Key("detail-item").
+					TrackScroll(scroll).
+					Style(fill, style.Grow(1), style.MinHeight(0)).
+					Children(func() {
+						ui.Column().Style(fill, style.Padding(12, 12, 22, 12), style.Gap(12)).Children(func() {
+							v.itemDescriptionBlock(item, number, func() { following.Set(false) })
+							v.itemStatusCallout(item, v.cb.LoadItemEvents != nil)
+							v.itemMetadataGrid(item)
+							if v.cb.LoadItemEvents != nil {
+								v.itemActivitySection(item, number, &focusOtherInput)
+							} else {
+								v.itemStandaloneQuestionCard(item, number, &focusOtherInput)
+							}
+						})
+					})
+
+				// Floating Jump-to-latest pill when scrolled up (Orca's NativeChatJumpToLatest).
+				ui.Row().Style(
+					style.Position(style.Absolute),
+					style.Right(0),
+					style.Bottom(10),
+					style.Left(0),
+					style.Justify(style.Center),
+				).PassThrough(true).Children(func() {
+					ui.Show(farFromLatest, func() {
+						uikit.ActionIcon(icons.ArrowDown, p, uikit.ActionIconProps{
+							Variant:   uikit.IconOutlined,
+							BoxSize:   28,
+							GlyphSize: 14,
+							Title:     "Jump to latest",
+							Tooltip:   "Jump to latest",
+						}).Key("item-jump-latest").
+							Style(style.Radius(theme.RadiusPill), style.Background(p.BgElevated), p.Elevate(theme.ElevationTooltip)).
+							OnClick(jumpToLatest)
 					})
 				})
+			})
 
-			v.itemCommentDock(item, number, &closeMentionPicker)
+			v.itemCommentDock(item, number, &closeMentionPicker, jumpToLatest)
 		})
 }
 
@@ -538,7 +638,7 @@ func clampDescriptionText(text string, expanded bool) (shown string, clamped boo
 	return text, true
 }
 
-func (v *view) itemDescriptionBlock(item func() Item, number int) {
+func (v *view) itemDescriptionBlock(item func() Item, number int, onToggle func()) {
 	p, d := v.p, &v.s.Panel
 	hasDesc := func() bool { return strings.TrimSpace(item().Description) != "" }
 	ui.Show(hasDesc, func() {
@@ -561,6 +661,9 @@ func (v *view) itemDescriptionBlock(item func() Item, number int) {
 					Label(func() string { return choose(expanded(), "Show less", "Show more") }).
 					Style(style.Padding(2, 0), style.Cursor(style.CursorPointer)).
 					OnClick(func() {
+						if onToggle != nil {
+							onToggle()
+						}
 						v.change(func() {
 							if d.descOpen == nil {
 								d.descOpen = map[int]bool{}
@@ -577,7 +680,7 @@ func (v *view) itemDescriptionBlock(item func() Item, number int) {
 	})
 }
 
-func (v *view) itemStatusCallout(item func() Item) {
+func (v *view) itemStatusCallout(item func() Item, hasActivityTimeline bool) {
 	p := v.p
 	callout := func() (string, string) {
 		it := item()
@@ -585,7 +688,8 @@ func (v *view) itemStatusCallout(item func() Item) {
 			head := choose(it.Status == "done", "Done note", "Cancel reason")
 			return head, orcarpc.PlainItemLinks(orcarpc.PlainBotMentions(strings.TrimSpace(it.CloseNote)))
 		}
-		if it.Status == "waiting" && strings.TrimSpace(it.WaitingOn) != "" {
+		// When Activity is shown, "Waiting on" renders as Orca's BotItemWaitCard at the bottom of Activity.
+		if !hasActivityTimeline && it.Status == "waiting" && strings.TrimSpace(it.WaitingOn) != "" {
 			return "Waiting on", orcarpc.PlainItemLinks(orcarpc.PlainBotMentions(strings.TrimSpace(it.WaitingOn)))
 		}
 		return "", ""
@@ -717,7 +821,23 @@ func (v *view) itemMetadataGrid(item func() Item) {
 	})
 }
 
-func (v *view) itemQuestionCard(item func() Item, number int) {
+func (v *view) renderNeedsYouTag() {
+	p := v.p
+	ui.Row().Style(
+		style.Height(18),
+		style.Padding(0, 7),
+		style.Gap(5),
+		style.Align(style.Center),
+		style.NoShrink(true),
+		style.Radius(9),
+		style.Background(p.Warning.Alpha(0.14)),
+	).Children(func() {
+		ui.Box().Style(square(6), style.Radius(3), style.Background(p.Warning))
+		ui.Text("Needs you").Style(style.FontSize(10), semibold, style.TextColor(p.Warning), style.SingleLine(true))
+	})
+}
+
+func (v *view) itemStandaloneQuestionCard(item func() Item, number int, focusOther *func()) {
 	p := v.p
 	hasQuestions := func() bool {
 		it := item()
@@ -726,24 +846,24 @@ func (v *view) itemQuestionCard(item func() Item, number int) {
 	ui.Show(hasQuestions, func() {
 		ui.Column().Style(
 			fill,
-			style.Padding(12),
-			style.Gap(10),
+			style.Padding(11, 12),
+			style.Gap(8),
 			style.Radius(theme.RadiusMD),
 			style.Background(p.BgSurface),
 			style.BorderWidth(1),
-			style.BorderColor(p.Warning.Alpha(0.42)),
+			style.BorderColor(p.BorderSubtle),
 		).Children(func() {
 			ui.Row().Style(fill, style.Gap(6), style.Align(style.Center)).Children(func() {
-				v.renderItemStatusIcon("needs_you", false)
-				ui.Text(func() string { return v.bot().Name + " needs your decision" }).
-					Style(style.FontSize(theme.FontXS), semibold, style.TextColor(p.Warning))
+				v.renderTimelineActorAvatar("bot", v.botID, 18)
+				ui.Text(func() string { return v.bot().Name }).Style(style.FontSize(theme.FontXS), semibold, style.TextColor(p.TextPrimary), oneLine)
+				v.renderNeedsYouTag()
 			})
-			v.questions(item, number)
+			v.questionsWithOtherFocus(item, number, focusOther)
 		})
 	})
 }
 
-func (v *view) itemActivitySection(_ func()) {
+func (v *view) itemActivitySection(item func() Item, number int, focusOther *func()) {
 	d, p := &v.s.Panel, v.p
 	activity := v.read(func() itemActivity {
 		if d.activity == nil {
@@ -766,6 +886,7 @@ func (v *view) itemActivitySection(_ func()) {
 				uikit.Spinner(12, p.TextMuted)
 				ui.Text("Loading activity…").Style(v.small(p.TextMuted))
 			})
+			v.itemStandaloneQuestionCard(item, number, focusOther)
 		}, func() {
 			problem := func() string {
 				if err := activity().err; err != nil {
@@ -775,26 +896,59 @@ func (v *view) itemActivitySection(_ func()) {
 			}
 			ui.Show(func() bool { return problem() != "" }, func() {
 				v.panelNote(problem)
+				v.itemStandaloneQuestionCard(item, number, focusOther)
 			}, func() {
-				v.itemTimeline(activity)
+				v.itemTimeline(item, number, activity, focusOther)
 			})
 		})
 	})
 }
 
 type timelineEntry struct {
-	index      int
-	isCard     bool
-	actorKind  string
-	actorBotID string
-	actorName  string
-	timeLabel  string
-	bodyMD     string
-	answerChip string
-	footnote   string
-	lineText   string
-	eventKind  string
-	toStatus   string
+	key            int64
+	index          int
+	isCard         bool
+	isLiveAsk      bool
+	isAnsweredAsk  bool
+	isLatestBot    bool
+	actorKind      string
+	actorBotID     string
+	actorName      string
+	timeLabel      string
+	bodyMD         string
+	foldedQuestion string
+	foldedAnswer   string
+	replyQuote     string
+	files          []string
+	footnote       string
+	lineText       string
+	eventKind      string
+	toStatus       string
+}
+
+func clampCommentText(text string, expanded bool) (shown string, clamped bool) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return "", false
+	}
+	lines := strings.Split(text, "\n")
+	tooLong := len(lines) > 3 || len([]rune(text)) > 220
+	if !tooLong {
+		return text, false
+	}
+	if expanded {
+		return text, true
+	}
+	if len(lines) > 3 {
+		text = strings.Join(lines[:3], "\n")
+	}
+	runes := []rune(text)
+	if len(runes) > 220 {
+		text = strings.TrimSpace(string(runes[:220])) + "…"
+	} else if len(lines) > 3 {
+		text = strings.TrimSpace(text) + "…"
+	}
+	return text, true
 }
 
 func formatEventTimestamp(ms int64) string {
@@ -821,7 +975,137 @@ func (v *view) botNameOrFallback(botID string) string {
 	return botID
 }
 
-func (v *view) buildTimelineEntry(index int, e ItemEvent) timelineEntry {
+func (v *view) resolveLinkedRefLabel(it Item, kind, ref string) string {
+	for _, l := range it.Links {
+		if l.Kind == kind && l.Ref == ref {
+			return compactLinkLabel(l)
+		}
+	}
+	if kind == "dispatch" {
+		for _, w := range v.detail().Work {
+			if w.DispatchID == ref && strings.TrimSpace(w.Title) != "" {
+				return strings.TrimSpace(w.Title)
+			}
+		}
+	}
+	return compactLinkLabel(ItemLink{Kind: kind, Ref: ref})
+}
+
+func findLiveAskEventIndex(it Item, raw []ItemEvent) int {
+	if it.Status != "needs_you" || len(it.Questions) == 0 || len(raw) == 0 {
+		return -1
+	}
+	if it.QuestionEvent != 0 {
+		for i := len(raw) - 1; i >= 0; i-- {
+			if raw[i].ID == it.QuestionEvent {
+				return i
+			}
+		}
+	}
+	for i := len(raw) - 1; i >= 0; i-- {
+		if len(raw[i].Body.Asks) > 0 || raw[i].Body.To == "needs_you" {
+			return i
+		}
+	}
+	return -1
+}
+
+// isRedundantPairedStatus filters out noisy status moves that arrived in the same write as a
+// Needs-you ask comment, an owner's answer comment, or the active Waiting-on card at the end of Activity.
+func isRedundantPairedStatus(it Item, raw []ItemEvent, i int, waitStatusIdx int) bool {
+	if i == waitStatusIdx {
+		return true
+	}
+	e := raw[i]
+	if e.Kind != "status" || len(e.Body.Asks) > 0 || strings.TrimSpace(e.Body.Note) != "" {
+		return false
+	}
+	if i > 0 {
+		prev := raw[i-1]
+		sameMoment := e.At == 0 || prev.At == 0 || (e.At-prev.At >= -1500 && e.At-prev.At <= 1500)
+		if sameMoment && e.Body.To == "needs_you" && (prev.Kind == "commented" || prev.Kind == "comment") {
+			return true
+		}
+		if sameMoment && e.Body.To == "working" && prev.Actor.Kind == "owner" && (prev.Kind == "commented" || prev.Kind == "comment") {
+			return true
+		}
+	}
+	_ = it
+	return false
+}
+
+func (v *view) buildTimelineEntries(it Item, raw []ItemEvent) (entries []timelineEntry, hasInlineLiveAsk bool) {
+	liveAskIdx := findLiveAskEventIndex(it, raw)
+	waitStatusIdx := -1
+	if it.Status == "waiting" && strings.TrimSpace(it.WaitingOn) != "" {
+		for i := len(raw) - 1; i >= 0; i-- {
+			if raw[i].Kind == "status" {
+				if raw[i].Body.To == "waiting" {
+					waitStatusIdx = i
+				}
+				break
+			}
+		}
+	}
+
+	// Pair historical asks with the next owner reply so answered asks fold to "Answered <question>"
+	// and owner replies quote the question they answered (matching Orca's bot-item-question-answers.ts).
+	askAnswers := map[int]string{}
+	replyQuotes := map[int]string{}
+	lastOpenAskIdx := -1
+	var lastOpenAskQuestions []Question
+	for i, e := range raw {
+		if len(e.Body.Asks) > 0 {
+			lastOpenAskIdx = i
+			lastOpenAskQuestions = e.Body.Asks
+			continue
+		}
+		if lastOpenAskIdx >= 0 && e.Actor.Kind == "owner" && (e.Kind == "commented" || e.Kind == "comment") {
+			ans := strings.TrimSpace(e.Body.Text)
+			if e.Body.Answer != nil && strings.TrimSpace(e.Body.Answer.Option) != "" {
+				if ans == "" {
+					ans = strings.TrimSpace(e.Body.Answer.Option)
+				}
+				askSlot := e.Body.Answer.Ask
+				if askSlot >= 0 && askSlot < len(lastOpenAskQuestions) {
+					replyQuotes[i] = firstPlainQuestionLine(lastOpenAskQuestions[askSlot].Text)
+				}
+			}
+			if replyQuotes[i] == "" && len(lastOpenAskQuestions) > 0 {
+				replyQuotes[i] = firstPlainQuestionLine(lastOpenAskQuestions[0].Text)
+			}
+			if ans != "" && askAnswers[lastOpenAskIdx] == "" {
+				askAnswers[lastOpenAskIdx] = orcarpc.PlainBotMentions(ans)
+			}
+			lastOpenAskIdx = -1
+			lastOpenAskQuestions = nil
+		}
+	}
+
+	entries = make([]timelineEntry, 0, len(raw))
+	for i, ev := range raw {
+		if isRedundantPairedStatus(it, raw, i, waitStatusIdx) {
+			continue
+		}
+		isLive := i == liveAskIdx
+		if isLive {
+			hasInlineLiveAsk = true
+		}
+		entry := v.buildSingleTimelineEntry(it, i, ev, isLive, askAnswers[i], replyQuotes[i])
+		entries = append(entries, entry)
+	}
+
+	// Mark the latest bot/agent comment so it shows whole without clamping (Orca's latestBotCommentKey).
+	for i := len(entries) - 1; i >= 0; i-- {
+		if entries[i].isCard && entries[i].actorKind != "owner" && !entries[i].isAnsweredAsk {
+			entries[i].isLatestBot = true
+			break
+		}
+	}
+	return entries, hasInlineLiveAsk
+}
+
+func (v *view) buildSingleTimelineEntry(it Item, index int, e ItemEvent, isLiveAsk bool, pairedAnswer, replyQuote string) timelineEntry {
 	who := "Orca"
 	switch e.Actor.Kind {
 	case "owner":
@@ -836,8 +1120,13 @@ func (v *view) buildTimelineEntry(index int, e ItemEvent) timelineEntry {
 		}
 	}
 	ts := formatEventTimestamp(e.At)
+	entryKey := e.ID
+	if entryKey == 0 {
+		entryKey = int64(index + 1)
+	}
 
-	isComment := e.Kind == "commented" || e.Kind == "comment" || len(e.Body.Asks) > 0 || (strings.TrimSpace(e.Body.Text) != "" && e.Kind != "status" && e.Kind != "closed" && e.Kind != "reassigned")
+	isComment := isLiveAsk || e.Kind == "commented" || e.Kind == "comment" || len(e.Body.Asks) > 0 ||
+		(strings.TrimSpace(e.Body.Text) != "" && e.Kind != "status" && e.Kind != "closed" && e.Kind != "reassigned")
 	if isComment {
 		var parts []string
 		if strings.TrimSpace(e.Body.Text) != "" {
@@ -846,33 +1135,59 @@ func (v *view) buildTimelineEntry(index int, e ItemEvent) timelineEntry {
 		if strings.TrimSpace(e.Body.Note) != "" && strings.TrimSpace(e.Body.Note) != strings.TrimSpace(e.Body.Text) {
 			parts = append(parts, strings.TrimSpace(e.Body.Note))
 		}
-		for _, ask := range e.Body.Asks {
-			if strings.TrimSpace(ask.Text) != "" {
-				parts = append(parts, "**Question:** "+strings.TrimSpace(ask.Text))
+		// If owner answered via quick-reply without extra prose, render the chosen option cleanly as the reply text.
+		if len(parts) == 0 && e.Body.Answer != nil && strings.TrimSpace(e.Body.Answer.Option) != "" {
+			parts = append(parts, strings.TrimSpace(e.Body.Answer.Option))
+		}
+		// Only append static question lines on historical asks (live asks render interactive quick-reply rows!).
+		if !isLiveAsk {
+			for _, ask := range e.Body.Asks {
+				if strings.TrimSpace(ask.Text) != "" {
+					qLine := "**" + strings.TrimSpace(ask.Text) + "**"
+					if pairedAnswer != "" && len(e.Body.Asks) == 1 {
+						qLine += " → " + pairedAnswer
+					}
+					parts = append(parts, qLine)
+				}
 			}
 		}
-		answerChip := ""
-		if e.Body.Answer != nil && strings.TrimSpace(e.Body.Answer.Option) != "" {
-			answerChip = "Selected: " + strings.TrimSpace(e.Body.Answer.Option)
+
+		isAnsweredAsk := !isLiveAsk && len(e.Body.Asks) > 0
+		foldedQ := ""
+		if isAnsweredAsk {
+			if len(e.Body.Asks) == 1 {
+				foldedQ = firstPlainQuestionLine(e.Body.Asks[0].Text)
+			} else {
+				foldedQ = fmt.Sprintf("%d questions", len(e.Body.Asks))
+			}
 		}
+
 		footnote := ""
-		if e.Body.StatusTo != "" {
-			footnote = "Moved to " + itemStatusLabel(e.Body.StatusTo)
-		} else if e.Body.To != "" && e.Kind == "status" {
-			footnote = "Moved to " + itemStatusLabel(e.Body.To)
+		if !isLiveAsk && replyQuote == "" {
+			if e.Body.StatusTo != "" && e.Actor.Kind != "owner" {
+				footnote = "Moved to " + itemStatusLabel(e.Body.StatusTo)
+			} else if e.Body.To != "" && e.Kind == "status" && e.Body.To != "needs_you" {
+				footnote = "Moved to " + itemStatusLabel(e.Body.To)
+			}
 		}
 		body := orcarpc.PlainBotMentions(strings.Join(parts, "\n\n"))
 		return timelineEntry{
-			index:      index,
-			isCard:     true,
-			actorKind:  e.Actor.Kind,
-			actorBotID: e.Actor.BotID,
-			actorName:  who,
-			timeLabel:  ts,
-			bodyMD:     body,
-			answerChip: orcarpc.PlainBotMentions(answerChip),
-			footnote:   footnote,
-			eventKind:  e.Kind,
+			key:            entryKey,
+			index:          index,
+			isCard:         true,
+			isLiveAsk:      isLiveAsk,
+			isAnsweredAsk:  isAnsweredAsk,
+			actorKind:      e.Actor.Kind,
+			actorBotID:     e.Actor.BotID,
+			actorName:      who,
+			timeLabel:      ts,
+			bodyMD:         body,
+			foldedQuestion: foldedQ,
+			foldedAnswer:   orcarpc.PlainItemLinks(pairedAnswer),
+			replyQuote:     replyQuote,
+			files:          slices.Clone(e.Body.Files),
+			footnote:       footnote,
+			eventKind:      e.Kind,
 		}
 	}
 
@@ -894,17 +1209,19 @@ func (v *view) buildTimelineEntry(index int, e ItemEvent) timelineEntry {
 	case "status":
 		toSt = e.Body.To
 		line = fmt.Sprintf("%s moved to %s", who, itemStatusLabel(e.Body.To))
-		if len(e.Body.Asks) > 0 {
-			line += " — " + e.Body.Asks[0].Text
-		} else if n := strings.TrimSpace(e.Body.Note); n != "" {
+		if n := strings.TrimSpace(e.Body.Note); n != "" {
 			line += " — " + n
 		}
 	case "reassigned":
 		target := v.botNameOrFallback(e.Body.To)
 		line = fmt.Sprintf("%s reassigned to %s", who, target)
 	case "linked":
-		refLabel := compactLinkLabel(ItemLink{Kind: e.Body.Kind, Ref: e.Body.Ref})
-		line = fmt.Sprintf("%s linked %s", who, refLabel)
+		refLabel := v.resolveLinkedRefLabel(it, e.Body.Kind, e.Body.Ref)
+		if e.Body.Kind == "dispatch" {
+			line = fmt.Sprintf("%s · Worker started: %s", who, refLabel)
+		} else {
+			line = fmt.Sprintf("%s linked %s", who, refLabel)
+		}
 	case "edited":
 		field := strings.ReplaceAll(firstTimelineNonempty(e.Body.Field, "details"), "_", " ")
 		line = fmt.Sprintf("%s updated %s", who, field)
@@ -922,6 +1239,7 @@ func (v *view) buildTimelineEntry(index int, e ItemEvent) timelineEntry {
 		line = who + " · " + e.text()
 	}
 	return timelineEntry{
+		key:        entryKey,
 		index:      index,
 		isCard:     false,
 		actorKind:  e.Actor.Kind,
@@ -943,31 +1261,85 @@ func firstTimelineNonempty(vals ...string) string {
 	return ""
 }
 
-func (v *view) itemTimeline(activity func() itemActivity) {
+func (v *view) itemTimeline(item func() Item, number int, activity func() itemActivity, focusOther *func()) {
 	p := v.p
-	entries := rx.DeriveDeep(func() []timelineEntry {
-		raw := activity().events
-		out := make([]timelineEntry, 0, len(raw))
-		for i, ev := range raw {
-			out = append(out, v.buildTimelineEntry(i, ev))
-		}
-		return out
+	type projectedTimeline struct {
+		entries          []timelineEntry
+		hasInlineLiveAsk bool
+	}
+	projected := rx.DeriveDeep(func() projectedTimeline {
+		entries, inlineAsk := v.buildTimelineEntries(item(), activity().events)
+		return projectedTimeline{entries: entries, hasInlineLiveAsk: inlineAsk}
 	})
+	entries := rx.DeriveDeep(func() []timelineEntry { return projected.Get().entries })
 
-	ui.Show(func() bool { return len(entries.Get()) == 0 }, func() {
-		ui.Text("No activity recorded yet.").Style(v.small(p.TextMuted))
+	hasAnyTimelineContent := func() bool {
+		it := item()
+		if len(entries.Get()) > 0 {
+			return true
+		}
+		if it.Status == "waiting" && strings.TrimSpace(it.WaitingOn) != "" {
+			return true
+		}
+		return it.Status == "needs_you" && len(it.Questions) > 0
+	}
+
+	ui.Show(rx.Not(hasAnyTimelineContent), func() {
+		ui.Text("No comments yet.").Style(v.small(p.TextMuted))
 	}, func() {
 		ui.Column().Style(fill, style.Gap(8)).Children(func() {
-			ui.For(entries, func(e timelineEntry) int { return e.index }, func(e timelineEntry) {
+			ui.For(entries, func(e timelineEntry) int64 { return e.key }, func(e timelineEntry) {
 				if e.isCard {
-					v.renderTimelineCommentCard(e)
+					v.renderTimelineCommentCard(item, number, e, focusOther)
 				} else {
 					v.renderTimelineEventRow(e)
 				}
 			})
+
+			// Calm Waiting-on card at the end of Activity while the item is Waiting (Orca's BotItemWaitCard).
+			ui.Show(func() bool {
+				it := item()
+				return it.Status == "waiting" && strings.TrimSpace(it.WaitingOn) != ""
+			}, func() {
+				v.renderTimelineWaitCard(item)
+			})
+
+			// Fallback inline Needs-you card at the bottom of Activity if the ask event wasn't in the loaded page.
+			ui.Show(func() bool {
+				it := item()
+				return it.Status == "needs_you" && len(it.Questions) > 0 && !projected.Get().hasInlineLiveAsk
+			}, func() {
+				v.itemStandaloneQuestionCard(item, number, focusOther)
+			})
+
 			ui.Show(func() bool { return activity().more }, func() {
 				v.panelNote("Showing the first 100 events.")
 			})
+		})
+	})
+}
+
+func (v *view) renderTimelineWaitCard(item func() Item) {
+	p := v.p
+	ui.Column().Style(
+		fill,
+		style.Padding(10, 12),
+		style.Gap(5),
+		style.Radius(theme.RadiusMD),
+		style.Background(p.BgSurface),
+		style.BorderWidth(1),
+		style.BorderColor(p.BorderSubtle),
+	).Children(func() {
+		ui.Row().Style(fill, style.Gap(6), style.Align(style.Center)).Children(func() {
+			v.renderTimelineActorAvatar("bot", v.botID, 18)
+			ui.Text(func() string { return v.bot().Name }).Style(style.FontSize(theme.FontXS), semibold, style.TextColor(p.TextPrimary), oneLine)
+			v.renderItemStatusIcon("waiting", false)
+			ui.Text("Waiting on").Style(style.FontSize(theme.FontXS), style.TextColor(p.TextMuted))
+		})
+		ui.DynamicOn(func() string { return orcarpc.PlainBotMentions(strings.TrimSpace(item().WaitingOn)) }, func(md string) {
+			if md != "" {
+				v.itemText(md)
+			}
 		})
 	})
 }
@@ -997,31 +1369,157 @@ func (v *view) renderTimelineActorAvatar(actorKind, actorBotID string, size floa
 	}
 }
 
-func (v *view) renderTimelineCommentCard(e timelineEntry) {
+func (v *view) renderTimelineCommentFiles(files []string) {
+	if len(files) == 0 {
+		return
+	}
 	p := v.p
+	ui.Row().Style(fill, style.Gap(5), style.Wrap(true), style.Align(style.Center)).Children(func() {
+		for _, rawPath := range files {
+			fPath := strings.TrimSpace(rawPath)
+			if fPath == "" {
+				continue
+			}
+			base := filepath.Base(fPath)
+			ui.ButtonBase().Key("comment-file-"+fPath).Label(base).Tooltip(fPath).
+				Style(
+					style.Height(22),
+					style.Padding(0, 7),
+					style.Radius(theme.RadiusSM),
+					style.Background(p.FillTertiary),
+					style.BorderWidth(1),
+					style.BorderColor(p.BorderSubtle),
+					style.Cursor(style.CursorPointer),
+					v.hoverFill(),
+				).
+				OnClick(func() {
+					if strings.HasPrefix(fPath, "http://") || strings.HasPrefix(fPath, "https://") {
+						if v.cb.OpenURL != nil {
+							v.cb.OpenURL(fPath)
+						}
+					} else if v.cb.RevealFolder != nil {
+						v.cb.RevealFolder(fPath)
+					}
+				}).
+				Children(func() {
+					ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
+						ui.Icon(icons.File).Style(square(11), style.TextColor(p.TextSecondary))
+						ui.Text(base).Style(style.FontSize(theme.FontXS), medium, style.MaxWidth(190), oneLine, style.TextColor(p.TextPrimary))
+					})
+				})
+		}
+	})
+}
+
+func (v *view) renderTimelineCommentCard(item func() Item, number int, e timelineEntry, focusOther *func()) {
+	p, d := v.p, &v.s.Panel
+	unfolded := v.read(func() bool { return d.commentOpen != nil && d.commentOpen[e.key] })
+	toggleOpen := func() {
+		v.change(func() {
+			if d.commentOpen == nil {
+				d.commentOpen = map[int64]bool{}
+			}
+			d.commentOpen[e.key] = !d.commentOpen[e.key]
+		})
+	}
+
+	cardBg := p.BgSurface
+	if e.isAnsweredAsk {
+		cardBg = p.FillQuaternary
+	}
+
 	ui.Column().Style(
 		fill,
-		style.Padding(9, 10),
+		style.Padding(10, 11),
 		style.Gap(6),
 		style.Radius(theme.RadiusMD),
-		style.Background(p.BgSurface),
+		style.Background(cardBg),
 		style.BorderWidth(1),
 		style.BorderColor(p.BorderSubtle),
 	).Children(func() {
 		ui.Row().Style(fill, style.Gap(6), style.Align(style.Center)).Children(func() {
 			v.renderTimelineActorAvatar(e.actorKind, e.actorBotID, 18)
 			ui.Text(e.actorName).Style(style.FontSize(theme.FontXS), semibold, style.TextColor(p.TextPrimary), oneLine)
+			if e.isLiveAsk {
+				v.renderNeedsYouTag()
+			}
 			ui.Box().Style(style.Grow(1))
 			if e.timeLabel != "" {
 				ui.Text(e.timeLabel).Style(style.FontSize(10), style.FontFeatures("tnum"), style.TextColor(p.TextMuted), style.NoShrink(true))
 			}
 		})
-		if e.answerChip != "" {
-			uikit.Tag(e.answerChip, p, uikit.TagProps{Tone: uikit.ToneAccent})
+
+		if e.replyQuote != "" {
+			ui.Row().Style(fill, style.Gap(5), style.Align(style.Center)).Children(func() {
+				ui.Icon(svgReplyQuote).Style(square(11), style.TextColor(p.TextMuted))
+				ui.Text(e.replyQuote).Style(grow, style.FontSize(theme.FontXS), style.TextColor(p.TextMuted), oneLine)
+			})
 		}
+
+		if e.isAnsweredAsk {
+			ui.ButtonBase().Key(fmt.Sprintf("toggle-answered-ask-%d", e.key)).
+				Label(func() string {
+					if unfolded() {
+						return "Fold answered question"
+					}
+					return "Answered " + e.foldedQuestion
+				}).
+				Tooltip(choose(e.foldedAnswer != "", e.foldedQuestion+": "+e.foldedAnswer, e.foldedQuestion)).
+				Style(fill, style.Padding(2, 0), style.Justify(style.Start), style.Cursor(style.CursorPointer)).
+				OnClick(toggleOpen).
+				Children(func() {
+					ui.Row().Style(fill, style.Gap(5), style.Align(style.Center)).Children(func() {
+						ui.Icon(chevron(unfolded)).Style(square(11), style.TextColor(p.TextMuted))
+						ui.Text("Answered").Style(style.FontSize(theme.FontSM), style.TextColor(p.TextMuted), style.NoShrink(true))
+						ui.Text(e.foldedQuestion).Style(grow, style.FontSize(theme.FontSM), medium, style.TextColor(p.TextPrimary), oneLine)
+					})
+				})
+			ui.Show(unfolded, func() {
+				ui.Column().Style(fill, style.Gap(6), style.PaddingTop(2)).Children(func() {
+					if e.bodyMD != "" {
+						v.itemText(e.bodyMD)
+					}
+					v.renderTimelineCommentFiles(e.files)
+				})
+			})
+			return
+		}
+
 		if e.bodyMD != "" {
-			v.itemText(e.bodyMD)
+			canClamp := !e.isLiveAsk && !e.isLatestBot
+			if !canClamp {
+				v.itemText(e.bodyMD)
+			} else {
+				_, needsClamp := clampCommentText(e.bodyMD, false)
+				if !needsClamp {
+					v.itemText(e.bodyMD)
+				} else {
+					ui.DynamicOn(func() string {
+						shown, _ := clampCommentText(e.bodyMD, unfolded())
+						return shown
+					}, func(md string) {
+						if md != "" {
+							v.itemText(md)
+						}
+					})
+					ui.ButtonBase().Key(fmt.Sprintf("toggle-comment-%d", e.key)).
+						Label(func() string { return choose(unfolded(), "Show less", "Show more") }).
+						Style(style.Padding(1, 0), style.Cursor(style.CursorPointer)).
+						OnClick(toggleOpen).
+						Children(func() {
+							ui.Text(func() string { return choose(unfolded(), "Show less", "Show more") }).
+								Style(style.FontSize(theme.FontXS), medium, style.TextColor(p.TextMuted))
+						})
+				}
+			}
 		}
+
+		v.renderTimelineCommentFiles(e.files)
+
+		if e.isLiveAsk {
+			v.questionsWithOtherFocus(item, number, focusOther)
+		}
+
 		if e.footnote != "" {
 			ui.Text(e.footnote).Style(style.FontSize(10), style.TextColor(p.TextMuted))
 		}
@@ -1035,6 +1533,8 @@ func (v *view) renderTimelineEventRow(e timelineEntry) {
 			switch {
 			case e.toStatus != "":
 				v.renderItemStatusIcon(e.toStatus, false)
+			case e.eventKind == "linked" && strings.Contains(e.lineText, "Worker started:"):
+				ui.Icon(icons.Play).Style(square(10), style.TextColor(p.TextMuted))
 			case e.eventKind == "linked":
 				ui.Icon(icons.ExternalLink).Style(square(11), style.TextColor(p.TextMuted))
 			case e.eventKind == "snoozed" || e.eventKind == "unsnoozed":
@@ -1050,8 +1550,8 @@ func (v *view) renderTimelineEventRow(e timelineEntry) {
 	})
 }
 
-func (v *view) itemCommentDock(item func() Item, number int, closePicker *func()) {
-	s, p := v.s, v.p
+func (v *view) itemCommentDock(item func() Item, number int, closePicker *func(), onRevealLatest func()) {
+	s, d, p := v.s, &v.s.Panel, v.p
 	key := fmt.Sprintf("item-%s-%d", v.botID, number)
 	draft := v.read(func() string { return s.Drafts[key] })
 	busy := v.busy(key)
@@ -1066,30 +1566,86 @@ func (v *view) itemCommentDock(item func() Item, number int, closePicker *func()
 			if v.cb.OnItemChange != nil {
 				v.cb.OnItemChange(v.bot(), item(), key, text)
 			}
+			if onRevealLatest != nil {
+				onRevealLatest()
+			}
 		}
 	}
 
-	ui.Column().Style(fill, style.Padding(6, 10, 8, 10), style.NoShrink(true), style.Background(p.BgSidebar)).Children(func() {
+	replyingQuestion := v.read(func() string {
+		if d.hideReplyMark != nil && d.hideReplyMark[number] {
+			return ""
+		}
+		it := item()
+		if it.Status != "needs_you" || len(it.Questions) == 0 {
+			return ""
+		}
+		return firstPlainQuestionLine(it.Questions[0].Text)
+	})
+
+	placeholder := v.read(func() string {
+		it := item()
+		if it.Status == "needs_you" && len(it.Questions) > 0 && (d.hideReplyMark == nil || !d.hideReplyMark[number]) {
+			if len(it.Questions[0].Options) > 0 {
+				return "Reply or pick an option…"
+			}
+			return "Reply to " + v.bot().Name + "…"
+		}
+		return "Add a comment…"
+	})
+
+	ui.Column().Style(fill, style.Padding(6, 10, 10, 10), style.NoShrink(true), style.Background(p.BgSidebar)).Children(func() {
 		ui.Column().Style(
 			fill,
-			style.Padding(6, 8),
-			style.Gap(4),
-			style.Radius(theme.RadiusMD),
+			style.Padding(7, 9),
+			style.Gap(5),
+			style.Radius(11),
 			style.Background(p.ChatComposer),
 			style.BorderWidth(1),
 			style.BorderColor(p.ChatComposerBorder),
 		).Children(func() {
-			ui.Show(func() bool {
-				it := item()
-				return it.Status == "needs_you" && len(it.Questions) > 0
-			}, func() {
-				ui.Row().Style(fill, style.Gap(5), style.Align(style.Center), style.Padding(0, 2)).Children(func() {
-					v.renderItemStatusIcon("needs_you", false)
-					ui.Text("Replying answers this item's open question").Style(style.FontSize(10), style.TextColor(p.TextMuted), oneLine)
+			// Orca's BotItemReplyingTo mark: names the waiting question, clicks to reveal it, × dismisses.
+			ui.Show(func() bool { return replyingQuestion() != "" }, func() {
+				ui.Row().Style(
+					style.MaxWidth(style.Fill),
+					style.Height(22),
+					style.Padding(0, 4, 0, 7),
+					style.Gap(4),
+					style.Align(style.Center),
+					style.Radius(theme.RadiusSM),
+					style.Background(p.FillTertiary),
+				).Children(func() {
+					ui.ButtonBase().Key("item-replying-to-reveal").
+						Label(func() string { return "Replying to: " + replyingQuestion() }).
+						Tooltip("Show question").
+						Style(grow, style.Cursor(style.CursorPointer)).
+						OnClick(func() {
+							if onRevealLatest != nil {
+								onRevealLatest()
+							}
+						}).
+						Children(func() {
+							ui.Row().Style(fill, style.Gap(6), style.Align(style.Center)).Children(func() {
+								ui.Box().Style(square(6), style.Radius(3), style.Background(p.Warning))
+								ui.Text("Replying to:").Style(style.FontSize(theme.FontXS), style.TextColor(p.TextMuted), style.NoShrink(true))
+								ui.Text(replyingQuestion).Style(grow, style.FontSize(theme.FontXS), medium, style.TextColor(p.TextPrimary), oneLine)
+							})
+						})
+					ui.ButtonBase().Key("item-replying-to-hide").Label("Hide replying to").Tooltip("Hide").
+						Style(square(16), centered, style.Radius(theme.RadiusXS), style.Cursor(style.CursorPointer), v.hoverFill()).
+						OnClick(func() {
+							v.change(func() {
+								if d.hideReplyMark == nil {
+									d.hideReplyMark = map[int]bool{}
+								}
+								d.hideReplyMark[number] = true
+							})
+						}).
+						Children(func() { ui.Icon(icons.Close).Style(square(10), style.TextColor(p.TextMuted)) })
 				})
 			})
 
-			v.itemReplyWithClose(key, draft, func() { v.change(reply) }, closePicker)
+			v.itemReplyWithOpts(key, draft, placeholder, uikit.FieldBorderless, func() { v.change(reply) }, closePicker)
 
 			ui.Row().Style(fill, style.Gap(6), style.Align(style.Center)).Children(func() {
 				ui.Text("@ to mention").Style(style.FontSize(10), style.TextColor(p.TextMuted))
@@ -1103,8 +1659,14 @@ func (v *view) itemCommentDock(item func() Item, number int, closePicker *func()
 						v.change(func() { v.setItemStatus(item(), "done", "") })
 					})
 				})
-				uikit.Button("Reply", p, uikit.ButtonProps{Variant: uikit.BtnPrimary, Size: theme.SizeSM, Icon: icons.ArrowUp, Disabled: unready}).
-					Key(key + "-comment").OnClick(func() { v.change(reply) })
+				uikit.ActionIcon(icons.ArrowUp, p, uikit.ActionIconProps{
+					Variant:   uikit.IconFilled,
+					BoxSize:   26,
+					GlyphSize: 14,
+					Title:     "Reply",
+					Tooltip:   "Send comment (Enter)",
+					Disabled:  unready,
+				}).Key(key + "-comment").OnClick(func() { v.change(reply) })
 			})
 		})
 	})

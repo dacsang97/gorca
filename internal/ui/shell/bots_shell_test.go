@@ -92,7 +92,7 @@ func TestBotsAreaShowsWhatABotNeeds(t *testing.T) {
 		name  string
 		texts []string
 	}{
-		{bots.TabItems, "bots-items", []string{"Ship 1.2", "needs you", "Retry or rewrite?", "Rewrite (recommended)", "Done means: 1.2 is on the store", "Watch the release checks"}},
+		{bots.TabItems, "bots-items", []string{"Ship 1.2", "needs you", "Retry or rewrite?", "Rewrite", "Suggested", "Done means: 1.2 is on the store", "Watch the release checks"}},
 		{bots.TabSchedules, "bots-automations", []string{"Prechecks", "Morning brief"}},
 	} {
 		app.Bots.Tab = step.tab

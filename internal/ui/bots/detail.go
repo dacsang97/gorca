@@ -34,6 +34,9 @@ type DetailPanel struct {
 	folded                 map[string]bool
 	groupRows              map[string]int
 	descOpen               map[int]bool
+	commentOpen            map[int64]bool
+	otherDrafts            map[string]string
+	hideReplyMark          map[int]bool
 	strip                  *tabstrip.State
 	open, files            []string
 	automation, suggestion string

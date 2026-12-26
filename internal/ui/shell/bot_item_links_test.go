@@ -33,7 +33,7 @@ func newItemLinks(t *testing.T) *itemLinks {
 	t.Helper()
 	l := &itemLinks{App: sampleBotsApp(t), t: t, queued: make(chan func(), 256)}
 	items := map[int]map[string]any{
-		1:  {"botId": "b1", "number": 1, "title": "Ship 1.2", "status": "needs_you"},
+		1:  {"botId": "b1", "number": 1, "version": 9, "title": "Ship 1.2", "status": "needs_you", "questions": []any{map[string]any{"text": "Ship before [the 3D level](item:10)?", "options": []string{"Yes", "No"}, "recommended": 1}}},
 		10: {"botId": "b1", "number": 10, "version": 4, "title": "Cozy 3D level", "status": "done", "description": "After [the task of Beta](item:20)."},
 		// As an Orca host has it.
 		20: {"owner": map[string]any{"botId": "b2", "name": "Beta"}, "number": 20, "version": 1, "title": "Beta's task", "status": "working"},
@@ -118,6 +118,8 @@ func TestItemLinkOpensTheItemBesideItsBotsChat(t *testing.T) {
 
 	l.click("item:1")
 	l.until("the open item", l.shows("Item #1"))
+	l.until("its question, the link in it as words", l.shows("Ship before the 3D level?"))
+	snapshot(t, l.tt, "item-question-link")
 	if l.Bots.Panel.Hidden || l.Bots.SelectedID != "b1" {
 		t.Fatalf("hidden %v, bot %q", l.Bots.Panel.Hidden, l.Bots.SelectedID)
 	}
