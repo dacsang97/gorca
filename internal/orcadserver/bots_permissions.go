@@ -280,8 +280,9 @@ func botAgentLabel(agent string) string {
 	return orcarpc.BotAgentShortLabel(agent)
 }
 
-// botPermissionOwnerCall checks a permission change comes from the owner's app (the GOrca desktop
-// or a paired phone), not an agent, a worker, a runtime or workspace credential or a bare socket.
+// botPermissionOwnerCall checks a permission change comes from the owner's app (the GOrca desktop,
+// a paired phone, or another paired computer confirmed as owner-app), not an agent, a worker, a
+// runtime or workspace credential or a bare socket.
 func (s *runtimeServer) botPermissionOwnerCall(ctx context.Context, raw []byte) error {
 	kind, err := s.itemOwnerCall(ctx, raw)
 	if err != nil {
@@ -290,9 +291,9 @@ func (s *runtimeServer) botPermissionOwnerCall(ctx context.Context, raw []byte) 
 	if kind == "app" {
 		return nil
 	}
-	guidance := appOnlyGuidance
+	guidance := strings.TrimPrefix(appOnlyGuidance, "Only the owner does this: ")
 	if !s.hasDesktop() {
-		guidance = appOnlyNoDesktop
+		guidance = strings.TrimPrefix(appOnlyNoDesktop, "Only the owner does this, and ")
 	}
 	return botErr("forbidden", "Only the owner changes a bot's permissions: "+guidance)
 }

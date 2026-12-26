@@ -560,8 +560,10 @@ func cloneBot(b botRecord) botRecord {
 }
 
 func (s *runtimeServer) botsList(ctx context.Context, enabled bool) (any, *orcarpc.RPCError, bool) {
+	isDesktop := s.isDesktopPeer(ctx)
+	isOwnerApp := isDesktop || rpcPrincipalOf(ctx) != nil
 	if !enabled {
-		return map[string]any{"bots": []any{}, "roster": []any{}, "botsEnabled": false, "hideBotCreatedWorkspaces": true, "hasDesktop": s.hasDesktop(), "isDesktop": s.isDesktopPeer(ctx)}, nil, true
+		return map[string]any{"bots": []any{}, "roster": []any{}, "botsEnabled": false, "hideBotCreatedWorkspaces": true, "hasDesktop": s.hasDesktop(), "isDesktop": isDesktop, "isOwnerApp": isOwnerApp}, nil, true
 	}
 	bots, err := s.normalizedBots(ctx)
 	if err != nil {
@@ -587,7 +589,7 @@ func (s *runtimeServer) botsList(ctx context.Context, enabled bool) (any, *orcar
 		}
 		out[i] = redacted
 	}
-	return map[string]any{"bots": out, "roster": out, "botsEnabled": true, "hideBotCreatedWorkspaces": true, "hasDesktop": s.hasDesktop(), "isDesktop": s.isDesktopPeer(ctx)}, nil, true
+	return map[string]any{"bots": out, "roster": out, "botsEnabled": true, "hideBotCreatedWorkspaces": true, "hasDesktop": s.hasDesktop(), "isDesktop": isDesktop, "isOwnerApp": isOwnerApp}, nil, true
 }
 
 func (s *runtimeServer) botsRoster(ctx context.Context, enabled bool) (any, *orcarpc.RPCError, bool) {

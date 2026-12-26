@@ -354,3 +354,25 @@ func TestClaudeTakesBypassLater(t *testing.T) {
 		t.Error("a missing Claude")
 	}
 }
+
+func TestBotsListReportsIsOwnerAppForConfirmedPairedDesktop(t *testing.T) {
+	noOwnerDialog(t)
+	e := setupBotsTestServer(t, map[string]string{"settings": botsOn}, nil)
+	id := e.mustCall(t, "bots.create", map[string]any{"name": "Scout", "agent": "omp"})["bot"].(map[string]any)["id"].(string)
+
+	legacyDesktop := &paired.Principal{DeviceID: "legacy-mac", Scope: "runtime", Grants: []string{"desktop-control"}}
+	if out, rpcErr := e.callAs(t, legacyDesktop, "bots.list", nil); rpcErr != nil || out["isOwnerApp"] != false || out["isDesktop"] != false {
+		t.Fatalf("legacy paired desktop without owner-app should report isOwnerApp=false: out=%v err=%v", out, rpcErr)
+	}
+	if _, rpcErr := e.callAs(t, legacyDesktop, "bots.update", map[string]any{"botId": id, "updates": map[string]any{"permissionMode": "full-access"}}); rpcErr == nil || rpcErr.Code != "forbidden" || strings.Contains(rpcErr.Message, "Only the owner does this:") {
+		t.Fatalf("expected non-stuttering forbidden refusal for legacy paired desktop, got %+v", rpcErr)
+	}
+
+	confirmedDesktop := &paired.Principal{DeviceID: "owner-mac", Scope: "runtime", Grants: []string{"desktop-control", "owner-app"}}
+	if out, rpcErr := e.callAs(t, confirmedDesktop, "bots.list", nil); rpcErr != nil || out["isOwnerApp"] != true || out["isDesktop"] != false {
+		t.Fatalf("owner-confirmed paired desktop should report isOwnerApp=true, isDesktop=false: out=%v err=%v", out, rpcErr)
+	}
+	if _, rpcErr := e.callAs(t, confirmedDesktop, "bots.update", map[string]any{"botId": id, "updates": map[string]any{"permissionMode": "full-access"}}); rpcErr != nil {
+		t.Fatalf("owner-confirmed paired desktop should update permissionMode: %+v", rpcErr)
+	}
+}
