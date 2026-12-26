@@ -138,6 +138,21 @@ func (a *App) renderBotThread(groupID, thread string, p theme.Palette) {
 				}
 			}
 		}
+		finishPrompt := func(itemID, failPrefix string, done func(error)) func(*chatpane.SessionState, error) {
+			return func(ms *chatpane.SessionState, err error) {
+				promptAnswered(itemID)(ms, err)
+				if err != nil {
+					sess.Fail(failPrefix + ": " + chatReason(err))
+					a.redrawChat(sess)
+				}
+				a.postUI(func() {
+					if done != nil {
+						done(err)
+					}
+					a.touchBots()
+				})
+			}
+		}
 		posts := msgs()
 		return chatpane.GroupRoom{
 			Name:          g.Name,
@@ -152,47 +167,17 @@ func (a *App) renderBotThread(groupID, thread string, p theme.Palette) {
 			OnApprovePrompt: func(sessionID, itemID string, revision int, optionID string, done func(error)) {
 				a.chatChange(sessionID, func(ctx context.Context, cl *orcarpc.Client, _ *chatpane.SessionState, fence int) error {
 					return cl.AgentSessionRespondToApproval(ctx, sessionID, fence, itemID, revision, optionID)
-				}, func(ms *chatpane.SessionState, err error) {
-					promptAnswered(itemID)(ms, err)
-					if done != nil {
-						done(err)
-					}
-					if err != nil {
-						sess.Fail("Could not respond: " + chatReason(err))
-						a.redrawChat(sess)
-					}
-					a.touchBots()
-				})
+				}, finishPrompt(itemID, "Could not respond", done))
 			},
 			OnAnswerPrompt: func(sessionID, itemID string, revision int, answers []orcarpc.QuestionAnswer, done func(error)) {
 				a.chatChange(sessionID, func(ctx context.Context, cl *orcarpc.Client, _ *chatpane.SessionState, fence int) error {
 					return cl.AgentSessionRespondToQuestion(ctx, sessionID, fence, itemID, revision, answers)
-				}, func(ms *chatpane.SessionState, err error) {
-					promptAnswered(itemID)(ms, err)
-					if done != nil {
-						done(err)
-					}
-					if err != nil {
-						sess.Fail("Could not respond: " + chatReason(err))
-						a.redrawChat(sess)
-					}
-					a.touchBots()
-				})
+				}, finishPrompt(itemID, "Could not respond", done))
 			},
 			OnDismissPrompt: func(sessionID, itemID string, revision int, done func(error)) {
 				a.chatChange(sessionID, func(ctx context.Context, cl *orcarpc.Client, _ *chatpane.SessionState, fence int) error {
 					return cl.AgentSessionDismissPrompt(ctx, sessionID, fence, itemID, revision)
-				}, func(ms *chatpane.SessionState, err error) {
-					promptAnswered(itemID)(ms, err)
-					if done != nil {
-						done(err)
-					}
-					if err != nil {
-						sess.Fail("Could not dismiss: " + chatReason(err))
-						a.redrawChat(sess)
-					}
-					a.touchBots()
-				})
+				}, finishPrompt(itemID, "Could not dismiss", done))
 			},
 			OnOlder: func() {
 				if older := msgs(); len(older) > 0 {
