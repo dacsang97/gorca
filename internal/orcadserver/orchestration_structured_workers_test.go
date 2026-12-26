@@ -3,11 +3,15 @@ package orcadserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/dacsang97/gorca/internal/orcadserver/agentwire"
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
 	"github.com/dacsang97/gorca/internal/orcadserver/paired"
 	"github.com/dacsang97/gorca/internal/orcarpc"
@@ -37,6 +41,62 @@ func addRepoToServer(t *testing.T, s *runtimeServer, repoDir string) (orcarpc.Re
 		t.Fatal("expected main worktree after repo.add")
 	}
 	return repo, wts[0]
+}
+
+// A worker whose agent could not start leaves no chat behind, and its Task starts again by --task
+// alone, as the orchestration guide tells a coordinator to.
+func TestFailedBotWorkerStartLeavesNoChatAndItsTaskStartsAgain(t *testing.T) {
+	e := newMailEnv(t)
+	t.Cleanup(func() { e.settle() })
+	repoDir := filepath.Join(t.TempDir(), "project")
+	initTestGitRepo(t, repoDir)
+	_, wt := addRepoToServer(t, e.srv, repoDir)
+
+	saved := func() (names []string) {
+		entries, err := os.ReadDir(e.m.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			names = append(names, entry.Name())
+		}
+		return names
+	}
+	before := saved()
+	e.m.relayTurnForTest = func(string, agentwire.Options, agentwire.Turn) error { return errors.New("no such agent") }
+	params := map[string]any{"callerToolToken": "tt_alpha", "worktree": "id:" + wt.ID, "agent": "claude", "spec": "Sort the level packages"}
+	if _, rpcErr := e.srv.orchestrationWorkerStart(t.Context(), mustJSON(params)); rpcErr == nil || !strings.Contains(rpcErr.Message, "no such agent") {
+		t.Fatalf("start with a broken agent: %+v", rpcErr)
+	}
+	if after := saved(); !slices.Equal(before, after) {
+		t.Fatalf("the failed start left a chat: %v, had %v", after, before)
+	}
+
+	h := e.srv.orchestration
+	h.mu.Lock()
+	task := *h.state.Tasks[len(h.state.Tasks)-1]
+	h.mu.Unlock()
+	if task.Status != "failed" {
+		t.Fatalf("task after the failed start: %+v", task)
+	}
+	var prompt string
+	e.m.relayTurnForTest = func(_ string, _ agentwire.Options, turn agentwire.Turn) error {
+		prompt = turn.Text
+		return nil
+	}
+	delete(params, "spec")
+	params["task"] = task.ID
+	out, rpcErr := e.srv.orchestrationWorkerStart(t.Context(), mustJSON(params))
+	if rpcErr != nil {
+		t.Fatalf("start by --task: %+v", rpcErr)
+	}
+	if got := out.(map[string]any)["taskId"]; got != task.ID || !strings.Contains(prompt, "Sort the level packages") {
+		t.Fatalf("restarted task %v with prompt %q", got, prompt)
+	}
+	params["task"] = "task_missing"
+	if _, rpcErr := e.srv.orchestrationWorkerStart(t.Context(), mustJSON(params)); rpcErr == nil || rpcErr.Code != "not_found" {
+		t.Fatalf("start of an unknown task: %+v", rpcErr)
+	}
 }
 
 // TestBotWorkerStartStructuredChatOrcaParity verifies 1:1 Orca behavior for bot-spawned workers:

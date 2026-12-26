@@ -36,6 +36,10 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage st
 		return nil, fmt.Errorf("%w: profile is still held by Orcad (PID %d)", ErrRuntimeExitUnconfirmed, pid)
 	}
 
+	var replacedImage string
+	if s.managesRuntimeImages() {
+		replacedImage = RuntimeImageDigest(dir, filepath.Join(dir, runtimeImageDir, runtimeImageCurrentDir, filepath.Base(s.opts.GoCompanion)))
+	}
 	var bundle NativeOrcadBundle
 	var err error
 	if previousImage != "" {
@@ -258,6 +262,13 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage st
 			s.exited = exit
 			s.orcadBin = bundle.OrcadBinary
 			s.mu.Unlock()
+			runningImage := bundle.RuntimeImageSHA256
+			if previousImage != "" {
+				runningImage = previousImage
+			}
+			if s.managesRuntimeImages() && runningImage != "" {
+				pruneRuntimeImages(dir, runningImage, replacedImage)
+			}
 			return info, nil
 		}
 		select {

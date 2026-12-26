@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 )
 
 const (
@@ -199,6 +200,55 @@ func stageRuntimeImage(profile, verifiedSource, digest string) (string, error) {
 		return "", err
 	}
 	return filepath.Join(generation, name), nil
+}
+
+// pruneRuntimeImages deletes the staged generations no rollback can need. It
+// keeps running, replaced (the one an update rolls back to) and the newest
+// other one, which a second desktop may just have staged. Processes run from
+// the current directory, which is never touched. Best effort: whatever cannot
+// be deleted now is tried again at the next start.
+func pruneRuntimeImages(profile, running, replaced string) {
+	cache := filepath.Join(profile, runtimeImageDir)
+	if info, err := os.Lstat(cache); err != nil || !info.IsDir() {
+		return
+	}
+	entries, err := os.ReadDir(cache)
+	if err != nil {
+		return
+	}
+	newest := ""
+	var newestAt time.Time
+	var old []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() || !validRuntimeImageDigest(name) || name == running || name == replaced {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		old = append(old, name)
+		if newest == "" || info.ModTime().After(newestAt) {
+			newest, newestAt = name, info.ModTime()
+		}
+	}
+	for _, name := range old {
+		if name != newest {
+			removeRuntimeImage(filepath.Join(cache, name))
+		}
+	}
+}
+
+// removeRuntimeImage deletes one generation, executables first: Windows refuses
+// to delete one that still runs, and then the generation stays whole.
+func removeRuntimeImage(dir string) {
+	for _, name := range []string{"gorcad", "gorcad.exe", "orcad", "orcad.exe"} {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return
+		}
+	}
+	_ = os.RemoveAll(dir)
 }
 
 func companionCLIName() string {

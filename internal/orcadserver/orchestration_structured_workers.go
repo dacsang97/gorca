@@ -521,10 +521,9 @@ func (s *runtimeServer) createStructuredWorkerSession(
 	body, _ := json.Marshal(brief)
 	turnCtx := withBotTurnMailSource(withBotTurnUnattended(context.WithoutCancel(ctx)), taskSource)
 	if _, sendErr := m.submitTurn(turnCtx, sid, body, "task_"+dispatchID); sendErr != nil {
-		m.mu.Lock()
-		delete(m.sessions, sid)
-		m.mu.Unlock()
 		workerTurnObservers.Delete(sid)
+		// No worker was recorded for it: a saved chat would come back at the next start.
+		m.closeOrDeleteSession(context.WithoutCancel(ctx), sid, true)
 		return "", "", nil, sendErr
 	}
 	return sid, handle, opts, nil

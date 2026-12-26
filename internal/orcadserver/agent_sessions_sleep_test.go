@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
 )
 
@@ -98,6 +99,87 @@ func TestAgentSessionSleepWorkspaceStopsRelayAndPreservesResume(t *testing.T) {
 	// The next turn's provider is told to continue that conversation.
 	if resume := chatOptions(loaded).ResumeID; resume != "thread-original" {
 		t.Fatalf("next turn would resume %q", resume)
+	}
+}
+
+// After an update, recovery ends the relays the old build left behind: those of chats at rest,
+// which resume on their next turn, and those whose chat is gone. A chat with work keeps its own.
+func TestRecoveryEndsRelaysAnUpdateLeftBehind(t *testing.T) {
+	gorcad := filepath.Join(t.TempDir(), "gorcad")
+	if err := os.WriteFile(gorcad, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	server := &runtimeServer{root: t.TempDir(), orcadBinary: gorcad}
+	old := newAgentSessionManager(server)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	workers := map[string]relayWorkerMeta{}
+	for _, id := range []string{"rest", "busy", "deleted"} {
+		rec := &persistedAgentSession{
+			Schema: sessionSchema, SessionID: id, WorktreeID: "target", Agent: "codex", Status: "idle",
+			ProviderSessionID: "thread-" + id, ToolToken: "token-" + id, DriverState: json.RawMessage(`{}`),
+		}
+		if id == "busy" {
+			rec.Status, rec.AwaitingTurnEnd, rec.ActiveTurnID = "running", true, "turn"
+		}
+		old.sessions[id] = rec
+		dir := startAgentSessionSleepTestRelay(t, ctx, old, id)
+		old.stopRelayTailer(id)
+		if id != "deleted" {
+			if err := old.saveSessionLocked(rec); err != nil {
+				t.Fatal(err)
+			}
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, "relay-meta.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var worker relayWorkerMeta
+		if err := json.Unmarshal(raw, &worker); err != nil {
+			t.Fatal(err)
+		}
+		workers[id] = worker
+	}
+	providerRuns := func(id string) bool {
+		return orcad.IsSameLiveProcess(workers[id].ChildPID, workers[id].ChildStartedAt)
+	}
+	recoverWith := func(builtAt time.Time) *agentSessionManager {
+		if err := os.Chtimes(gorcad, builtAt, builtAt); err != nil {
+			t.Fatal(err)
+		}
+		m := newAgentSessionManager(server)
+		m.startRecovery(ctx)
+		server.botWork.Wait()
+		t.Cleanup(func() {
+			for id := range workers {
+				m.stopRelayTailer(id)
+			}
+			m.Close()
+		})
+		return m
+	}
+
+	// The same build restarted: only the deleted chat's relay has no owner.
+	same := recoverWith(time.Now().Add(-time.Hour))
+	waitForAgentSessionSleepTest(t, ctx, func() bool { return !providerRuns("deleted") })
+	if _, err := os.Stat(filepath.Join(same.relayRoot, "deleted")); !os.IsNotExist(err) {
+		t.Fatalf("the deleted chat's relay folder: %v", err)
+	}
+	if !providerRuns("rest") || !providerRuns("busy") {
+		t.Fatal("a restart on the same build ended a chat's agent")
+	}
+	for id := range workers {
+		same.stopRelayTailer(id)
+	}
+
+	updated := recoverWith(time.Now().Add(time.Hour))
+	waitForAgentSessionSleepTest(t, ctx, func() bool { return !providerRuns("rest") })
+	if !providerRuns("busy") {
+		t.Fatal("the update ended a working chat's agent")
+	}
+	rec := updated.sessions["rest"]
+	if rec.ToolToken != "" || updated.toolTokens["token-rest"] != nil || chatOptions(rec).ResumeID != "thread-rest" {
+		t.Fatalf("the chat at rest cannot resume cleanly: %+v", rec)
 	}
 }
 

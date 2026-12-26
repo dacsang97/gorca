@@ -222,6 +222,36 @@ func TestBotMailFromARealChatIsVerified(t *testing.T) {
 	}
 }
 
+// A worker a bot starts from its real chat runs its agent through the real relay with the task, and
+// its stop comes back to that chat. It runs in a bot mode but is no bot, which once failed every
+// start with "Bot not found".
+func TestABotsWorkerStartsThroughTheRealRelay(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "out")
+	t.Setenv("E2E_OUT", out)
+	r := startE2ERuntime(t, `  case "$line" in
+    *'You are a dispatched worker'*)
+      printf '%s' "$line" > "$E2E_OUT.worker.tmp"; mv "$E2E_OUT.worker.tmp" "$E2E_OUT.worker" ;;
+    *)
+      if [ ! -e "$E2E_OUT.asked" ]; then
+        : > "$E2E_OUT.asked"
+        gorca orchestration worker-start --worktree current --agent claude --spec 'Sort the level packages' --json > "$E2E_OUT.tmp" 2>&1
+        mv "$E2E_OUT.tmp" "$E2E_OUT"
+      else
+        printf '%s' "$line" > "$E2E_OUT.report.tmp"; mv "$E2E_OUT.report.tmp" "$E2E_OUT.report"
+      fi ;;
+  esac`)
+	r.homeChatTurn(t, "Alpha")
+	if got := waitFile(t, out); !strings.Contains(got, `"dispatchId"`) || !strings.Contains(got, `"structured"`) {
+		t.Fatalf("worker-start from the bot's chat:\n%s", got)
+	}
+	if got := waitFile(t, out+".worker"); !strings.Contains(got, "Sort the level packages") {
+		t.Fatalf("the worker's first turn:\n%s", got)
+	}
+	if got := waitFile(t, out+".report"); !strings.Contains(got, "ended its turn without") {
+		t.Fatalf("the bot's turn after its worker stopped:\n%s", got)
+	}
+}
+
 // An item added from a bot's real chat (the orca CLI, its own token) is that bot's.
 func TestAnItemAddedFromARealBotChatIsTheBots(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "out")

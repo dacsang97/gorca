@@ -86,7 +86,9 @@ func startManaged(ctx context.Context, workerExe, binary, root string) (*Client,
 		}
 		if client == nil {
 			if dir != root {
-				_ = os.Remove(dir) // empty, retired generations only
+				// Its worker is gone and nothing listens there. One that was
+				// killed left its records behind.
+				_ = os.RemoveAll(dir)
 			}
 			continue
 		}
