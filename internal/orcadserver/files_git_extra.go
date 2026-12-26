@@ -979,17 +979,14 @@ func (c catalog) dispatchFilesExtra(ctx context.Context, principal *paired.Princ
 		nativeRel := filepath.FromSlash(rel)
 		fullPath := filepath.Join(tree.Path, nativeRel)
 		st, sErr := root.Stat(nativeRel)
-		if !isDiff {
-			if sErr != nil {
-				if errors.Is(sErr, fs.ErrNotExist) {
-					return nil, rpcError("runtime_error", fmt.Sprintf("ENOENT: no such file or directory, open '%s'", fullPath)), true
-				}
+		if sErr != nil {
+			if !errors.Is(sErr, fs.ErrNotExist) {
 				return nil, fileFailure(sErr), true
 			}
-			if st.IsDir() {
-				return nil, rpcError("runtime_error", fmt.Sprintf("EISDIR: illegal operation on a directory, open '%s'", fullPath)), true
+			if !isDiff || !gitReportsMissingDiffPath(ctx, root, nativeRel) {
+				return nil, rpcError("runtime_error", fmt.Sprintf("ENOENT: no such file or directory, open '%s'", fullPath)), true
 			}
-		} else if sErr == nil && st.IsDir() {
+		} else if st.IsDir() {
 			return nil, rpcError("runtime_error", fmt.Sprintf("EISDIR: illegal operation on a directory, open '%s'", fullPath)), true
 		}
 		if sErr == nil && st.Mode().IsRegular() {
@@ -1292,6 +1289,44 @@ const worktreeRemoveTimeout = 15 * time.Minute
 
 // Git can report an autostash reapply conflict on stderr while exiting successfully.
 var autoStashReapplyConflict = regexp.MustCompile(`(?i)applying autostash resulted in conflicts|local changes are stashed, however applying them\s+resulted in conflicts|could not apply autostash`)
+
+func gitReportsMissingDiffPath(ctx context.Context, root *os.Root, path string) bool {
+	// Start Git in the closest existing parent so deleted submodule files
+	// are checked against the submodule, not the enclosing repository.
+	dir := filepath.Dir(path)
+	for dir != "." {
+		info, err := root.Stat(dir)
+		if err == nil && info.IsDir() {
+			break
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return false
+		}
+		dir = filepath.Dir(dir)
+	}
+	rel, err := filepath.Rel(dir, path)
+	if err != nil {
+		return false
+	}
+	gitPath := filepath.ToSlash(rel)
+	cwd := filepath.Join(root.Name(), dir)
+	for _, staged := range []bool{false, true} {
+		args := []string{"--literal-pathspecs", "diff", "--no-ext-diff", "--relative", "--name-only", "-z", "--no-renames"}
+		if staged {
+			args = append(args, "--cached")
+		}
+		out, _, err := runGitCommand(ctx, cwd, 5*time.Second, append(args, "--", gitPath)...)
+		if err != nil {
+			continue
+		}
+		for entry := range bytes.SplitSeq(out, []byte{0}) {
+			if string(entry) == gitPath {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 func runGitCommand(ctx context.Context, cwd string, timeout time.Duration, args ...string) ([]byte, []byte, error) {
 	return runGitCommandWithInput(ctx, cwd, timeout, nil, args...)
