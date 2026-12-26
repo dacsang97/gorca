@@ -65,7 +65,7 @@ func (v *view) renderRows(viewport ui.Element) {
 					v.post(id)
 					return
 				}
-				v.renderItem(id, false)
+				v.renderTimelineItem(id)
 			})
 		})
 	}).FollowEnd().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(listPadY, 0, listPadY, 0))
@@ -144,11 +144,15 @@ func (s *SessionState) revealItem() {
 	if it == nil || s.list == nil {
 		return
 	}
-	s.reveal = ""
 	id := it.ItemID
-	if _, listed := s.tl.at[id]; !listed {
+	if parent := s.tl.byID[it.ParentItemID]; parent != nil && parent.Body.Kind == "tool-call" {
 		id = it.ParentItemID // shown inside its tool's row
 	}
+	if run := s.tl.activity[id]; run != nil && !s.open(run.key, false) {
+		s.toggle(run.key, false)
+		return // Scroll after the list contains the requested member.
+	}
+	s.reveal = ""
 	s.scrollToRow(id, style.Start)
 }
 

@@ -241,7 +241,7 @@ func TestSendWithoutAnAnswerIsPutBackUnconfirmedUntilTheChatShowsIt(t *testing.T
 	})
 }
 
-func TestQueuedMessagesShowAsRemovableChips(t *testing.T) {
+func TestQueuedMessagesFoldAndRemoveByID(t *testing.T) {
 	s := newChat(t, snapshot(t, true,
 		[]obj{queuedMsg("q-1", 0, "Also update the changelog"), queuedMsg("q-2", 1, "Then run the linter")},
 		row("u1", 1, userMsg("Refactor"), inTurn("turn-1")),
@@ -256,6 +256,17 @@ func TestQueuedMessagesShowAsRemovableChips(t *testing.T) {
 			t.Fatalf("queued message %q is not shown: %v", text, tester.Texts())
 		}
 	}
+	if err := tester.Click("Collapse queued messages"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if !tester.HasText("2 queued") || tester.HasText("Then run the linter") {
+		t.Fatalf("folded queue: %v", tester.Texts())
+	}
+	if err := tester.Click("Expand queued messages"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
 	if err := tester.Click("Remove queued message: Then run the linter"); err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +284,7 @@ func TestQueuedMessagesShowAsRemovableChips(t *testing.T) {
 	s.feed(raw(t, withQueue))
 	tester.Frame()
 	if tester.HasText("Then run the linter") || !tester.HasText("Also update the changelog") {
-		t.Fatalf("chips do not follow the host's queue: %v", tester.Texts())
+		t.Fatalf("rows do not follow the host's queue: %v", tester.Texts())
 	}
 }
 

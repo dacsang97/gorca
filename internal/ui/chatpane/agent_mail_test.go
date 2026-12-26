@@ -420,7 +420,7 @@ func TestChildBotSessionQueuedMailReplyCardAndBotOfferCard(t *testing.T) {
 	checkReactive(t, tester)
 
 	// 1. Incoming delegation shows Handoff pill, outgoing reply shows "Replied to Cozy CEO",
-	// queued mail chip shows "Mail from Cozy CEO · Check Daily tab bounce", and offer card shows "Create bot"!
+	// queued mail shows its sender and subject, and the offer card shows "Create bot".
 	for _, want := range []string{
 		"Handed off by", "Cozy CEO", "Handoff", "Audit CozyMotion & CozyCat",
 		"Replied to", "Re: Audit CozyMotion & CozyCat",
@@ -432,7 +432,7 @@ func TestChildBotSessionQueuedMailReplyCardAndBotOfferCard(t *testing.T) {
 		}
 	}
 
-	// 2. Zero raw `[Orca: mail for you...]` anywhere (including the queued chip!).
+	// 2. Zero raw `[Orca: mail for you...]` anywhere (including the queue).
 	for _, txt := range tester.Texts() {
 		if strings.Contains(txt, "[Orca: mail for you") || strings.Contains(txt, "NO_REPLY") {
 			t.Fatalf("raw prompt fencing leaked into UI: %q", txt)

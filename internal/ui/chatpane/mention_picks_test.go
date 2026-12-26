@@ -113,7 +113,7 @@ func TestComposerSaysWhenAPickedBotCannotBeAsked(t *testing.T) {
 	}
 }
 
-// A sent link reads "@Name" in the queue chip, on the clipboard and in the reply quote.
+// A sent link reads "@Name" in the queue, on the clipboard and in the reply quote.
 func TestShownCopiedAndQuotedTextsHideTheLink(t *testing.T) {
 	const said = "ask [Bot: Ada](bot:a1) please"
 	s := newChat(t, snapshot(t, true, []obj{queuedMsg("q1", 1, "then [Bot: Ada](bot:a1) again")}, row("u1", 1, userMsg(said))))
@@ -126,7 +126,7 @@ func TestShownCopiedAndQuotedTextsHideTheLink(t *testing.T) {
 			t.Errorf("%s: %q", what, text)
 		}
 	}
-	for _, step := range []struct{ name, click string }{{"queue chip", ""}, {"copy", "Copy message"}, {"reply quote", "Reply to message"}} {
+	for _, step := range []struct{ name, click string }{{"queue", ""}, {"copy", "Copy message"}, {"reply quote", "Reply to message"}} {
 		if step.click != "" {
 			if err := tt.Click(step.click); err != nil {
 				t.Fatal(step.name, err)

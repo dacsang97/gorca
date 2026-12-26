@@ -68,6 +68,8 @@ type timeline struct {
 	// summarizes what each foldable turn hides.
 	foldable   map[string]bool
 	foldCounts map[string]foldCount
+	// activity maps each member of a bot's work run to its disclosure.
+	activity map[string]*workRun
 	// botAnswers and botOutcomes index incoming ReplyTo answers/statuses by request MessageID
 	// so BotRequestCards display matched replies immediately, including in historical transcripts.
 	botAnswers  map[string]string
@@ -85,7 +87,7 @@ type timeline struct {
 // a tool goes under that tool, a settled turn with intermediate work folds
 // those steps behind its turn bar right above the answer, and a running or
 // non-foldable turn's row stays after its rows.
-func buildTimeline(rows []*orcarpc.ChatItem, expanded map[string]bool) timeline {
+func buildTimeline(rows []*orcarpc.ChatItem, expanded map[string]bool, botChat bool) timeline {
 	t := timeline{
 		rows:        make([]*orcarpc.ChatItem, 0, len(rows)),
 		children:    make(map[string][]*orcarpc.ChatItem),
@@ -454,6 +456,9 @@ func buildTimeline(rows []*orcarpc.ChatItem, expanded map[string]bool) timeline 
 		}
 	}
 
+	if botChat {
+		t.groupActivity(expanded)
+	}
 	t.ids, t.at = make([]string, len(t.rows)), make(map[string]int, len(t.rows))
 	for i, it := range t.rows {
 		t.ids[i], t.at[it.ItemID] = it.ItemID, i

@@ -464,9 +464,16 @@ func TestARestartDuringALookEndsItsTurnAndChat(t *testing.T) {
 	e := newMailEnv(t)
 	ctx := context.Background()
 	e.mustCall(t, "bots.lookAround.set", map[string]any{"botId": e.alpha, "on": true})
-	out := e.mustCall(t, "bots.lookAround.lookNow", map[string]any{"botId": e.alpha})
-	sid, _ := out["sessionId"].(string)
-	waitFor(t, "the prompt", func() bool { return len(e.sendsTo(sid)) == 1 })
+	// The chat and its running turn survive a restart, but the old runLookAround
+	// goroutine does not. Leaving it alive lets it clear the next look's session.
+	sid := e.lookChat(t)
+	if err := e.srv.editLookState(ctx, e.alpha, `running_session = ?`, sid); err != nil {
+		t.Fatal(err)
+	}
+	e.send(t, withBotTurnLookAround(withBotTurnUnattended(ctx)), sid, "look")
+	if !e.session(sid).AwaitingTurnEnd {
+		t.Fatal("expected an active turn before restart")
+	}
 	e.srv.reconcileLookArounds(ctx)
 	waitFor(t, "the turn to end", func() bool {
 		rec := e.session(sid)
