@@ -418,6 +418,13 @@ func TestMobileFileOpenAndDiffCallerNavigationAndInventory(t *testing.T) {
 		t.Fatalf("staged diff tab missing or misclassified in session.tabs.list: %+v", afterDiff.Tabs)
 	}
 
+	// A missing path is only a diff target if Git knows about the change.
+	if err := wsMob.Call(ctx, "files.openDiff", map[string]any{
+		"worktree": "id:" + wtA.ID, "relativePath": "src/does-not-exist.ts",
+	}, nil); err == nil || !strings.Contains(err.Error(), "ENOENT") {
+		t.Fatalf("files.openDiff on unknown path: want ENOENT, got %v", err)
+	}
+
 	// 3. Negative cases: ENOENT, EISDIR, column-without-line, and renderer_unavailable when catalog has no store.
 	if err := wsMob.Call(ctx, "files.open", map[string]any{
 		"worktree":     "id:" + wtA.ID,
@@ -443,6 +450,45 @@ func TestMobileFileOpenAndDiffCallerNavigationAndInventory(t *testing.T) {
 	rawParams, _ := json.Marshal(map[string]any{"worktree": "id:folder::" + wtA.Path, "relativePath": "src/app.ts"})
 	if _, rpcErr, handled := headlessCat.dispatchFilesExtra(ctx, nil, localrpc.Request{Method: "files.open", Params: rawParams}); !handled || rpcErr == nil || rpcErr.Code != "renderer_unavailable" {
 		t.Fatalf("expected renderer_unavailable when store is nil, got handled=%v err=%+v", handled, rpcErr)
+	}
+}
+
+func TestMissingDiffPathDistinguishesDeletedFiles(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join("src", "app.ts")
+	if err := os.Mkdir(filepath.Join(dir, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, path), []byte("app\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) {
+		t.Helper()
+		if _, stderr, err := runGitCommand(t.Context(), dir, 5*time.Second, args...); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, stderr)
+		}
+	}
+	git("init")
+	git("add", "--", "src/app.ts")
+	git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "track app")
+	if err := os.Remove(filepath.Join(dir, path)); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	if gitReportsMissingDiffPath(t.Context(), root, filepath.Join("src", "*.ts")) {
+		t.Fatal("a wildcard-shaped missing filename matched the deleted file")
+	}
+	if !gitReportsMissingDiffPath(t.Context(), root, path) {
+		t.Fatal("unstaged deletion lost its diff")
+	}
+	git("add", "-u", "--", "src/app.ts")
+	if !gitReportsMissingDiffPath(t.Context(), root, path) {
+		t.Fatal("staged deletion lost its diff")
 	}
 }
 
