@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.33.0](https://github.com/dacsang97/gorca/compare/v0.32.1...v0.33.0) (2026-12-26)
+
+
+### Features
+
+* **bots:** align item detail UX, quick replies, and activity follow with Orca ([#368](https://github.com/dacsang97/gorca/issues/368)) ([6fb938b](https://github.com/dacsang97/gorca/commit/6fb938b1f6663cf66b22fdb97b1504a18970d0e5))
+* **terminal:** show which client controls terminal sizing ([#371](https://github.com/dacsang97/gorca/issues/371)) ([1b5285d](https://github.com/dacsang97/gorca/commit/1b5285d96954750f883a4aecb2f2b11cac36d8ab)), refs [#355](https://github.com/dacsang97/gorca/issues/355)
+
+
+### Bug Fixes
+
+* **bots:** open item links from chats, items and gorca:// links ([#367](https://github.com/dacsang97/gorca/issues/367)) ([e327c20](https://github.com/dacsang97/gorca/commit/e327c2053105457895e7f2e3658183d38e44a739))
+* **bots:** post group room prompt completions to the UI thread ([#366](https://github.com/dacsang97/gorca/issues/366)) ([6397db6](https://github.com/dacsang97/gorca/commit/6397db6d6dceea0839f62a9a9f3b58ea03be032c))
+
 ## [0.32.1](https://github.com/dacsang97/gorca/compare/v0.32.0...v0.32.1) (2026-12-26)
 
 
