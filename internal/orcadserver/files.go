@@ -141,6 +141,8 @@ func (c catalog) dispatchFileWrite(ctx context.Context, req localrpc.Request) (a
 	defer root.Close()
 
 	nativeRel := filepath.FromSlash(rel)
+	var writeEncoding fileEncoding
+	var writeHasBOM bool
 	if req.Method == "files.writeIfUnchanged" {
 		if p.DiskPrecondition == nil || strings.TrimSpace(p.DiskPrecondition.ExpectedSignature) == "" {
 			return nil, rpcError("invalid_argument", "diskPrecondition.expectedSignature is required")
@@ -157,15 +159,26 @@ func (c catalog) dispatchFileWrite(ctx context.Context, req localrpc.Request) (a
 		if rErr != nil {
 			return nil, fileFailure(rErr)
 		}
-		if !utf8.Valid(existing) {
+		existingEncoding, existingHasBOM := detectUTF16BOM(existing)
+		existingText := string(existing)
+		if existingHasBOM {
+			decoded, ok := decodeUTF16Text(existing[2:], existingEncoding)
+			if !ok {
+				return map[string]any{"ok": false, "diskConflict": "not-utf8"}, nil
+			}
+			existingText = decoded
+		} else if !utf8.Valid(existing) {
 			return map[string]any{"ok": false, "diskConflict": "not-utf8"}, nil
 		}
-		if orcarpc.DiskBaselineSignature(string(existing)) != p.DiskPrecondition.ExpectedSignature {
+		if orcarpc.DiskBaselineSignature(existingText) != p.DiskPrecondition.ExpectedSignature {
 			return map[string]any{"ok": false, "diskConflict": "changed"}, nil
 		}
-		if string(existing) == p.Content {
+		if existingText == p.Content {
 			return map[string]any{"ok": true, "unchanged": true}, nil
 		}
+		writeEncoding, writeHasBOM = existingEncoding, existingHasBOM
+	} else {
+		writeEncoding, writeHasBOM = existingFileUTF16Encoding(root, nativeRel)
 	}
 
 	if parent := pathParentSlash(rel); parent != "" {
@@ -177,7 +190,11 @@ func (c catalog) dispatchFileWrite(ctx context.Context, req localrpc.Request) (a
 	if err != nil {
 		return nil, fileFailure(err)
 	}
-	_, wErr := wf.WriteString(p.Content)
+	writeBytes := []byte(p.Content)
+	if writeHasBOM {
+		writeBytes = encodeUTF16(p.Content, writeEncoding)
+	}
+	_, wErr := wf.Write(writeBytes)
 	cErr := wf.Close()
 	if wErr != nil {
 		return nil, fileFailure(wErr)
@@ -376,6 +393,7 @@ type workspacePreview struct {
 	Content      string `json:"content"`
 	Truncated    bool   `json:"truncated"`
 	ByteLength   int    `json:"byteLength"`
+	Encoding     string `json:"encoding,omitempty"`
 }
 
 func readWorkspaceFile(root *os.Root, worktree, path string) (*workspacePreview, *orcarpc.RPCError) {
@@ -399,12 +417,25 @@ func readWorkspaceFile(root *os.Root, worktree, path string) (*workspacePreview,
 	if err != nil {
 		return nil, fileFailure(err)
 	}
-	if bytes.IndexByte(b, 0) != -1 {
-		return nil, rpcError("runtime_error", "binary_file")
-	}
 	res := &workspacePreview{Worktree: worktree, RelativePath: path, ByteLength: len(b), Truncated: len(b) > maxFilePreviewBytes}
 	if res.Truncated {
 		b = b[:maxFilePreviewBytes]
+	}
+	if enc, hasBOM := detectUTF16BOM(b); hasBOM {
+		data := b[2:]
+		if res.Truncated && len(data) >= 2 && isUTF16HighSurrogate(utf16UnitAt(data, len(data)/2-1, enc)) {
+			data = data[:len(data)-2]
+		}
+		decoded, ok := decodeUTF16Text(data, enc)
+		if !ok {
+			return nil, rpcError("runtime_error", "binary_file")
+		}
+		res.Encoding = enc.wireName()
+		res.Content = decoded
+		return res, nil
+	}
+	if bytes.IndexByte(b, 0) != -1 {
+		return nil, rpcError("runtime_error", "binary_file")
 	}
 	res.Content = strings.ToValidUTF8(string(b), "\ufffd")
 	return res, nil

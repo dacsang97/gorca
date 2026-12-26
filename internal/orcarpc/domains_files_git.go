@@ -156,6 +156,7 @@ type FileReadResult struct {
 	ByteLength   int64  `json:"byteLength,omitempty"`
 	Size         int64  `json:"size,omitempty"`
 	IsBinary     bool   `json:"isBinary,omitempty"`
+	Encoding     string `json:"encoding,omitempty"` // "utf-16le" | "utf-16be"; empty means UTF-8
 }
 
 func (r FileReadResult) EffectiveSize() int64 {
