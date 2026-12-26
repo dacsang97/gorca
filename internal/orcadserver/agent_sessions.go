@@ -927,7 +927,7 @@ func (m *agentSessionManager) closeOrDeleteSession(ctx context.Context, sessionI
 	if filepath.Dir(relayDir) == m.relayRoot {
 		killRelayAndChild(ctx, relayDir)
 		if removeFromDisk {
-			_ = os.RemoveAll(relayDir)
+			removeRelayDir(relayDir)
 		}
 	}
 

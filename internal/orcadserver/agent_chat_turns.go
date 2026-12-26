@@ -134,6 +134,16 @@ func relayStatus(ctx context.Context, relayDir string) (alive, sleeping bool) {
 	return st.Alive, st.Sleeping
 }
 
+// removeRelayDir deletes the folder of a relay that was just killed. Windows
+// refuses to delete files a process holds open, and a killed one lets go of
+// them only a moment later.
+func removeRelayDir(relayDir string) {
+	deadline := time.Now().Add(2 * time.Second)
+	for os.RemoveAll(relayDir) != nil && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func killRelayAndChild(ctx context.Context, relayDir string) {
 	if cli, err := orcarpc.ConnectLocal(ctx, relayDir); err == nil {
 		_ = cli.Call(ctx, "relay.kill", map[string]any{}, nil)
@@ -625,7 +635,7 @@ func (m *agentSessionManager) retireRelay(ctx context.Context, sessionID, relayD
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
-		_ = os.RemoveAll(relayDir)
+		removeRelayDir(relayDir)
 	}
 	m.mu.Lock()
 	delete(m.drivers, sessionID)
@@ -2113,7 +2123,7 @@ func (m *agentSessionManager) endOrphanedRelays(ctx context.Context) {
 		killCtx, cancel := context.WithTimeout(ctx, relayWriteTimeout)
 		killRelayAndChild(killCtx, relayDir)
 		cancel()
-		_ = os.RemoveAll(relayDir)
+		removeRelayDir(relayDir)
 	}
 }
 
