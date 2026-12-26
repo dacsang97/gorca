@@ -199,16 +199,9 @@ func main() {
 	layoutPath := filepath.Join(gorcaDataDir, "gorca-layout.json")
 	app := shell.NewApp(store, sup, layoutPath)
 	var cache runtimeCache
-	// onUI runs fn on the UI thread without waiting for it.
-	onUI := func(fn func()) {
-		winMu.Lock()
-		w := win
-		winMu.Unlock()
-		if w != nil {
-			w.Update(fn)
-		}
-	}
-	app.RefreshVia(onUI)
+	var updates windowUpdates
+	app.PostUI = updates.post
+	app.RefreshVia(updates.post)
 	invalidate := app.InvalidateViews
 	app.ListRemoteServers = func(ctx context.Context) ([]orcarpc.SavedRemoteSummary, error) {
 		root, err := resolveRemoteCatalogRoot(goProfile)
@@ -535,7 +528,7 @@ func main() {
 			}
 			// Closing a client on the UI thread waits for the goroutine this
 			// runs on, which must not wait for the UI thread in turn.
-			onUI(func() {
+			updates.post(func() {
 				if app.Client() != cl {
 					return
 				}
@@ -914,26 +907,13 @@ func main() {
 			TitleBarHeight: titleHeight,
 			Content:        ui.View(app.View),
 		})
-		w.OnClosed(app.StopSettingsWatch)
-		w.OnClosed(app.StopCloud)
-		if runtime.GOOS != "darwin" && len(icons.BrandLogoPNG) > 0 {
-			_ = w.SetIcon(icons.BrandLogoPNG)
-		}
 		winMu.Lock()
 		win = w
 		winMu.Unlock()
-
-		// Non-blocking main-thread confinement for background UI mutations and deduplicated Dock badge.
-		app.PostUI = func(fn func()) {
-			winMu.Lock()
-			cur := win
-			winMu.Unlock()
-			if cur != nil {
-				cur.Update(fn)
-				return
-			}
-			fn()
-		}
+		// SetIcon can synchronously mount App.View on Windows.
+		updates.bind(w.Update)
+		w.OnClosed(app.StopSettingsWatch)
+		w.OnClosed(app.StopCloud)
 		app.SetDockBadge = func(label string) {
 			mygo.App.Dock.SetBadge(label)
 		}
@@ -981,6 +961,9 @@ func main() {
 		w.OnMinimize(func() { termMgr.SetWindowVisible(false) })
 		w.OnShow(func() { termMgr.SetWindowVisible(true) })
 		w.OnRestore(func() { termMgr.SetWindowVisible(true) })
+		if runtime.GOOS != "darwin" && len(icons.BrandLogoPNG) > 0 {
+			_ = w.SetIcon(icons.BrandLogoPNG)
+		}
 
 		app.SetSettingsRemote(strings.TrimPrefix(remoteID, "id:"))
 		// A first install can take a full download timeout. Start the native
