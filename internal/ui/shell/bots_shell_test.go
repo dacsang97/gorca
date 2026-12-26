@@ -934,7 +934,21 @@ func TestReloadBotsAggregatesLocalAndConnectedRemoteMachines(t *testing.T) {
 		}
 	}
 
-	app.refreshBotsList()
+	// Hold a view open during the poll. Its workers must not read signals
+	// from the current MyGo owner, even when the active machine has bots.
+	tt := ui.NewTester(func() {
+		app.refreshBotsList()
+		ui.Text(func() string {
+			app.Bots.Rev.Track()
+			if b := app.Bots.Selected(); b != nil {
+				return app.botWorkspacePath(*b)
+			}
+			return ""
+		})
+	}, 320, 80)
+	if reads := tt.Untracked(); len(reads) != 0 {
+		t.Fatalf("bot polling read UI signals during mount: %v", reads)
+	}
 	drainUI()
 
 	if len(app.Bots.Bots) != 3 {
@@ -961,6 +975,30 @@ func TestReloadBotsAggregatesLocalAndConnectedRemoteMachines(t *testing.T) {
 	homes := app.botHomeIDs()
 	if !homes["folder:ws-local"] || homes["folder:ws-samwise"] || !homes[sidebar.BotHomeKey("mini-1", "folder:ws-samwise")] {
 		t.Fatalf("botHomeIDs should hold every machine's bot homes under their own machine: %+v", homes)
+	}
+
+	// Catalogs can arrive or change after bots.list, without another poll.
+	app.Bots.SelectedID = "local-bot"
+	app.Bots.Rev.Touch()
+	app.Store.Enqueue(state.Event{Kind: state.EventWorktreesReplaced, Worktrees: []state.Worktree{
+		{ID: "folder:ws-local", Path: "/local/home"},
+		{ID: "folder:ws-samwise", Path: "/wrong-machine"},
+	}})
+	app.Store.Drain()
+	app.touch()
+	tt.Frame()
+	if !tt.HasText("/local/home") {
+		t.Fatalf("late local bot folder: %v", tt.Texts())
+	}
+	app.Bots.SelectedID = samwise.ID
+	app.Bots.Rev.Touch()
+	remote := app.machineCatalogs["mini-1"]
+	remote.Spaces = []state.Worktree{{ID: samwise.WorkspaceID, Path: "/remote/home"}}
+	app.machineCatalogs["mini-1"] = remote
+	app.touch()
+	tt.Frame()
+	if !tt.HasText("/remote/home") {
+		t.Fatalf("late remote bot folder: %v", tt.Texts())
 	}
 
 	// A machine that stops answering keeps the bots and groups it last listed.

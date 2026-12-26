@@ -278,15 +278,15 @@ func (a *App) botMachineName(machineID string) string {
 	return "Remote machine"
 }
 
+// Resolve the folder in the view, not in reloadBots' workers: even reading
+// a revision there can subscribe an unrelated memo running on the UI thread.
 func (a *App) botWorkspacePath(b bots.Bot) string {
-	if b.FolderPath != "" {
-		return b.FolderPath
-	}
 	if b.WorkspaceID == "" {
 		return ""
 	}
+	a.rev.Track()
 	if b.MachineID == a.currentActiveMachineID() {
-		if p := a.snapshot().WorktreeByID[b.WorkspaceID].Path; p != "" {
+		if p := a.Store.Snapshot().WorktreeByID[b.WorkspaceID].Path; p != "" {
 			return p
 		}
 	}
@@ -610,7 +610,6 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 					ownerApp := *list.IsOwnerApp
 					b.IsOwnerApp = &ownerApp
 				}
-				b.FolderPath = a.botWorkspacePath(b)
 				if strings.HasPrefix(b.Avatar, "upload:") && bots.Picture(b.Avatar) == nil {
 					var img struct{ Avatar, PNG string }
 					if a.botsCallFor(tgt.id, botsCallTimeout, "bots.avatar.read", map[string]string{"botId": b.ID}, &img) == nil && img.Avatar == b.Avatar {
