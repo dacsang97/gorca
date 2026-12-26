@@ -998,10 +998,20 @@ func (c *OrcadTermConn) resizeLocalViewport(cols, rows int) {
 
 // Close detaches the multiplexed stream and unblocks Read with io.EOF.
 func (c *OrcadTermConn) Close() error {
+	if c.closeLocal() && c.sender != nil {
+		if sid := c.streamID.Load(); sid != 0 {
+			_ = c.sender.Unsubscribe(sid)
+		}
+	}
+	return nil
+}
+
+// closeLocal stops the reader and timers once, without writing to the socket.
+func (c *OrcadTermConn) closeLocal() bool {
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
-		return nil
+		return false
 	}
 	c.closed = true
 	if c.pauseTimer != nil {
@@ -1019,11 +1029,5 @@ func (c *OrcadTermConn) Close() error {
 	c.cond.Broadcast()
 	c.mu.Unlock()
 	c.stalls.Flush(true)
-
-	if c.sender != nil {
-		if sid := c.streamID.Load(); sid != 0 {
-			_ = c.sender.Unsubscribe(sid)
-		}
-	}
-	return nil
+	return true
 }

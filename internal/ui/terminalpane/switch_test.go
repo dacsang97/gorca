@@ -2,7 +2,9 @@ package terminalpane
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"testing"
@@ -15,6 +17,59 @@ import (
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 )
+
+type stalledWriter struct {
+	fakeMuxSender
+	unblocked chan struct{}
+}
+
+func (w *stalledWriter) Unsubscribe(uint32) error {
+	<-w.unblocked
+	return io.ErrClosedPipe
+}
+
+func TestDesktopExitReleasesReadersWithStalledWriter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		writer := &stalledWriter{unblocked: make(chan struct{})}
+		defer close(writer.unblocked)
+		m := NewManager(new(orcarpc.Client), ManagerCallbacks{})
+		readers := make(chan error, 2)
+		attach := func(handle string) {
+			conn := NewOrcadTermConn(writer, 1, nil, nil)
+			m.sessions[handle] = &PaneSession{Handle: handle, Conn: conn}
+			go func() {
+				_, err := conn.Read(make([]byte, 1))
+				readers <- err
+			}()
+		}
+		attach("parked")
+		m.SwitchClient(new(orcarpc.Client))
+		attach("active")
+		synctest.Wait()
+
+		done := make(chan struct{})
+		go func() {
+			m.CloseAll()
+			close(done)
+		}()
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Fatal("desktop quit waited for the socket writer")
+		}
+		for range 2 {
+			select {
+			case err := <-readers:
+				if !errors.Is(err, io.EOF) {
+					t.Fatalf("terminal read after quit: %v", err)
+				}
+			default:
+				t.Fatal("terminal reader still blocked after quit")
+			}
+		}
+	})
+}
 
 func TestMachineSwitchResumesOnlyOriginalTransport(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

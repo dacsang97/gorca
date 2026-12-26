@@ -94,11 +94,12 @@ func (c *runtimeCache) discard(r *desktopRuntime) {
 	if r.stopEvents != nil {
 		r.stopEvents()
 	}
-	// Closing a terminal can wait on the socket writer. Never make a click
-	// (or the socket's own disconnect callback) wait for that cleanup.
+	// Cancel the writer before retiring its panes: an unsubscribe can
+	// otherwise wait for the very socket this goroutine needs to close.
+	// The disconnect callback itself can't wait for Close.
 	go func() {
-		c.forget(r.client)
 		_ = r.client.Close()
+		c.forget(r.client)
 	}()
 }
 

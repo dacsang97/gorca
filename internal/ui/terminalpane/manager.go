@@ -766,6 +766,10 @@ func (m *Manager) evictLRULocked() []*PaneSession {
 
 // DetachAll detaches every warm and visible terminal session (e.g. on profile switch).
 func (m *Manager) DetachAll() {
+	m.detachAll(closeSessions)
+}
+
+func (m *Manager) detachAll(release func(map[string]*PaneSession)) {
 	m.mu.Lock()
 	sessions := m.sessions
 	m.sessions = make(map[string]*PaneSession)
@@ -775,9 +779,9 @@ func (m *Manager) DetachAll() {
 	parked := m.parked
 	m.parked = make(map[*orcarpc.Client]map[string]*PaneSession)
 	m.mu.Unlock()
-	closeSessions(sessions)
+	release(sessions)
 	for _, old := range parked {
-		closeSessions(old)
+		release(old)
 	}
 }
 
@@ -794,6 +798,10 @@ func (m *Manager) Detach(handle string) {
 	}
 }
 
+// CloseAll is for desktop exit, when the transports also close. The socket
+// disconnect releases all subscriptions. Sending individual unsubscribes
+// here could block quit on a full writer queue before the socket is closed.
+// Use DetachAll instead when keeping the transport.
 func (m *Manager) CloseAll() {
 	m.mu.Lock()
 	if m.clockStarted && m.clockStop != nil {
@@ -802,7 +810,16 @@ func (m *Manager) CloseAll() {
 		m.clockStarted = false
 	}
 	m.mu.Unlock()
-	m.DetachAll()
+	m.detachAll(func(sessions map[string]*PaneSession) {
+		for _, s := range sessions {
+			if s.Conn != nil {
+				s.Conn.closeLocal()
+			}
+			if s.Term != nil {
+				_ = s.Term.Close()
+			}
+		}
+	})
 }
 
 // SizingOwner reports the other client the daemon says controls handle's
