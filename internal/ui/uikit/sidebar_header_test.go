@@ -17,8 +17,10 @@ func TestSidebarHeaderHidesAccessoryItHasNoRoomFor(t *testing.T) {
 		tester := ui.NewTester(func() {
 			SidebarSectionHeader(p, SidebarHeader{
 				Title: func() string { return "Projects" },
-				Fold: &SectionFold{Collapsed: func() bool { return false },
-					Label: func() string { return "Collapse Projects" }, OnToggle: func() {}},
+				Fold: &SectionFold{
+					Collapsed: func() bool { return false },
+					Label:     func() string { return "Collapse Projects" }, OnToggle: func() {},
+				},
 				Accessory: func() {
 					CollapseAllIcon(p, func() bool { return false }, func() string { return "Collapse all" })
 				},

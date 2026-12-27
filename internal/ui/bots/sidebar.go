@@ -20,23 +20,25 @@ func RenderSidebar(s *State, cb Callbacks, active func() bool) {
 	p := v.p
 	folded := v.read(func() bool { return s.Folded })
 	// A folded header keeps only its title and faces, as the list's controls have nothing to act on.
-	uikit.SidebarSectionHeader(p, uikit.SidebarHeader{Title: func() string { return "Bots" }, Fold: &uikit.SectionFold{
-		Collapsed: folded,
-		Label:     func() string { return choose(folded(), "Expand Bots", "Collapse Bots") },
-		OnToggle: func() {
-			v.change(func() {
-				s.Folded = !s.Folded
-				if s.Folded {
-					s.SearchOpen, s.Search = false, ""
-				}
-				s.saveLayout(cb)
-			})
-		},
-	}, Accessory: func() { ui.Show(folded, func() { v.foldedPreview(active) }, v.collapseAll) },
+	uikit.SidebarSectionHeader(p, uikit.SidebarHeader{
+		Title: func() string { return "Bots" }, Fold: &uikit.SectionFold{
+			Collapsed: folded,
+			Label:     func() string { return choose(folded(), "Expand Bots", "Collapse Bots") },
+			OnToggle: func() {
+				v.change(func() {
+					s.Folded = !s.Folded
+					if s.Folded {
+						s.SearchOpen, s.Search = false, ""
+					}
+					s.saveLayout(cb)
+				})
+			},
+		}, Accessory: func() { ui.Show(folded, func() { v.foldedPreview(active) }, v.collapseAll) },
 		Quiet: func() {
 			ui.Show(v.read(func() bool { return !s.Folded && len(s.Bots) > 0 }), v.options)
 		},
-		Actions: func() { ui.Show(rx.Not(folded), v.headerActions) }})
+		Actions: func() { ui.Show(rx.Not(folded), v.headerActions) },
+	})
 
 	const (
 		nothing = iota
