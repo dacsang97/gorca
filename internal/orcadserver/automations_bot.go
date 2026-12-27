@@ -31,7 +31,7 @@ const (
 	botEventOnlyDTStart = int64(253370764800000) // 9999-01-01T00:00:00Z
 
 	botWaitExpiry      = 7 * 24 * time.Hour   // a wait with no --by runs once, then, after this
-	botWaitMaxDeadline = 360 * 24 * time.Hour // the furthest --by may be
+	botWaitMaxDeadline = 365 * 24 * time.Hour // the furthest --by may be
 	// A wait whose run was skipped (its bot paused, say) tries again after this.
 	botWaitRetryAfter = 5 * time.Minute
 )
@@ -227,7 +227,7 @@ func parseOnce(raw json.RawMessage, now int64) (*automationOnce, *orcarpc.RPCErr
 			return nil, rpcError("invalid_argument", "--by must be a time in the future")
 		}
 		if *o.By > now+botWaitMaxDeadline.Milliseconds() {
-			return nil, rpcError("invalid_argument", "--by must be within 360 days")
+			return nil, rpcError("invalid_argument", "--by must be within 365 days")
 		}
 	}
 	return &o, nil

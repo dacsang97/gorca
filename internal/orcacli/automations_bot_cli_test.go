@@ -129,6 +129,10 @@ func TestBotAutomationOnRulesAndWatchPR(t *testing.T) {
 	if err != nil || pm["forMs"] != int64(90*60*1000) || pm["prompt"] != "Check CI" {
 		t.Fatalf("watch with deadline and custom prompt: %+v %v", pm, err)
 	}
+	pm, err = prepareAutomation(t, nil, "automations", "watch-pr", "o/r#5", "--bot", "Alpha", "--for", "8760h")
+	if err != nil || pm["forMs"] != int64(8760*60*60*1000) {
+		t.Fatalf("watch with one-year deadline: %+v %v", pm, err)
+	}
 	for _, prompt := range []string{"", " \t "} {
 		_, err := prepareAutomation(t, nil, "automations", "watch-pr", "o/r#5", "--bot", "Alpha", "--prompt", prompt)
 		if err == nil || err.Code != "invalid_argument" {
@@ -138,6 +142,7 @@ func TestBotAutomationOnRulesAndWatchPR(t *testing.T) {
 	for _, bad := range [][]string{
 		{"o/r#5"},
 		{"o/r#5", "--bot", "A", "--for", "soon"},
+		{"o/r#5", "--bot", "A", "--for", "8760h1m"},
 		{"o/r#5", "--bot", "A", "--for", "1h", "--by", by},
 		{"o/r#5", "--bot", "A", "--agent", "codex"},
 	} {

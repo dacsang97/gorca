@@ -974,7 +974,7 @@ func prepareWatchPRParams(params map[string]any) *CLIError {
 			mins, _ = strconv.Atoi(m[2])
 		}
 		ms := int64((h*60 + mins) * 60 * 1000)
-		if m == nil || ms <= 0 || ms > 360*24*3600*1000 {
+		if m == nil || ms <= 0 || ms > (365*24*time.Hour).Milliseconds() {
 			return newCLIError("invalid_argument", "--for takes a length like 45m, 2h or 1h30m", nil)
 		}
 		params["forMs"] = ms
