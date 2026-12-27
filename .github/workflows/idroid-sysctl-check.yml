@@ -97,9 +97,10 @@ jobs:
           go build -o /w/root/work/check/kinfo ./cmd/kinfo
           go test -c -o /w/root/work/check/orcad.test ./internal/orcad
           go test -c -o /w/root/work/check/ptyhost.test ./internal/orcadserver/ptyhost
-          cp abi/* /w/root/work/check/ && chmod +x /w/root/work/check/*
+          find abi -maxdepth 1 -type f -exec cp {} /w/root/work/check/ \; && chmod +x /w/root/work/check/*
       - name: Go program and ABI tests
         run: |
+          set +e # a failing test is a result here
           for k in base fix; do
             echo "=============== $k"
             mkdir -p "rec-$k"
@@ -113,6 +114,7 @@ jobs:
           true
       - name: GOrca's own tests
         run: |
+          set +e # a failing test is a result here
           for k in base fix; do
             for t in orcad ptyhost; do
               timeout 400 "/w/ikernel-$k" --root /w/root --panel-port 0 "/work/check/$t.test" -test.v -test.timeout 380s > "$t-$k.log" 2>&1
