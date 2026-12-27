@@ -392,6 +392,16 @@ func (s *runtimeServer) syncBotLaunchOptions(ctx context.Context, botID string) 
 	}
 }
 
+// keepSessionPicksOnBotAsync runs keepSessionPicksOnBot off the request path. It counts as bot
+// work, so a stopping server waits for the save before it closes the profile.
+func (s *runtimeServer) keepSessionPicksOnBotAsync(ctx context.Context, botID, sessionAgent string, picks map[string]string) {
+	s.botWork.Add(1)
+	go func() {
+		defer s.botWork.Done()
+		s.keepSessionPicksOnBot(context.WithoutCancel(ctx), botID, sessionAgent, picks)
+	}()
+}
+
 // keepSessionPicksOnBot saves model / effort / fastMode picks made inside a bot chat's composer
 // back onto the bot record's `launch`, matching Orca's keepSessionPicksOnBot.
 func (s *runtimeServer) keepSessionPicksOnBot(ctx context.Context, botID, sessionAgent string, picks map[string]string) {

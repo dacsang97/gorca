@@ -1989,7 +1989,7 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 		}
 		m.mu.Unlock()
 		if keepBotID != "" && m.server != nil && len(picks) > 0 {
-			go m.server.keepSessionPicksOnBot(context.WithoutCancel(ctx), keepBotID, keepBotAgent, picks)
+			m.server.keepSessionPicksOnBotAsync(ctx, keepBotID, keepBotAgent, picks)
 		}
 
 		val, rpcErr := m.submitTurnHeld(withOwnerMessage(ctx), p.Envelope.SessionID, bodyRaw, msgID)
@@ -2138,7 +2138,7 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 		fence := rec.Fence
 		m.mu.Unlock()
 		if keepBotID != "" && m.server != nil {
-			go m.server.keepSessionPicksOnBot(context.WithoutCancel(ctx), keepBotID, keepBotAgent, map[string]string{p.Key: p.Value})
+			m.server.keepSessionPicksOnBotAsync(ctx, keepBotID, keepBotAgent, map[string]string{p.Key: p.Value})
 		}
 		return mutationSuccess(false, fence, cur, val), nil, true
 

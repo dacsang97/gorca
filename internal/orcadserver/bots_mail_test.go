@@ -709,9 +709,6 @@ func TestQueuedMailTurnsStopAtTheLoopCap(t *testing.T) {
 
 func TestQuietBackgroundTurnHandsOverToTheQueue(t *testing.T) {
 	e := newMailEnv(t)
-	old := botBackgroundQuietAfter
-	botBackgroundQuietAfter = 50 * time.Millisecond
-	t.Cleanup(func() { botBackgroundQuietAfter = old })
 	turn := e.send(t, context.Background(), e.betaHome, "start")
 	e.claude(e.betaHome, claudeInit, claudeResult("started", "h1"))
 	e.waitOutcome(t, e.betaHome, turn)
@@ -720,6 +717,13 @@ func TestQuietBackgroundTurnHandsOverToTheQueue(t *testing.T) {
 	if out["delivery"] != "queued" {
 		t.Fatalf("mail during the background turn: %v", out)
 	}
+	// The turn goes quiet only once the mail waits behind it, however slow the machine is.
+	e.m.mu.Lock()
+	rec := e.m.sessions[e.betaHome]
+	rec.UpdatedAt = time.Now().Add(-botBackgroundQuietAfter - time.Minute).UnixMilli()
+	quietTurn := rec.ActiveTurnID
+	e.m.mu.Unlock()
+	e.m.botBackgroundTurnQuiet(e.betaHome, quietTurn)
 	waitFor(t, "the queued mail turn after the quiet one", func() bool {
 		s := e.sendsTo(e.betaHome)
 		return len(s) == 2 && strings.Contains(s[1].text, "waiting behind the quiet turn")
