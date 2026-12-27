@@ -66,8 +66,8 @@ if [[ "$SIGN_ID" == "-" ]]; then
   # another program of the user's (orcad knows the desktop as the owner's app by its file).
   APP_DIR="$(cd "$APP_BUNDLE_ORCAD/../../.." && pwd -P)"
   echo "==> Re-signing $APP_DIR ad-hoc with the hardened runtime"
-  codesign --force -s - -o runtime --entitlements entitlements/helper.plist "$APP_DIR/Contents/Resources/orcad/orcad"
-  codesign --force -s - -o runtime --entitlements entitlements/helper.plist "$APP_DIR/Contents/Resources/orcad/orca"
+  codesign --force -s - -o runtime --entitlements entitlements/helper.plist "$APP_DIR/Contents/Resources/gorcad/gorcad"
+  codesign --force -s - -o runtime --entitlements entitlements/helper.plist "$APP_DIR/Contents/Resources/gorcad/gorca"
   find "$APP_DIR/Contents" -name '*.dylib' -exec codesign --force -s - {} \;
   codesign --force -s - -o runtime --entitlements entitlements/app-adhoc.plist "$APP_DIR"
   codesign --verify --strict "$APP_DIR"
