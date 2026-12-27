@@ -2038,6 +2038,12 @@ func (a *App) openBotFile(b bots.Bot, file string) {
 }
 
 func (a *App) openBotFileAt(b bots.Bot, file string, line, col int) {
+	a.openBotFileOr(b, file, line, col, nil)
+}
+
+// openBotFileOr opens a file of the bot's machine beside its chat: one of the bot's folder, or any
+// other by its absolute path. A file the editor cannot show goes to other, unless that is nil.
+func (a *App) openBotFileOr(b bots.Bot, file string, line, col int, other func()) {
 	position := func(doc *editorpane.DocState) {
 		if line >= 0 {
 			doc.GoTo(line, col)
@@ -2073,15 +2079,17 @@ func (a *App) openBotFileAt(b bots.Bot, file string, line, col int) {
 		cl, err := a.botClientFor(ctx, b.MachineID)
 		var doc *editorpane.DocState
 		if err == nil {
-			doc = a.loadWorkspaceDoc(cl, b.WorkspaceID, file)
-			if doc != nil {
-				a.mu.Lock()
-				if a.editorMachines == nil {
-					a.editorMachines = make(map[*editorpane.DocState]string)
-				}
-				a.editorMachines[doc] = b.MachineID
-				a.mu.Unlock()
+			doc = a.loadEditorDoc(cl, b.WorkspaceID, file)
+			if other != nil && unviewable(doc) {
+				a.postUI(other)
+				return
 			}
+			a.mu.Lock()
+			if a.editorMachines == nil {
+				a.editorMachines = make(map[*editorpane.DocState]string)
+			}
+			a.editorMachines[doc] = b.MachineID
+			a.mu.Unlock()
 		}
 		a.postUI(func() {
 			if seq != a.botsMeta.editorSeq || a.Bots.SelectedID != b.ID || a.Bots.GroupID != "" || a.Bots.Page != "" {

@@ -448,37 +448,43 @@ func (a *App) openFileAsyncOn(cl *orcarpc.Client, wtID, relPath string, line, co
 		if cl == nil || a.Client() != cl || wtID == "" || relPath == "" {
 			return
 		}
-		doc := a.loadEditorDoc(cl, wtID, relPath)
-		if a.Client() != cl {
-			return
-		}
-		if line > 0 || col > 0 {
-			doc.GoTo(line, col)
-		}
-		a.mu.Lock()
-		a.Docs[wtID+":"+relPath] = doc
-		a.mu.Unlock()
-		tab := splittree.Tab{
-			Kind:       splittree.TabEditor,
-			Title:      path.Base(relPath),
-			WorktreeID: wtID,
-			FilePath:   relPath,
-		}
-		// As in Orca, the opened file belongs to the host's session; otherwise the
-		// next host snapshot would rebuild the tabs without it.
-		if !isOutsideWorkspacePath(relPath) && a.Client() == cl {
-			if hostTab, err := cl.SessionTabsOpenFile(context.Background(), wtID, relPath); err == nil && hostTab != nil && hostTab.ID != "" {
-				tab.ID, tab.RemoteTabID = "orca-"+hostTab.ID, hostTab.ID
-			}
-		}
-		if a.Client() != cl {
-			return
-		}
-		a.Layout.OpenOrFocusTab(tab, func(t splittree.Tab) bool {
-			return t.Kind == splittree.TabEditor && t.WorktreeID == wtID && t.FilePath == relPath
-		})
-		a.InvalidateViews()
+		a.showFileTab(cl, a.loadEditorDoc(cl, wtID, relPath), line, col)
 	}()
+}
+
+// showFileTab opens or focuses the tab of a file of the active machine. It calls the host, so not
+// on the UI thread.
+func (a *App) showFileTab(cl *orcarpc.Client, doc *editorpane.DocState, line, col int) {
+	wtID, relPath := doc.WorktreeID, doc.FilePath
+	if a.Client() != cl {
+		return
+	}
+	if line > 0 || col > 0 {
+		doc.GoTo(line, col)
+	}
+	a.mu.Lock()
+	a.Docs[wtID+":"+relPath] = doc
+	a.mu.Unlock()
+	tab := splittree.Tab{
+		Kind:       splittree.TabEditor,
+		Title:      path.Base(relPath),
+		WorktreeID: wtID,
+		FilePath:   relPath,
+	}
+	// As in Orca, the opened file belongs to the host's session; otherwise the
+	// next host snapshot would rebuild the tabs without it.
+	if !isOutsideWorkspacePath(relPath) {
+		if hostTab, err := cl.SessionTabsOpenFile(context.Background(), wtID, relPath); err == nil && hostTab != nil && hostTab.ID != "" {
+			tab.ID, tab.RemoteTabID = "orca-"+hostTab.ID, hostTab.ID
+		}
+	}
+	if a.Client() != cl {
+		return
+	}
+	a.Layout.OpenOrFocusTab(tab, func(t splittree.Tab) bool {
+		return t.Kind == splittree.TabEditor && t.WorktreeID == wtID && t.FilePath == relPath
+	})
+	a.InvalidateViews()
 }
 
 func (a *App) saveEditorDoc(doc *editorpane.DocState, force bool) {

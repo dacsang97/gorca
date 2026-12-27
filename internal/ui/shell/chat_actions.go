@@ -136,7 +136,13 @@ func (a *App) ensureChatSessionOn(machineID string, tab splittree.Tab, fence int
 	if sess == nil {
 		sess = chatpane.NewSessionState(tab.SessionID, tab.WorktreeID, tab.Agent)
 		id, wtID := tab.SessionID, tab.WorktreeID
-		sess.MDOpts.OnLink = func(link string) { a.openChatLink(a.chatMachineID(id), wtID, link) }
+		sess.MDOpts.OnLink = func(link string) {
+			machineID, from := a.chatMachineID(id), wtID
+			if _, item := orcarpc.ItemLinkNumber(link); !item {
+				from = a.chatWorkspace(machineID, id, wtID)
+			}
+			a.openChatLink(machineID, from, link)
+		}
 		sess.ItemLinks = func() bool {
 			a.Bots.Rev.Track()
 			_, ok := a.itemHomeOf(a.chatMachineID(id), wtID)

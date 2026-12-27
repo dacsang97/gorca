@@ -9,7 +9,6 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/editorpane"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui/markdown"
 )
 
@@ -45,8 +44,11 @@ func isOutsideWorkspacePath(p string) bool {
 	return len(p) >= 3 && p[1] == ':' && (p[2] == '/' || p[2] == '\\')
 }
 
+// isLocalWorktree reports whether cl's files of a workspace are this computer's. The snapshot knows
+// only the active machine's workspaces.
 func (a *App) isLocalWorktree(cl *orcarpc.Client, wtID string) bool {
-	return cl != nil && cl.Local != nil && a.Store.Snapshot().WorktreeByID[wtID].HostKind == "local"
+	kind := a.Store.Snapshot().WorktreeByID[wtID].HostKind
+	return cl != nil && cl.Local != nil && (kind == "" || kind == "local")
 }
 
 // loadWorkspaceDoc reads a workspace file for its tab: images decoded for the
@@ -105,16 +107,11 @@ func (a *App) loadOutsideDoc(cl *orcarpc.Client, wtID, absPath, grantID string) 
 // openOutsideFile shows a file outside every workspace in a read-only tab, as
 // Orca does for an agent's screenshot under $TMPDIR. The tab stays on this
 // desktop: the host's session tabs hold workspace-relative paths only.
-func (a *App) openOutsideFile(cl *orcarpc.Client, wtID, absPath, grantID string, line, col int) {
-	doc, viewable := a.loadOutsideDoc(cl, wtID, absPath, grantID)
-	if !viewable {
-		if !a.isLocalWorktree(cl, wtID) {
-			a.PostToast("Cannot preview " + filepath.Base(absPath) + " from a remote host")
-			return
-		}
-		if err := openLocalFileOutsideWorkspace(absPath, mygo.Shell.OpenPath, mygo.Shell.ShowItemInFolder); err != nil {
-			a.PostToast("Open failed: " + err.Error())
-		}
+func (a *App) openOutsideFile(f linkedFile, line, col int) {
+	wtID, absPath := f.WorktreeID, f.AbsolutePath
+	doc, viewable := a.loadOutsideDoc(f.cl, wtID, absPath, f.GrantID)
+	if !viewable || unviewable(doc) {
+		a.openWithSystem(f)
 		return
 	}
 	if line > 0 || col > 0 {
@@ -137,6 +134,9 @@ func (a *App) openOutsideFile(cl *orcarpc.Client, wtID, absPath, grantID string,
 // Restores need a fresh grant but must not reopen or refocus a tab.
 func (a *App) loadRestoredOutsideDoc(cl *orcarpc.Client, wtID, absPath string) *editorpane.DocState {
 	res, err := cl.FilesResolveTerminalPath(context.Background(), wtID, "", absPath)
+	if err == nil && res != nil && res.Exists && !res.IsDirectory && res.RelativePath != "" {
+		return a.loadWorkspaceDoc(cl, wtID, res.RelativePath) // it is in this workspace after all
+	}
 	if err != nil || res == nil || !res.Exists || res.IsDirectory || res.OpenTarget == nil || res.OpenTarget.GrantID == "" {
 		msg := "File is no longer available"
 		if err != nil {
@@ -146,7 +146,7 @@ func (a *App) loadRestoredOutsideDoc(cl *orcarpc.Client, wtID, absPath string) *
 	}
 	doc, viewable := a.loadOutsideDoc(cl, wtID, res.OpenTarget.AbsolutePath, res.OpenTarget.GrantID)
 	if !viewable {
-		return &editorpane.DocState{WorktreeID: wtID, FilePath: absPath, LoadError: "Cannot preview this file.", ReadOnly: true}
+		return &editorpane.DocState{WorktreeID: wtID, FilePath: absPath, LoadError: "Cannot preview this file.", IsBinary: true, ReadOnly: true}
 	}
 	return doc
 }

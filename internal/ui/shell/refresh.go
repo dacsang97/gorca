@@ -4,6 +4,7 @@ import (
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/apprail"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -129,14 +130,18 @@ func (a *App) syncSearchScope(snap state.Snapshot) {
 
 // renderToasts shows the messages waiting, and those to come.
 func (a *App) renderToasts() {
+	uikit.Toasts(a.palette())
 	c := ui.Current()
 	a.follow(func() {
 		a.mu.Lock()
-		toasts := a.pendingToasts
-		a.pendingToasts = nil
+		toasts, notices := a.pendingToasts, a.pendingNotices
+		a.pendingToasts, a.pendingNotices = nil, nil
 		a.mu.Unlock()
 		for _, msg := range toasts {
 			c.Toast(msg)
+		}
+		for _, t := range notices {
+			c.AddToast(t)
 		}
 	})
 }
