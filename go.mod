@@ -7,14 +7,14 @@ tool github.com/egoist/mygo/cmd/mygo
 require (
 	github.com/Microsoft/go-winio v0.6.4
 	github.com/andybalholm/brotli v1.3.0
-	github.com/coder/websocket v1.8.16
+	github.com/coder/websocket v1.8.17
 	github.com/creack/pty v1.1.25-0.20260601142114-9246436fffe8
 	github.com/ebitengine/purego v0.11.3
 	github.com/egoist/mygo v1.0.0-beta.14
 	github.com/grafana/sobek v0.0.0-20261214135830-32fe722227d3
 	github.com/pierrec/lz4/v4 v4.1.35
 	github.com/zalando/go-keyring v0.2.9
-	go.yaml.in/yaml/v3 v3.0.5
+	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/crypto v0.62.0
 	golang.org/x/image v0.49.0
 	golang.org/x/net v0.65.0
@@ -23,7 +23,7 @@ require (
 	golang.org/x/time v0.16.0
 	modernc.org/sqlite v1.64.0
 	rsc.io/qr v0.2.0
-	tailscale.com v1.106.7
+	tailscale.com v1.106.8
 )
 
 require (
