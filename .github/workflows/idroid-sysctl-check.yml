@@ -1,0 +1,131 @@
+# Runs iDroid's ikernel with and without the kern.proc.* name lookup, side by side in one macOS
+# guest. A one-off check for a fix sent to tiann/iDroid; this branch is not to be merged.
+name: iDroid sysctl check
+
+on:
+  push:
+    branches: [ci/idroid-sysctl-check]
+
+permissions:
+  contents: read
+
+env:
+  BASE: df9f5722b460d08635acc0d4458911d15738fd2f # tiann/iDroid main
+  FIX: 41bfa304a8223183c5c672e541e922b67f9a7b2b # dacsang97/iDroid ci/sysctl-proc-names
+
+jobs:
+  xnu:
+    name: Build the ABI test and run it on a Mac
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - run: |
+          set -euo pipefail
+          git init -q idroid && cd idroid
+          git fetch -q --depth 1 https://github.com/dacsang97/iDroid "$FIX" && git checkout -q FETCH_HEAD
+          mkdir -p build/abi/xnu
+          for t in procnames proclist psinfo oidfmt; do
+            xcrun -sdk macosx clang -arch arm64 -O1 -g "tests/abi/$t.c" -o "build/abi/xnu/$t"
+          done
+          sw_vers
+          scripts/test-abi.sh xnu procnames proclist psinfo oidfmt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: abi
+          path: idroid/build/abi/xnu
+          retention-days: 3
+
+  guest:
+    name: Base and fixed ikernel in a macOS guest
+    needs: xnu
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: owngoal-dev/xcodebuild-linux-action-arm64
+          ref: e4f542ab925f17f31ac43c4bf918c126787f5532
+          path: .action
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@v8
+        with:
+          name: abi
+          path: abi
+      - name: Build both kernels and prepare macOS
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends cmake ninja-build g++ zlib1g-dev zstd unzip curl python3 git
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc || true
+          sudo mkdir -p /w && sudo chown "$(id -u):$(id -g)" /w
+          get() { git init -q "$1"; git -C "$1" fetch -q --depth 1 "$2" "$3"; git -C "$1" checkout -q FETCH_HEAD; }
+          get /w/fix https://github.com/dacsang97/iDroid "$FIX"
+          get /w/iDroid https://github.com/tiann/iDroid "$BASE"
+          cmake -S /w/fix -B /w/build-fix -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo > /dev/null
+          cmake --build /w/build-fix > /dev/null
+          chmod +x .action/scripts/* .action/patches/*
+          .action/scripts/setup-idroid-macos.sh /w
+          cp /w/build-fix/ikernel /w/ikernel-fix && cp /w/build-ikernel/ikernel /w/ikernel-base
+      - name: Build the Go programs
+        run: |
+          set -euo pipefail
+          export GOOS=darwin GOARCH=arm64 CGO_ENABLED=0
+          mkdir -p cmd/kinfo && cat > cmd/kinfo/main.go <<'GO'
+          package main
+
+          import (
+          	"fmt"
+          	"os"
+
+          	"golang.org/x/sys/unix"
+          )
+
+          func main() {
+          	kp, err := unix.SysctlKinfoProc("kern.proc.pid", os.Getpid())
+          	if err != nil {
+          		fmt.Println("SysctlKinfoProc of the caller:", err)
+          		os.Exit(1)
+          	}
+          	fmt.Println("SysctlKinfoProc of the caller: ok, it is the caller:", int(kp.Proc.P_pid) == os.Getpid(),
+          		"has a start time:", kp.Proc.P_starttime.Sec > 0)
+          }
+          GO
+          mkdir -p /w/root/work/check
+          go build -o /w/root/work/check/kinfo ./cmd/kinfo
+          go test -c -o /w/root/work/check/orcad.test ./internal/orcad
+          go test -c -o /w/root/work/check/ptyhost.test ./internal/orcadserver/ptyhost
+          cp abi/* /w/root/work/check/ && chmod +x /w/root/work/check/*
+      - name: Go program and ABI tests
+        run: |
+          for k in base fix; do
+            echo "=============== $k"
+            mkdir -p "rec-$k"
+            timeout 60 "/w/ikernel-$k" --root /w/root --panel-port 0 --log missing /work/check/kinfo 2>&1 | tee "kinfo-$k.log"
+            for t in procnames proclist psinfo oidfmt; do
+              timeout 60 "/w/ikernel-$k" --root /w/root --panel-port 0 "/work/check/$t" > "rec-$k/$t.out" 2>&1; echo "$t exit $?"
+              sed -n 's/\r//g; s/^@ //p' "rec-$k/$t.out" > "rec-$k/$t.txt"
+              diff "/w/fix/tests/abi/expected/$t.txt" "rec-$k/$t.txt" && echo "$t: same as XNU"
+            done
+          done
+          true
+      - name: GOrca's own tests
+        run: |
+          for k in base fix; do
+            for t in orcad ptyhost; do
+              timeout 400 "/w/ikernel-$k" --root /w/root --panel-port 0 "/work/check/$t.test" -test.v -test.timeout 380s > "$t-$k.log" 2>&1
+              echo "$k $t: exit $? pass $(grep -c '^--- PASS' "$t-$k.log") fail $(grep -c '^--- FAIL' "$t-$k.log")"
+              grep '^--- FAIL' "$t-$k.log" | head -40
+            done
+          done
+          true
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: logs
+          path: |
+            *.log
+            rec-*
+          retention-days: 7
