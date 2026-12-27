@@ -150,12 +150,15 @@ func (l *agentList) render() {
 	})
 	order := ui.NewMemoFunc(func() []agentRef { return l.model.Get().order }, slices.Equal)
 	ui.Column().Style(fillBoth, style.MinWidth(0), style.MinHeight(0), style.Overflow(style.Clip), style.Background(p.BgSidebar)).Children(func() {
-		uikit.SectionHeader("Activity", func() string {
+		uikit.SidebarSectionHeader(p, uikit.SidebarHeader{Title: activityTitle, Count: func() string {
 			if n := l.model.Get().total; n > 0 {
 				return strconv.Itoa(n)
 			}
 			return ""
-		}, p, l.options)
+		}, Actions: func() {
+			l.optionsMenu(false)
+			l.activityBell()
+		}})
 		ui.Show(func() bool { return l.railVisible() && st.Activity }, l.activityToolbar)
 		ui.DynamicOn(body.Get, func(shown agentsState) {
 			switch shown {

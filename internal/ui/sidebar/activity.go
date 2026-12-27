@@ -12,6 +12,8 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func activityTitle() string { return "Activity" }
+
 // Preferences are local view choices. Queries and expanded rows stay transient.
 type Preferences struct {
 	FilterAttention, FilterRunning                                 bool

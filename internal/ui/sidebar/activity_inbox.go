@@ -262,18 +262,19 @@ func (l *inboxList) render() {
 	})
 	order := ui.NewMemoFunc(func() []string { return l.model.Get().order }, slices.Equal)
 	ui.Column().Style(fillBoth, style.MinWidth(0), style.MinHeight(0), style.Overflow(style.Clip), style.Background(p.BgSidebar)).Children(func() {
-		uikit.SectionHeader("Activity", func() string {
+		uikit.SidebarSectionHeader(p, uikit.SidebarHeader{Title: activityTitle, Count: func() string {
 			if n := len(l.model.Get().order); n > 0 {
 				return strconv.Itoa(n)
 			}
 			return ""
-		}, p, func() {
-			uikit.ActionIcon(icons.Check, p, uikit.ActionIconProps{
-				BoxSize: 22, GlyphSize: 14, Title: "Mark all as read",
+		}, Actions: func() {
+			uikit.HeaderIcon(icons.Check, p, uikit.ActionIconProps{
+				Title:    "Mark all as read",
 				Disabled: func() bool { return l.model.Get().unread == 0 },
 			}).OnClick(l.markAllRead)
-			l.options()
-		})
+			l.optionsMenu(false)
+			l.activityBell()
+		}})
 		l.activityToolbar()
 		ui.DynamicOn(body.Get, func(state int) {
 			if state == shown {

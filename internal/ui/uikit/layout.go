@@ -36,47 +36,6 @@ func sectionTitle(title string, countText func() string, p theme.Palette) {
 	}
 }
 
-// SectionFold makes a section header's title a button that folds the whole section.
-type SectionFold struct {
-	Collapsed func() bool
-	// Label is the spoken action and the tooltip, e.g. "Collapse Projects".
-	Label    func() string
-	OnToggle func()
-}
-
-// SectionHeaderFold is SectionHeader whose title folds its section. The arrow shows while the section
-// is folded or the header is hovered. accessory draws right after the title, outside the fold button.
-func SectionHeaderFold(title string, countText func() string, p theme.Palette, fold SectionFold, accessory, trailing func()) {
-	ui.Row().Group().Style(s.Width(s.Fill), s.Height(30), s.Padding(0, 5, 0, 4), s.Gap(6), s.Align(s.Center), s.NoShrink(true), s.Background(p.BgSidebar)).Children(func() {
-		ui.Row().Style(s.Gap(2), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
-			ui.ButtonBase().Label(fold.Label).Tooltip(fold.Label).OnClick(fold.OnToggle).
-				Style(s.Height(22), s.Padding(0, 4), s.Radius(theme.RadiusSM), s.MinWidth(0), s.Cursor(s.CursorPointer), s.Hover(s.Background(p.FillTertiary))).
-				Children(func() {
-					ui.Row().Style(s.Gap(5), s.Align(s.Center), s.MinWidth(0)).Children(func() {
-						sectionTitle(title, countText, p)
-						ui.Icon(func() *ui.SVG {
-							if fold.Collapsed() {
-								return icons.ChevronRight
-							}
-							return icons.ChevronDown
-						}).Style(s.Width(12), s.Height(12), s.NoShrink(true), s.TextColor(p.TextMuted), s.Opacity(func() float32 {
-							if fold.Collapsed() {
-								return 1
-							}
-							return 0
-						}), s.GroupHover(s.Opacity(1)))
-					})
-				})
-			if accessory != nil {
-				accessory()
-			}
-		})
-		if trailing != nil {
-			ui.Row().Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true)).Children(trailing)
-		}
-	})
-}
-
 // SectionGroup groups settings under a shared heading and caption.
 func SectionGroup(title, caption string, p theme.Palette, body func()) {
 	SectionGroupWith(title, caption, p, nil, body)

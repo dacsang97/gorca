@@ -501,46 +501,24 @@ func (s *State) groupRow(g Group, active bool, cb Callbacks) groupRow {
 
 // renderGroupRow is a group in the sidebar, drawn as a bot's row.
 func (v *view) groupRow(row func() groupRow, ago clock) {
-	p, id := v.p, ui.Untrack(row).id
-	name := func() string { return row().name }
-	active := style.Background(p.BgActive)
-	ui.Row().Key("group-card-"+id).Style(fill, style.Align(style.Center), style.Radius(theme.RadiusMD), style.Padding(0, 4, 0, 0), v.hoverFill(),
-		style.When(func() bool { return row().current }, active, style.Hover(active))).Children(func() {
-		ui.ButtonBase().Key("group-row-"+id).Label(name).Style(grow, style.Padding(6, 4, 6, 8), style.Cursor(style.CursorPointer)).
-			OnClick(func() {
-				v.change(func() {
-					if v.cb.OnRoom == nil {
-						return
-					}
-					v.s.Page = ""
-					v.cb.OnRoom(id, "", 0)
-					if v.cb.OnOpen != nil {
-						v.cb.OnOpen()
-					}
-				})
-			}).
-			Children(func() {
-				ui.Row().Style(fill, style.Gap(8), style.Align(style.Center)).Children(func() {
-					v.groupFaces(id, 32)
-					ui.Column().Style(grow, style.Gap(2)).Children(func() {
-						ui.Row().Style(fill, style.Align(style.Center), style.Gap(4)).Children(func() {
-							ui.Text(name).Style(grow, oneLine, style.FontSize(theme.FontBase), medium, style.TextColor(p.TextPrimary))
-							v.age(ago, func() int64 { return row().at })
-						})
-						ui.Row().Style(fill, style.Align(style.Center), style.Gap(4)).Children(func() {
-							ui.Show(func() bool { return row().host != "" }, func() {
-								ui.Row().Style(style.Align(style.Center), style.Gap(3), style.NoShrink(true)).Children(func() {
-									ui.Icon(icons.Server).Style(square(11), style.TextColor(p.TextMuted))
-									ui.Text(func() string { return row().host }).Style(v.small(p.TextMuted), style.NoShrink(true))
-								})
-							})
-							ui.Text(func() string { return row().line }).Style(v.small(p.TextMuted), oneLine, grow, style.MinWidth(0))
-						})
-					})
-				})
-			})
-		v.standingMark(func() standing { return row().standing() }, func() string { return asksText(row().asking) })
-	})
+	id := ui.Untrack(row).id
+	v.sidebarCard(sidebarCard{
+		key: "group-card-" + id, buttonKey: "group-row-" + id, name: func() string { return row().name },
+		host: func() string { return row().host }, line: func() string { return row().line }, at: func() int64 { return row().at },
+		current: func() bool { return row().current }, standing: func() standing { return row().standing() },
+		asks:    func() string { return asksText(row().asking) },
+		picture: func() { v.groupFaces(id, sidebarPicture) },
+		open: func() {
+			if v.cb.OnRoom == nil {
+				return
+			}
+			v.s.Page = ""
+			v.cb.OnRoom(id, "", 0)
+			if v.cb.OnOpen != nil {
+				v.cb.OnOpen()
+			}
+		},
+	}, ago)
 }
 
 // groupSlots places the groups among the sidebar's bots as the list is sorted: by name, or by

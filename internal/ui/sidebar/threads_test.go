@@ -48,7 +48,7 @@ func TestThreadsSectionGroupsByStatusAndClosesWithoutOpening(t *testing.T) {
 			OnCloseThread: func(row Thread) { closed = row.Key() },
 			OnCloseAgent:  func(a *state.AgentItem) { closedAgent = a.TerminalHandle },
 		}))
-	}, 300, 600)
+	}, 300, 700)
 	tester.Frame()
 	// Threads shows beside Projects without a setting or a click.
 	needs, seenNeeds := tester.Find("Open thread: Approve deploy")
