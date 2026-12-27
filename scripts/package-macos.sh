@@ -79,5 +79,5 @@ if [[ "$FINAL_DIGEST" != "$DESKTOP_DIGEST" ]]; then
   exit 1
 fi
 echo "==> Verifying post-codesign GOrca.app bundle manifest & OS signatures at $APP_BUNDLE_ORCAD"
-GOFLAGS="" go run ./scripts/verify-packaged-bundle.go -bundle-dir "$APP_BUNDLE_ORCAD"
+GOFLAGS="" go run ./scripts/verify-packaged-bundle.go -target darwin-arm64 -bundle-dir "$APP_BUNDLE_ORCAD"
 ls -la "$TARGET_DIST"

@@ -23,9 +23,40 @@ env:
   XCODE_EXTRAS_SHA256: d3fcf4389ee0edd6821f0884a521d584800cf27ec87fbd7c8c39c7f52e9a3576
 
 jobs:
+  # xcode-linux-arm-action v1.0.4 compiles iDroid's DNS helper with an Xcode whose license it has not
+  # accepted, and stops there. It takes a helper built beforehand, so build the same source here.
+  guest-dns:
+    name: Build iDroid's DNS helper
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      IDROID_COMMIT: 1a7bdada05131e92e64c99215f5cbeb6381c6528 # the commit the action pins
+    steps:
+      - uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/setup@e4f542ab925f17f31ac43c4bf918c126787f5532 # v1.2.0
+        with:
+          accept-apple-sdk-license: 'true'
+          deployment-target: '15.0'
+      - name: Compile and sign it
+        run: |
+          set -euo pipefail
+          for f in idroid-dns.c idroid-dns.entitlements; do
+            curl -fsSLO "https://raw.githubusercontent.com/tiann/iDroid/$IDROID_COMMIT/guest/dns/$f"
+          done
+          macos-arm64-clang -mmacosx-version-min=15.0 -O1 -fblocks -framework CoreFoundation -framework SystemConfiguration idroid-dns.c -o idroid-dns-mac
+          codesign -f -s - --entitlements idroid-dns.entitlements idroid-dns-mac
+          file idroid-dns-mac
+      - uses: actions/upload-artifact@v7
+        with:
+          name: idroid-dns
+          path: idroid-dns-mac
+          if-no-files-found: error
+          retention-days: 3
+
   # A headless macOS userland (iDroid) on ARM64 Linux: the steps of ci.yml's macos-latest jobs.
   guest:
     name: Tests in a macOS guest (${{ matrix.toolkit }})
+    needs: guest-dns
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     strategy:
@@ -77,6 +108,16 @@ jobs:
           rm -rf tree
           echo "XCODE_ARCHIVE_URL=file://$RUNNER_TEMP/xcode.tar.zst" >> "$GITHUB_ENV"
 
+      - uses: actions/download-artifact@v8
+        if: matrix.toolkit == 'ShintoKosei'
+        with:
+          name: idroid-dns
+          path: ${{ runner.temp }}/idroid-dns
+
+      - name: Hand the DNS helper to ShintoKosei
+        if: matrix.toolkit == 'ShintoKosei'
+        run: sudo install -D -m 0755 "$RUNNER_TEMP/idroid-dns/idroid-dns-mac" /opt/idroid/guest/idroid-dns-mac
+
       - name: Provision macOS and Xcode (ShintoKosei)
         id: shinto
         if: matrix.toolkit == 'ShintoKosei'
@@ -120,6 +161,7 @@ jobs:
           esac
           SCRIPT
           bash "$RUNNER_TEMP/guest" 300 <<'GUEST'
+          xcodebuild -license accept
           git config --global --add safe.directory '*'
           sw_vers; uname -a; go version; go env GOOS GOARCH; git --version
           GUEST
@@ -250,6 +292,7 @@ jobs:
           output-dir: dist-cross
 
       - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
         with:
           name: dmg-cross-${{ matrix.toolkit }}
           path: dist-cross/**/*.dmg
@@ -307,7 +350,6 @@ jobs:
         run: |
           set -uo pipefail
           go build -o "$RUNNER_TEMP/verify-bundle" ./scripts/verify-packaged-bundle.go
-          # shellcheck disable=SC2016 # the inner bash expands $1
           check() { if "${@:2}" > "$RUNNER_TEMP/out" 2>&1; then echo "| $1 | ok |"; else echo "| $1 | **failed**: $(tail -n 1 "$RUNNER_TEMP/out" | tr '|' '/') |"; fi; }
           starts() { "$1" & local pid=$!; sleep 10; kill -0 "$pid" && kill "$pid"; }
           while IFS= read -r dmg; do
@@ -322,6 +364,7 @@ jobs:
               app=$(find "$mnt" -maxdepth 1 -name '*.app' | head -n 1)
               bin="$app/Contents/MacOS/GOrca"
               check 'codesign --verify --deep --strict' codesign --verify --deep --strict "$app"
+              # shellcheck disable=SC2016 # the inner bash expands $1
               check 'hardened runtime' bash -c 'codesign -dv "$1" 2>&1 | grep -q "flags=.*runtime"' _ "$app"
               for f in "$app" "$app/Contents/Resources/gorcad/gorcad" "$app/Contents/Resources/gorcad/gorca"; do
                 echo "| entitlements of ${f##*/} | $(codesign -d --entitlements - --xml "$f" 2>/dev/null | plutil -convert json -o - - 2>/dev/null | tr '|' '/') |"
