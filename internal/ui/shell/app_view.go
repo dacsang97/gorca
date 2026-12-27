@@ -29,7 +29,6 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/tabstrip"
 	"github.com/dacsang97/gorca/internal/ui/theme"
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/command"
 )
@@ -76,7 +75,9 @@ type App struct {
 	CopyText       func(text string)
 	BrowseFolder   func() (string, error)
 	// BrowseFiles opens the system's picker for files to attach; nil when there is none.
-	BrowseFiles         func() ([]string, error)
+	BrowseFiles func() ([]string, error)
+	// PickSavePath asks where to save a file, offering name; it answers "" when the owner cancels.
+	PickSavePath        func(name string) (string, error)
 	OnSwitchRemote      func(id string)
 	ListRemoteServers   func(context.Context) ([]orcarpc.SavedRemoteSummary, error)
 	AddRemoteServer     func(context.Context, string) error
@@ -108,6 +109,7 @@ type App struct {
 	machineRefresh     chan struct{}
 	firstCatalog       sync.Once
 	pendingToasts      []string
+	pendingNotices     []ui.Toast // toasts with more than a line of text
 	updates            updateNoticeState
 	wakingTabs         map[string]bool
 	sleepingWorkspaces map[string]bool
@@ -417,6 +419,14 @@ func (a *App) PostToast(msg string) {
 	a.InvalidateViews()
 }
 
+// notify shows a toast with a type, a description or an action. Any goroutine may call it.
+func (a *App) notify(t ui.Toast) {
+	a.mu.Lock()
+	a.pendingNotices = append(a.pendingNotices, t)
+	a.mu.Unlock()
+	a.InvalidateViews()
+}
+
 func (a *App) postUI(fn func()) {
 	if fn == nil {
 		return
@@ -550,63 +560,6 @@ func (a *App) UpdateTerminalTitle(handle, title string) {
 	if changed {
 		a.InvalidateViews()
 	}
-}
-
-// OpenTerminalFileLink opens a file or reveals a folder resolved by the terminal's host.
-func (a *App) OpenTerminalFileLink(wtID, terminalHandle, rawLink string) {
-	cl := a.Client()
-	if wtID == "" {
-		wtID = a.Store.Snapshot().ActiveWorktreeID
-	}
-	if cl == nil || wtID == "" || rawLink == "" {
-		return
-	}
-	go func() {
-		pathPart, line, col := orcarpc.SplitTerminalFileLocation(rawLink)
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		res, err := cl.FilesResolveTerminalPath(ctx, wtID, terminalHandle, pathPart)
-		if a.Client() != cl {
-			return
-		}
-		if err != nil || res == nil || !res.Exists {
-			a.PostToast("Could not resolve terminal path: " + pathPart)
-			return
-		}
-		targetWT := wtID
-		if res.Worktree != "" {
-			targetWT = strings.TrimPrefix(res.Worktree, "id:")
-		}
-		rel := res.RelativePath
-		if res.IsDirectory {
-			a.postUI(func() {
-				if a.Client() != cl {
-					return
-				}
-				wt := a.Store.Snapshot().WorktreeByID[targetWT]
-				if (rel != "" || (wt.Path != "" && wt.Path == res.AbsolutePath)) &&
-					a.Explorer.RevealDirectory(targetWT, rel) {
-					a.selectRightPanel(RightTabFiles, targetWT)
-					a.InvalidateViews()
-				} else if a.isLocalWorktree(cl, targetWT) && filepath.IsAbs(res.AbsolutePath) {
-					// Reveal rather than launch: a directory may be an app bundle.
-					mygo.Shell.ShowItemInFolder(res.AbsolutePath)
-				} else {
-					a.PostToast("Folder is outside the current workspace: " + pathPart)
-				}
-			})
-			return
-		}
-		if t := res.OpenTarget; rel == "" && t != nil && t.Kind == "absolute-file" && t.GrantID != "" {
-			// Files outside every workspace come back with a read-only grant.
-			a.openOutsideFile(cl, wtID, t.AbsolutePath, t.GrantID, max(line-1, 0), max(col-1, 0))
-			return
-		}
-		if rel == "" {
-			rel = pathPart
-		}
-		a.openFileAsync(targetWT, rel, max(line-1, 0), max(col-1, 0))
-	}()
 }
 
 // HandleAppShortcut routes allowed Cmd/Ctrl shortcuts intercepted while focus is inside a terminal.

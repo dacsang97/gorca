@@ -383,6 +383,13 @@ func main() {
 		})
 	}
 
+	app.PickSavePath = func(name string) (string, error) {
+		winMu.Lock()
+		w := win
+		winMu.Unlock()
+		return mygo.Dialog.Save(mygo.SaveDialogOptions{Parent: w, DefaultPath: name, CreateDirectories: true})
+	}
+
 	termMgr := terminalpane.NewManager(nil, terminalpane.ManagerCallbacks{
 		OnAppShortcut:        app.HandleAppShortcut,
 		OnOpenURL:            app.OpenAgentURL,

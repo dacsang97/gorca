@@ -216,7 +216,7 @@ func (a *App) openChatLink(machineID, worktreeID, link string) {
 	}
 	linkguard.Open(link, linkguard.Callbacks{
 		OpenSafeURL:  func(u string) { a.OpenAgentURL(worktreeID, u) },
-		OpenFilePath: func(p string) { a.OpenTerminalFileLink(worktreeID, "", p) },
+		OpenFilePath: func(p string) { a.openFileLink(machineID, worktreeID, "", chatLinkPath(link, p)) },
 		OnRejectedLink: func(_, reason string) {
 			a.PostToast("Blocked chat link: " + reason)
 		},
