@@ -4,20 +4,21 @@ import (
 	"strconv"
 
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 const (
 	// botsMinHeight keeps the Bots header and about one bot row when the seam is dragged up.
-	botsMinHeight = 88
+	botsMinHeight = 98
 	// projectsMinListHeight keeps about three project rows under the Projects header.
 	projectsMinListHeight = 120
 	// botsMaxStoredHeight bounds a saved Bots height, so a bad value cannot hide Projects.
 	botsMaxStoredHeight = 4000
 	// botsDefaultCapPercent is the Bots section's share of the sidebar until the seam is dragged.
 	botsDefaultCapPercent = 40
-	sectionHeaderHeight   = 30
+	sectionHeaderHeight   = uikit.SidebarHeaderH
 	// botsKeyStep is how far one arrow key press moves the focused seam.
 	botsKeyStep = 8
 )

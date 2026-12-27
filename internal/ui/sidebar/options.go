@@ -67,15 +67,15 @@ func (v *view) statusOptions() {
 	})
 }
 
-// options draws a section header's buttons for Activity and for the options.
-func (v *view) options() {
+// activityBell switches between Activity and Projects in a window without the app rail.
+func (v *view) activityBell() {
 	st, p := v.s, v.p
 	ui.Show(func() bool { return !v.railVisible() }, func() {
 		needsYou := ui.NewMemo(func() bool {
 			d := v.data.Get()
 			return !st.Activity && HasAttention(d.snap, d.machines, get(v.cb.BotHomes))
 		})
-		uikit.ActionIcon(icons.Bell, p, uikit.ActionIconProps{BoxSize: 22, GlyphSize: 14, TitleFunc: track(v, func() string {
+		uikit.HeaderIcon(icons.Bell, p, uikit.ActionIconProps{TitleFunc: track(v, func() string {
 			if st.Activity {
 				return "Turn off activity view"
 			}
@@ -87,6 +87,12 @@ func (v *view) options() {
 			return c
 		}}).OnClick(func() { st.SetActivity(!st.Activity) })
 	})
+}
+
+// optionsMenu draws the options of the view that shows. A quiet one waits for the header's hover,
+// but stays in sight while its menu is open or a filter narrows the list.
+func (v *view) optionsMenu(quiet bool) {
+	st, p := v.s, v.p
 	title := track(v, func() string {
 		if st.Activity {
 			return "Activity options"
@@ -94,7 +100,7 @@ func (v *view) options() {
 		return "Workspace options"
 	})
 	count := track(v, st.filterCount)
-	btn := uikit.ActionIcon(icons.Sliders, p, uikit.ActionIconProps{TitleFunc: title, BoxSize: 22, GlyphSize: 14, Active: st.optionsOpen.Get, Dot: func() (c style.Color) {
+	btn := uikit.HeaderIcon(icons.Sliders, p, uikit.ActionIconProps{TitleFunc: title, Active: st.optionsOpen.Get, Dot: func() (c style.Color) {
 		if count() > 0 {
 			c = p.Accent
 		}
@@ -105,6 +111,9 @@ func (v *view) options() {
 		}
 		return title()
 	})
+	if quiet {
+		btn.Style(uikit.HeaderReveal(func() bool { return st.optionsOpen.Get() || count() > 0 }))
+	}
 	btn.OnClick(func() {
 		st.optionsPage.Set("")
 		st.projectQuery.Set("")

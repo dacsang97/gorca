@@ -18,23 +18,27 @@ func RenderSidebar(s *State, cb Callbacks, active func() bool) {
 	cb.Embedded = uikit.Yes
 	v := newView(s, cb)
 	p := v.p
-	count := v.read(func() int { return len(s.Bots) + len(s.Groups) })
 	folded := v.read(func() bool { return s.Folded })
 	// A folded header keeps only its title and faces, as the list's controls have nothing to act on.
-	uikit.SectionHeaderFold("Bots", countText(count), p, uikit.SectionFold{
-		Collapsed: folded,
-		Label:     func() string { return choose(folded(), "Expand Bots", "Collapse Bots") },
-		OnToggle: func() {
-			v.change(func() {
-				s.Folded = !s.Folded
-				if s.Folded {
-					s.SearchOpen, s.Search = false, ""
-				}
-				s.saveLayout(cb)
-			})
+	uikit.SidebarSectionHeader(p, uikit.SidebarHeader{
+		Title: func() string { return "Bots" }, Fold: &uikit.SectionFold{
+			Collapsed: folded,
+			Label:     func() string { return choose(folded(), "Expand Bots", "Collapse Bots") },
+			OnToggle: func() {
+				v.change(func() {
+					s.Folded = !s.Folded
+					if s.Folded {
+						s.SearchOpen, s.Search = false, ""
+					}
+					s.saveLayout(cb)
+				})
+			},
+		}, Accessory: func() { ui.Show(folded, func() { v.foldedPreview(active) }, v.collapseAll) },
+		Quiet: func() {
+			ui.Show(v.read(func() bool { return !s.Folded && len(s.Bots) > 0 }), v.options)
 		},
-	}, func() { ui.Show(folded, func() { v.foldedPreview(active) }, v.collapseAll) },
-		func() { ui.Show(rx.Not(folded), func() { v.headerActions(count) }) })
+		Actions: func() { ui.Show(rx.Not(folded), v.headerActions) },
+	})
 
 	const (
 		nothing = iota
@@ -79,7 +83,7 @@ func (v *view) startBot(panel string) func() {
 // firstBot invites the owner to make a bot.
 func (v *view) firstBot() {
 	p := v.p
-	ui.Column().Style(fill, style.Padding(4, 8, 8, 8)).Children(func() {
+	ui.Column().Style(fill, style.Padding(4, uikit.SidebarInset, 6, uikit.SidebarInset)).Children(func() {
 		ui.Column().Style(fill, style.Radius(theme.RadiusMD), style.Padding(10), style.Gap(6), style.Background(p.BgSurface), style.BorderWidth(1), style.BorderColor(p.BorderSubtle)).Children(func() {
 			ui.Row().Style(fill, style.Align(style.Center)).Children(func() {
 				ui.Text("Your AI teammate").Style(style.FontSize(theme.FontBase), semibold, style.TextColor(p.TextPrimary), grow, oneLine)
@@ -96,27 +100,21 @@ func (v *view) firstBot() {
 	})
 }
 
-// headerActions draws the Bots header's controls: options, search, templates and New.
-func (v *view) headerActions(count func() int) {
+// headerActions draws the Bots header's lasting controls: search and New.
+func (v *view) headerActions() {
 	s, p := v.s, v.p
-	some := func() bool { return count() > 0 }
-	ui.Show(v.read(func() bool { return len(s.Bots) > 0 }), v.options)
-	ui.Show(some, func() {
-		uikit.ActionIcon(icons.Search, p, uikit.ActionIconProps{Title: "Search bots", BoxSize: theme.ControlSM, GlyphSize: 14, Active: v.read(func() bool { return s.SearchOpen })}).
+	ui.Show(v.read(func() bool { return len(s.Bots)+len(s.Groups) > 0 }), func() {
+		uikit.HeaderIcon(icons.Search, p, uikit.ActionIconProps{Title: "Search bots", Active: v.read(func() bool { return s.SearchOpen })}).
 			Key("bots-search").OnClick(func() { v.change(func() { s.SearchOpen, s.Search = !s.SearchOpen, "" }) })
 	})
-	ui.Show(v.read(func() bool { return s.Unavailable == "" }), func() {
-		uikit.ActionIcon(icons.Layers, p, uikit.ActionIconProps{Title: "Bot templates", BoxSize: theme.ControlSM, GlyphSize: 14}).
-			Key("browse-bot-templates").OnClick(func() { v.change(v.startBot("template")) })
-		ui.Show(some, v.newMenu, func() { v.panelIcon("Create a bot", icons.Plus, v.startBot("")) })
-	})
+	ui.Show(v.read(func() bool { return s.Unavailable == "" }), v.newMenu)
 }
 
 func (v *view) newMenu() {
 	s, p, cb := v.s, v.p, v.cb
 	open := ui.NewSignal(false)
 	menu := ui.MenuBase(open)
-	uikit.StyleActionIcon(menu.Trigger.Key("bots-add"), icons.Plus, p, uikit.ActionIconProps{Title: "New bot or group", BoxSize: theme.ControlSM, GlyphSize: 16, Active: open.Get})
+	uikit.StyleHeaderIcon(menu.Trigger.Key("bots-add"), icons.Plus, p, uikit.ActionIconProps{Title: "New bot or group", Active: open.Get})
 	menu.Popup(func(panel ui.Element) {
 		uikit.StyleMenuPopup(panel, 222, p)
 		row := func(icon *ui.SVG, label string, disabled func() bool, run func()) {
@@ -157,11 +155,7 @@ func (v *view) collapseAll() {
 		return !slices.ContainsFunc(s.foldableBots(), func(id string) bool { return !s.Collapsed[id] })
 	})
 	ui.Show(v.read(func() bool { return !s.SearchOpen && len(s.foldableBots()) > 0 }), func() {
-		uikit.ActionIcon(icons.ChevronsDownUp, v.p, uikit.ActionIconProps{
-			Glyph:     func() *ui.SVG { return choose(all(), icons.ChevronsUpDown, icons.ChevronsDownUp) },
-			TitleFunc: func() string { return choose(all(), "Expand all bots", "Collapse all bots") },
-			BoxSize:   20, GlyphSize: 13,
-		}).Key("bots-collapse-all").OnClick(func() {
+		uikit.CollapseAllIcon(v.p, all, func() string { return choose(all(), "Expand all bots", "Collapse all bots") }).Key("bots-collapse-all").OnClick(func() {
 			v.change(func() {
 				fold := !ui.Untrack(all)
 				for _, id := range s.foldableBots() {
@@ -221,7 +215,7 @@ func (v *view) list(active func() bool) {
 	}, &s.Rev)
 	rows := rx.DeriveDeep(func() []listRow { return listed.Get().rows })
 	visible := func() []string { return listed.Peek().visible }
-	ui.Column().Style(fill, style.Padding(4, 8, 8, 8), style.Gap(4)).Children(func() {
+	ui.Column().Style(fill, style.Padding(0, uikit.SidebarInset, 4, uikit.SidebarInset), style.Gap(2)).Children(func() {
 		ui.Show(func() bool { s.Rev.Track(); return s.SearchOpen || !rx.On(cb.Embedded) }, func() {
 			v.input(func() string { return s.Search }, func(q string) { s.Search = q }, uikit.InputProps{Label: "Search bots and chats", Placeholder: "Search bots and chats", Clearable: true, Variant: uikit.FieldSidebarSearch}).Key("bot-search")
 		})
@@ -236,7 +230,7 @@ func (v *view) list(active func() bool) {
 			}
 			bot := func() botRow { return row.Get().bot }
 			v.botRow(bot, ago, visible)
-			ui.Show(func() bool { return bot().expanded }, func() { v.botChats(bot, ago) })
+			ui.Show(func() bool { return len(bot().chats)+len(bot().older) > 0 }, func() { v.botChats(bot, ago) })
 		})
 		ui.Show(func() bool { return len(rows.Get()) == 0 }, func() {
 			ui.Show(v.read(func() bool { return s.view.hidePaused || s.view.hideSleeping }), func() {
@@ -245,7 +239,7 @@ func (v *view) list(active func() bool) {
 					s.saveLayout(cb)
 				})
 			})
-			ui.Text("No matches").Style(v.small(v.p.TextMuted))
+			ui.Text("No matches").Style(style.Padding(6, 8), v.small(v.p.TextMuted))
 		})
 	})
 }
@@ -306,7 +300,7 @@ func (v *view) foldedPreview(active func() bool) {
 		return faces
 	}, &v.s.Rev)
 	ring := func(col style.Color) style.Attr { return style.Of(style.BorderWidth(1.5), style.BorderColor(col)) }
-	ui.Row().Key("bots-folded-preview").Style(style.Gap(3), style.Align(style.Center), grow, style.Overflow(style.Clip), style.Padding(0, 0, 0, 2)).Children(func() {
+	ui.Row().Key("bots-folded-preview").Style(style.Gap(3), style.Align(style.Center), style.MinWidth(0), style.Overflow(style.Clip), style.Padding(0, 0, 0, 2)).Children(func() {
 		ui.ForStore(faces, func(f preview) string { return f.id }, func(row *ui.Store[preview]) {
 			label := func() string { return row.Get().label }
 			id := row.Peek().id

@@ -281,11 +281,8 @@ func (l *projectList) header() {
 	})
 	count := ui.NewMemo(func() string {
 		m := l.model.Get()
-		switch {
-		case m.filtered:
+		if m.filtered {
 			return strconv.Itoa(m.count) + " / " + strconv.Itoa(m.total)
-		case m.count > 0:
-			return strconv.Itoa(m.count)
 		}
 		return ""
 	})
@@ -295,56 +292,40 @@ func (l *projectList) header() {
 		}
 		return "Collapse " + title()
 	}
-	heading := func() {
-		ui.Text(title).Style(style.FontSize(theme.FontXS+0.5), weight(theme.WeightSemibold), style.TextColor(p.TextMuted), style.SingleLine(true))
-		ui.Show(func() bool { return count.Get() != "" }, func() {
-			ui.Text(count).Style(style.FontSize(theme.FontXS), weight(theme.WeightMedium), tabularNums, style.TextColor(p.TextMuted), style.Opacity(0.85), style.SingleLine(true))
-		})
-	}
-	// uikit's section headers have a fixed title and fold for good or not at
-	// all; this one keeps its buttons, and their popovers, as either changes.
-	ui.Row().Group().Style(fillWidth, style.Height(sectionHeaderHeight), style.Padding(0, 5, 0, 8), style.When(l.botsShown, style.PaddingLeft(4)),
-		style.Gap(6), style.Align(style.Center), style.NoShrink(true), style.Background(p.BgSidebar)).Children(func() {
-		ui.Row().Style(style.Gap(5), style.Align(style.Center), grow).Children(func() {
-			ui.Show(l.botsShown, func() {
-				ui.ButtonBase().Label(foldLabel).Tooltip(foldLabel).OnClick(func() {
-					st.ProjectsFolded = !ui.Untrack(l.projectsFolded)
-					st.Rev.Touch()
-					saveOptions(l.cb)
-				}).Style(style.Height(22), style.Padding(0, 4), style.Radius(theme.RadiusSM), style.MinWidth(0), pointer, style.Hover(style.Background(p.FillTertiary))).Children(func() {
-					ui.Row().Style(style.Gap(5), style.Align(style.Center), style.MinWidth(0)).Children(func() {
-						heading()
-						uikit.Chevron(func() bool { return !l.projectsFolded() }, 12, p.TextMuted).Style(style.Opacity(func() float32 {
-							if l.projectsFolded() {
-								return 1
-							}
-							return 0
-						}), style.GroupHover(style.Opacity(1)))
-					})
-				})
-			}, heading)
-		})
-		ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-			l.options()
-			l.projectActions()
-		})
+	uikit.SidebarSectionHeader(p, uikit.SidebarHeader{
+		Title: title, Count: count.Get,
+		Fold: &uikit.SectionFold{Enabled: l.botsShown, Collapsed: l.projectsFolded, Label: foldLabel, OnToggle: func() {
+			st.ProjectsFolded = !ui.Untrack(l.projectsFolded)
+			st.Rev.Touch()
+			saveOptions(l.cb)
+		}},
+		Accessory: l.collapseAllProjects,
+		Quiet: func() {
+			l.optionsMenu(true)
+			uikit.HeaderIcon(icons.FolderPlus, p, uikit.ActionIconProps{Title: "Add project", Tooltip: "Open project folder (⌘O)"}).
+				Style(uikit.HeaderReveal(nil)).OnClick(func() { run(l.cb.OnBrowseProject) })
+		},
+		Actions: func() {
+			l.activityBell()
+			l.newWorkspaceMenu()
+		},
 	})
 }
 
-// projectActions folds every section, adds a project and creates a workspace.
-func (l *projectList) projectActions() {
-	st, p, cb := l.s, l.p, l.cb
-	expanded := ui.NewMemo(func() bool {
-		return slices.ContainsFunc(l.model.Get().folds, func(key string) bool { return !st.collapsedProjects[key] })
+// collapseAllProjects folds or unfolds every project of an open list.
+func (l *projectList) collapseAllProjects() {
+	st := l.s
+	allFolded := ui.NewMemo(func() bool {
+		return !slices.ContainsFunc(l.model.Get().folds, func(key string) bool { return !st.collapsedProjects[key] })
 	})
-	ui.Show(func() bool { return len(l.model.Get().folds) > 0 && !st.workspaceFilterActive() }, func() {
-		uikit.ActionIcon(nil, p, uikit.ActionIconProps{BoxSize: 20, GlyphSize: 13, TitleFunc: func() string {
-			if expanded.Get() {
-				return "Collapse all"
+	ui.Show(func() bool { return !l.projectsFolded() && len(l.model.Get().folds) > 0 && !st.workspaceFilterActive() }, func() {
+		uikit.CollapseAllIcon(l.p, allFolded.Get, func() string {
+			if allFolded.Get() {
+				return "Expand all"
 			}
-			return "Expand all"
-		}, Glyph: chevronGlyph(expanded.Get)}).OnClick(func() {
-			fold := expanded.Peek()
+			return "Collapse all"
+		}).OnClick(func() {
+			fold := !allFolded.Peek()
 			for _, key := range l.model.Peek().folds {
 				if st.collapsedProjects[key] != fold {
 					st.toggleProjectSection(key)
@@ -352,12 +333,15 @@ func (l *projectList) projectActions() {
 			}
 		})
 	})
-	uikit.ActionIcon(icons.FolderPlus, p, uikit.ActionIconProps{Title: "Add project", Tooltip: "Open project folder (⌘O)", BoxSize: 22, GlyphSize: 14}).
-		OnClick(func() { run(cb.OnBrowseProject) })
+}
+
+// newWorkspaceMenu picks the project a new workspace starts in.
+func (l *projectList) newWorkspaceMenu() {
+	st, p, cb := l.s, l.p, l.cb
 	if cb.OnOpenMachineProject == nil && cb.OnCreateSpace == nil {
 		return
 	}
-	btn := uikit.ActionIcon(icons.Plus, p, uikit.ActionIconProps{Title: "New workspace", BoxSize: 22, GlyphSize: 14})
+	btn := uikit.HeaderIcon(icons.Plus, p, uikit.ActionIconProps{Title: "New workspace", Active: st.newWorkspaceMenu.Get})
 	btn.OnClick(func() { st.newWorkspaceMenu.Set(!st.newWorkspaceMenu.Peek()) })
 	ui.PopoverBase(btn, st.newWorkspaceMenu, func(panel ui.Element) {
 		uikit.StyleMenuPopup(panel, 240, p)

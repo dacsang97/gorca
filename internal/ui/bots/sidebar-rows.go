@@ -96,11 +96,20 @@ func (v *view) botRows(active bool) []botRow {
 }
 
 func (v *view) botRow(row func() botRow, ago clock, visible func() []string) {
-	p, id := v.p, ui.Untrack(row).id
+	id := ui.Untrack(row).id
 	name := func() string { return row().name }
-	active := style.Background(p.BgActive)
-	card := ui.Row().Key("bot-card-"+id).Style(fill, style.Align(style.Center), style.Radius(theme.RadiusMD), style.Padding(0, 4, 0, 0), v.hoverFill(),
-		style.When(func() bool { return row().current }, active, style.Hover(active)))
+	card := v.sidebarCard(sidebarCard{
+		key: "bot-card-" + id, buttonKey: "bot-row-" + id, name: name,
+		host: func() string { return row().host }, line: func() string { return row().line }, at: func() int64 { return row().at },
+		current: func() bool { return row().current }, standing: func() standing { return row().standing },
+		asks: func() string { return "Needs you" }, waiting: func() int { return row().waiting },
+		picture: func() {
+			v.botFace(func() face { return row().face }, sidebarPicture).Style(style.Radius(theme.RadiusSM), style.NoShrink(true))
+		},
+		open:       func() { v.openBot(id) },
+		controlled: func() bool { return row().foldable && !row().searching },
+		controls:   func() []ui.Element { return v.botRowControls(row) },
+	}, ago)
 	// A bot moves by its menu, or by dragging its row onto another to land just before that one.
 	over := ui.NewSignal(false)
 	card.ContextMenu(func(m *ui.Menu) { v.botRowMenu(m, id, visible()) }).
@@ -114,51 +123,30 @@ func (v *view) botRow(row func() botRow, ago clock, visible func() []string) {
 				}
 			})
 		}).
-		Style(style.When(over, style.BorderWidth(1), style.BorderColor(p.Accent)))
-	card.Children(func() {
-		ui.ButtonBase().Key("bot-row-"+id).Label(name).Style(grow, style.Padding(6, 4, 6, 8), style.Cursor(style.CursorPointer)).
-			OnClick(func() { v.change(func() { v.openBot(id) }) }).
-			Children(func() {
-				ui.Row().Style(fill, style.Gap(8), style.Align(style.Center)).Children(func() {
-					v.botFace(func() face { return row().face }, 32).Style(style.Radius(theme.RadiusSM))
-					ui.Column().Style(grow, style.Gap(2)).Children(func() {
-						ui.Row().Style(fill, style.Align(style.Center), style.Gap(4)).Children(func() {
-							ui.Text(name).Style(grow, oneLine, style.FontSize(theme.FontBase), medium, style.TextColor(p.TextPrimary))
-							v.age(ago, func() int64 { return row().at })
-						})
-						ui.Row().Style(fill, style.Align(style.Center), style.Gap(4)).Children(func() {
-							ui.Show(func() bool { return row().host != "" }, func() {
-								ui.Row().Style(style.Align(style.Center), style.Gap(3), style.NoShrink(true)).Children(func() {
-									ui.Icon(icons.Server).Style(square(11), style.TextColor(p.TextMuted))
-									ui.Text(func() string { return row().host }).Style(v.small(p.TextMuted), style.NoShrink(true))
-								})
-							})
-							ui.Text(func() string { return row().line }).Style(v.small(p.TextMuted), oneLine, grow, style.MinWidth(0),
-								style.When(func() bool { return row().standing == botAsking }, style.TextColor(p.Warning)))
-						})
-					})
-				})
-			})
-		waiting := func() int { return row().waiting }
-		ui.Show(func() bool { return waiting() > 0 }, func() {
-			uikit.Tag(countText(waiting), p, uikit.TagProps{Tone: uikit.ToneWarning, Round: true, Tabular: true})
-		}, func() {
-			v.standingMark(func() standing { return row().standing }, "Needs you")
-		})
-		ui.Show(func() bool { return row().foldable && !row().searching }, func() {
-			expanded := func() bool { return row().expanded }
-			uikit.ActionIcon(icons.ChevronRight, p, uikit.ActionIconProps{
-				Glyph:     chevron(expanded),
-				TitleFunc: func() string { return choose(expanded(), "Collapse ", "Expand ") + name() },
-				BoxSize:   22, GlyphSize: 14,
-			}).Key("fold-" + id).OnClick(func() {
-				v.change(func() {
-					setFlag(&v.s.Collapsed, id, ui.Untrack(expanded))
-					v.s.saveLayout(v.cb)
-				})
-			})
+		Style(style.When(over, style.BorderWidth(1), style.BorderColor(v.p.Accent)))
+}
+
+// botRowControls start a chat with a bot and fold its chats.
+func (v *view) botRowControls(row func() botRow) []ui.Element {
+	id := ui.Untrack(row).id
+	expanded := func() bool { return row().expanded }
+	add := uikit.ActionIcon(icons.Plus, v.p, uikit.ActionIconProps{
+		TitleFunc: func() string { return "New chat with " + row().name }, Tooltip: "New chat",
+		BoxSize: theme.ControlXS, GlyphSize: 14, Disabled: v.busy("new-chat"),
+	})
+	add.Key("new-chat-" + id).OnClick(func() { v.change(func() { v.newChat(row) }) })
+	fold := uikit.ActionIcon(nil, v.p, uikit.ActionIconProps{
+		Glyph:     chevron(expanded),
+		TitleFunc: func() string { return choose(expanded(), "Collapse ", "Expand ") + row().name },
+		BoxSize:   theme.ControlXS, GlyphSize: 14,
+	})
+	fold.Key("fold-" + id).OnClick(func() {
+		v.change(func() {
+			setFlag(&v.s.Collapsed, id, ui.Untrack(expanded))
+			v.s.saveLayout(v.cb)
 		})
 	})
+	return []ui.Element{add, fold}
 }
 
 // standingMark is a warning sign, with asks as its tooltip, while the owner is waited for, and a
@@ -193,7 +181,7 @@ func (v *view) botChats(row func() botRow, ago clock) {
 			v.chatRow(ch.Get, ago, false, func() { v.openChat(id, chatID, ch.Peek().home) }, v.deleteChat(id))
 			workers := ui.NewMemoFunc(func() []Work { return chatWorkers(chatID) }, slices.Equal)
 			ui.Show(func() bool { return len(workers.Get()) > 0 }, func() {
-				ui.Column().Key("sidebar-workers-"+chatID).Style(fill, style.Padding(0, 0, 0, 14), style.Gap(2)).Children(func() {
+				ui.Column().Key("sidebar-workers-"+chatID).Style(fill, style.Padding(0, 0, 0, sidebarWorkerIndent), style.Gap(2)).Children(func() {
 					ui.For(workers.Get, workKey, func(w Work) {
 						v.sidebarWorkerRow(id, w)
 					})
@@ -201,12 +189,7 @@ func (v *view) botChats(row func() botRow, ago clock) {
 			})
 		})
 	}
-	ui.Column().Style(fill, style.Padding(0, 0, 0, 12), style.Gap(4)).Children(func() {
-		ui.Show(func() bool { return !row().searching }, func() {
-			uikit.Button("New chat", v.p, uikit.ButtonProps{Icon: icons.Plus, Variant: uikit.BtnGhost, Block: true, AlignStart: true, Size: theme.SizeSM, Disabled: v.busy("new-chat")}).
-				Label(func() string { return "New chat with " + row().name }).
-				Key("new-chat-" + id).OnClick(func() { v.change(func() { v.newChat(row) }) })
-		})
+	ui.Column().Style(fill, style.Padding(2, 0, 6, sidebarChatIndent), style.Gap(4)).Children(func() {
 		list(func(b botRow) []chatRow { return b.chats })
 		ui.Show(func() bool { return len(row().older) > 0 }, func() {
 			shown := func() bool { return row().showOlder }
@@ -216,7 +199,12 @@ func (v *view) botChats(row func() botRow, ago clock) {
 				}
 				return fmt.Sprintf("Show %d older", len(row().older))
 			}
-			v.styleGhost(ui.ButtonBase().Label(label), ghost{icon: chevron(shown), text: label, block: true}).
+			v.sidebarLine(ui.ButtonBase().Label(label), nil).Children(func() {
+				ui.Row().Style(fill, style.Align(style.Center), style.Gap(6)).Children(func() {
+					lineIcon(func() { ui.Icon(chevron(shown)).Style(square(12), style.TextColor(v.p.TextMuted)) })
+					ui.Text(label).Style(grow, v.small(v.p.TextMuted), oneLine)
+				})
+			}).
 				Key("older-" + id).OnClick(func() { v.change(func() { setFlag(&v.s.ShowOlder, id, !ui.Untrack(shown)) }) })
 			ui.Show(shown, func() { list(func(b botRow) []chatRow { return b.older }) })
 		})
@@ -262,10 +250,7 @@ func (v *view) chatRow(row func() chatRow, ago clock, preview bool, open func(),
 	}()
 	label := func() string { return row().label }
 	answered := func() bool { return preview && row().answer != "" }
-	active := style.Background(p.BgActive)
-	b := ui.ButtonBase().Key("chat-"+ui.Untrack(row).id).Label(label).
-		Style(fill, style.Height(24), style.Padding(0, 6), style.Radius(theme.RadiusSM), style.Cursor(style.CursorPointer), v.hoverFill(),
-			style.When(func() bool { return row().active }, active, style.Hover(active))).
+	b := v.sidebarLine(ui.ButtonBase().Key("chat-"+ui.Untrack(row).id).Label(label), func() bool { return row().active }).
 		OnClick(func() { v.change(open) })
 	// The row's actions show while the pointer or the focus is on it, and for as
 	// long as their menu is open.
@@ -285,18 +270,28 @@ func (v *view) chatRow(row func() chatRow, ago clock, preview bool, open func(),
 	}
 	b.Children(func() {
 		ui.Row().Style(fill, style.Align(style.Center), style.Gap(6)).Children(func() {
-			v.chatMark(row)
+			lineIcon(func() { v.chatMark(row) })
 			ui.Text(label).Style(grow, v.small(p.TextPrimary), oneLine, style.When(func() bool { return row().active || row().unseen }, semibold))
 			ui.Show(func() bool { return row().unseen }, func() {
 				ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(p.TextPrimary)).Tooltip("Unread")
 			})
-			v.age(ago, func() int64 { return row().at })
-			if del != nil {
+			// The actions take the time's place, so the title keeps its width.
+			timeSpot(func() {
+				ui.Row().Style(style.Opacity(func() float32 {
+					if del != nil && offered() {
+						return 0
+					}
+					return 1
+				})).Children(func() { v.age(ago, func() int64 { return row().at }) })
+				if del == nil {
+					return
+				}
 				ui.Show(offered, func() {
 					lit := style.Background(p.FillSecondary)
 					menu := ui.MenuBase(menuOpen)
 					menu.Trigger.Key("chat-actions-"+id).Label(func() string { return "Chat actions for " + row().label }).Tooltip("Chat actions").
-						Style(square(20), style.NoShrink(true), style.Radius(theme.RadiusXS), style.Align(style.Center), style.Justify(style.Center),
+						Style(style.Position(style.Absolute), style.Right(-3), style.Top(style.Percent(50)), style.Translate(0, -10),
+							square(20), style.NoShrink(true), style.Radius(theme.RadiusXS), style.Align(style.Center), style.Justify(style.Center),
 							style.Cursor(style.CursorPointer), style.Hover(lit), style.When(menuOpen.Get, lit)).
 						Children(func() { ui.Icon(icons.MoreHorizontal).Style(square(14), style.TextColor(p.TextSecondary)) })
 					menu.Popup(func(panel ui.Element) {
@@ -305,7 +300,7 @@ func (v *view) chatRow(row func() chatRow, ago clock, preview bool, open func(),
 						uikit.MenuRow(menu, icons.Trash, "Delete chat", "", true, nil, p).OnClick(func() { v.change(func() { v.s.Confirm = confirm }) })
 					})
 				})
-			}
+			})
 		})
 		if preview {
 			ui.Show(answered, func() {
@@ -365,10 +360,7 @@ func (v *view) sidebarWorkerRow(botID string, w Work) {
 		v.s.Rev.Track()
 		return w.SessionID != "" && v.s.SelectedID == botID && v.s.Tab == TabChat && v.s.ChatID == w.SessionID
 	}
-	active := style.Background(p.BgActive)
-	ui.ButtonBase().Key("sidebar-worker-"+w.DispatchID).Label(title).
-		Style(fill, style.Height(22), style.Padding(0, 6), style.Radius(theme.RadiusSM), style.Cursor(style.CursorPointer), v.hoverFill(),
-			style.When(isSelected, active, style.Hover(active))).
+	v.sidebarLine(ui.ButtonBase().Key("sidebar-worker-"+w.DispatchID).Label(title), isSelected).
 		OnClick(func() {
 			if targetSession != "" {
 				v.change(func() {
@@ -382,14 +374,16 @@ func (v *view) sidebarWorkerRow(botID string, w Work) {
 		}).
 		Children(func() {
 			ui.Row().Style(fill, style.Align(style.Center), style.Gap(6)).Children(func() {
-				switch w.WorkerStatus {
-				case "needs-you":
-					ui.Icon(icons.ChatQuestion).Style(square(12), style.TextColor(p.Warning)).Tooltip("Needs you")
-				case "running", "working":
-					uikit.Spinner(11, p.TextSecondary)
-				default:
-					ui.Icon(icons.Layers).Style(square(12), style.TextColor(p.TextMuted))
-				}
+				lineIcon(func() {
+					switch w.WorkerStatus {
+					case "needs-you":
+						ui.Icon(icons.ChatQuestion).Style(square(sidebarLineIcon), style.TextColor(p.Warning)).Tooltip("Needs you")
+					case "running", "working":
+						uikit.Spinner(sidebarLineIcon, p.TextSecondary)
+					default:
+						ui.Icon(icons.Layers).Style(square(sidebarLineIcon), style.TextColor(p.TextMuted))
+					}
+				})
 				ui.Text(title).Style(grow, v.small(p.TextSecondary), oneLine, style.When(isSelected, semibold, style.TextColor(p.TextPrimary)))
 			})
 		})

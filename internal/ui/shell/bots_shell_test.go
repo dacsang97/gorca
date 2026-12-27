@@ -337,7 +337,8 @@ func TestWorkspaceTemplateGallery(t *testing.T) {
 		}
 		tester.Frame()
 	}
-	click("Bot templates")
+	click("New bot or group")
+	click("Browse templates")
 	if !tester.HasText("Search templates") || !tester.HasText("Use template") {
 		t.Fatal(tester.Texts())
 	}

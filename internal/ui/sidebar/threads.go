@@ -136,7 +136,6 @@ type threadsModel struct {
 	// projects are the threads' projects, by machine and workspace.
 	projects map[string]threadProject
 	counts   [threadGroups]int
-	open     int // threads that are not history
 	// searching reports a filter, which shows every section unfolded.
 	searching, loading bool
 }
@@ -191,9 +190,6 @@ func (v *view) newThreadList() *threadList {
 				m.order = append(m.order, threadRef{header: true, group: g})
 			}
 			m.counts[g]++
-			if !row.Closed {
-				m.open++
-			}
 			if !m.searching && st.threadGroupFolded(g) {
 				continue
 			}
@@ -232,12 +228,7 @@ func (l *threadList) render() {
 		ui.Show(func() bool { return folded() || l.projectsFolded() }, func() { theme.HDivider(p.BorderSubtle) }, func() {
 			l.sectionSeam(wrap, "Resize projects and threads", -1, &st.ThreadsHeight)
 		})
-		uikit.SectionHeaderFold("Threads", func() string {
-			if n := l.model.Get().open; n > 0 {
-				return strconv.Itoa(n)
-			}
-			return ""
-		}, p, uikit.SectionFold{
+		uikit.SidebarSectionHeader(p, uikit.SidebarHeader{Title: func() string { return "Threads" }, Fold: &uikit.SectionFold{
 			Collapsed: folded,
 			Label: func() string {
 				if folded() {
@@ -250,12 +241,12 @@ func (l *threadList) render() {
 				st.Rev.Touch()
 				saveOptions(l.cb)
 			},
-		}, nil, func() {
+		}, Actions: func() {
 			if l.cb.OnStartThread != nil {
 				l.newThreadButtons()
 			}
 			l.displayMenu()
-		})
+		}})
 		ui.Show(func() bool { return !folded() }, func() {
 			ui.Show(func() bool { return len(order.Get()) > 0 }, func() {
 				ui.ScrollView().Key("sidebar-threads").Style(fillWidth, style.Grow(1), style.MinHeight(0), style.PaddingBottom(4)).Children(func() {
@@ -337,9 +328,9 @@ func (l *threadList) newThreadButtons() {
 		}
 		cb.OnStartThread(machine, workspace)
 	}
-	uikit.ActionIcon(icons.Rename, p, uikit.ActionIconProps{Title: "New thread", Tooltip: "New thread", BoxSize: 22, GlyphSize: 14, Disabled: busy}).
+	uikit.HeaderIcon(icons.Rename, p, uikit.ActionIconProps{Title: "New thread", Tooltip: "New thread", Disabled: busy}).
 		OnClick(func() { start("", "") })
-	btn := uikit.ActionIcon(icons.ChevronDown, p, uikit.ActionIconProps{Title: "New thread in…", Tooltip: "New thread in…", BoxSize: 22, GlyphSize: 14, Active: st.threadPickerOpen.Get, Disabled: busy})
+	btn := uikit.HeaderIcon(icons.ChevronDown, p, uikit.ActionIconProps{Title: "New thread in…", Tooltip: "New thread in…", Active: st.threadPickerOpen.Get, Disabled: busy})
 	btn.OnClick(func() {
 		st.threadPickerQuery.Set("")
 		st.threadPickerOpen.Set(!st.threadPickerOpen.Peek())
@@ -397,7 +388,7 @@ func (l *threadList) newThreadButtons() {
 // displayMenu chooses what a thread's row shows.
 func (l *threadList) displayMenu() {
 	st, p := l.s, l.p
-	btn := uikit.ActionIcon(icons.Sliders, p, uikit.ActionIconProps{Title: "Thread display", Tooltip: "Thread display", BoxSize: 22, GlyphSize: 14, Active: st.threadDisplayOpen.Get})
+	btn := uikit.HeaderIcon(icons.Sliders, p, uikit.ActionIconProps{Title: "Thread display", Tooltip: "Thread display", Active: st.threadDisplayOpen.Get})
 	btn.OnClick(func() { st.threadDisplayOpen.Set(!st.threadDisplayOpen.Peek()) })
 	ui.PopoverBase(btn, st.threadDisplayOpen, func(panel ui.Element) {
 		uikit.StyleMenuPopup(panel, 220, p)
@@ -448,7 +439,7 @@ func (l *threadList) groupRow(g threadGroup) {
 				return "Expand " + g.title() + " threads"
 			}
 			return "Collapse " + g.title() + " threads"
-		}).Style(fillWidth, style.PaddingLeft(4), style.PaddingRight(6), style.Height(theme.ControlSM), style.Radius(theme.RadiusSM), pointer, hoverFill(p.BgHover)).
+		}).Style(fillWidth, style.PaddingLeft(uikit.SidebarTextInset-uikit.SidebarInset), style.PaddingRight(6), style.Height(theme.ControlSM), style.Radius(theme.RadiusSM), pointer, hoverFill(p.BgHover)).
 			OnClick(func() {
 				if st.threadFolds == nil {
 					st.threadFolds = make(map[threadGroup]bool)

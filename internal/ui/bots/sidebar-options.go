@@ -23,9 +23,9 @@ func (v *view) options() {
 	open := ui.NewSignal(false)
 	changed := v.read(func() bool { return o.changed() })
 	menu := ui.MenuBase(open)
-	uikit.StyleActionIcon(menu.Trigger.Key("bot-options"), icons.Sliders, p, uikit.ActionIconProps{
-		Title: "Bot options", Tooltip: "Bot options", Active: func() bool { return open.Get() || changed() }, BoxSize: theme.ControlSM, GlyphSize: 14,
-	})
+	uikit.StyleHeaderIcon(menu.Trigger.Key("bot-options"), icons.Sliders, p, uikit.ActionIconProps{
+		Title: "Bot options", Tooltip: "Bot options", Active: func() bool { return open.Get() || changed() },
+	}).Style(uikit.HeaderReveal(func() bool { return open.Get() || changed() }))
 	// A choice closes the menu, which shows the options as they are when it opens.
 	menu.Popup(func(panel ui.Element) {
 		uikit.StyleMenuPopup(panel, 210, p)
