@@ -81,6 +81,40 @@ func TestBotAutomationFlagsBecomeOrcasTarget(t *testing.T) {
 	}
 }
 
+func TestBotAutomationDeadlineTimezone(t *testing.T) {
+	for _, tc := range []struct {
+		name, by, zone string
+		want           time.Time
+	}{
+		{"named zone", "2099-07-15T09:30", "America/New_York", time.Date(2099, 7, 15, 13, 30, 0, 0, time.UTC)},
+		{"absolute offset wins", "2099-07-15T09:30:00+02:00", "America/New_York", time.Date(2099, 7, 15, 7, 30, 0, 0, time.UTC)},
+		{"local date", "2099-07-15", "", time.Date(2099, 7, 15, 0, 0, 0, 0, time.Local)},
+		{"invalid date", "2099-02-30", "America/New_York", time.Time{}},
+		{"invalid zone", "2099-07-15", "Not/AZone", time.Time{}},
+		{"past date", "2001-01-01", "America/New_York", time.Time{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := []string{"automations", "create", "--bot", "Alpha", "--name", "Call", "--prompt", "Call Nora", "--once", "--by", tc.by}
+			if tc.zone != "" {
+				args = append(args, "--timezone", tc.zone)
+			}
+			pm, err := prepareAutomation(t, nil, args...)
+			if tc.want.IsZero() {
+				if err == nil {
+					t.Fatalf("accepted invalid deadline %q", tc.by)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := pm["once"].(map[string]any)["by"]; got != tc.want.UnixMilli() {
+				t.Fatalf("deadline = %v, want %d (%v)", got, tc.want.UnixMilli(), tc.want)
+			}
+		})
+	}
+}
+
 func TestBotAutomationEditSendsTheWholeTarget(t *testing.T) {
 	var asked []string
 	tr := &cliTransport{callFn: func(_ context.Context, method string, params any) (json.RawMessage, string, *CLIError) {

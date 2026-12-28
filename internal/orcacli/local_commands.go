@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	_ "time/tzdata" // Resolve IANA zones on clients without system tzdata.
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/orcaskills"
@@ -779,6 +780,29 @@ var botAutomationNotWithFlags = []struct{ key, flag string }{
 	{"permissionMode", "permission-mode"},
 }
 
+func parseAutomationDeadline(raw, timezone string) (time.Time, *CLIError) {
+	raw = strings.TrimSpace(raw)
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t, nil
+	}
+
+	loc := time.Local
+	if timezone != "" {
+		var err error
+		loc, err = time.LoadLocation(timezone)
+		if err != nil {
+			return time.Time{}, newCLIError("invalid_argument", "--timezone must be a valid IANA time zone, such as America/New_York", nil)
+		}
+	}
+	raw = strings.Replace(raw, " ", "T", 1)
+	for _, layout := range []string{"2006-01-02T15:04:05", "2006-01-02T15:04", time.DateOnly} {
+		if t, err := time.ParseInLocation(layout, raw, loc); err == nil {
+			return t, nil
+		}
+	}
+	return time.Time{}, newCLIError("invalid_argument", "--by must be an ISO date or date and time, such as 2026-11-06T17:00:00-05:00", nil)
+}
+
 // prepareBotAutomationFlags turns --bot, --once/--by, --runs-in, --results-to and --item into
 // Orca's automation.create/update fields (bot, once, runsInDefault, item). isBot: the automation
 // runs as a bot; isWait: it is a wait, which takes no schedule.
@@ -795,10 +819,10 @@ func prepareBotAutomationFlags(ctx context.Context, tr *cliTransport, isCreate b
 	if hasOnce {
 		once = map[string]any{}
 		if hasBy {
-			raw := strings.TrimSpace(byRaw)
-			t, err := time.Parse(time.RFC3339, raw)
+			timezone, _ := params["timezone"].(string)
+			t, err := parseAutomationDeadline(byRaw, timezone)
 			if err != nil {
-				return false, false, newCLIError("invalid_argument", "--by must be a date and time, such as 2026-11-06T17:00:00-05:00", nil)
+				return false, false, err
 			}
 			if !t.After(time.Now()) {
 				return false, false, newCLIError("invalid_argument", "--by must be a time in the future", nil)
