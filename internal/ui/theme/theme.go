@@ -113,6 +113,10 @@ type Palette struct {
 	UrgencyDone    style.Color
 	UrgencyWorking style.Color
 	UrgencyIdle    style.Color
+
+	// Status glyph fills, brighter than the inks above: they are never text.
+	AgentQuestion style.Color
+	AgentWorking  style.Color
 }
 
 var Dark = orcaPalette(Palette{
@@ -145,6 +149,8 @@ var Dark = orcaPalette(Palette{
 	UrgencyBlocked:  style.Hex("#ffb86a"),
 	UrgencyDone:     style.Hex("#51a2ff"),
 	UrgencyWorking:  style.Hex("#fdc700"),
+	AgentQuestion:   style.Hex("#ff6900"),
+	AgentWorking:    style.Hex("#f0b100"),
 })
 
 var Light = orcaPalette(Palette{
@@ -176,6 +182,8 @@ var Light = orcaPalette(Palette{
 	UrgencyBlocked:  style.Hex("#ca3500"),
 	UrgencyDone:     style.Hex("#2b7fff"),
 	UrgencyWorking:  style.Hex("#a65f00"),
+	AgentQuestion:   style.Hex("#f54900"),
+	AgentWorking:    style.Hex("#f0b100"),
 })
 
 // Keep translucent CSS mixes relative to their actual parent surface.
