@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 env:
-  FIX: 4d26f6d4103edebb12c218fd253edda49bc35662 # dacsang97/iDroid ci/unix-socket-long-names
+  FIX: 276b0dd021fd3d7209278bb9d803b4216de9cda7 # dacsang97/iDroid ci/unix-socket-long-names
 
 jobs:
   xnu:
@@ -51,7 +51,7 @@ jobs:
             commit: 4f4802b1ea19e60b87c47334b82db0a88f68380a
           - kernel: fixed
             repo: dacsang97/iDroid
-            commit: 4d26f6d4103edebb12c218fd253edda49bc35662
+            commit: 276b0dd021fd3d7209278bb9d803b4216de9cda7
     steps:
       - uses: actions/checkout@v7
         with:
@@ -150,10 +150,24 @@ jobs:
       - name: The packages whose tests ended in a panic
         run: |
           bash "$RUNNER_TEMP/guest" 1800 <<'GUEST' > packages.log 2>&1 || true
-          go test -count=1 -timeout 25m -tags=mygo_nowebview -v ./cmd/gorca-desktop ./internal/orcadserver ./internal/orcadserver/localrpc ./internal/ui/shell
+          go test -count=1 -timeout 25m -tags=mygo_nowebview -skip '^TestEmbeddedTailnetPairingAndOutbound$' -v ./cmd/gorca-desktop ./internal/orcadserver ./internal/orcadserver/localrpc ./internal/ui/shell
           GUEST
           echo "pass $(grep -c '^--- PASS' packages.log) fail $(grep -c '^--- FAIL' packages.log) panics $(grep -c '^panic:' packages.log)"
           grep -E '^(--- FAIL|panic:|ok |FAIL)' packages.log | head -80
+      # On main a panic hides these: each one by itself, on both kernels.
+      - name: The tests that fail with the fix, one by one
+        run: |
+          bash "$RUNNER_TEMP/guest" 900 <<'GUEST' > single.log 2>&1 || true
+          one() { echo "== $2"; go test -count=1 -timeout "${3:-60s}" -tags=mygo_nowebview -run "^$2\$" -v "./internal/$1"; }
+          one orcadserver TestRootOwnedMeansTheWholeWayDown
+          one orcadserver TestMobilePairingSkipsShadowedPortsAndSelfVerifiesEndpointKey
+          one orcadserver TestPinnedBindMismatchReportsTruthfulReasonAndDeletedRootSelfStops
+          one ui/shell TestBotConnectorSidebar
+          one ui/shell TestReimportAsksToQuitOrcaOnlyToMovePairings
+          one ui/shell TestMobilePairingWhileBrowsingRemoteMachine
+          one orcadserver TestEmbeddedTailnetPairingAndOutbound 180s
+          GUEST
+          grep -E '^(== |--- |panic:|    [a-z_]+_test.go)' single.log | cut -c1-220
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
