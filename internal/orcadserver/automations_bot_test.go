@@ -163,6 +163,21 @@ func TestBotAutomationReminderFiresIntoItsChatAndIsRemoved(t *testing.T) {
 	}
 }
 
+func TestBotAutomationOnceDeadlineAllowsExactly365Days(t *testing.T) {
+	const now int64 = 1700000000000
+	by := now + (365 * 24 * time.Hour).Milliseconds()
+	deadline := func(ms int64) json.RawMessage {
+		return json.RawMessage(fmt.Sprintf(`{"by":%d}`, ms))
+	}
+	once, err := parseOnce(deadline(by), now)
+	if err != nil || once == nil || once.By == nil || *once.By != by {
+		t.Fatalf("expected the one-year deadline %d, got %+v, %v", by, once, err)
+	}
+	if _, err := parseOnce(deadline(by+1), now); err == nil || err.Code != "invalid_argument" {
+		t.Fatalf("expected invalid_argument beyond one year, got %v", err)
+	}
+}
+
 func TestBotAutomationWaitWithoutByExpiresAfterSevenDays(t *testing.T) {
 	e := newMailEnv(t)
 	out := e.mustAuto(t, "automation.create", map[string]any{
