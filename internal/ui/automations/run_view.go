@@ -338,7 +338,10 @@ func (v *view) runOutput() {
 			markdown.View(content, &markdown.Options{
 				Theme:    theme.MarkdownTheme,
 				WrapCode: true,
-				OnLink:   func(link string) { v.cb.OnOpenRunLink(v.selected.Get().MachineID, runWorkspace(run()), link) },
+				OnLink: func(link string) bool {
+					v.cb.OnOpenRunLink(v.selected.Get().MachineID, runWorkspace(run()), link)
+					return true
+				},
 			}).Style(style.Width(style.Fill))
 		case outputText:
 			ui.Text(content).Style(style.FontSize(theme.FontBase), style.TextColor(p.TextPrimary))
