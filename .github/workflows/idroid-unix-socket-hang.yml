@@ -21,20 +21,34 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - kernel: main, the second Tailscale test
+          - kernel: main, codesign 400 times
             short: false
-            key: main-tailscale
+            key: cs-main
             repo: tiann/iDroid
             commit: 4f4802b1ea19e60b87c47334b82db0a88f68380a
-            limit: 3m
-            tests: -run ^TestHostTailscaleWorksWithoutForcingEmbeddedTailscale$
-          - kernel: fixed, all but the two Tailscale tests
+            limit: 8m
+            tests: -run ^TestATamperedDesktopBundleIsNoDesktop$ -count=400
+          - kernel: main at a short root, codesign 400 times
+            short: true
+            key: cs-main-short
+            repo: tiann/iDroid
+            commit: 4f4802b1ea19e60b87c47334b82db0a88f68380a
+            limit: 8m
+            tests: -run ^TestATamperedDesktopBundleIsNoDesktop$ -count=400
+          - kernel: fixed, codesign 400 times
             short: false
-            key: fixed-rest
+            key: cs-fixed
             repo: dacsang97/iDroid
             commit: 276b0dd021fd3d7209278bb9d803b4216de9cda7
-            limit: 15m
-            tests: -skip ^(TestEmbeddedTailnetPairingAndOutbound|TestHostTailscaleWorksWithoutForcingEmbeddedTailscale)$
+            limit: 8m
+            tests: -run ^TestATamperedDesktopBundleIsNoDesktop$ -count=400
+          - kernel: fixed at a short root, codesign 400 times
+            short: true
+            key: cs-fixed-short
+            repo: dacsang97/iDroid
+            commit: 276b0dd021fd3d7209278bb9d803b4216de9cda7
+            limit: 8m
+            tests: -run ^TestATamperedDesktopBundleIsNoDesktop$ -count=400
     steps:
       - uses: actions/checkout@v7
         with:
@@ -124,7 +138,7 @@ jobs:
         run: |
           df -h / /dev/shm
           bash "$RUNNER_TEMP/guest" 1200 <<'GUEST' > packages.log 2>&1 || true
-          set -f; go test -count=1 -timeout ${{ matrix.limit }} -tags=mygo_nowebview $(printf %s '${{ matrix.tests }}') -v ./internal/orcadserver
+          set -f; go test -timeout ${{ matrix.limit }} -tags=mygo_nowebview $(printf %s '${{ matrix.tests }}') -v ./internal/orcadserver
           GUEST
           df -h / /dev/shm
           echo "pass $(grep -ac '^--- PASS' packages.log) fail $(grep -ac '^--- FAIL' packages.log)"
