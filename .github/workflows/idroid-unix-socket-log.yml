@@ -1,0 +1,83 @@
+# Takes ikernel's own log of a Go listener with a long path, for tiann/iDroid#5543. A one-off: this
+# branch is not to be merged.
+name: iDroid local socket log
+
+on:
+  push:
+    branches: [ci/idroid-unix-socket-log]
+
+permissions:
+  contents: read
+
+jobs:
+  log:
+    name: ikernel main, --log missing
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Pin iDroid
+        run: |
+          set -euo pipefail
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /tmp/idroid-work
+          git init -q /tmp/idroid-work/iDroid
+          git -C /tmp/idroid-work/iDroid fetch -q --depth 1 https://github.com/tiann/iDroid.git 4f4802b1ea19e60b87c47334b82db0a88f68380a
+          git -C /tmp/idroid-work/iDroid checkout -q --detach FETCH_HEAD
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Provision macOS and Xcode
+        id: mac
+        uses: owngoal-dev/xcodebuild-linux-action-arm64@0e217dab9b4aa8656b2f12c4d65c9d89686805cb # v1.3.0
+        with:
+          toolchain-sha256: c04a30720cd197c880d288b67346fccc023b634e8106d0053c4f115c22db745d
+          toolchain-extras-sha256: d3fcf4389ee0edd6821f0884a521d584800cf27ec87fbd7c8c39c7f52e9a3576
+      - name: Run it
+        env:
+          ROOT: ${{ steps.mac.outputs.root }}
+          IKERNEL: ${{ steps.mac.outputs.ikernel }}
+        run: |
+          set -uo pipefail
+          mkdir longsock && cat > longsock/main.go <<'GO'
+          package main
+
+          import (
+          	"fmt"
+          	"net"
+          	"os"
+          	"path/filepath"
+          	"strings"
+          )
+
+          func main() {
+          	dir, err := os.MkdirTemp("/private/tmp", "s")
+          	if err != nil {
+          		panic(err)
+          	}
+          	for _, n := range []int{80, 103} {
+          		path := filepath.Join(dir, strings.Repeat("d", n-len(dir)-3), "s")
+          		if err := os.Mkdir(filepath.Dir(path), 0o700); err != nil {
+          			panic(err)
+          		}
+          		l, err := net.Listen("unix", path)
+          		if err != nil {
+          			panic(err)
+          		}
+          		fmt.Printf("bound %d bytes, Addr() has %d\n", n, len(l.Addr().String()))
+          		l.Close()
+          	}
+          }
+          GO
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o longsock/longsock ./longsock || exit 1
+          sudo install -D -m 0755 longsock/longsock "$ROOT/work/longsock"
+          timeout 60 "$IKERNEL" --root "$ROOT" --panel-port 0 --log missing /work/longsock > ikernel.log 2>&1
+          echo "exit $?"
+          cat ikernel.log
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: ikernel-log
+          path: ikernel.log
