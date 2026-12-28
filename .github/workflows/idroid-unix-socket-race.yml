@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 env:
-  FIX: 2fc8ef569af32e746279433ddb49ce3799747a3f # dacsang97/iDroid ci/unix-socket-long-names
+  FIX: e49bbbac97cc4a6e7f19cb25a582552d872b4531 # dacsang97/iDroid ci/unix-socket-long-names
 
 jobs:
   xnu:
@@ -46,14 +46,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - kernel: first version of the fix
-            key: first
-            repo: dacsang97/iDroid
-            commit: 276b0dd021fd3d7209278bb9d803b4216de9cda7
           - kernel: second version of the fix
             key: second
             repo: dacsang97/iDroid
             commit: 2fc8ef569af32e746279433ddb49ce3799747a3f
+          - kernel: third version of the fix
+            key: third
+            repo: dacsang97/iDroid
+            commit: e49bbbac97cc4a6e7f19cb25a582552d872b4531
     steps:
       - uses: actions/checkout@v7
         with:
@@ -150,7 +150,7 @@ jobs:
           done
           true
       - name: orcadserver's tests
-        if: matrix.key == 'second'
+        if: matrix.key == 'third'
         run: |
           bash "$RUNNER_TEMP/guest" 1200 <<'GUEST' > packages.log 2>&1 || true
           go test -count=1 -timeout 15m -tags=mygo_nowebview -skip '^(TestEmbeddedTailnetPairingAndOutbound|TestHostTailscaleWorksWithoutForcingEmbeddedTailscale)$' -v ./internal/orcadserver
