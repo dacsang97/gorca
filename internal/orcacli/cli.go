@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -437,11 +438,16 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 	}
 
 	parsed := NormalizeCommandPositionals(specs, ParseArgs(commandArgv, specs))
-	if helpPath, isHelp := ResolveHelpPath(parsed); isHelp {
-		return PrintHelp(stdout, specs, helpPath)
-	}
-	if len(parsed.CommandPath) == 0 {
-		return PrintHelp(stdout, specs, nil)
+	if helpPath, isHelp := ResolveHelpPath(parsed); isHelp || len(parsed.CommandPath) == 0 {
+		code := PrintHelp(stdout, specs, helpPath)
+		if len(helpPath) == 0 {
+			for flag := range parsed.Flags {
+				if !slices.Contains(cliGlobalFlags, flag) {
+					return 1
+				}
+			}
+		}
+		return code
 	}
 	if len(parsed.Flags) == 0 && FindCommandSpec(specs, parsed.CommandPath) == nil && IsCommandGroup(specs, parsed.CommandPath) {
 		return PrintHelp(stdout, specs, parsed.CommandPath)

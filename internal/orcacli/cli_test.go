@@ -12,6 +12,34 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
+func TestRootHelpExitStatus(t *testing.T) {
+	var help bytes.Buffer
+	if code := PrintHelp(&help, effectiveCommandSpecs(), nil); code != 0 {
+		t.Fatalf("PrintHelp returned %d", code)
+	}
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		code int
+	}{
+		{"no arguments", nil, 0},
+		{"help flag", []string{"--help"}, 0},
+		{"global flag", []string{"--json"}, 0},
+		{"explicit help", []string{"help", "--json"}, 0},
+		{"unknown flag", []string{"--unknown"}, 1},
+		{"unknown flag with help", []string{"--help", "--unknown"}, 1},
+		{"unknown flag with help command", []string{"help", "--unknown"}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := Run(context.Background(), tc.args, "", strings.NewReader(""), &stdout, &stderr); code != tc.code || !bytes.Equal(stdout.Bytes(), help.Bytes()) || stderr.Len() != 0 {
+				t.Fatalf("Run(%q) returned %d (want %d), stdout matches help: %t, stderr: %q", tc.args, code, tc.code, bytes.Equal(stdout.Bytes(), help.Bytes()), stderr.String())
+			}
+		})
+	}
+}
+
 func TestFileCommandsResolveCWDPaths(t *testing.T) {
 	root := t.TempDir()
 	cwd := filepath.Join(root, "sub")
