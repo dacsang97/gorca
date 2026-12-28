@@ -622,8 +622,7 @@ func PrintHelp(w io.Writer, specs []CommandSpec, helpPath []string) int {
 		printGroupHelp(w, cmdName, specs, helpPath)
 		return 0
 	}
-	fmt.Fprintf(w, "Unknown command: %s\nNext step: Run `%s --help` to list available commands.\n\n", strings.Join(helpPath, " "), cmdName)
-	printGroupHelp(w, cmdName, specs, nil)
+	fmt.Fprintf(w, "Unknown command: %s\nNext step: Run `%s --help` to list available commands.\n", strings.Join(helpPath, " "), cmdName)
 	return 1
 }
 

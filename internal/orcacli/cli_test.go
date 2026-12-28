@@ -122,6 +122,15 @@ func TestTerminalCLIResultHandleRecovery(t *testing.T) {
 	}
 }
 
+func TestUnknownHelpTopicDoesNotPrintRootManual(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := Run(context.Background(), []string{"help", "nonexistent-topic"}, t.TempDir(), strings.NewReader(""), &stdout, &stderr)
+	want := "Unknown command: nonexistent-topic\nNext step: Run `" + InvokedCLICommandName() + " --help` to list available commands.\n"
+	if code != 1 || stdout.String() != want {
+		t.Fatalf("unknown help topic: exit %d, stdout %q, stderr %q", code, &stdout, &stderr)
+	}
+}
+
 func TestWorktreeHelpExplainsCreateAndRemovalOptions(t *testing.T) {
 	for command, want := range map[string][]string{
 		"create": {"--repo <selector>", "--base-branch <ref>"},
