@@ -168,7 +168,7 @@ func (v *view) botChats(row func() botRow, ago clock) {
 		v.s.Rev.Track()
 		var out []Work
 		for _, w := range v.s.Detail(id).Work {
-			if w.ChatID == chatID && (w.WorkerStatus == "running" || w.WorkerStatus == "needs-you" || w.WorkerStatus == "working" || w.SessionID != "" && v.s.ChatID == w.SessionID) {
+			if w.ChatID == chatID && (w.WorkerStatus == "running" || w.WorkerStatus == "idle" || w.WorkerStatus == "needs-you" || w.WorkerStatus == "working" || w.SessionID != "" && v.s.ChatID == w.SessionID) {
 				out = append(out, w)
 			}
 		}
@@ -380,6 +380,8 @@ func (v *view) sidebarWorkerRow(botID string, w Work) {
 						ui.Icon(icons.ChatQuestion).Style(square(sidebarLineIcon), style.TextColor(p.Warning)).Tooltip("Needs you")
 					case "running", "working":
 						uikit.Spinner(sidebarLineIcon, p.TextSecondary)
+					case "idle":
+						ui.Icon(icons.Layers).Style(square(sidebarLineIcon), style.TextColor(p.TextMuted)).Tooltip("Idle")
 					default:
 						ui.Icon(icons.Layers).Style(square(sidebarLineIcon), style.TextColor(p.TextMuted))
 					}

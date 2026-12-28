@@ -327,4 +327,25 @@ func TestStructuredWorkerRowOpensWorkerSessionInsideBotTabStrip(t *testing.T) {
 		t.Fatalf("expected clicking sidebar worker row to open sess_worker_1, got %q", s.ChatID)
 	}
 	checkReactive(t, sb)
+
+	// Once its agent rests, the worker keeps its row but no longer has its bot at work.
+	working := func() bool {
+		for _, entry := range s.sidebarEntries(cb, true) {
+			if entry.bot.ID == "a" {
+				return entry.running
+			}
+		}
+		return false
+	}
+	if !working() {
+		t.Fatal("a running worker does not have its bot at work")
+	}
+	s.ChatID = ""
+	s.Details["a"].Work[0].WorkerStatus = "idle"
+	s.Rev.Touch()
+	settle(sb)
+	if working() || !sb.HasText("Audit CozyMotion curves") {
+		t.Fatalf("a resting worker: working=%v, sidebar %v", working(), sb.Texts())
+	}
+	checkReactive(t, sb)
 }

@@ -73,6 +73,20 @@ func (h *orchestrationHub) workerBySessionLocked(sessionID string) *orchWorker {
 	return nil
 }
 
+// chatWorkerIdle says that an open chat worker's agent has finished its turn. Follow-up mail reopens
+// a settled Dispatch and only another worker_done settles it again, so a worker told to stop, or that
+// nothing is left to do, rests on an open Dispatch. Callers must not hold orchestration.mu.
+func (s *runtimeServer) chatWorkerIdle(sessionID string) bool {
+	m := s.agentSessions
+	if m == nil || sessionID == "" {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec := m.sessions[sessionID]
+	return rec == nil || !sessionWorking(rec) && !promptOpenLocked(rec)
+}
+
 // workerTerminalOfSession returns the minted `term_<handle>` of a structured chat worker session, or "".
 func (s *runtimeServer) workerTerminalOfSession(sessionID string) string {
 	if s == nil || s.orchestration == nil || sessionID == "" {

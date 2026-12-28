@@ -1649,11 +1649,7 @@ func (a *App) primeBotsForMachine(ctx context.Context, machineID string) {
 			Chats []struct {
 				ChatID, Live      string
 				Unseen            bool
-				Running, Finished []struct {
-					DispatchID, Title, State string
-					SessionID, Terminal      string
-					WorktreeID, Agent        string
-				}
+				Running, Finished []chatTreeWorker
 			}
 		}
 		if a.callBotRPCOn(ctx, machineID, "bots.chatTree", map[string]string{"botId": b.ID}, &tree) == nil {
@@ -1662,16 +1658,7 @@ func (a *App) primeBotsForMachine(ctx context.Context, machineID string) {
 					if w.DispatchID == "" {
 						continue
 					}
-					detail.Work = append(detail.Work, bots.Work{
-						DispatchID:   w.DispatchID,
-						ChatID:       row.ChatID,
-						Title:        w.Title,
-						WorkerStatus: w.State,
-						SessionID:    w.SessionID,
-						Terminal:     w.Terminal,
-						WorktreeID:   w.WorktreeID,
-						Agent:        w.Agent,
-					})
+					detail.Work = append(detail.Work, w.work(row.ChatID))
 				}
 			}
 		}

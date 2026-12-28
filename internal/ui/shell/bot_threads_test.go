@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ func TestBotWorkerThreadsDeduplicatePhantomTerminalsAndJumpToBotsSection(t *test
 	const workerSID = "sess_worker_1"
 	const synthHandle = "term_0c2fb50373184766"
 
+	var idle atomic.Bool
 	// Simulate off-screen loadBotChats populating both Chats and Work from bots.chatTree.
 	app.client = newTestLocalClient(t, func(_ context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
 		switch req.Method {
@@ -41,6 +43,7 @@ func TestBotWorkerThreadsDeduplicatePhantomTerminalsAndJumpToBotsSection(t *test
 							"dispatchId": "ctx_w1",
 							"title":      "Audit cozy-sort",
 							"state":      "running",
+							"idle":       idle.Load(),
 							"sessionId":  workerSID,
 							"terminal":   synthHandle,
 							"worktreeId": projectWT,
@@ -56,17 +59,25 @@ func TestBotWorkerThreadsDeduplicatePhantomTerminalsAndJumpToBotsSection(t *test
 
 	queued := make(chan func(), 16)
 	app.PostUI = func(fn func()) { queued <- fn }
-	app.loadBotChats("", "b1")
-	select {
-	case fn := <-queued:
-		fn()
-	case <-time.After(3 * time.Second):
-		t.Fatal("loadBotChats did not post UI update")
+	load := func() []bots.Work {
+		t.Helper()
+		app.loadBotChats("", "b1")
+		select {
+		case fn := <-queued:
+			fn()
+		case <-time.After(3 * time.Second):
+			t.Fatal("loadBotChats did not post UI update")
+		}
+		return app.Bots.Detail("b1").Work
 	}
-
-	work := app.Bots.Detail("b1").Work
-	if len(work) != 1 || work[0].SessionID != workerSID || work[0].Terminal != synthHandle {
+	work := load()
+	if len(work) != 1 || work[0].SessionID != workerSID || work[0].Terminal != synthHandle || work[0].WorkerStatus != "running" {
 		t.Fatalf("off-screen loadBotChats did not populate worker identity: %+v", work)
+	}
+	// Its agent ends its turn on a dispatch that stays open.
+	idle.Store(true)
+	if work = load(); len(work) != 1 || work[0].WorkerStatus != "idle" {
+		t.Fatalf("a worker at rest still reads as working: %+v", work)
 	}
 
 	// 1. Phantom terminal row from an un-updated remote/server worktree.ps merges into the structured worker session.
