@@ -72,6 +72,8 @@ func (s *runtimeServer) botChatTreeRows(ctx context.Context, b botRecord, includ
 				row["state"] = "running"
 				if blocked || workerStatus == "blocked" || workerStatus == "waiting" {
 					row["state"] = "needs-you"
+				} else if s.chatWorkerIdle(workerSessionID) {
+					row["idle"] = true
 				}
 				agg.running = append(agg.running, row)
 			} else {

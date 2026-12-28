@@ -20,17 +20,42 @@ func (a *App) loadChatActivity(machineID, botID string, data *bots.Detail) {
 	}
 }
 
+// chatTreeWorker is a worker as bots.chatTree lists it under its chat.
+type chatTreeWorker struct {
+	DispatchID, Title, State string
+	// Idle says the worker's Dispatch is open but its agent has finished its turn.
+	Idle                bool
+	SessionID, Terminal string
+	WorktreeID, Agent   string
+}
+
+func (w chatTreeWorker) status() string {
+	if w.State == "running" && w.Idle {
+		return "idle"
+	}
+	return w.State
+}
+
+func (w chatTreeWorker) work(chatID string) bots.Work {
+	return bots.Work{
+		DispatchID:   w.DispatchID,
+		ChatID:       chatID,
+		Title:        w.Title,
+		WorkerStatus: w.status(),
+		SessionID:    w.SessionID,
+		Terminal:     w.Terminal,
+		WorktreeID:   w.WorktreeID,
+		Agent:        w.Agent,
+	}
+}
+
 // Enrich the older bots.chats response without losing its agent and last question.
 func (a *App) loadChatTree(machineID, botID string, data *bots.Detail) {
 	var tree struct {
 		Chats []struct {
 			ChatID, Live      string
 			Unseen            bool
-			Running, Finished []struct {
-				DispatchID, Title, State string
-				SessionID, Terminal      string
-				WorktreeID, Agent        string
-			}
+			Running, Finished []chatTreeWorker
 		}
 	}
 	if a.botsCallFor(machineID, botsCallTimeout, "bots.chatTree", map[string]string{"botId": botID}, &tree) != nil {
@@ -62,16 +87,7 @@ func (a *App) loadChatTree(machineID, botID string, data *bots.Detail) {
 			}
 			worker := workers[w.DispatchID]
 			if worker == nil {
-				data.Work = append(data.Work, bots.Work{
-					DispatchID:   w.DispatchID,
-					ChatID:       ch.ID,
-					Title:        w.Title,
-					WorkerStatus: w.State,
-					SessionID:    w.SessionID,
-					Terminal:     w.Terminal,
-					WorktreeID:   w.WorktreeID,
-					Agent:        w.Agent,
-				})
+				data.Work = append(data.Work, w.work(ch.ID))
 				workers[w.DispatchID] = &data.Work[len(data.Work)-1]
 				continue
 			}
@@ -81,7 +97,7 @@ func (a *App) loadChatTree(machineID, botID string, data *bots.Detail) {
 					worker.Title = w.Title
 				}
 				if w.State != "" {
-					worker.WorkerStatus = w.State
+					worker.WorkerStatus = w.status()
 				}
 				if w.SessionID != "" {
 					worker.SessionID = w.SessionID

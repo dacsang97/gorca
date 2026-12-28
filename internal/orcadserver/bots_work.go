@@ -496,8 +496,12 @@ func (s *runtimeServer) botWorkView(ctx context.Context, r botWorkRow, ghBudget 
 		}
 		h.mu.Unlock()
 	}
-	if workerStatus == "running" && blocked {
-		workerStatus = "needs-you"
+	if workerStatus == "running" {
+		if blocked {
+			workerStatus = "needs-you"
+		} else if s.chatWorkerIdle(sessionID) {
+			workerStatus = "idle"
+		}
 	}
 	v := map[string]any{
 		"dispatchId": r.DispatchID, "chatId": r.ChatID, "status": r.Status, "workerStatus": workerStatus,

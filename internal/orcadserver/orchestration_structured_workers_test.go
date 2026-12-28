@@ -342,6 +342,61 @@ func TestBotWorkerStartStructuredChatOrcaParity(t *testing.T) {
 	if retryRec.Agent != "codex" || retryRec.Options["model"] != "gpt-6.3-codex" || retryRec.Options["effort"] != "xhigh" {
 		t.Fatalf("expected --retry-of to inherit agent/model/effort (codex / gpt-6.3-codex / xhigh), got agent=%q opts=%+v", retryRec.Agent, retryRec.Options)
 	}
+
+	// 5. The follow-up of step 3 reopened a finished Dispatch. Its worker works while Turn 3 runs, and
+	//    rests, on a Dispatch still open, once it ends that turn with nothing more to report.
+	shown := func() (idle bool, status string) {
+		t.Helper()
+		treeRaw, err := e.srv.botsChatTree(t.Context(), mustJSON(map[string]any{"botId": e.alpha}))
+		if err != nil {
+			t.Fatalf("botsChatTree: %v", err)
+		}
+		var tree struct {
+			Chats []struct {
+				Running []struct {
+					DispatchID, State string
+					Idle              bool
+				}
+			}
+		}
+		if err := json.Unmarshal(mustJSON(treeRaw), &tree); err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, ch := range tree.Chats {
+			for _, w := range ch.Running {
+				if w.DispatchID == dispatchID && w.State == "running" {
+					found, idle = true, w.Idle
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("the reopened worker is not listed as open: %+v", tree)
+		}
+		workRaw, rpcErr := e.callAs(t, phone, "bots.work.list", map[string]any{"botId": e.alpha})
+		if rpcErr != nil {
+			t.Fatalf("bots.work.list: %+v", rpcErr)
+		}
+		var list struct {
+			Work []struct{ DispatchID, WorkerStatus string }
+		}
+		if err := json.Unmarshal(mustJSON(workRaw), &list); err != nil {
+			t.Fatal(err)
+		}
+		for _, w := range list.Work {
+			if w.DispatchID == dispatchID {
+				status = w.WorkerStatus
+			}
+		}
+		return idle, status
+	}
+	if idle, status := shown(); idle || status != "running" {
+		t.Fatalf("worker in its follow-up turn: idle=%v status=%q", idle, status)
+	}
+	e.claude(workerSid, claudeResult("Nothing more to do on this dispatch.", "w1"))
+	if idle, status := shown(); !idle || status != "idle" {
+		t.Fatalf("worker at rest on its reopened dispatch: idle=%v status=%q", idle, status)
+	}
 }
 
 // TestStructuredWorkerTurnStopEscalationAndBotWorktreeStamp verifies:

@@ -119,7 +119,7 @@ func (v *view) worker(w Work) {
 	if title == "" {
 		title = w.DispatchID
 	}
-	// Only a worker still running can be stopped; the stop is its own click, never the row's.
+	// Only a worker still open can be stopped; the stop is its own click, never the row's.
 	ui.Row().Key("worker-box-"+w.DispatchID).Style(fill, style.Gap(2), style.Align(style.Center)).Children(func() {
 		ui.Column().Style(grow).Children(func() {
 			targetSession := w.SessionID
@@ -141,7 +141,7 @@ func (v *view) worker(w Work) {
 				v.openChat(v.botID, targetSession, targetSession == v.bot().ChatSessionID)
 			})
 		})
-		if (w.WorkerStatus == "running" || w.WorkerStatus == "needs-you") && w.DispatchID != "" && v.cb.OnStopWorker != nil {
+		if (w.WorkerStatus == "running" || w.WorkerStatus == "idle" || w.WorkerStatus == "needs-you") && w.DispatchID != "" && v.cb.OnStopWorker != nil {
 			uikit.Button("Stop", v.p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, Label: "Stop worker " + title, Disabled: v.busy("stop-" + w.DispatchID)}).
 				Key("worker-stop-" + w.DispatchID).Style(style.NoShrink(true)).
 				OnClick(func() { v.change(func() { v.cb.OnStopWorker(v.bot(), w) }) })
