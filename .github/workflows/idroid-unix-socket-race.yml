@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 env:
-  FIX: 4964c617514e157fb44f9885b8f3bb251df5fb54 # dacsang97/iDroid ci/unix-socket-long-names
+  FIX: 100b2eb026bd2eff9eb95cf62d9ed9bad5fad8b8 # dacsang97/iDroid ci/unix-socket-long-names
 
 jobs:
   xnu:
@@ -46,14 +46,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - kernel: second version of the fix
-            key: second
-            repo: dacsang97/iDroid
-            commit: 2fc8ef569af32e746279433ddb49ce3799747a3f
-          - kernel: third version of the fix, new test
+          - kernel: third version of the fix
             key: third
             repo: dacsang97/iDroid
-            commit: 4964c617514e157fb44f9885b8f3bb251df5fb54
+            commit: e49bbbac97cc4a6e7f19cb25a582552d872b4531
+          - kernel: fourth version of the fix
+            key: fourth
+            repo: dacsang97/iDroid
+            commit: 100b2eb026bd2eff9eb95cf62d9ed9bad5fad8b8
     steps:
       - uses: actions/checkout@v7
         with:
@@ -154,11 +154,19 @@ jobs:
           for load in 0 12; do
             for ((i = 0; i < load; i++)); do (while :; do :; done) & done
             bash "$RUNNER_TEMP/guest" 900 <<'GUEST' > "repeat-$load.out" 2>&1 || true
-          for i in {1..20}; do s=$SECONDS; /work/abi/socklongname > /tmp/o; echo "run $i exit $? $((SECONDS - s))s $(grep '^@ replaced\|^@ bound at\|^@ end' /tmp/o | cksum) $(grep 'replaced while bound' /tmp/o | tr '\n' ';')"; done
+          for i in {1..20}; do s=$SECONDS; /work/abi/socklongname > /tmp/o; echo "run $i exit $? $((SECONDS - s))s $(grep '^@' /tmp/o | cksum) $(grep 'not all free\|not stay\|not always\|failed' /tmp/o | tr '\n' ';')"; done
           GUEST
             echo "== $load busy loops"; grep -a '^run ' "repeat-$load.out" | sed 's/^run [0-9]* //' | sort | uniq -c
             kill $(jobs -p) 2>/dev/null || true
           done
+      - name: orcadserver's tests
+        if: matrix.key == 'fourth'
+        run: |
+          bash "$RUNNER_TEMP/guest" 1200 <<'GUEST' > packages.log 2>&1 || true
+          go test -count=1 -timeout 15m -tags=mygo_nowebview -skip '^(TestEmbeddedTailnetPairingAndOutbound|TestHostTailscaleWorksWithoutForcingEmbeddedTailscale)$' -v ./internal/orcadserver
+          GUEST
+          echo "pass $(grep -ac '^--- PASS' packages.log) fail $(grep -ac '^--- FAIL' packages.log)"
+          grep -aE '^(--- FAIL|panic:|ok |FAIL)' packages.log | head -40
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
