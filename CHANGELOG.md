@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.34.2](https://github.com/dacsang97/gorca/compare/v0.34.1...v0.34.2) (2026-12-28)
+
+
+### Bug Fixes
+
+* **automations:** allow the full one-year deadline ([#402](https://github.com/dacsang97/gorca/issues/402)) ([2f60afd](https://github.com/dacsang97/gorca/commit/2f60afdfd968a34d688f353b1c364774090be0f0)), refs [#401](https://github.com/dacsang97/gorca/issues/401)
+* **automations:** honor timezone for offset-free deadlines ([#395](https://github.com/dacsang97/gorca/issues/395)) ([e839c04](https://github.com/dacsang97/gorca/commit/e839c049c13f26dc079c1ef48a7fff09c3540085))
+* **chat:** open and download file links from the bot's machine ([#393](https://github.com/dacsang97/gorca/issues/393)) ([06490a4](https://github.com/dacsang97/gorca/commit/06490a426ac9a7c5b0f9148a6c2eb170414e7382))
+* **cli:** keep unknown help topics concise ([#400](https://github.com/dacsang97/gorca/issues/400)) ([425483e](https://github.com/dacsang97/gorca/commit/425483e8636b106a50692a3205c5f9d2f8471466))
+* **cli:** return failure for unknown root flags ([#397](https://github.com/dacsang97/gorca/issues/397)) ([3a8e5de](https://github.com/dacsang97/gorca/commit/3a8e5de2677ec9843d1715426795b34023c4568c))
+* **deps:** bump github.com/pierrec/lz4/v4 from 4.1.35 to 4.2.0 ([#391](https://github.com/dacsang97/gorca/issues/391)) ([781e267](https://github.com/dacsang97/gorca/commit/781e267d160d92561ed93a1af1c15fdbe96f81f7))
+* **deps:** bump the go-patches group with 3 updates ([#389](https://github.com/dacsang97/gorca/issues/389)) ([1a0f357](https://github.com/dacsang97/gorca/commit/1a0f357a5964ed46168faa987735fd0a2eb53290))
+
 ## [0.34.1](https://github.com/dacsang97/gorca/compare/v0.34.0...v0.34.1) (2026-12-27)
 
 
