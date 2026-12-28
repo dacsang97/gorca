@@ -1,16 +1,16 @@
 # Runs iDroid's ikernel with and without a fix for the names of local sockets with long paths, each
 # in a macOS guest. A one-off check for a fix sent to tiann/iDroid; this branch is not to be merged.
-name: iDroid local socket check
+name: iDroid local socket race
 
 on:
   push:
-    branches: [ci/idroid-unix-socket-check]
+    branches: [ci/idroid-unix-socket-race]
 
 permissions:
   contents: read
 
 env:
-  FIX: 276b0dd021fd3d7209278bb9d803b4216de9cda7 # dacsang97/iDroid ci/unix-socket-long-names
+  FIX: 2fc8ef569af32e746279433ddb49ce3799747a3f # dacsang97/iDroid ci/unix-socket-long-names
 
 jobs:
   xnu:
@@ -46,12 +46,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - kernel: main
-            repo: tiann/iDroid
-            commit: 4f4802b1ea19e60b87c47334b82db0a88f68380a
-          - kernel: fixed
+          - kernel: first version of the fix
+            key: first
             repo: dacsang97/iDroid
             commit: 276b0dd021fd3d7209278bb9d803b4216de9cda7
+          - kernel: second version of the fix
+            key: second
+            repo: dacsang97/iDroid
+            commit: 2fc8ef569af32e746279433ddb49ce3799747a3f
     steps:
       - uses: actions/checkout@v7
         with:
@@ -142,36 +144,23 @@ jobs:
           set +e # a failing test is a result here
           curl -fsSL "https://codeload.github.com/dacsang97/iDroid/tar.gz/$FIX" | tar -xz --strip-components=1 --wildcards --one-top-level=expected '*/tests/abi/expected'
           for t in socklongname localdgram local_peer; do
-            printf '/work/abi/%s; echo "exit $?"\n' "$t" | bash "$RUNNER_TEMP/guest" 60 > "$t.out" 2>&1
+            printf '/work/abi/%s; echo "exit $?"\n' "$t" | bash "$RUNNER_TEMP/guest" 120 > "$t.out" 2>&1
             sed -n 's/\r//g; s/^@ //p' "$t.out" > "$t.txt"
             diff "expected/tests/abi/expected/$t.txt" "$t.txt" && echo "$t: same as XNU"
           done
           true
-      - name: The packages whose tests ended in a panic
+      - name: orcadserver's tests
+        if: matrix.key == 'second'
         run: |
-          bash "$RUNNER_TEMP/guest" 1800 <<'GUEST' > packages.log 2>&1 || true
-          go test -count=1 -timeout 25m -tags=mygo_nowebview -skip '^TestEmbeddedTailnetPairingAndOutbound$' -v ./cmd/gorca-desktop ./internal/orcadserver ./internal/orcadserver/localrpc ./internal/ui/shell
+          bash "$RUNNER_TEMP/guest" 1200 <<'GUEST' > packages.log 2>&1 || true
+          go test -count=1 -timeout 15m -tags=mygo_nowebview -skip '^(TestEmbeddedTailnetPairingAndOutbound|TestHostTailscaleWorksWithoutForcingEmbeddedTailscale)$' -v ./internal/orcadserver
           GUEST
-          echo "pass $(grep -c '^--- PASS' packages.log) fail $(grep -c '^--- FAIL' packages.log) panics $(grep -c '^panic:' packages.log)"
-          grep -E '^(--- FAIL|panic:|ok |FAIL)' packages.log | head -80
-      # On main a panic hides these: each one by itself, on both kernels.
-      - name: The tests that fail with the fix, one by one
-        run: |
-          bash "$RUNNER_TEMP/guest" 900 <<'GUEST' > single.log 2>&1 || true
-          one() { echo "== $2"; go test -count=1 -timeout "${3:-60s}" -tags=mygo_nowebview -run "^$2\$" -v "./internal/$1"; }
-          one orcadserver TestRootOwnedMeansTheWholeWayDown
-          one orcadserver TestMobilePairingSkipsShadowedPortsAndSelfVerifiesEndpointKey
-          one orcadserver TestPinnedBindMismatchReportsTruthfulReasonAndDeletedRootSelfStops
-          one ui/shell TestBotConnectorSidebar
-          one ui/shell TestReimportAsksToQuitOrcaOnlyToMovePairings
-          one ui/shell TestMobilePairingWhileBrowsingRemoteMachine
-          one orcadserver TestEmbeddedTailnetPairingAndOutbound 180s
-          GUEST
-          grep -E '^(== |--- |panic:|    [a-z_]+_test.go)' single.log | cut -c1-220
+          echo "pass $(grep -ac '^--- PASS' packages.log) fail $(grep -ac '^--- FAIL' packages.log)"
+          grep -aE '^(--- FAIL|panic:|ok |FAIL)' packages.log | head -40
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
-          name: logs-${{ matrix.kernel }}
+          name: logs-${{ matrix.key }}
           path: |
             *.log
             *.out
