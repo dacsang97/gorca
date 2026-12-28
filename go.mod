@@ -12,7 +12,7 @@ require (
 	github.com/ebitengine/purego v0.11.3
 	github.com/egoist/mygo v1.0.0-beta.14
 	github.com/grafana/sobek v0.0.0-20261214135830-32fe722227d3
-	github.com/pierrec/lz4/v4 v4.1.35
+	github.com/pierrec/lz4/v4 v4.2.0
 	github.com/zalando/go-keyring v0.2.9
 	go.yaml.in/yaml/v3 v3.0.5
 	golang.org/x/crypto v0.62.0
