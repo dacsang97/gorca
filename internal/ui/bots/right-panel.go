@@ -27,12 +27,18 @@ const (
 const defaultItemGroupRows = 5
 
 var (
-	svgItemWorking  = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="4.4"><circle cx="12" cy="12" r="9.6"/><path d="M12 4.6a7.4 7.4 0 0 1 0 14.8z" fill="currentColor" stroke="none"/></svg>`))
-	svgItemWaiting  = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="4.4"><circle cx="12" cy="12" r="9.6"/><path d="M4.6 12a7.4 7.4 0 0 0 14.8 0z" fill="currentColor" stroke="none"/></svg>`))
-	svgItemPlanned  = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="4" stroke-dasharray="4.2 3.4" stroke-linecap="round"><circle cx="12" cy="12" r="9.6"/></svg>`))
-	svgItemCanceled = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.6" stroke-linecap="round"><circle cx="12" cy="12" r="9.6"/><line x1="5.3" y1="18.7" x2="18.7" y2="5.3"/></svg>`))
+	// Item status glyphs share a 10 px box, one unit a pixel, and a 2 px stroke, so rows read at one weight.
+	svgItemWorking  = itemGlyph(`<circle cx="5" cy="5" r="4"/><path d="M5 2a3 3 0 0 1 0 6z" fill="currentColor" stroke="none"/>`)
+	svgItemWaiting  = itemGlyph(`<circle cx="5" cy="5" r="4"/><path d="M2 5a3 3 0 0 0 6 0z" fill="currentColor" stroke="none"/>`)
+	svgItemPlanned  = itemGlyph(`<path d="M5 1a4 4 0 0 1 0 8a4 4 0 0 1 0-8" stroke-dasharray="4 2.283"/>`)
+	svgItemDone     = itemGlyph(`<circle cx="5" cy="5" r="4"/><path d="m3.75 5 .83.83 1.67-1.66" stroke-linecap="round" stroke-linejoin="round"/>`)
+	svgItemCanceled = itemGlyph(`<circle cx="5" cy="5" r="4"/><path d="m3.75 6.25 2.5-2.5" stroke-linecap="round"/>`)
 	svgListChecks   = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></svg>`))
 )
+
+func itemGlyph(shapes string) *ui.SVG {
+	return ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="2">` + shapes + `</svg>`))
+}
 
 func itemStatusLabel(status string) string {
 	switch status {
@@ -55,30 +61,30 @@ func itemStatusLabel(status string) string {
 	return strings.ReplaceAll(status, "_", " ")
 }
 
+// renderItemStatusIcon draws an item's status. muted greys the dot of a question gone stale or snoozed.
 func (v *view) renderItemStatusIcon(status string, muted bool) {
 	p := v.p
+	glyph := func(svg *ui.SVG, col style.Color) {
+		ui.Icon(svg).Style(square(10), style.TextColor(col))
+	}
 	ui.Row().Style(square(12), centered).Children(func() {
 		switch status {
 		case "needs_you":
-			col := p.Warning
+			col := p.AgentQuestion
 			if muted {
-				col = p.TextMuted
+				col = p.TextMuted.Alpha(.6)
 			}
-			ui.Box().Style(square(8), style.Radius(4), style.Background(col))
+			ui.Box().Style(square(10), style.Radius(5), style.Background(col))
 		case "working", "doing", "in-progress":
-			col := p.Warning
-			if muted {
-				col = p.TextMuted
-			}
-			ui.Icon(svgItemWorking).Style(square(11), style.TextColor(col))
+			glyph(svgItemWorking, p.AgentWorking)
 		case "waiting":
-			ui.Icon(svgItemWaiting).Style(square(11), style.TextColor(p.TextMuted))
+			glyph(svgItemWaiting, p.TextMuted)
 		case "done":
-			ui.Icon(icons.CircleCheck).Style(square(12), style.TextColor(p.Success))
+			glyph(svgItemDone, p.Success)
 		case "canceled", "cancelled":
-			ui.Icon(svgItemCanceled).Style(square(11), style.TextColor(p.TextMuted))
+			glyph(svgItemCanceled, p.TextMuted)
 		default:
-			ui.Icon(svgItemPlanned).Style(square(11), style.TextColor(p.TextMuted))
+			glyph(svgItemPlanned, p.TextMuted)
 		}
 	})
 }
@@ -404,10 +410,10 @@ func (v *view) panelHeader() {
 	ui.Column().Style(grow, style.Gap(2)).Children(func() {
 		ui.Text(func() string { return v.bot().Name }).Style(style.FontSize(theme.FontMD), semibold, style.TextColor(p.TextPrimary), oneLine)
 		ui.Row().Style(fill, style.Gap(5), style.Align(style.Center)).Children(func() {
-			ui.Show(func() bool { return now.Get().at == botWorking }, func() { uikit.Spinner(11, p.Warning) }, func() {
+			ui.Show(func() bool { return now.Get().at == botWorking }, func() { uikit.Spinner(11, p.AgentWorking) }, func() {
 				ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(func() style.Color {
 					if v.waiting() > 0 || now.Get().at == botAsking {
-						return p.Warning
+						return p.AgentQuestion
 					}
 					if !v.bot().Paused {
 						return p.Success
