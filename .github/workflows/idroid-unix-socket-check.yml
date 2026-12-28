@@ -1,0 +1,169 @@
+# Runs iDroid's ikernel with and without a fix for the names of local sockets with long paths, each
+# in a macOS guest. A one-off check for a fix sent to tiann/iDroid; this branch is not to be merged.
+name: iDroid local socket check
+
+on:
+  push:
+    branches: [ci/idroid-unix-socket-check]
+
+permissions:
+  contents: read
+
+env:
+  FIX: 4d26f6d4103edebb12c218fd253edda49bc35662 # dacsang97/iDroid ci/unix-socket-long-names
+
+jobs:
+  xnu:
+    name: Build the ABI tests and run them on a Mac
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          repository: dacsang97/iDroid
+          ref: ${{ env.FIX }}
+      - run: |
+          set -euo pipefail
+          mkdir -p build/abi/xnu
+          for t in socklongname localdgram local_peer; do
+            xcrun -sdk macosx clang -arch arm64 -O1 -g "tests/abi/$t.c" -o "build/abi/xnu/$t"
+          done
+          sw_vers
+          scripts/test-abi.sh xnu socklongname localdgram local_peer
+      - uses: actions/upload-artifact@v7
+        with:
+          name: abi
+          path: build/abi/xnu
+          retention-days: 3
+
+  guest:
+    name: macOS guest, ikernel ${{ matrix.kernel }}
+    needs: xnu
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kernel: main
+            repo: tiann/iDroid
+            commit: 4f4802b1ea19e60b87c47334b82db0a88f68380a
+          - kernel: fixed
+            repo: dacsang97/iDroid
+            commit: 4d26f6d4103edebb12c218fd253edda49bc35662
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Pin iDroid
+        run: |
+          set -euo pipefail
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /tmp/idroid-work
+          git init -q /tmp/idroid-work/iDroid
+          git -C /tmp/idroid-work/iDroid fetch -q --depth 1 "https://github.com/${{ matrix.repo }}.git" "${{ matrix.commit }}"
+          git -C /tmp/idroid-work/iDroid checkout -q --detach FETCH_HEAD
+      - name: Provision macOS and Xcode
+        id: mac
+        uses: owngoal-dev/xcodebuild-linux-action-arm64@0e217dab9b4aa8656b2f12c4d65c9d89686805cb # v1.3.0
+        with:
+          toolchain-sha256: c04a30720cd197c880d288b67346fccc023b634e8106d0053c4f115c22db745d
+          toolchain-extras-sha256: d3fcf4389ee0edd6821f0884a521d584800cf27ec87fbd7c8c39c7f52e9a3576
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: abi
+          path: ${{ runner.temp }}/abi
+      - name: Install Go for macOS, the modules and the ABI tests in the guest
+        env:
+          ROOT: ${{ steps.mac.outputs.root }}
+          IKERNEL: ${{ steps.mac.outputs.ikernel }}
+          RUNNER_SCRIPT: ${{ steps.mac.outputs.runner }}
+        run: |
+          set -euo pipefail
+          echo "root $ROOT (${#ROOT} bytes)"
+          file="go$(awk '$1 == "go" { print $2; exit }' go.mod).darwin-arm64.tar.gz"
+          curl -fsSL "https://go.dev/dl/$file" -o "$RUNNER_TEMP/$file"
+          mkdir -p "$ROOT/work/tools" "$ROOT/work/abi"
+          tar -xzf "$RUNNER_TEMP/$file" -C "$ROOT/work/tools"
+          find "$RUNNER_TEMP/abi" -maxdepth 1 -type f -exec install -m 0755 {} "$ROOT/work/abi/" \;
+          mkdir -p "$ROOT/work/longsock" && cat > "$ROOT/work/longsock/main.go" <<'GO'
+          package main
+
+          import (
+          	"fmt"
+          	"net"
+          	"os"
+          	"path/filepath"
+          	"strings"
+          )
+
+          func main() {
+          	dir, err := os.MkdirTemp("/private/tmp", "s")
+          	if err != nil {
+          		panic(err)
+          	}
+          	defer os.RemoveAll(dir)
+          	for _, n := range []int{80, 103} {
+          		path := filepath.Join(dir, strings.Repeat("s", n-len(dir)-1))
+          		l, err := net.Listen("unix", path)
+          		if err != nil {
+          			panic(err)
+          		}
+          		fmt.Printf("bound %d bytes, Addr() has %d\n", n, len(l.Addr().String()))
+          		l.Close()
+          	}
+          }
+          GO
+          export GOMODCACHE="$ROOT/work/gomod" GOFLAGS=-modcacherw
+          go mod download
+          { printf 'ROOT=%q IKERNEL=%q RUNNER_SCRIPT=%q\n' "$ROOT" "$IKERNEL" "$RUNNER_SCRIPT"; cat <<'SCRIPT'; } > "$RUNNER_TEMP/guest"
+          set -euo pipefail
+          {
+            cat <<'PRELUDE'
+          export PATH=/work/tools/go/bin:$PATH HOME=/var/root USER=root LOGNAME=root SHELL=/bin/zsh LANG=en_US.UTF-8
+          export GOTOOLCHAIN=local CGO_ENABLED=0 GOMODCACHE=/work/gomod GOFLAGS=-modcacherw
+          cd /work/workspace
+          PRELUDE
+            cat
+          } > "$ROOT/work/step.sh"
+          exec "$RUNNER_SCRIPT" --root "$ROOT" --ikernel "$IKERNEL" --timeout "$1" -- /bin/bash /work/step.sh
+          SCRIPT
+      - name: A Go listener with a long path
+        run: |
+          bash "$RUNNER_TEMP/guest" 300 <<'GUEST' || true
+          sw_vers; go run /work/longsock/main.go
+          GUEST
+      - name: ABI tests
+        run: |
+          set +e # a failing test is a result here
+          curl -fsSL "https://codeload.github.com/dacsang97/iDroid/tar.gz/$FIX" | tar -xz --strip-components=1 --wildcards --one-top-level=expected '*/tests/abi/expected'
+          for t in socklongname localdgram local_peer; do
+            printf '/work/abi/%s; echo "exit $?"\n' "$t" | bash "$RUNNER_TEMP/guest" 60 > "$t.out" 2>&1
+            sed -n 's/\r//g; s/^@ //p' "$t.out" > "$t.txt"
+            diff "expected/tests/abi/expected/$t.txt" "$t.txt" && echo "$t: same as XNU"
+          done
+          true
+      - name: The packages whose tests ended in a panic
+        run: |
+          bash "$RUNNER_TEMP/guest" 1800 <<'GUEST' > packages.log 2>&1 || true
+          go test -count=1 -timeout 25m -tags=mygo_nowebview -v ./cmd/gorca-desktop ./internal/orcadserver ./internal/orcadserver/localrpc ./internal/ui/shell
+          GUEST
+          echo "pass $(grep -c '^--- PASS' packages.log) fail $(grep -c '^--- FAIL' packages.log) panics $(grep -c '^panic:' packages.log)"
+          grep -E '^(--- FAIL|panic:|ok |FAIL)' packages.log | head -80
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: logs-${{ matrix.kernel }}
+          path: |
+            *.log
+            *.out
+          retention-days: 14
+      - name: Unmount the workspace
+        if: ${{ always() && steps.mac.outputs.cleanup != '' }}
+        env:
+          CLEANUP: ${{ steps.mac.outputs.cleanup }}
+        run: bash "$CLEANUP"
