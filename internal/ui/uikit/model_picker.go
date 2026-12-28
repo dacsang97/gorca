@@ -196,16 +196,16 @@ func StopSlider(p theme.Palette, props StopSliderProps) ui.Element {
 		}
 		return ""
 	})
-	focused := ui.NewMemo(slider.Focused)
-	stops, at := ui.NewMemo(props.Stops), ui.NewMemo(props.At)
+	// Kept as plain values for the paint: the panel may outlive its
+	// component as it exits, after the memos props reads are gone.
+	var drawnStops, drawnAt int
 	ui.Effect(func() {
-		focused.Get()
-		stops.Get()
-		at.Get()
+		slider.Focused()
+		drawnStops, drawnAt = props.Stops(), props.At()
 		slider.Repaint()
 	})
 	return slider.Draw(func(painter *ui.Painter, r ui.Rect) {
-		stops, at := stops.Peek(), at.Peek()
+		stops, at := drawnStops, drawnAt
 		x0, span, mid := r.X+StopSliderThumb/2, r.W-StopSliderThumb, r.Y+r.H/2
 		painter.Fill(ui.Rect{X: x0, Y: mid - 1.5, W: span, H: 3}, p.FillSecondary, 1.5)
 		if stops == 0 {
@@ -232,7 +232,7 @@ func StopSlider(p theme.Palette, props StopSliderProps) ui.Element {
 		if at < 0 {
 			return
 		}
-		if focused.Peek() {
+		if slider.Focused() {
 			ring := StopSliderThumb + 6
 			painter.Border(ui.Rect{X: thumb - ring/2, Y: mid - ring/2, W: ring, H: ring}, p.BorderFocus, 1.5, ring/2)
 		}

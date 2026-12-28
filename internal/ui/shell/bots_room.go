@@ -51,13 +51,14 @@ func (a *App) renderBotThread(groupID, thread string, p theme.Palette) {
 		}
 		return last
 	}
-	sess.MDOpts.OnLink = func(link string) {
+	sess.MDOpts.OnLink = func(link string) bool {
 		if id, ok := strings.CutPrefix(link, chatpane.MentionScheme); ok {
 			s.ShowMember(id)
 			a.touchBots()
-			return
+			return true
 		}
 		a.openChatLink(last.MachineID, "folder:"+last.FolderWorkspaceID, link)
+		return true
 	}
 	reload := func() {
 		a.postUI(func() {
