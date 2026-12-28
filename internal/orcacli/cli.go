@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dacsang97/gorca/internal/agenthooks"
 	"github.com/dacsang97/gorca/internal/orcad"
@@ -983,7 +984,7 @@ func runAgentTeamsTmuxShim(ctx context.Context, args []string, stdout, stderr io
 	}
 }
 
-func flagsToCamelParams(parsed ParsedArgs, _ string, stdin io.Reader) map[string]any {
+func flagsToCamelParams(parsed ParsedArgs) map[string]any {
 	out := make(map[string]any)
 	for name, fv := range parsed.Flags {
 		if name == "json" || name == "help" || name == "environment" || name == "pairing-code" {
@@ -1006,16 +1007,6 @@ func flagsToCamelParams(parsed ParsedArgs, _ string, stdin io.Reader) map[string
 			}
 		}
 		out[key] = fv.Str
-	}
-	if parsed.BoolFlag("text-stdin") && stdin != nil {
-		if b, err := io.ReadAll(stdin); err == nil {
-			out["text"] = string(b)
-		}
-	}
-	if parsed.BoolFlag("value-stdin") && stdin != nil {
-		if b, err := io.ReadAll(stdin); err == nil {
-			out["value"] = string(b)
-		}
 	}
 	defaultWorktreeCmd := len(parsed.CommandPath) > 0 && parsed.CommandPath[0] != "automations" && !isRepoProjectWorkspaceCommand(parsed.CommandPath)
 	if defaultWorktreeCmd {
@@ -1098,7 +1089,24 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 			return "", nil, nil, newCLIError("invalid_argument", "--"+flag+" must not be empty", nil)
 		}
 	}
-	p := flagsToCamelParams(parsed, cwd, stdin)
+	p := flagsToCamelParams(parsed)
+	for _, field := range [...]string{"text", "value"} {
+		flag := field + "-stdin"
+		if !parsed.BoolFlag(flag) {
+			continue
+		}
+		if stdin == nil {
+			return "", nil, nil, newCLIError("invalid_argument", "--"+flag+" requires stdin", nil)
+		}
+		b, err := io.ReadAll(stdin)
+		if err != nil {
+			return "", nil, nil, newCLIError("invalid_argument", fmt.Sprintf("cannot read --%s: %v", flag, err), nil)
+		}
+		if !utf8.Valid(b) {
+			return "", nil, nil, newCLIError("invalid_argument", "--"+flag+" requires valid UTF-8", nil)
+		}
+		p[field] = string(b)
+	}
 
 	if method, ok := environmentRoute(key, parsed, p); ok {
 		return method, p, nil, nil
