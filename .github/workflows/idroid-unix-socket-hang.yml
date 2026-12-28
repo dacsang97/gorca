@@ -1,10 +1,10 @@
 # Runs iDroid's ikernel with and without a fix for the names of local sockets with long paths, each
 # in a macOS guest. A one-off check for a fix sent to tiann/iDroid; this branch is not to be merged.
-name: iDroid local socket check
+name: iDroid local socket hang
 
 on:
   push:
-    branches: [ci/idroid-unix-socket-check]
+    branches: [ci/idroid-unix-socket-hang]
 
 permissions:
   contents: read
@@ -13,43 +13,32 @@ env:
   FIX: 276b0dd021fd3d7209278bb9d803b4216de9cda7 # dacsang97/iDroid ci/unix-socket-long-names
 
 jobs:
-  xnu:
-    name: Build the ABI tests and run them on a Mac
-    runs-on: macos-26
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          repository: dacsang97/iDroid
-          ref: ${{ env.FIX }}
-      - run: |
-          set -euo pipefail
-          mkdir -p build/abi/xnu
-          for t in socklongname localdgram local_peer; do
-            xcrun -sdk macosx clang -arch arm64 -O1 -g "tests/abi/$t.c" -o "build/abi/xnu/$t"
-          done
-          sw_vers
-          scripts/test-abi.sh xnu socklongname localdgram local_peer
-      - uses: actions/upload-artifact@v7
-        with:
-          name: abi
-          path: build/abi/xnu
-          retention-days: 3
-
   guest:
-    name: macOS guest, ikernel ${{ matrix.kernel }}
-    needs: xnu
+    name: orcadserver, ikernel ${{ matrix.kernel }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
-          - kernel: main
+          - kernel: main at a short root
+            short: true
+            key: main-short
             repo: tiann/iDroid
             commit: 4f4802b1ea19e60b87c47334b82db0a88f68380a
-          - kernel: fixed
+          - kernel: fixed at a short root
+            short: true
+            key: at-a-short-root
+            repo: dacsang97/iDroid
+            commit: 276b0dd021fd3d7209278bb9d803b4216de9cda7
+          - kernel: fixed at the long root
+            short: false
+            key: at-the-long-root
+            repo: dacsang97/iDroid
+            commit: 276b0dd021fd3d7209278bb9d803b4216de9cda7
+          - kernel: fixed at the long root again
+            short: false
+            key: at-the-long-root-again
             repo: dacsang97/iDroid
             commit: 276b0dd021fd3d7209278bb9d803b4216de9cda7
     steps:
@@ -73,10 +62,6 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - uses: actions/download-artifact@v8
-        with:
-          name: abi
-          path: ${{ runner.temp }}/abi
       - name: Install Go for macOS, the modules and the ABI tests in the guest
         env:
           ROOT: ${{ steps.mac.outputs.root }}
@@ -84,12 +69,16 @@ jobs:
           RUNNER_SCRIPT: ${{ steps.mac.outputs.runner }}
         run: |
           set -euo pipefail
+          if ${{ matrix.short }}; then # a bind mount: the root's own path is what the socket names carry
+            sudo install -d -o "$(id -u)" -g "$(id -g)" /w /w/r
+            sudo mount --rbind "$ROOT" /w/r
+            ROOT=/w/r
+          fi
           echo "root $ROOT (${#ROOT} bytes)"
           file="go$(awk '$1 == "go" { print $2; exit }' go.mod).darwin-arm64.tar.gz"
           curl -fsSL "https://go.dev/dl/$file" -o "$RUNNER_TEMP/$file"
           mkdir -p "$ROOT/work/tools" "$ROOT/work/abi"
           tar -xzf "$RUNNER_TEMP/$file" -C "$ROOT/work/tools"
-          find "$RUNNER_TEMP/abi" -maxdepth 1 -type f -exec install -m 0755 {} "$ROOT/work/abi/" \;
           mkdir -p "$ROOT/work/longsock" && cat > "$ROOT/work/longsock/main.go" <<'GO'
           package main
 
@@ -137,47 +126,27 @@ jobs:
           bash "$RUNNER_TEMP/guest" 300 <<'GUEST' || true
           sw_vers; go run /work/longsock/main.go
           GUEST
-      - name: ABI tests
+      - name: orcadserver's tests
         run: |
-          set +e # a failing test is a result here
-          curl -fsSL "https://codeload.github.com/dacsang97/iDroid/tar.gz/$FIX" | tar -xz --strip-components=1 --wildcards --one-top-level=expected '*/tests/abi/expected'
-          for t in socklongname localdgram local_peer; do
-            printf '/work/abi/%s; echo "exit $?"\n' "$t" | bash "$RUNNER_TEMP/guest" 60 > "$t.out" 2>&1
-            sed -n 's/\r//g; s/^@ //p' "$t.out" > "$t.txt"
-            diff "expected/tests/abi/expected/$t.txt" "$t.txt" && echo "$t: same as XNU"
-          done
-          true
-      - name: The packages whose tests ended in a panic
-        run: |
-          bash "$RUNNER_TEMP/guest" 1800 <<'GUEST' > packages.log 2>&1 || true
-          go test -count=1 -timeout 25m -tags=mygo_nowebview -skip '^TestEmbeddedTailnetPairingAndOutbound$' -v ./cmd/gorca-desktop ./internal/orcadserver ./internal/orcadserver/localrpc ./internal/ui/shell
+          df -h / /dev/shm
+          bash "$RUNNER_TEMP/guest" 1200 <<'GUEST' > packages.log 2>&1 || true
+          go test -count=1 -timeout 12m -tags=mygo_nowebview -skip '^TestEmbeddedTailnetPairingAndOutbound$' -v ./internal/orcadserver
           GUEST
-          echo "pass $(grep -c '^--- PASS' packages.log) fail $(grep -c '^--- FAIL' packages.log) panics $(grep -c '^panic:' packages.log)"
-          grep -E '^(--- FAIL|panic:|ok |FAIL)' packages.log | head -80
-      # On main a panic hides these: each one by itself, on both kernels.
-      - name: The tests that fail with the fix, one by one
-        run: |
-          bash "$RUNNER_TEMP/guest" 900 <<'GUEST' > single.log 2>&1 || true
-          one() { echo "== $2"; go test -count=1 -timeout "${3:-60s}" -tags=mygo_nowebview -run "^$2\$" -v "./internal/$1"; }
-          one orcadserver TestRootOwnedMeansTheWholeWayDown
-          one orcadserver TestMobilePairingSkipsShadowedPortsAndSelfVerifiesEndpointKey
-          one orcadserver TestPinnedBindMismatchReportsTruthfulReasonAndDeletedRootSelfStops
-          one ui/shell TestBotConnectorSidebar
-          one ui/shell TestReimportAsksToQuitOrcaOnlyToMovePairings
-          one ui/shell TestMobilePairingWhileBrowsingRemoteMachine
-          one orcadserver TestEmbeddedTailnetPairingAndOutbound 180s
-          GUEST
-          grep -E '^(== |--- |panic:|    [a-z_]+_test.go)' single.log | cut -c1-220
+          df -h / /dev/shm
+          echo "pass $(grep -ac '^--- PASS' packages.log) fail $(grep -ac '^--- FAIL' packages.log)"
+          grep -aE '^(--- FAIL|panic:|ok |FAIL|ikernel: guest)' packages.log | head -40 || true
+          grep -a -A4 'running tests:' packages.log || true
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
-          name: logs-${{ matrix.kernel }}
+          name: logs-${{ matrix.key }}
           path: |
             *.log
-            *.out
           retention-days: 14
       - name: Unmount the workspace
         if: ${{ always() && steps.mac.outputs.cleanup != '' }}
         env:
           CLEANUP: ${{ steps.mac.outputs.cleanup }}
-        run: bash "$CLEANUP"
+        run: |
+          if ${{ matrix.short }}; then sudo umount -l /w/r || true; fi
+          bash "$CLEANUP"
