@@ -19,20 +19,21 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # Both guest toolkits run this iDroid. It is the merge of tiann/iDroid#5363, which lets a guest look
+  # up a process by name (kern.proc.pid); no iDroid release has it yet.
+  IDROID_COMMIT: c2d736b7f81a0e3733384ff11d42b9d424bc6261
   XCODE_ARCHIVE_SHA256: c04a30720cd197c880d288b67346fccc023b634e8106d0053c4f115c22db745d
   XCODE_EXTRAS_SHA256: d3fcf4389ee0edd6821f0884a521d584800cf27ec87fbd7c8c39c7f52e9a3576
 
 jobs:
-  # xcode-linux-arm-action v1.0.4 compiles iDroid's DNS helper with an Xcode whose license it has not
+  # xcode-linux-arm-action v1.3.0 compiles iDroid's DNS helper with an Xcode whose license it has not
   # accepted, and stops there. It takes a helper built beforehand, so build the same source here.
   guest-dns:
     name: Build iDroid's DNS helper
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    env:
-      IDROID_COMMIT: 1a7bdada05131e92e64c99215f5cbeb6381c6528 # the commit the action pins
     steps:
-      - uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/setup@e4f542ab925f17f31ac43c4bf918c126787f5532 # v1.2.0
+      - uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/setup@0e217dab9b4aa8656b2f12c4d65c9d89686805cb # v1.3.0
         with:
           accept-apple-sdk-license: 'true'
           deployment-target: '15.0'
@@ -80,10 +81,20 @@ jobs:
           ref: ${{ steps.previous.outputs.tag }}
           path: .previous-release
 
+      # The toolkit clones the tip of iDroid unless a checkout is already in its work directory.
+      - name: Pin iDroid for owngoal-dev
+        if: matrix.toolkit == 'owngoal-dev'
+        run: |
+          set -euo pipefail
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /tmp/idroid-work
+          git init -q /tmp/idroid-work/iDroid
+          git -C /tmp/idroid-work/iDroid fetch -q --depth 1 https://github.com/tiann/iDroid.git "$IDROID_COMMIT"
+          git -C /tmp/idroid-work/iDroid checkout -q --detach FETCH_HEAD
+
       - name: Provision macOS and Xcode (owngoal-dev)
         id: owngoal
         if: matrix.toolkit == 'owngoal-dev'
-        uses: owngoal-dev/xcodebuild-linux-action-arm64@e4f542ab925f17f31ac43c4bf918c126787f5532 # v1.2.0
+        uses: owngoal-dev/xcodebuild-linux-action-arm64@0e217dab9b4aa8656b2f12c4d65c9d89686805cb # v1.3.0
         with:
           toolchain-sha256: ${{ env.XCODE_ARCHIVE_SHA256 }}
           toolchain-extras-sha256: ${{ env.XCODE_EXTRAS_SHA256 }}
@@ -118,16 +129,42 @@ jobs:
         if: matrix.toolkit == 'ShintoKosei'
         run: sudo install -D -m 0755 "$RUNNER_TEMP/idroid-dns/idroid-dns-mac" /opt/idroid/guest/idroid-dns-mac
 
+      # This toolkit has its iDroid commit written in its source, and no input for it.
+      - uses: actions/checkout@v7
+        if: matrix.toolkit == 'ShintoKosei'
+        with:
+          persist-credentials: false
+          repository: ShintoKosei/xcode-linux-arm-action
+          ref: 722e10eae4c7c2e28ad460541923e37dbd68cb49 # v1.3.0
+          path: .xcode-linux-arm-action
+
+      - name: Pin iDroid for ShintoKosei
+        if: matrix.toolkit == 'ShintoKosei'
+        run: |
+          set -euo pipefail
+          cd .xcode-linux-arm-action/src
+          sed -i -E "s/^(IDROID_COMMIT ?= ?)\"[0-9a-f]{40}\"$/\1\"$IDROID_COMMIT\"/" build_idroid.sh stage_rootfs.py
+          grep -Fx "IDROID_COMMIT=\"$IDROID_COMMIT\"" build_idroid.sh
+          grep -Fx "IDROID_COMMIT = \"$IDROID_COMMIT\"" stage_rootfs.py
+
       - name: Provision macOS and Xcode (ShintoKosei)
         id: shinto
         if: matrix.toolkit == 'ShintoKosei'
-        uses: ShintoKosei/xcode-linux-arm-action@b2c8dbd50ab829c99667108f3de8e73370e9dcf5 # v1.0.4
+        uses: ./.xcode-linux-arm-action
         with:
           accept-apple-license: 'true'
           toolchain-mode: url
           xcode-archive-url: ${{ env.XCODE_ARCHIVE_URL }}
 
-      - name: Install Go for macOS in the guest
+      # On an earlier run the guest of ShintoKosei lost DNS while Go was downloading modules, and most
+      # packages never compiled. Download them on the host, for both toolkits.
+      - uses: actions/setup-go@v7
+        if: ${{ !cancelled() && (steps.owngoal.outcome == 'success' || steps.shinto.outcome == 'success') }}
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Install Go for macOS and the modules in the guest
         id: go
         env:
           TOOLKIT: ${{ matrix.toolkit }}
@@ -142,6 +179,9 @@ jobs:
           echo "$sum  $RUNNER_TEMP/$file" | sha256sum --check -
           mkdir -p "$ROOT/work/tools"
           tar -xzf "$RUNNER_TEMP/$file" -C "$ROOT/work/tools"
+          export GOMODCACHE="$ROOT/work/gomod" GOFLAGS=-modcacherw
+          go mod download
+          (cd .previous-release && go mod download)
 
           # guest <seconds>: runs the script on stdin in the workspace, inside macOS.
           { printf 'TOOLKIT=%q ROOT=%q IKERNEL=%q RUNNER_SCRIPT=%q\n' "$TOOLKIT" "$ROOT" "$IKERNEL" "$RUNNER_SCRIPT"; cat <<'SCRIPT'; } > "$RUNNER_TEMP/guest"
@@ -150,7 +190,7 @@ jobs:
             cat <<'PRELUDE'
           set -euo pipefail
           export PATH=/work/tools/go/bin:$PATH HOME=/var/root USER=root LOGNAME=root SHELL=/bin/zsh LANG=en_US.UTF-8
-          export GOTOOLCHAIN=local CGO_ENABLED=0
+          export GOTOOLCHAIN=local CGO_ENABLED=0 GOMODCACHE=/work/gomod GOFLAGS=-modcacherw
           cd /work/workspace
           PRELUDE
             cat
@@ -165,6 +205,12 @@ jobs:
           git config --global --add safe.directory '*'
           sw_vers; uname -a; go version; go env GOOS GOARCH; git --version
           GUEST
+          if bash "$RUNNER_TEMP/guest" 120 <<'GUEST'
+          for _ in 1 2 3 4 5; do curl -fsS -o /dev/null --max-time 15 https://proxy.golang.org/golang.org/x/sys/@v/list; done
+          GUEST
+          then echo "DNS and HTTPS in the guest: ok"
+          else echo "::warning::DNS or HTTPS does not work in the guest"
+          fi
 
       - name: Run unit, migration, E2EE, cutover journal & contract suites
         if: ${{ !cancelled() && steps.go.outcome == 'success' }}
@@ -244,14 +290,14 @@ jobs:
 
       - name: Set up the toolkit (owngoal-dev)
         if: matrix.toolkit == 'owngoal-dev'
-        uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/setup@e4f542ab925f17f31ac43c4bf918c126787f5532 # v1.2.0
+        uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/setup@0e217dab9b4aa8656b2f12c4d65c9d89686805cb # v1.3.0
         with:
           accept-apple-sdk-license: 'true'
           deployment-target: '13.5'
 
       - name: Set up the toolkit (ShintoKosei)
         if: matrix.toolkit == 'ShintoKosei'
-        uses: ShintoKosei/macos-cross-action/actions/setup@9d7f6deea0c14e351fa452d31274741a79d7600a # v1.1.0
+        uses: ShintoKosei/macos-cross-action/actions/setup@28b9257b7a1e3605aae98864d1dd5141203909a5 # v1.7.1
         with:
           accept-apple-sdk-license: 'true'
           deployment-target: '13.5'
@@ -268,7 +314,7 @@ jobs:
 
       - name: Sign and build the disk image (owngoal-dev)
         if: ${{ !cancelled() && steps.app.outcome == 'success' && matrix.toolkit == 'owngoal-dev' }}
-        uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/package@e4f542ab925f17f31ac43c4bf918c126787f5532 # v1.2.0
+        uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/package@0e217dab9b4aa8656b2f12c4d65c9d89686805cb # v1.3.0
         with:
           app-name: GOrca
           bundle-id: io.gnas.gorca
@@ -280,7 +326,7 @@ jobs:
 
       - name: Sign and build the disk image (ShintoKosei)
         if: ${{ !cancelled() && steps.app.outcome == 'success' && matrix.toolkit == 'ShintoKosei' }}
-        uses: ShintoKosei/macos-cross-action/actions/package@9d7f6deea0c14e351fa452d31274741a79d7600a # v1.1.0
+        uses: ShintoKosei/macos-cross-action/actions/package@28b9257b7a1e3605aae98864d1dd5141203909a5 # v1.7.1
         with:
           app-name: GOrca
           bundle-id: io.gnas.gorca
