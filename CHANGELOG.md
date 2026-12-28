@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.34.3](https://github.com/dacsang97/gorca/compare/v0.34.2...v0.34.3) (2026-12-28)
+
+
+### Bug Fixes
+
+* **bots:** match item status icons to Orca's weight and colors ([#406](https://github.com/dacsang97/gorca/issues/406)) ([9ba7059](https://github.com/dacsang97/gorca/commit/9ba70591585126c43317d93b69e5ef07f2adeb29))
+* **bots:** show finished workers as idle after a follow-up ([#404](https://github.com/dacsang97/gorca/issues/404)) ([aaf84b0](https://github.com/dacsang97/gorca/commit/aaf84b04901fa742ba57bb86e1cee5a6fc20b884)), refs [#403](https://github.com/dacsang97/gorca/issues/403)
+* **deps:** bump github.com/egoist/mygo from 1.0.0-beta.14 to 1.0.0-beta.16 ([#390](https://github.com/dacsang97/gorca/issues/390)) ([8dae8bd](https://github.com/dacsang97/gorca/commit/8dae8bdc4155675455afc763e0f6ae44e166d7ea))
+
 ## [0.34.2](https://github.com/dacsang97/gorca/compare/v0.34.1...v0.34.2) (2026-12-28)
 
 
