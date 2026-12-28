@@ -26,11 +26,11 @@ func AnimationsActive() bool { return animationsActive.Get() }
 // turns, and spinners share the clock, so they turn together and share frames.
 func Spinner(size float32, col s.Color) ui.Element {
 	c := ui.Current()
-	turning := ui.NewMemo(func() bool { return animationsActive.Get() && !c.Preferences().ReduceMotion })
+	turning := func() bool { return animationsActive.Get() && !c.Preferences().ReduceMotion }
 	el := ui.Box().Style(s.Width(size), s.Height(size), s.NoShrink(true))
 	var path ui.Path
 	el.Draw(func(p *ui.Painter, r ui.Rect) {
-		if !turning.Peek() {
+		if !turning() {
 			p.Icon(icons.LoaderCircle, r, col)
 			return
 		}
@@ -40,7 +40,7 @@ func Spinner(size float32, col s.Color) ui.Element {
 		p.StrokePath(&path, min(r.W, r.H)*2/24, col)
 	})
 	ui.Effect(func() {
-		turning.Get()
+		turning()
 		el.Repaint()
 	})
 	return el

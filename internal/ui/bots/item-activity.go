@@ -114,10 +114,11 @@ func (v *view) itemText[S ui.StringValue](text S) ui.Element {
 	return markdown.View(text, &markdown.Options{
 		Theme:              theme.MarkdownTheme,
 		PreserveLineBreaks: true,
-		OnLink: func(link string) {
+		OnLink: func(link string) bool {
 			if v.cb.OnLink != nil {
 				v.cb.OnLink(ui.Untrack(v.bot), link)
 			}
+			return true
 		},
 	}).Style(fill)
 }
