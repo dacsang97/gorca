@@ -21,26 +21,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - kernel: main at a short root
-            short: true
-            key: main-short
+          - kernel: main, the second Tailscale test
+            short: false
+            key: main-tailscale
             repo: tiann/iDroid
             commit: 4f4802b1ea19e60b87c47334b82db0a88f68380a
-          - kernel: fixed at a short root
-            short: true
-            key: at-a-short-root
-            repo: dacsang97/iDroid
-            commit: 276b0dd021fd3d7209278bb9d803b4216de9cda7
-          - kernel: fixed at the long root
+            limit: 3m
+            tests: -run ^TestHostTailscaleWorksWithoutForcingEmbeddedTailscale$
+          - kernel: fixed, all but the two Tailscale tests
             short: false
-            key: at-the-long-root
+            key: fixed-rest
             repo: dacsang97/iDroid
             commit: 276b0dd021fd3d7209278bb9d803b4216de9cda7
-          - kernel: fixed at the long root again
-            short: false
-            key: at-the-long-root-again
-            repo: dacsang97/iDroid
-            commit: 276b0dd021fd3d7209278bb9d803b4216de9cda7
+            limit: 15m
+            tests: -skip ^(TestEmbeddedTailnetPairingAndOutbound|TestHostTailscaleWorksWithoutForcingEmbeddedTailscale)$
     steps:
       - uses: actions/checkout@v7
         with:
@@ -130,7 +124,7 @@ jobs:
         run: |
           df -h / /dev/shm
           bash "$RUNNER_TEMP/guest" 1200 <<'GUEST' > packages.log 2>&1 || true
-          go test -count=1 -timeout 12m -tags=mygo_nowebview -skip '^TestEmbeddedTailnetPairingAndOutbound$' -v ./internal/orcadserver
+          set -f; go test -count=1 -timeout ${{ matrix.limit }} -tags=mygo_nowebview $(printf %s '${{ matrix.tests }}') -v ./internal/orcadserver
           GUEST
           df -h / /dev/shm
           echo "pass $(grep -ac '^--- PASS' packages.log) fail $(grep -ac '^--- FAIL' packages.log)"
