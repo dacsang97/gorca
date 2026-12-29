@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.35.1](https://github.com/dacsang97/gorca/compare/v0.35.0...v0.35.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **deps:** bump github.com/egoist/mygo from 1.0.0-beta.16 to 1.0.0-beta.18 ([#413](https://github.com/dacsang97/gorca/issues/413)) ([cf985c4](https://github.com/dacsang97/gorca/commit/cf985c4dcee58513a4c3dc21e1a5033b8080bd3b))
+
 ## [0.35.0](https://github.com/dacsang97/gorca/compare/v0.34.3...v0.35.0) (2026-12-29)
 
 
