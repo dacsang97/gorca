@@ -105,10 +105,10 @@ func (v *view) panelChats() {
 	})
 }
 
-func workKey(w Work) string { return w.DispatchID + "\x00" + w.WorkerStatus }
+func workKey(w Work) string { return w.DispatchID + "\x00" + w.WorkerStatus + "\x00" + w.Server }
 
 func workerMatches(w Work, q string) bool {
-	return q == "" || strings.Contains(strings.ToLower(w.Title+" "+w.TaskID+" "+w.DispatchID+" "+w.PR+" "+w.WorkerStatus), q)
+	return q == "" || strings.Contains(strings.ToLower(w.Title+" "+w.TaskID+" "+w.DispatchID+" "+w.PR+" "+w.WorkerStatus+" "+w.Server), q)
 }
 
 func (v *view) worker(w Work) {
@@ -131,6 +131,9 @@ func (v *view) worker(w Work) {
 				return
 			}
 			sub := w.WorkerStatus
+			if w.Server != "" {
+				sub += " on " + w.Server
+			}
 			if w.Agent != "" {
 				sub = w.Agent + " · " + sub
 			}

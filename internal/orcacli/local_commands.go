@@ -283,6 +283,9 @@ func prepareRuntimeParams(ctx context.Context, tr *cliTransport, key string, par
 		}
 		return nil
 	}
+	if err := checkServerPlacement(tr, key, params); err != nil {
+		return err
+	}
 	if err := resolveCurrentWorktreeParam(ctx, tr, key, params, cwd); err != nil {
 		return err
 	}
@@ -294,6 +297,28 @@ func prepareRuntimeParams(ctx context.Context, tr *cliTransport, key string, par
 		if wt := strings.TrimSpace(os.Getenv("ORCA_WORKTREE_ID")); wt != "" {
 			params["callerWorktree"] = wt
 		}
+	}
+	return nil
+}
+
+// checkServerPlacement keeps `--on <server>` and `--environment` apart. With --on this computer's
+// Orca coordinates, so the worker reports here; a call sent to another Orca through --environment
+// has no agent there to report to.
+func checkServerPlacement(tr *cliTransport, key string, params map[string]any) *CLIError {
+	switch key {
+	case "orchestration worker-start", "orchestration send":
+	default:
+		return nil
+	}
+	on, _ := params["on"].(string)
+	if tr != nil && tr.isRemote {
+		return newCLIError("mailbox_is_local", "`"+key+"` runs on this computer's Orca, where your mail arrives. Leave out --environment and pass --on <server>. No effects were applied.", nil)
+	}
+	if strings.TrimSpace(on) == "" {
+		return nil
+	}
+	if sel, _ := params["worktree"].(string); sel == "current" || sel == "active" {
+		return newCLIError("invalid_argument", "`"+sel+"` is a workspace of this computer; with --on pass an exact selector from that server, or new-child or new-top-level with --repo. No effects were applied.", nil)
 	}
 	return nil
 }

@@ -37,6 +37,7 @@ type Request struct {
 	ExecutionHost         json.RawMessage        `json:"executionHost"`
 	DeviceToken           string                 `json:"deviceToken,omitempty"`
 	ExpectedRuntimeSource *ExpectedRuntimeSource `json:"expectedRuntimeSource,omitempty"`
+	orcarpc.OrchestrationEnvelope
 }
 
 type Dispatch func(context.Context, Request) (any, *orcarpc.RPCError)

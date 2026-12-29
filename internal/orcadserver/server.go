@@ -92,6 +92,8 @@ type runtimeServer struct {
 	portForwards          *portForwardHub
 	clipboard             *clipboardUploadManager
 	orchestration         *orchestrationHub
+	remoteOrchOnce        sync.Once
+	remoteOrch            *remoteOrchestration
 	inputGate             *inputGate
 	agentSessions         *agentSessionManager
 	agentHooks            *agentHookManager
@@ -445,6 +447,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		go mux.routeEvents()
 		s.startAgentPresenceWatcher(ctx)
 		s.startOrchestrationDelivery(ctx)
+		s.remoteOrchestration().start(ctx)
 		s.startBotItemsSweep(ctx)
 		s.startGithubPoller(ctx)
 		s.startWebhookListenerKeeper(ctx)

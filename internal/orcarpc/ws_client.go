@@ -743,11 +743,17 @@ func (c *WSClient) SendBinary(payload []byte) error {
 
 // Call executes an encrypted unary RPC call over the E2EE v2 WebSocket.
 func (c *WSClient) Call(ctx context.Context, method string, params any, out any) error {
+	return c.CallWithEnvelope(ctx, method, params, OrchestrationEnvelope{}, out)
+}
+
+// CallWithEnvelope is Call with orchestration's envelope fields beside the parameters.
+func (c *WSClient) CallWithEnvelope(ctx context.Context, method string, params any, env OrchestrationEnvelope, out any) error {
 	id := fmt.Sprintf("ws-%d", c.reqSeq.Add(1))
 	req := Request{
-		ID:     id,
-		Method: method,
-		Params: params,
+		ID:                    id,
+		Method:                method,
+		Params:                params,
+		OrchestrationEnvelope: env,
 	}
 	b, err := json.Marshal(req)
 	if err != nil {

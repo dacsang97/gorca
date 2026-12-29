@@ -673,3 +673,25 @@ func TestAgentWaitExitStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestOrchestrationPlacementOnAServer(t *testing.T) {
+	for _, tc := range []struct {
+		name, key string
+		params    map[string]any
+		remote    bool
+		code      string
+	}{
+		{"exact workspace", "orchestration worker-start", map[string]any{"on": "pc", "worktree": "id:wt"}, false, ""},
+		{"current workspace", "orchestration worker-start", map[string]any{"on": "pc", "worktree": "current"}, false, "invalid_argument"},
+		{"start through another Orca", "orchestration worker-start", map[string]any{"worktree": "id:wt"}, true, "mailbox_is_local"},
+		{"mail through another Orca", "orchestration send", map[string]any{"to": "bot:Beta"}, true, "mailbox_is_local"},
+		{"reading another Orca", "orchestration worker-list", map[string]any{}, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := prepareRuntimeParams(context.Background(), &cliTransport{isRemote: tc.remote}, tc.key, tc.params, t.TempDir())
+			if (err == nil) != (tc.code == "") || err != nil && err.Code != tc.code {
+				t.Fatalf("got %v, want %q", err, tc.code)
+			}
+		})
+	}
+}

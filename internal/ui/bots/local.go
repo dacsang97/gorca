@@ -113,6 +113,8 @@ type (
 	Work       struct {
 		DispatchID, ChatID, TaskID, WorkerStatus, PR, Title string
 		SessionID, Terminal, WorktreeID, Agent              string
+		// Server is the paired server the worker runs on; "" is this computer.
+		Server string
 	}
 	MemoryRow struct {
 		At       int64

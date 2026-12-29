@@ -30,6 +30,7 @@ var longPollMethods = map[string]bool{
 	"gorca.browserHost.nextCommand": true,
 	"terminal.wait":                 true,
 	"agent.wait":                    true,
+	"orchestration.peerMailPull":    true,
 }
 
 // holdsUpdateAdmission reports whether a request must finish before an update
