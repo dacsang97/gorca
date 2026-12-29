@@ -177,7 +177,7 @@ jobs:
         shell: bash
         env:
           CGO_ENABLED: '0'
-        run: go test -count=1 -tags=gorcarelease,mygo_nowebview -run 'TestTheDesktop|TestAReleaseTakes|TestTheBundleStamp|TestATampered|TestSensitiveActions|TestPairingAsks|TestCommandToolsFromTheDesktop|TestOwnerConfirmations|TestAPrecheckFromTheDesktop|TestRootOwned|TestOnlyAPhoneOrTheDesktop' ./internal/orcadserver/
+        run: go test -count=1 -tags=gorcarelease,mygo_nowebview -run 'TestTheDesktop|TestAReleaseTakes|TestTheBundleStamp|TestATampered|TestSensitiveActions|TestPairingNeverAsks|TestCommandToolsFromTheDesktop|TestOwnerConfirmations|TestAPrecheckFromTheDesktop|TestRootOwned|TestOnlyAPhoneOrTheDesktop' ./internal/orcadserver/
       - name: Exercise native terminal sleep, restart and wake
         if: runner.os != 'Windows'
         env:
@@ -242,3 +242,10 @@ jobs:
           (cd .previous-release && go build -o "$GORCA_TEST_PREVIOUS_ORCAD_BIN" ./cmd/gorcad)
           go build -o "$GORCA_TEST_GO_ORCAD_BIN" ./cmd/gorcad
           go test -count=1 -tags=mygo_nowebview -run '^TestRuntimeUpdateKeepsARunningTurn$' -v ./tests/e2e
+
+      - name: Work on a host over a real sshd
+        env:
+          GORCA_TEST_GO_ORCAD_BIN: ${{ runner.temp }}/gorcad
+        run: |
+          [ -x /usr/sbin/sshd ] || { sudo apt-get update -qq; sudo apt-get install -y -qq openssh-server; }
+          go test -count=1 -tags=mygo_nowebview -run '^TestSSHHostBecomesAMachine$' -v ./tests/e2e

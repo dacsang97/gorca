@@ -183,8 +183,38 @@ jobs:
             dist/${{ matrix.target }}/gorca-*.delta
             dist/${{ matrix.target }}/update-${{ matrix.target }}.json
 
+  # GOrca's server for the hosts it reaches over SSH, which each app downloads for its own version.
+  ssh-servers:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      # A tag cut before these files existed is released without them.
+      - name: Build the servers for SSH hosts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/ssh-servers
+          if ! grep -q '"ssh-server"' scripts/stage-native-orcad.go; then exit 0; fi
+          for target in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do
+            go run scripts/stage-native-orcad.go -target "$target" -ssh-server dist/ssh-servers
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ssh-servers
+          if-no-files-found: ignore
+          path: dist/ssh-servers/gorca-server-*.gz
+
   publish:
-    needs: [prepare, package]
+    needs: [prepare, package, ssh-servers]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: desktop-release
@@ -219,7 +249,7 @@ jobs:
           shopt -s nullglob
           gh release upload "$TAG" --clobber \
             artifacts/darwin-arm64/*.dmg artifacts/windows-amd64/*.exe artifacts/linux-amd64/*.deb \
-            artifacts/*/gorca-*.tar.gz artifacts/*/gorca-*.delta
+            artifacts/*/gorca-*.tar.gz artifacts/*/gorca-*.delta artifacts/ssh-servers/*.gz
           gh release upload "$TAG" --clobber artifacts/*/update-*.json
       - name: Publish the GitHub Release
         env:

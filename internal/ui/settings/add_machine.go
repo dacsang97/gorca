@@ -11,7 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-var methodOptions = []uikit.Option[bool]{{Value: false, Label: "Orca link"}, {Value: true, Label: "SSH configuration"}}
+var methodOptions = []uikit.Option[bool]{{Value: false, Label: "Orca link"}, {Value: true, Label: "SSH host"}}
 
 func (v *view) addMachineForm() {
 	s, p, cb := v.s, v.p, v.cb
@@ -28,17 +28,14 @@ func (v *view) addMachineForm() {
 					OnChange: func(bool) { s.focusMachineInput.Set(true) },
 				}).Label(func() string {
 					if s.addMachineSSH.Get() {
-						return "Connection method: SSH configuration"
+						return "Connection method: SSH host"
 					}
 					return "Connection method: Orca link"
 				})
 			}
 			ui.Show(ssh, func() {
-				ui.Text("Save host details on the current runtime. This does not start an SSH session.").Style(note)
-				host := machineField(s.NewSSHHost, "Hostname", "", p)
-				v.focusOnRequest(host, rx.Not(switching))
-				machineField(s.NewSSHUser, "User", "Default: root", p)
-				machineField(s.NewSSHLabel, "Display name", "Optional", p)
+				ui.Text("GOrca signs in with this computer’s ssh, sets up its server on the host and connects to it. Your code stays on the host.").Style(note)
+				v.focusOnRequest(v.sshFields(s.newSSH, true), rx.Not(switching))
 			}, func() {
 				ui.Text("Paste the access link from the other computer.").Style(note)
 				v.focusOnRequest(machineField(s.RemoteLinkDraft, "Remote access link", "", p), uikit.Yes)
@@ -47,21 +44,16 @@ func (v *view) addMachineForm() {
 				uikit.Button("Cancel", p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeForm, Disabled: busy}).OnClick(func() {
 					s.addMachineOpen.Set(false)
 					s.RemoteLinkDraft.Set("")
-					s.clearSSHDraft()
+					s.newSSH.fill(orcarpc.SSHTarget{})
 				})
 				ui.Show(ssh, func() {
-					host := func() string { return strings.TrimSpace(s.NewSSHHost.Get()) }
-					uikit.Button("Save SSH configuration", p, uikit.ButtonProps{
+					uikit.Button("Add and connect", p, uikit.ButtonProps{
 						Variant: uikit.BtnPrimary, Size: theme.SizeForm,
-						Disabled: func() bool { return host() == "" || !v.connected() || switching() || cb.OnAddSSH == nil },
+						Disabled: func() bool { return s.newSSH.host.Get() == "" || !v.connected() || switching() || cb.OnAddSSH == nil },
 					}).OnClick(v.do(func() {
-						user := strings.TrimSpace(s.NewSSHUser.Peek())
-						if user == "" {
-							user = "root"
+						if target, ok := s.newSSH.read(); ok {
+							cb.OnAddSSH(target)
 						}
-						cb.OnAddSSH(orcarpc.SSHTarget{Label: strings.TrimSpace(s.NewSSHLabel.Peek()), Host: ui.Untrack(host), Username: user, Port: 22})
-						s.clearSSHDraft()
-						s.addMachineOpen.Set(false)
 					}))
 				}, func() {
 					link := func() string { return strings.TrimSpace(s.RemoteLinkDraft.Get()) }

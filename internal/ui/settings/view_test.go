@@ -467,6 +467,14 @@ func TestSettingsContentAlignment(t *testing.T) {
 	}
 }
 
+// removeSSH asks to remove the SSH host Build box, up to the confirmation.
+func removeSSH(tester *ui.Tester) error {
+	if err := tester.Click("More actions for Build box"); err != nil {
+		return err
+	}
+	return tester.Click("Remove…")
+}
+
 func TestMachinesConnectionActionsMatchRuntimeState(t *testing.T) {
 	s := NewState()
 	s.ActiveTab = TabHosts
@@ -475,7 +483,7 @@ func TestMachinesConnectionActionsMatchRuntimeState(t *testing.T) {
 		{ID: "desk", Name: "Desktop"},
 		{ID: "invalid", Name: "Archived", Unavailable: "Profile unavailable"},
 	}
-	s.SSHTargets = []orcarpc.SSHTarget{{ID: "ssh", Label: "Build box", Connected: true}}
+	s.SSHTargets = []orcarpc.SSHTarget{{ID: "ssh", Label: "Build box", Connected: true, ConnectionStatus: orcarpc.SSHConnected}}
 	s.WSLDistros = []orcarpc.WSLDistro{{Name: "Ubuntu"}}
 	var retried string
 	var removed string
@@ -505,16 +513,16 @@ func TestMachinesConnectionActionsMatchRuntimeState(t *testing.T) {
 	if err := tester.Click("Retry connection — Desktop"); err != nil || retried != "desk" {
 		t.Fatalf("retry did not target the offline machine: id=%q err=%v", retried, err)
 	}
-	if err := tester.Click("Remove SSH configuration for Build box"); err != nil {
+	if err := removeSSH(tester); err != nil {
 		t.Fatal(err)
 	}
 	if err := tester.Click("Cancel"); err != nil || removed != "" {
 		t.Fatalf("cancel should keep the configuration; removed=%q err=%v", removed, err)
 	}
-	if err := tester.Click("Remove SSH configuration for Build box"); err != nil {
+	if err := removeSSH(tester); err != nil {
 		t.Fatal(err)
 	}
-	if err := tester.Click("Remove"); err != nil || removed != "ssh" {
+	if err := tester.Click("Remove host"); err != nil || removed != "ssh" {
 		t.Fatalf("confirmation did not remove the requested configuration; removed=%q err=%v", removed, err)
 	}
 }
@@ -554,11 +562,11 @@ func TestMachinesAddFormKeepsDraftUntilSuccess(t *testing.T) {
 	if err := tester.Click("Connection method: Orca link"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tester.Click("SSH configuration"); err != nil {
+	if err := tester.Click("SSH host"); err != nil {
 		t.Fatal(err)
 	}
 	tester.Type("buildbox")
-	if err := tester.Click("Save SSH configuration"); err != nil || ssh.Host != "buildbox" || ssh.Username != "root" {
+	if err := tester.Click("Add and connect"); err != nil || ssh.Host != "buildbox" || ssh.Username != "" || ssh.Port != 22 {
 		t.Fatalf("SSH mode did not save the edited configuration: host=%q user=%q err=%v", ssh.Host, ssh.Username, err)
 	}
 	if err := tester.Click("Share this machine"); err != nil {
@@ -927,11 +935,11 @@ func TestSettingsEscapeDismissesSelectBeforeLeaving(t *testing.T) {
 	if err := tt.Click("Connection method: Orca link"); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := tt.Find("SSH configuration"); !ok {
+	if _, ok := tt.Find("SSH host"); !ok {
 		t.Fatal("select did not open")
 	}
 	tt.Key(0, ui.KeyEscape)
-	if _, ok := tt.Find("SSH configuration"); backed || ok {
+	if _, ok := tt.Find("SSH host"); backed || ok {
 		t.Fatalf("first Escape must only close select, back=%v", backed)
 	}
 	tt.Key(0, ui.KeyEscape)

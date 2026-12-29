@@ -7,6 +7,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcad"
+	"github.com/dacsang97/gorca/internal/sshhost"
 )
 
 const (
@@ -55,11 +57,16 @@ func main() {
 	target := flag.String("target", hostTarget, "Target platform as GOOS-GOARCH")
 	outDir := flag.String("out-dir", "", "Output platform resource dir (defaults to ./resources/<target>)")
 	desktopDigest := flag.String("desktop-digest", "", "Signature-invariant digest of the built GOrca desktop (scripts/desktop-digest.go); embedded in orcad, which then accepts only that desktop as the owner's app")
+	sshServer := flag.String("ssh-server", "", "Only build gorcad, as the release file that SSH hosts of this platform get, into this folder")
 	flag.Parse()
 
 	goos, goarch, ok := strings.Cut(*target, "-")
 	if !ok || goarch == "" || (goos != "windows" && goos != "darwin" && goos != "linux") {
 		fatalf("unsupported -target %q", *target)
+	}
+	if *sshServer != "" {
+		buildSSHServer(*sshServer, goos, goarch)
+		return
 	}
 	destRoot := strings.TrimSpace(*outDir)
 	if destRoot == "" {
@@ -97,20 +104,15 @@ func main() {
 	}
 	binaryPath := filepath.Join(destOrcad, binary)
 	cliBinaryPath := filepath.Join(destOrcad, cliBinary)
-	const dietTags = "gorcarelease,ts_omit_aws,ts_omit_bird,ts_omit_capture,ts_omit_completion,ts_omit_dbus,ts_omit_drive,ts_omit_kube,ts_omit_ssh,ts_omit_synology,ts_omit_tap,ts_omit_wakeonlan,ts_omit_webclient"
 	// The Windows CLI needs the console subsystem. The supervisor detaches the daemon.
-	ldflags := "-s -w"
+	ldflags := "-s -w -X github.com/dacsang97/gorca/internal/sshhost.ReleaseVersion=" + appVersion()
 	if d := strings.ToLower(strings.TrimSpace(*desktopDigest)); d != "" {
 		if raw, err := hex.DecodeString(d); err != nil || len(raw) != sha256.Size {
 			fatalf("-desktop-digest %q is not a SHA-256 hex digest", d)
 		}
 		ldflags += " -X github.com/dacsang97/gorca/internal/orcadserver.expectedDesktopDigest=" + d
 	}
-	cmd := exec.Command("go", "build", "-trimpath", "-tags="+dietTags, "-ldflags="+ldflags, "-o", binaryPath, "./cmd/gorcad")
-	cmd.Env = append(cmd.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch, "GOFLAGS=")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		fatalf("build orcad: %v\n%s", err, out)
-	}
+	buildDaemon(binaryPath, goos, goarch, ldflags)
 	cliCmd := exec.Command("go", "build", "-trimpath", "-ldflags=-s -w", "-o", cliBinaryPath, "./cmd/gorca")
 	cliCmd.Env = append(cliCmd.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch, "GOFLAGS=")
 	if out, err := cliCmd.CombinedOutput(); err != nil {
@@ -166,6 +168,57 @@ func main() {
 		}
 	}
 	fmt.Printf("Staged Go gorcad for %s at %s\n", *target, destOrcad)
+}
+
+func buildDaemon(path, goos, goarch, ldflags string) {
+	const dietTags = "gorcarelease,ts_omit_aws,ts_omit_bird,ts_omit_capture,ts_omit_completion,ts_omit_dbus,ts_omit_drive,ts_omit_kube,ts_omit_ssh,ts_omit_synology,ts_omit_tap,ts_omit_wakeonlan,ts_omit_webclient"
+	cmd := exec.Command("go", "build", "-trimpath", "-tags="+dietTags, "-ldflags="+ldflags, "-o", path, "./cmd/gorcad")
+	cmd.Env = append(cmd.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch, "GOFLAGS=")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		fatalf("build orcad: %v\n%s", err, out)
+	}
+}
+
+// buildSSHServer writes the file a GOrca of this version downloads for a host it reaches over SSH.
+func buildSSHServer(dir, goos, goarch string) {
+	version := appVersion()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		fatalf("mkdir %s: %v", dir, err)
+	}
+	path := filepath.Join(dir, sshhost.AssetName(version, goos+"-"+goarch))
+	program := strings.TrimSuffix(path, ".gz")
+	defer os.Remove(program)
+	buildDaemon(program, goos, goarch, "-s -w -X github.com/dacsang97/gorca/internal/sshhost.ReleaseVersion="+version)
+	raw, err := os.ReadFile(program)
+	if err != nil {
+		fatalf("read %s: %v", program, err)
+	}
+	var packed bytes.Buffer
+	zw, _ := gzip.NewWriterLevel(&packed, gzip.BestCompression)
+	_, err = zw.Write(raw)
+	if cErr := zw.Close(); err == nil {
+		err = cErr
+	}
+	if err == nil {
+		err = os.WriteFile(path, packed.Bytes(), 0o644)
+	}
+	if err != nil {
+		fatalf("write %s: %v", path, err)
+	}
+	fmt.Printf("Built %s\n", path)
+}
+
+// appVersion is the version of the release this tree makes.
+func appVersion() string {
+	raw, err := os.ReadFile("mygo.json")
+	if err != nil {
+		fatalf("read mygo.json: %v", err)
+	}
+	var app struct{ Version string }
+	if err := json.Unmarshal(raw, &app); err != nil || app.Version == "" {
+		fatalf("mygo.json has no version: %v", err)
+	}
+	return app.Version
 }
 
 func stageWindowsConPTY(destOrcad, goarch string) (map[string]string, error) {

@@ -11,31 +11,6 @@ import (
 	"github.com/dacsang97/gorca/internal/state"
 )
 
-func (a *App) addSSHTarget(t orcarpc.SSHTarget) {
-	ctx, cancel := context.WithTimeout(context.Background(), machineActionTimeout)
-	defer cancel()
-	if err := a.withMachineClient(ctx, "", func(ctx context.Context, cl *orcarpc.Client) error {
-		_, err := cl.SSHAddTarget(ctx, t)
-		return err
-	}); err != nil {
-		a.PostToast("Could not save SSH configuration: " + err.Error())
-		return
-	}
-	a.refreshSettingsHosts()
-}
-
-func (a *App) removeSSHTarget(id string) {
-	ctx, cancel := context.WithTimeout(context.Background(), machineActionTimeout)
-	defer cancel()
-	if err := a.withMachineClient(ctx, "", func(ctx context.Context, cl *orcarpc.Client) error {
-		return cl.SSHRemoveTarget(ctx, id)
-	}); err != nil {
-		a.PostToast("Could not remove SSH configuration: " + err.Error())
-		return
-	}
-	a.refreshSettingsHosts()
-}
-
 func (a *App) OpenMobilePairing() { a.openPairing() }
 
 func (a *App) openPairing() {

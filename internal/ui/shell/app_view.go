@@ -186,6 +186,7 @@ type App struct {
 	discoveryRunning atomic.Bool
 	AddPathModalOpen *ui.Signal[bool]
 	AddPathInput     *ui.Signal[string]
+	sshHosts         *sshHostsState
 	terminalRename   terminalRenameState
 
 	Sidebar                *sidebar.State
@@ -301,6 +302,7 @@ func NewApp(store *state.Store, sup *orcad.Supervisor, layoutPath string) *App {
 		chatStatuses:     make(map[string]chatStatus),
 		AddPathModalOpen: ui.NewSignal(false),
 		AddPathInput:     ui.NewSignal(""),
+		sshHosts:         newSSHHostsState(),
 		terminalRename:   terminalRenameState{name: ui.NewSignal(""), open: ui.NewSignal(false)},
 		Migration:        &MigrationModalState{},
 		Browsers:         make(map[string]*browserpane.State),

@@ -24,11 +24,17 @@ import (
 	"github.com/dacsang97/gorca/internal/orcadserver/watcher"
 	"github.com/dacsang97/gorca/internal/orcahelpers"
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/sshhost"
 )
 
 func Main(development bool) {
 	signal.Ignore(syscall.SIGPIPE)
 	orcad.RaiseNofileLimit()
+
+	// ssh starts this program for each question it asks while it signs in to a host.
+	if code, handled := sshhost.RunAskpass(os.Args, os.Stdout); handled {
+		os.Exit(code)
+	}
 
 	selfExe, _ := os.Executable()
 	if selfExe != "" && !(len(os.Args) > 1 && os.Args[1] == "--ns-dev") && orcacli.ShouldRunAsCLI(selfExe) {
@@ -72,6 +78,11 @@ func Main(development bool) {
 		os.Exit(agenthooks.RunCLIHelper(os.Args[2], os.Stdin, os.Stdout))
 	}
 
+	// A connection from another computer over SSH has this host start its server.
+	if len(os.Args) >= 2 && os.Args[1] == sshhost.ServeFlag {
+		os.Exit(sshhost.ServeMain(os.Args[2:], os.Stdout))
+	}
+
 	// Fast-path detached PTY daemon worker (`--pty-daemon-worker <dir> --pty-host <bin>`).
 	if workerDir, workerPty, workerNonce, ok := parsePtyWorkerArgs(os.Args[1:]); ok {
 		orcadserver.ScrubInheritedOrcaEnv()
@@ -111,6 +122,7 @@ func Main(development bool) {
 	helperGeneration := fs.String("helper-generation", "", "managed Orca helper installation identifier")
 	source := fs.String("import-orca", "", "Orca profile root for one-time migration (ignored once candidate migration is committed)")
 	allowDeferred := fs.Bool("allow-deferred-import", false, "start RPC server in migration-pending mode if source Orca is busy or ambiguous")
+	emptyProfile := fs.Bool("empty-profile", false, "start a new profile empty instead of taking over an installed Orca's")
 	parallelDev := fs.Bool("parallel-dev-snapshot", os.Getenv("GORCA_PARALLEL_DEV_SNAPSHOT") == "1", "read source snapshot without exclusive maintenance fence (dev only)")
 	confirmCutover := fs.Bool("confirm-cutover", false, "hand off paired host identity & devices during migration with sealed rollback backup")
 	rollbackCutover := fs.Bool("rollback-cutover", false, "restore source Orca host identity & cloud sessions from sealed cutover rollback backup")
@@ -423,7 +435,7 @@ func Main(development bool) {
 	err := orcadserver.RunWithOptions(ctx, *profileDir, *source, *ptyBinary, *watcherBinary, os.Stdout, orcadserver.RunOptions{
 		HelperGeneration:    *helperGeneration,
 		AllowDeferredImport: *allowDeferred,
-		InitEmptyDevProfile: *nsDev,
+		InitEmptyDevProfile: *nsDev || *emptyProfile,
 		NSDev:               *nsDev,
 		ParallelDevSnapshot: *parallelDev,
 		ConfirmCutover:      *confirmCutover,

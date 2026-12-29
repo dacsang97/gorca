@@ -132,9 +132,14 @@ type State struct {
 	MacPermissions     macosperm.Status
 	MacPermissionsBusy bool
 
-	NewSSHLabel *ui.Signal[string]
-	NewSSHHost  *ui.Signal[string]
-	NewSSHUser  *ui.Signal[string]
+	// SSHConfigHosts are the Hosts of this computer's ~/.ssh/config.
+	SSHConfigHosts []orcarpc.SSHConfigHost
+	// SSHTesting is the SSH host being tested.
+	SSHTesting string
+	newSSH     *sshForm
+	editSSH    *sshForm
+	editSSHID  *ui.Signal[string]
+	editingSSH *ui.Signal[bool]
 }
 
 // confirmation is a dialog asking before it acts on one thing of a list. The
@@ -179,9 +184,10 @@ func NewState() *State {
 		ConfirmTailnetSignOut:  ui.NewSignal(false),
 		EditingTailnetHostname: ui.NewSignal(false),
 		TailnetHostnameDraft:   ui.NewSignal(""),
-		NewSSHLabel:            ui.NewSignal(""),
-		NewSSHHost:             ui.NewSignal(""),
-		NewSSHUser:             ui.NewSignal(""),
+		newSSH:                 newSSHForm(),
+		editSSH:                newSSHForm(),
+		editSSHID:              ui.NewSignal(""),
+		editingSSH:             ui.NewSignal(false),
 	}
 }
 
@@ -196,6 +202,10 @@ type Callbacks struct {
 	OnChangeFontSize    func(size int)
 	OnChangeShowAppRail func(show bool)
 	OnAddSSH            func(target orcarpc.SSHTarget)
+	OnUpdateSSH         func(target orcarpc.SSHTarget)
+	OnConnectSSH        func(id string)
+	OnDisconnectSSH     func(id string)
+	OnTestSSH           func(id string)
 	OnRemoveSSH         func(id string)
 	OnRetryMachine      func(id string)
 	MachineProbeStatus  func(id string) string

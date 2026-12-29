@@ -24,15 +24,10 @@ func (s *State) RemoteMachineAdded() {
 // ResetMachineHostSettings drops SSH and WSL data owned by the previous runtime.
 func (s *State) ResetMachineHostSettings() {
 	s.SSHTargets, s.WSLDistros = nil, nil
-	s.clearSSHDraft()
+	s.newSSH.fill(orcarpc.SSHTarget{})
 	s.removeSSH.open.Set(false)
+	s.editingSSH.Set(false)
 	s.Rev.Touch()
-}
-
-func (s *State) clearSSHDraft() {
-	s.NewSSHLabel.Set("")
-	s.NewSSHHost.Set("")
-	s.NewSSHUser.Set("")
 }
 
 type machineKind int
@@ -51,6 +46,11 @@ type machine struct {
 	status       string
 	tone         uikit.Tone
 	unavailable  bool
+	// problem is why an SSH host is not connected, or what there is to know of its connection.
+	problem string
+	danger  bool
+	// busy and on tell what an SSH host's connection button does.
+	busy, on bool
 }
 
 func (m machine) key() string { return string(rune('0'+m.kind)) + m.id }
@@ -97,7 +97,14 @@ func (v *view) localMachine() machine {
 func (v *view) remoteMachines() []machine {
 	s := v.s
 	var out []machine
+	overSSH := map[string]bool{}
+	for _, target := range s.SSHTargets {
+		overSSH[target.MachineID] = true
+	}
 	for _, remote := range s.SavedRemotes {
+		if overSSH[remote.ID] {
+			continue // Its SSH host's row manages it.
+		}
 		saved := savedRemoteName(remote)
 		m := machine{id: remote.ID, name: saved, detail: "Orca link"}
 		if custom := s.MachineNames[remote.ID]; custom != "" {
@@ -118,15 +125,7 @@ func (v *view) remoteMachines() []machine {
 		out = append(out, m)
 	}
 	for _, target := range s.SSHTargets {
-		m := machine{kind: machineSSH, id: target.ID, name: target.Label, detail: target.Host}
-		if m.name == "" {
-			m.name = target.Host
-		}
-		if target.Username != "" {
-			m.detail = target.Username + "@" + m.detail
-		}
-		m.detail = "SSH configuration · " + m.detail
-		out = append(out, m)
+		out = append(out, v.sshMachine(target))
 	}
 	for _, distro := range s.WSLDistros {
 		out = append(out, machine{kind: machineWSL, id: distro.Name, name: distro.Name, detail: "WSL distro"})
@@ -157,7 +156,7 @@ func (v *view) machinesPage() {
 		ui.Show(s.addMachineOpen, v.addMachineForm)
 		uikit.SectionGroup("", "", p, func() {
 			ui.Show(func() bool { return len(machines.Get()) == 0 }, func() {
-				uikit.SettingRow("No remote machines", "Add an Orca access link or save an SSH configuration.", nil, p, nil)
+				uikit.SettingRow("No remote machines", "Add an SSH host or an Orca access link.", nil, p, nil)
 			})
 			eachRow(machines, machine.key, p.BorderSubtle, false, func(item func() machine) {
 				switch m := ui.Untrack(item); m.kind {
@@ -172,6 +171,7 @@ func (v *view) machinesPage() {
 		})
 		uikit.MachineRenameDialog(s.machineRename, p, cb.OnRenameMachine)
 		v.removeMachineDialogs()
+		v.editSSHDialog()
 	})
 }
 
@@ -198,14 +198,14 @@ func (v *view) removeMachineDialogs() {
 		})).Style(line)
 	})
 	uikit.Modal(ssh.open, p, uikit.ModalProps{
-		Title: "Remove SSH configuration?", OkText: "Remove", DangerOk: true,
+		TitleFunc: func() string { return "Remove " + ssh.name.Get() + "?" }, OkText: "Remove host", DangerOk: true,
 		OkDisabled: follow(v, func() bool { return !v.connected() || s.SwitchingMachine || cb.OnRemoveSSH == nil }),
 		OnOk: v.do(func() {
 			cb.OnRemoveSSH(ssh.id.Peek())
 			ssh.open.Set(false)
 		}),
 	}, func() {
-		ui.Text(func() string { return ssh.name.Get() + " will be removed from this runtime." }).Style(line)
+		ui.Text("GOrca disconnects this host and forgets it. Files and running terminals on the host are left as they are, and so is GOrca’s server there.").Style(line)
 	})
 }
 
@@ -261,19 +261,6 @@ func (v *view) runtimeMachineRow(id string, item func() machine, icon *ui.SVG) {
 	})
 }
 
-func (v *view) sshMachineRow(id string, item func() machine) {
-	machineRow(v.p, item, icons.Terminal, func() {
-		if v.cb.OnRemoveSSH == nil {
-			return
-		}
-		uikit.Button("Remove…", v.p, uikit.ButtonProps{
-			Variant: uikit.BtnDefault, Size: theme.SizeSM,
-			Disabled: follow(v, func() bool { return !v.connected() || v.s.SwitchingMachine }),
-		}).Label(func() string { return "Remove SSH configuration for " + item().name }).
-			OnClick(func() { v.s.removeSSH.ask(id, ui.Untrack(item).name) })
-	})
-}
-
 func machineRow(p theme.Palette, item func() machine, icon *ui.SVG, actions func()) {
 	name := func() string { return item().name }
 	detail := func() string {
@@ -300,6 +287,14 @@ func machineRow(p theme.Palette, item func() machine, icon *ui.SVG, actions func
 					}))
 				})
 				ui.Text(detail).Style(style.FontSize(theme.FontXS), style.TextColor(p.TextSecondary), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…")).Tooltip(detail)
+			})
+			ui.Show(func() bool { return item().problem != "" }, func() {
+				ui.Text(func() string { return item().problem }).Style(style.FontSize(theme.FontXS), style.Pretty(true), style.TextColor(func() style.Color {
+					if item().danger {
+						return p.Danger
+					}
+					return p.TextSecondary
+				}))
 			})
 		})
 		if actions != nil {

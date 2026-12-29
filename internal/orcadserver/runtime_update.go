@@ -31,6 +31,8 @@ var longPollMethods = map[string]bool{
 	"terminal.wait":                 true,
 	"agent.wait":                    true,
 	"orchestration.peerMailPull":    true,
+	"ssh.connect":                   true,
+	"gorca.ssh.test":                true,
 }
 
 // holdsUpdateAdmission reports whether a request must finish before an update

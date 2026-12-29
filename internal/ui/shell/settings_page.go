@@ -76,6 +76,7 @@ func (a *App) startSettingsWatch() {
 	a.settingsWatchCancel = cancel
 	if mygo.App.IsReady() || a.Client() != nil || a.ConnectMachine != nil {
 		go a.watchTailnetSettings(ctx)
+		a.watchSSHHosts()
 		go a.refreshSettingsHosts()
 	}
 	if a.ListRemoteServers != nil {
@@ -89,6 +90,7 @@ func (a *App) startSettingsWatch() {
 
 // StopSettingsWatch ends page-scoped polling on navigation or main window close.
 func (a *App) StopSettingsWatch() {
+	a.unwatchSSHHosts()
 	if a.settingsWatchCancel != nil {
 		a.settingsWatchCancel()
 		a.settingsWatchCancel = nil
@@ -133,7 +135,11 @@ func (a *App) renderSettings(p theme.Palette) {
 		LaunchAtLogin:             launchAtLogin,
 		OnChangeLaunchAtLogin:     changeLaunchAtLogin,
 		OnAddSSH:                  func(target orcarpc.SSHTarget) { go a.addSSHTarget(target) },
-		OnRemoveSSH:               func(id string) { go a.removeSSHTarget(id) },
+		OnUpdateSSH:               func(target orcarpc.SSHTarget) { go a.updateSSHTarget(target) },
+		OnConnectSSH:              func(id string) { go a.connectSSHTarget(id) },
+		OnDisconnectSSH:           func(id string) { go a.disconnectSSHTarget(id) },
+		OnTestSSH:                 a.testSSHTarget,
+		OnRemoveSSH:               a.removeSSHTarget,
 		OnRetryMachine:            a.retryMachineConnection,
 		MachineProbeStatus:        a.machineProbeStatus,
 		OnInboundAccess:           a.updateInboundMachineAccess,
@@ -273,9 +279,9 @@ func (a *App) setFontSize(size int) {
 // refreshSettingsHosts reloads what Settings shows of this computer's
 // runtime: SSH targets, WSL distros and agent hooks.
 func (a *App) refreshSettingsHosts() {
-	var targets []orcarpc.SSHTarget
+	var configHosts []orcarpc.SSHConfigHost
 	var distros []orcarpc.WSLDistro
-	var sshErr, wslErr error
+	var wslErr error
 	ctx, cancel := context.WithTimeout(context.Background(), machineActionTimeout)
 	defer cancel()
 	err := a.withMachineClient(ctx, "", func(ctx context.Context, cl *orcarpc.Client) error {
@@ -284,13 +290,13 @@ func (a *App) refreshSettingsHosts() {
 			// probe see it, as Settings shows its status from there.
 			defer a.requestMachineCatalogRefresh()
 		}
-		targets, sshErr = cl.SSHListEditableTargets(ctx)
+		configHosts, _ = cl.SSHConfigHosts(ctx)
 		distros, wslErr = cl.HostWSLListDistros(ctx)
 		return nil
 	})
 	mygo.RunOnMain(func() {
-		if err == nil && sshErr == nil {
-			a.settings.SSHTargets = targets
+		if err == nil {
+			a.settings.SSHConfigHosts = configHosts
 		}
 		if err == nil && wslErr == nil {
 			a.settings.WSLDistros = distros
