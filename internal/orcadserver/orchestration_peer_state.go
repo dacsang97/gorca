@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcarpc"
@@ -27,6 +28,8 @@ const (
 	peerRequestsKept = 500
 	peerPullPage     = 50
 	peerPullBytesMax = 512 << 10
+	// peerNoteMax is Orca's limit, in UTF-16 units: it takes nothing after an item that breaks it.
+	peerNoteMax = 500
 
 	peerKindWorkerMail  = "worker_mail"
 	peerKindWorkerState = "worker_state"
@@ -62,7 +65,9 @@ type peerRun struct {
 	HomeRunID      string `json:"homeRunId"`
 	RunID          string `json:"runId"`
 	Label          string `json:"label"`
-	CreatedAt      int64  `json:"createdAt"`
+	// Closed: its home gave it up. It starts nothing more.
+	Closed    bool  `json:"closed,omitempty"`
+	CreatedAt int64 `json:"createdAt"`
 }
 
 // peerQueueItem waits here for the home Orca to pull and acknowledge it.
@@ -230,6 +235,8 @@ type wireDispatchState struct {
 	LastFailure *string `json:"lastFailure"`
 	Agent       *string `json:"agent"`
 	WorktreeID  string  `json:"worktreeId,omitempty"`
+	// FollowUpOf: Orca may run a follow-up as a new Dispatch that continues this one.
+	FollowUpOf *string `json:"followUpOf,omitempty"`
 	// Blocked is GOrca's own: the worker waits on a prompt. Orca ignores it.
 	Blocked bool `json:"blocked,omitempty"`
 }
@@ -280,6 +287,28 @@ type wirePeerReply struct {
 	Body        string  `json:"body"`
 	ThreadID    *string `json:"threadId"`
 	ReplyTo     string  `json:"replyTo,omitempty"`
+}
+
+func clipUTF16(v string, n int) string {
+	for i, r := range v {
+		if n -= utf16.RuneLen(r); n < 0 {
+			return v[:i]
+		}
+	}
+	return v
+}
+
+// mayMailPeerLocked: a peer: address takes mail from the worker that Run's home coordinates, or
+// from the agent that conversation is with.
+func (h *orchestrationHub) mayMailPeerLocked(to, from, dispatchID string) bool {
+	if c := h.peerMailLocked(strings.TrimPrefix(to, peerAddressPrefix)); c != nil {
+		return c.LocalParty == from
+	}
+	if strings.HasPrefix(from, botMailboxPrefix) {
+		return false
+	}
+	w := h.senderWorkerLocked(dispatchID, from)
+	return w != nil && w.CoordinatorTerminal == to && (!strings.HasPrefix(from, "term_") || w.TerminalHandle == from)
 }
 
 func optionalText(v string) *string {
@@ -395,7 +424,7 @@ func workerStateWire(run *peerRun, w *orchWorker, t *orchTask) wireWorkerState {
 		out.Task.Result = optionalText(t.Result)
 		if n := len(t.Notes); n > 0 && status == "dispatched" {
 			out.Progress = &wireProgress{
-				Note: t.Notes[n-1], UpdatedAt: time.UnixMilli(t.UpdatedAt).UTC().Format(time.RFC3339),
+				Note: clipUTF16(t.Notes[n-1], peerNoteMax), UpdatedAt: time.UnixMilli(t.UpdatedAt).UTC().Format(time.RFC3339),
 			}
 		}
 	}

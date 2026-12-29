@@ -98,18 +98,19 @@ type remoteServerState struct {
 }
 
 type remoteOrchestration struct {
-	s        *runtimeServer
-	mu       sync.Mutex
-	servers  map[string]*remoteServerState
-	starting map[string]bool // workers whose start is being sent now
-	wake     chan struct{}
-	catalog  time.Time
+	s       *runtimeServer
+	mu      sync.Mutex
+	servers map[string]*remoteServerState
+	// sendingNow holds the starts and messages being sent, by id (claim).
+	sendingNow map[string]bool
+	wake       chan struct{}
+	catalog    time.Time
 }
 
 func (s *runtimeServer) remoteOrchestration() *remoteOrchestration {
 	s.remoteOrchOnce.Do(func() {
 		s.remoteOrch = &remoteOrchestration{
-			s: s, servers: map[string]*remoteServerState{}, starting: map[string]bool{}, wake: make(chan struct{}, 1),
+			s: s, servers: map[string]*remoteServerState{}, sendingNow: map[string]bool{}, wake: make(chan struct{}, 1),
 		}
 	})
 	return s.remoteOrch
@@ -375,6 +376,20 @@ type remoteFailure struct {
 	err    error
 }
 
+// tryLater reports an answer that says nothing about the command: the connection dropped under
+// it, or the server (or this Orca's own list of servers) could not take it just now.
+func tryLater(err error) (*orcarpc.RPCError, bool) {
+	var answer *orcarpc.RPCError
+	if !errors.As(err, &answer) {
+		return nil, false
+	}
+	switch answer.Code {
+	case "disconnected", "update_busy", "runtime_timeout", "remote_runtime_unavailable":
+		return answer, true
+	}
+	return answer, false
+}
+
 func (f *remoteFailure) Error() string {
 	if f.sent {
 		return fmt.Sprintf("%s did not answer (%v), so this Orca cannot tell whether the command reached it", f.server, f.err)
@@ -389,13 +404,12 @@ func (f *remoteFailure) rpc() *orcarpc.RPCError {
 	return rpcError("remote_runtime_unavailable", f.Error())
 }
 
-// call runs one method on a server. The error is an *orcarpc.RPCError when the call was refused,
-// so it had no effect, else a *remoteFailure.
+// call runs one method on a server. The error is an *orcarpc.RPCError when the call was refused
+// for good, so it had no effect, else a *remoteFailure: what is owed is then sent again.
 func (r *remoteOrchestration) call(ctx context.Context, srv remoteServer, method string, params any, env orcarpc.OrchestrationEnvelope, timeout time.Duration, out any) error {
 	client, err := r.connect(ctx, srv)
 	if err != nil {
-		var refused *orcarpc.RPCError
-		if errors.As(err, &refused) {
+		if refused, later := tryLater(err); refused != nil && !later {
 			return refused
 		}
 		return &remoteFailure{server: srv.name, err: err}
@@ -403,12 +417,17 @@ func (r *remoteOrchestration) call(ctx context.Context, srv remoteServer, method
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	err = client.WS.CallWithEnvelope(callCtx, method, params, env, out)
-	var refused *orcarpc.RPCError
-	switch {
-	case err == nil:
+	if err == nil {
 		return nil
-	case errors.As(err, &refused):
-		return refused
+	}
+	if answer, later := tryLater(err); answer != nil {
+		if !later {
+			return answer
+		}
+		if answer.Code != "disconnected" {
+			// It answered, so the connection is good and nothing was done.
+			return &remoteFailure{server: srv.name, err: err}
+		}
 	}
 	if ctx.Err() == nil {
 		// Nothing is known about this connection now; the next call opens another.
@@ -471,7 +490,7 @@ func (r *remoteOrchestration) checkPairings(ctx context.Context) {
 		return ""
 	}
 	h := r.s.orchestration
-	var wake []orchMessage
+	var wake, unsent []orchMessage
 	changed := false
 	h.mu.Lock()
 	for _, l := range h.state.Federation.Links {
@@ -498,6 +517,12 @@ func (r *remoteOrchestration) checkPairings(ctx context.Context) {
 			continue
 		}
 		if reason := ended(c.ServerID, firstNonempty(c.RemoteLabel, c.ServerID), *c.Pairing); reason != "" {
+			for _, m := range h.state.Messages {
+				if h.outboxServerLocked(m) != "" && m.To == peerAddress(c.ConversationID) {
+					m.Relayed = true
+					unsent = append(unsent, *m)
+				}
+			}
 			c.Closed, changed = reason, true
 		}
 	}
@@ -506,6 +531,9 @@ func (r *remoteOrchestration) checkPairings(ctx context.Context) {
 	}
 	h.mu.Unlock()
 	r.told(ctx, wake)
+	for _, m := range unsent {
+		r.mailRefused(ctx, m, "It was not delivered: the server never confirmed it, and its pairing ended.")
+	}
 }
 
 // told delivers imported mail and refreshes whoever shows workers.

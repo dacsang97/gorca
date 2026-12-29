@@ -3294,7 +3294,7 @@ func (s *runtimeServer) dispatchOrchestrationRemaining(ctx context.Context, req 
 		if s.orchestration != nil {
 			s.orchestration.mu.Lock()
 			for _, w := range s.orchestration.state.Workers {
-				cp := *w
+				cp := w.clone()
 				workers = append(workers, &cp)
 			}
 			s.orchestration.mu.Unlock()

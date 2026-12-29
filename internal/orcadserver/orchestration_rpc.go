@@ -176,6 +176,8 @@ type orchestrationHub struct {
 	// requests from paired Orcas running now (both guarded by mu).
 	peerSignal   chan struct{}
 	peerInflight map[string]chan struct{}
+	// peerStarting counts the starts under way for each paired Orca's Run.
+	peerStarting map[string]int
 	// peerDeliverMu takes mail from paired Orcas one at a time, so a resend finds the first.
 	peerDeliverMu sync.Mutex
 }
@@ -267,7 +269,7 @@ func (h *orchestrationHub) dockSnapshotLocked(party string) map[string]any {
 	workers := make([]*orchWorker, 0, len(h.state.Workers))
 	for _, w := range h.state.Workers {
 		if party == "" || party == "default" || w.Party == "" || w.Party == party {
-			cp := *w
+			cp := w.clone()
 			workers = append(workers, &cp)
 		}
 	}
@@ -558,7 +560,7 @@ func (s *runtimeServer) dispatchOrchestration(ctx context.Context, principal *pa
 		}
 		for _, w := range h.state.Workers {
 			if w.RunID == want {
-				cp := *w
+				cp := w.clone()
 				workers = append(workers, &cp)
 			}
 		}
@@ -691,7 +693,7 @@ func (s *runtimeServer) dispatchOrchestration(ctx context.Context, principal *pa
 			return nil, rpcError("not_found", "Dispatch not found: "+p.Dispatch), true
 		}
 		w.KeepOpen, w.UpdatedAt = true, now
-		cp := *w
+		cp := w.clone()
 		h.saveLocked()
 		h.mu.Unlock()
 		return map[string]any{"ok": true, "worker": cp}, nil, true
@@ -711,7 +713,7 @@ func (s *runtimeServer) dispatchOrchestration(ctx context.Context, principal *pa
 		var found *orchWorker
 		for _, w := range h.state.Workers {
 			if w.ID == want || w.DispatchID == want {
-				cp := *w
+				cp := w.clone()
 				found = &cp
 				break
 			}

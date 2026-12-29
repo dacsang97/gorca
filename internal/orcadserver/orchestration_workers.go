@@ -795,6 +795,9 @@ func (h *orchestrationHub) recordMessageLocked(method string, p orchSendParams, 
 		if orig.BotID != "" && orig.BotOutcome == "" {
 			orig.BotOutcome = "answered"
 		}
+		if isPeerAddress(orig.From) && strings.HasPrefix(from, botMailboxPrefix) && orig.To != from {
+			return orchMessage{}, nil, rpcError("forbidden", "That message was sent to another chat. Nothing was sent.")
+		}
 		to, replyTo = orig.From, orig.ID
 		if w := h.workerLocked(orig.DispatchID); w != nil &&
 			(to == w.TerminalHandle || to == "dispatch:"+w.DispatchID) {
@@ -825,6 +828,9 @@ func (h *orchestrationHub) recordMessageLocked(method string, p orchSendParams, 
 		to = firstNonempty(w.TerminalHandle, p.To)
 	case strings.TrimSpace(p.To) != "":
 		to = strings.TrimSpace(p.To)
+		if isPeerAddress(to) && !h.mayMailPeerLocked(to, from, p.DispatchID) {
+			return orchMessage{}, nil, rpcError("forbidden", "That address belongs to another agent's conversation. Nothing was sent.")
+		}
 	default:
 		w := h.senderWorkerLocked(p.DispatchID, from)
 		if w == nil {
@@ -860,7 +866,7 @@ func (h *orchestrationHub) recordMessageLocked(method string, p orchSendParams, 
 		if t := h.taskLocked(w.TaskID); t != nil {
 			t.Status, t.Result, t.UpdatedAt = map[string]string{"succeeded": "completed", "failed": "failed"}[outcome], body, now
 		}
-		cp := *w
+		cp := w.clone()
 		settled = &cp
 		p.TaskID, p.DispatchID, p.Outcome = w.TaskID, w.DispatchID, outcome
 	}
@@ -1077,7 +1083,13 @@ func (h *orchestrationHub) workerLocked(idOrHandle string) *orchWorker {
 	// Newest first: a terminal can host several Dispatches over time.
 	for i := len(h.state.Workers) - 1; i >= 0; i-- {
 		w := h.state.Workers[i]
-		if w.ID == idOrHandle || w.DispatchID == idOrHandle || (w.Remote != nil && w.Remote.DispatchID == idOrHandle) || (w.TerminalHandle != "" && w.TerminalHandle == idOrHandle) {
+		if w.ID == idOrHandle || w.DispatchID == idOrHandle || (w.TerminalHandle != "" && w.TerminalHandle == idOrHandle) {
+			return w
+		}
+	}
+	// A server's own id for a worker, after everything named here: it cannot stand in for one.
+	for i := len(h.state.Workers) - 1; i >= 0; i-- {
+		if w := h.state.Workers[i]; w.Remote != nil && w.Remote.DispatchID == idOrHandle {
 			return w
 		}
 	}

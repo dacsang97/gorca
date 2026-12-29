@@ -278,7 +278,7 @@ func (s *runtimeServer) orchestrationPass(ctx context.Context) {
 			sessionBoxes = append(sessionBoxes, mailbox)
 		} else if strings.HasPrefix(mailbox, "term_") {
 			if w := h.workerLocked(mailbox); w != nil && w.WorkerSessionID != "" {
-				cp := *w
+				cp := w.clone()
 				chatWorkerBoxes = append(chatWorkerBoxes, &cp)
 			}
 		}
@@ -332,7 +332,7 @@ func (s *runtimeServer) deliverMail(ctx context.Context, msg orchMessage, views 
 	h.mu.Lock()
 	var chatWorker *orchWorker
 	if w := h.workerLocked(mailbox); w != nil && w.WorkerSessionID != "" {
-		cp := *w
+		cp := w.clone()
 		chatWorker = &cp
 	}
 	h.mu.Unlock()

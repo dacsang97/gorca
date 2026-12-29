@@ -3,9 +3,11 @@ package orcadserver
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/orcadserver/paired"
@@ -66,7 +68,9 @@ func pairWithServer(t *testing.T, home, far *runtimeServer, older bool) (*httpte
 			return c.SendText(ctx, mustJSON(map[string]any{"id": req.ID, "ok": true, "result": map[string]any{"ok": true}, "_meta": map[string]any{"runtimeId": far.id}}))
 		}
 	}
-	srv := httptest.NewServer(paired.NewWithRegistry(opts))
+	srv := httptest.NewUnstartedServer(paired.NewWithRegistry(opts))
+	srv.Listener = &cuttableListener{Listener: srv.Listener}
+	srv.Start()
 	t.Cleanup(srv.Close)
 	url := "ws" + strings.TrimPrefix(srv.URL, "http")
 	offer, err := far.registry.CreateOffer(paired.CreateOfferRequest{Scope: "runtime", Reach: "network", GrantDesktopControl: true}, url, far.identity.PublicKeyB64, &far.identity.Descriptor)
@@ -78,6 +82,43 @@ func pairWithServer(t *testing.T, home, far *runtimeServer, older bool) (*httpte
 		t.Fatal(err)
 	}
 	return srv, saved
+}
+
+// cuttableListener drops open connections, WebSockets included, as a network does.
+type cuttableListener struct {
+	net.Listener
+	mu    sync.Mutex
+	conns []net.Conn
+}
+
+func (l *cuttableListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err == nil {
+		l.mu.Lock()
+		l.conns = append(l.conns, c)
+		l.mu.Unlock()
+	}
+	return c, err
+}
+
+func (m *twoMachines) cut() {
+	l := m.http.Listener.(*cuttableListener)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, c := range l.conns {
+		_ = c.Close()
+	}
+	l.conns = nil
+}
+
+// duringStart runs do while the server is starting a worker, once.
+func (m *twoMachines) duringStart(do func()) {
+	next := m.far.m.relaySendForTest
+	var once sync.Once
+	m.far.m.relaySendForTest = func(ctx context.Context, sid, agent, a, cwd, b, c, d, perm string, e []string, f, g, text string, h []string) error {
+		once.Do(do)
+		return next(ctx, sid, agent, a, cwd, b, c, d, perm, e, f, g, text, h)
+	}
 }
 
 func (e *mailEnv) orchestrate(t *testing.T, method string, params map[string]any) (map[string]any, *orcarpc.RPCError) {
@@ -110,7 +151,7 @@ func (e *mailEnv) worker(id string) orchWorker {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if w := h.workerLocked(id); w != nil {
-		return *w
+		return w.clone()
 	}
 	return orchWorker{}
 }
@@ -123,7 +164,7 @@ func (e *mailEnv) onlyWorker(t *testing.T) orchWorker {
 	if len(h.state.Workers) != 1 {
 		t.Fatalf("%d workers, want 1", len(h.state.Workers))
 	}
-	return *h.state.Workers[0]
+	return h.state.Workers[0].clone()
 }
 
 func (e *mailEnv) task(id string) orchTask {
@@ -348,10 +389,8 @@ func TestMailToABotOnAPairedServerBringsItsAnswerBack(t *testing.T) {
 func TestAWorkerIsClosedWhenItsServerIsRemoved(t *testing.T) {
 	m := newTwoMachines(t)
 	_, id := m.start(t)
-	// Closing the test server leaves its open WebSockets alone: stop the listener so nothing can
-	// connect again, then drop the connection this Orca holds.
 	m.http.Close()
-	m.home.srv.remoteOrchestration().closeAll()
+	m.cut()
 	out := m.home.mustOrchestrate(t, "workerStop", map[string]any{"dispatch": id})
 	if out["state"] != "stop_requested" || m.home.worker(id).Remote.StopRequest == "" {
 		t.Fatalf("a stop the server did not confirm: %v", out)
@@ -388,5 +427,121 @@ func TestAnOlderServerTakesNoWork(t *testing.T) {
 	_, rpcErr := home.orchestrate(t, "workerStart", map[string]any{"on": saved.Name, "worktree": "id:x", "agent": "claude", "spec": "x"})
 	if rpcErr == nil || rpcErr.Code != "server_mail_unsupported" {
 		t.Fatalf("a start on an older server: %+v", rpcErr)
+	}
+}
+
+func TestAConnectionLostDuringAStartNeitherFailsNorRepeatsIt(t *testing.T) {
+	m := newTwoMachines(t)
+	m.duringStart(m.cut)
+	receipt, id := m.start(t)
+	if receipt["status"] == "failed" {
+		t.Fatalf("a lost connection was taken for a refusal: %v", receipt)
+	}
+	waitFor(t, "the start to be settled", func() bool { return m.home.worker(id).Remote.DispatchID != "" })
+	if w, far := m.home.worker(id), m.far.onlyWorker(t); w.Status != "running" || w.Remote.DispatchID != far.DispatchID || m.home.task(w.TaskID).Status != "in_progress" {
+		t.Fatalf("the settled start: %+v, the server's: %+v", w, far)
+	}
+}
+
+func TestAStopTheServerIsTooBusyForStaysOwed(t *testing.T) {
+	m := newTwoMachines(t)
+	_, id := m.start(t)
+	m.far.srv.updateAdmission.Lock()
+	out, rpcErr := m.home.orchestrate(t, "workerStop", map[string]any{"dispatch": id})
+	m.far.srv.updateAdmission.Unlock()
+	if rpcErr != nil || out["state"] != "stop_requested" {
+		t.Fatalf("a stop while the server updates: %v %+v", out, rpcErr)
+	}
+	waitFor(t, "the server's worker to stop", func() bool { return m.far.onlyWorker(t).Status == "stopped" })
+}
+
+func TestAResetDuringAStartLeavesNoWorkerBehind(t *testing.T) {
+	m := newTwoMachines(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	m.duringStart(func() { close(entered); <-release })
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _, _ = m.home.srv.dispatchOrchestration(context.Background(), nil, localRequest("orchestration.workerStart", map[string]any{
+			"on": m.server.Name, "worktree": "id:" + m.worktree.ID, "agent": "claude", "spec": "x",
+		}))
+	}()
+	<-entered
+	m.home.mustOrchestrate(t, "reset", map[string]any{})
+	waitFor(t, "the server to close the Run", func() bool {
+		h := m.far.srv.orchestration
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return len(h.state.Federation.PeerRuns) == 1 && h.state.Federation.PeerRuns[0].Closed
+	})
+	close(release)
+	<-done
+	waitFor(t, "the late worker to stop", func() bool { return m.far.onlyWorker(t).Status == "stopped" })
+}
+
+func TestRefusedMailIsReportedOnce(t *testing.T) {
+	m := newTwoMachines(t)
+	if _, rpcErr := m.home.orchestrate(t, "send", map[string]any{"callerToolToken": "tt_alpha", "on": m.server.Name, "to": "bot:Nobody", "body": "x"}); rpcErr == nil {
+		t.Fatal("mail to an unknown bot was accepted")
+	}
+	h := m.home.srv.orchestration
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.state.Messages) != 0 || len(h.state.Federation.Mail) != 0 {
+		t.Fatalf("a refused message left %d messages and %d conversations", len(h.state.Messages), len(h.state.Federation.Mail))
+	}
+}
+
+func TestARetryStaysInItsTasksRun(t *testing.T) {
+	m := newTwoMachines(t)
+	_, id := m.start(t)
+	m.home.mustOrchestrate(t, "workerStop", map[string]any{"dispatch": id})
+	m.home.mustOrchestrate(t, "runCreate", map[string]any{"title": "Another"})
+	out := m.home.mustOrchestrate(t, "workerStart", map[string]any{"callerToolToken": "tt_alpha", "retryOf": id})
+	first, second := m.home.worker(id), m.home.worker(out["dispatchId"].(string))
+	if second.Status != "running" || second.TaskID != first.TaskID || second.RunID != first.RunID || second.Remote.WorktreeID != m.worktree.ID {
+		t.Fatalf("the retry: %+v", second)
+	}
+}
+
+func TestAPeerAddressTakesMailOnlyFromItsOwnAgent(t *testing.T) {
+	m := newTwoMachines(t)
+	m.start(t)
+	far := m.far.onlyWorker(t)
+	// The server's bot Alpha did not start this worker and is no party to its Run.
+	if _, rpcErr := m.far.orchestrate(t, "send", map[string]any{"callerToolToken": "tt_alpha", "to": far.CoordinatorTerminal, "dispatchId": far.DispatchID, "body": "x"}); rpcErr == nil || rpcErr.Code != "forbidden" {
+		t.Fatalf("another agent's mail to the coordinator: %+v", rpcErr)
+	}
+	m.far.mustOrchestrate(t, "send", map[string]any{"callerToolToken": m.workerToken(far), "to": far.CoordinatorTerminal, "body": "Halfway."})
+}
+
+func TestPeerStateFitsOrcasLimits(t *testing.T) {
+	run := &peerRun{HomeRunID: "run_a", RunID: "run_b"}
+	task := &orchTask{Notes: []string{strings.Repeat("😀", 400)}}
+	state := workerStateWire(run, &orchWorker{DispatchID: "dsp_x", TaskID: "task_x", Status: "running"}, task)
+	if got := state.Progress.Note; got != strings.Repeat("😀", 250) {
+		t.Fatalf("a note of %d characters", len([]rune(got)))
+	}
+}
+
+func TestAFollowUpAsANewDispatchKeepsItsRecord(t *testing.T) {
+	h := newOrchestrationHub(t.TempDir())
+	s := &runtimeServer{orchestration: h}
+	l := &remoteLink{ConversationID: "peerconv_000000000001", ServerID: "env"}
+	w := &orchWorker{DispatchID: "dsp_home", TaskID: "task_1", Status: "done", Outcome: "succeeded", Remote: &remoteWorker{ConversationID: l.ConversationID, DispatchID: "ctx_first"}}
+	h.state.Workers = []*orchWorker{w}
+	h.state.Tasks = []*orchTask{{ID: "task_1", Status: "completed", AssigneeID: "dsp_home"}}
+	earlier := "ctx_first"
+	take := func(id, status string) {
+		payload := mustJSON(wireWorkerState{V: 1, Dispatch: wireDispatchState{ID: id, TaskID: "task_2", Status: status, FollowUpOf: &earlier}})
+		h.importWorkerStateLocked(s.remoteOrchestration(), l, peerQueueItem{Payload: string(payload)})
+	}
+	take("ctx_second", "dispatched")
+	if w.Status != "running" || w.Remote.DispatchID != "ctx_second" {
+		t.Fatalf("after a follow-up began: %+v %+v", w, w.Remote)
+	}
+	take("ctx_second", "completed")
+	if w.Status != "done" || h.state.Tasks[0].Status != "completed" {
+		t.Fatalf("after it ended: %+v", w)
 	}
 }

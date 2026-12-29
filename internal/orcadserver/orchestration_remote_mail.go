@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -106,6 +107,22 @@ func (r *remoteOrchestration) importItems(ctx context.Context, srv remoteServer,
 	return acks, wake, reopened, nil
 }
 
+// serverDispatchID accepts an id a server names a worker by, and nothing that could stand for a
+// terminal or an address here.
+func serverDispatchID(id string) bool {
+	return serverDispatchPattern.MatchString(id) && !strings.HasPrefix(id, "term_")
+}
+
+var serverDispatchPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{4,100}$`)
+
+// follow moves the record to the Dispatch that continues it on the server.
+func (w *remoteWorker) follow(next string) {
+	if !serverDispatchID(next) || next == w.DispatchID || slices.Contains(w.Earlier, next) {
+		return
+	}
+	w.Earlier, w.DispatchID = append(slices.Clone(w.Earlier), w.DispatchID), next
+}
+
 // remoteWorkerLocked finds the record of a server's worker. One whose start was never answered is
 // known by its Task, and learns its id there from this.
 func (h *orchestrationHub) remoteWorkerLocked(l *remoteLink, dispatchID, taskID string) *orchWorker {
@@ -114,14 +131,14 @@ func (h *orchestrationHub) remoteWorkerLocked(l *remoteLink, dispatchID, taskID 
 		if w == nil || w.Remote == nil || w.Remote.ConversationID != l.ConversationID {
 			continue
 		}
-		if dispatchID != "" && w.Remote.DispatchID == dispatchID {
+		if dispatchID != "" && (w.Remote.DispatchID == dispatchID || slices.Contains(w.Remote.Earlier, dispatchID)) {
 			return w
 		}
-		if taskID != "" && w.TaskID == taskID && w.Remote.DispatchID == "" && w.Remote.Start != nil {
+		if taskID != "" && firstNonempty(w.Remote.TaskID, w.TaskID) == taskID && w.Remote.DispatchID == "" && w.Remote.Start != nil {
 			byTask = w
 		}
 	}
-	if byTask != nil && dispatchID != "" {
+	if byTask != nil && serverDispatchID(dispatchID) {
 		byTask.Remote.DispatchID, byTask.Remote.Start = dispatchID, nil
 		if byTask.Status == "starting" {
 			byTask.Status = "running"
@@ -171,7 +188,7 @@ func (h *orchestrationHub) importWorkerMailLocked(s *runtimeServer, l *remoteLin
 		if report.Outcome == "failed" {
 			msg.Outcome = "failed"
 		}
-		if w.Status != "stopped" && w.Status != "abandoned" {
+		if w.Status != "stopped" && w.Status != "abandoned" && !slices.Contains(w.Remote.Earlier, dispatchID) {
 			w.Status, w.Outcome, w.Blocked, w.UpdatedAt = "done", msg.Outcome, false, now
 			h.settleTaskLocked(w, map[string]string{"succeeded": "completed", "failed": "failed"}[msg.Outcome], msg.Body)
 		}
@@ -187,8 +204,16 @@ func (h *orchestrationHub) importWorkerStateLocked(r *remoteOrchestration, l *re
 	if json.Unmarshal([]byte(item.Payload), &state) != nil {
 		return ""
 	}
-	w := h.remoteWorkerLocked(l, state.Dispatch.ID, state.Dispatch.TaskID)
+	var w *orchWorker
+	if state.Dispatch.FollowUpOf != nil {
+		if w = h.remoteWorkerLocked(l, *state.Dispatch.FollowUpOf, ""); w != nil {
+			w.Remote.follow(state.Dispatch.ID)
+		}
+	}
 	if w == nil {
+		w = h.remoteWorkerLocked(l, state.Dispatch.ID, state.Dispatch.TaskID)
+	}
+	if w == nil || slices.Contains(w.Remote.Earlier, state.Dispatch.ID) {
 		return ""
 	}
 	now := time.Now().UnixMilli()
@@ -300,10 +325,10 @@ func (s *runtimeServer) sendToRemote(ctx context.Context, method string, p orchS
 	h.mu.Lock()
 	var w *orchWorker
 	var conversation *peerMailConversation
-	replyTo := ""
+	replyTo, sentTo := "", ""
 	if method == "orchestration.reply" {
 		if orig := h.messageLocked(firstNonempty(p.ID, p.ReplyTo)); orig != nil {
-			replyTo = orig.ID
+			replyTo, sentTo = orig.ID, orig.To
 			if strings.HasPrefix(orig.From, "dispatch:") {
 				w = h.workerLocked(orig.From)
 			} else if isPeerAddress(orig.From) {
@@ -316,8 +341,7 @@ func (s *runtimeServer) sendToRemote(ctx context.Context, method string, p orchS
 		conversation = h.peerMailLocked(strings.TrimPrefix(to, peerAddressPrefix))
 	}
 	if w != nil && w.Remote != nil {
-		cp, remote := *w, *w.Remote
-		cp.Remote = &remote
+		cp := w.clone()
 		h.mu.Unlock()
 		out, rpcErr := s.sendToRemoteWorker(ctx, method, cp, replyTo, p, callerMailbox)
 		return out, rpcErr, true
@@ -325,8 +349,9 @@ func (s *runtimeServer) sendToRemote(ctx context.Context, method string, p orchS
 	if conversation != nil && conversation.Home {
 		cp := *conversation
 		h.mu.Unlock()
-		if callerMailbox != "" && cp.LocalParty != callerMailbox {
-			return nil, rpcError("forbidden", "That conversation belongs to another chat"), true
+		// A closed chat's mail moves to its bot's Home Chat, which may answer it.
+		if party := s.remoteMailParty(ctx, p, callerSid, callerMailbox); party != cp.LocalParty && party != sentTo {
+			return nil, rpcError("forbidden", "That conversation belongs to another chat or terminal. Nothing was sent."), true
 		}
 		if cp.Closed != "" {
 			return nil, rpcError("remote_link_closed", cp.Closed+" Nothing was sent."), true
@@ -386,6 +411,9 @@ func (s *runtimeServer) sendToRemoteWorker(ctx context.Context, method string, w
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
+	if method == "orchestration.ask" {
+		method, p.Type = "orchestration.send", "question"
+	}
 	params := map[string]any{"body": body, "subject": p.Subject}
 	if method == "orchestration.reply" {
 		params["id"] = replyTo
@@ -415,6 +443,11 @@ func (s *runtimeServer) sendToRemoteWorker(ctx context.Context, method string, w
 	if orig := h.messageLocked(replyTo); orig != nil && orig.BotID != "" && orig.BotOutcome == "" {
 		orig.BotOutcome = "answered"
 	}
+	if next, _ := out["dispatchId"].(string); out["followUpOf"] != nil {
+		if cur := h.workerLocked("dispatch:" + w.DispatchID); cur != nil && cur.Remote != nil {
+			cur.Remote.follow(next)
+		}
+	}
 	h.state.Messages = append(h.state.Messages, msg)
 	h.saveLocked()
 	cp := *msg
@@ -427,6 +460,18 @@ func (s *runtimeServer) sendToRemoteWorker(ctx context.Context, method string, w
 		receipt["next"] = "End your turn now; Orca will try to wake you when the answer arrives. You can also read it with orchestration check."
 	}
 	return receipt, nil
+}
+
+// remoteMailParty is who sends mail to a server and hears its answer: the chat or terminal it comes
+// from, as proven as it can be.
+func (s *runtimeServer) remoteMailParty(ctx context.Context, p orchSendParams, callerSid, callerMailbox string) string {
+	if callerMailbox != "" {
+		return callerMailbox
+	}
+	if callerSid != "" {
+		return p.From
+	}
+	return firstNonempty(s.verifiedTerminal(ctx, p.CallerTerminal, p.CallerTerminalToken), strings.TrimSpace(p.CallerTerminal), coordinatorMailbox)
 }
 
 // sendOn mails an agent or bot of a paired server.
@@ -455,14 +500,7 @@ func (s *runtimeServer) sendOn(ctx context.Context, method, on string, p orchSen
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
-	// Who the answer goes to: the chat or terminal this comes from, as proven as it can be.
-	party := callerMailbox
-	if party == "" && callerSid != "" {
-		party = p.From
-	}
-	if party == "" {
-		party = firstNonempty(s.verifiedTerminal(ctx, p.CallerTerminal, p.CallerTerminalToken), strings.TrimSpace(p.CallerTerminal), coordinatorMailbox)
-	}
+	party := s.remoteMailParty(ctx, p, callerSid, callerMailbox)
 	now := time.Now().UnixMilli()
 	h := s.orchestration
 	var c *peerMailConversation
@@ -520,6 +558,8 @@ func (s *runtimeServer) queueRemoteMail(ctx context.Context, srv remoteServer, c
 		cur.UsedAt = now
 	}
 	stored := msg
+	r.claim(msg.ID) // before the loop can see it: a refusal is this call's to report
+	defer r.release(msg.ID)
 	h.state.Messages = append(h.state.Messages, &stored)
 	err := h.saveLockedErr()
 	h.mu.Unlock()
@@ -561,7 +601,7 @@ func (s *runtimeServer) queueRemoteMail(ctx context.Context, srv remoteServer, c
 
 // outboxServerLocked is the server a message still has to be sent to, or "".
 func (h *orchestrationHub) outboxServerLocked(m *orchMessage) string {
-	if m == nil || m.Relayed || !isPeerAddress(m.To) || m.CreatedAt < time.Now().Add(-remoteListenFor).UnixMilli() {
+	if m == nil || m.Relayed || !isPeerAddress(m.To) {
 		return ""
 	}
 	c := h.peerMailLocked(strings.TrimPrefix(m.To, peerAddressPrefix))
@@ -571,7 +611,7 @@ func (h *orchestrationHub) outboxServerLocked(m *orchMessage) string {
 	return c.ServerID
 }
 
-// sendMail delivers one stored message to its server.
+// sendMail delivers one stored message to its server; the caller holds its claim.
 func (r *remoteOrchestration) sendMail(ctx context.Context, messageID string) (json.RawMessage, error) {
 	s, h := r.s, r.s.orchestration
 	h.mu.Lock()

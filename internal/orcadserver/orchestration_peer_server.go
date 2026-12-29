@@ -135,7 +135,7 @@ func (s *runtimeServer) peerRunCommand(ctx context.Context, run peerRun, req loc
 		h.mu.Lock()
 		for _, w := range h.state.Workers {
 			if w.RunID == run.RunID {
-				cp := *w
+				cp := w.clone()
 				cp.PeerReported = ""
 				workers = append(workers, &cp)
 			}
@@ -160,6 +160,9 @@ func (s *runtimeServer) peerRunCommand(ctx context.Context, run peerRun, req loc
 		}
 		_ = json.Unmarshal(req.Params, &p)
 		p.Dispatch = dispatchID
+		if id := firstNonempty(p.ApprovalID, p.Prompt); req.Method == "orchestration.approvalAnswer" && id != "" && !s.approvalOf(id, dispatchID) {
+			return nil, rpcError("not_found", "Approval not found in this Run: "+id)
+		}
 		local := localRequest(req.Method, p)
 		call := func(ctx context.Context) (any, *orcarpc.RPCError) {
 			out, rpcErr, _ := s.dispatchOrchestration(ctx, nil, local)
@@ -172,6 +175,15 @@ func (s *runtimeServer) peerRunCommand(ctx context.Context, run peerRun, req loc
 		return s.answerPeerRequest(ctx, run, req, call)
 	}
 	return nil, rpcError("unsupported", "A paired Orca cannot run "+req.Method+" here")
+}
+
+func (s *runtimeServer) approvalOf(id, dispatchID string) bool {
+	h := s.orchestration
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.ContainsFunc(h.state.Approvals, func(a *orchApproval) bool {
+		return (a.ID == id || a.PromptID == id) && a.DispatchID == dispatchID
+	})
 }
 
 // peerRunDispatch checks that a worker belongs to the Run the call is for.
@@ -239,13 +251,21 @@ func (s *runtimeServer) answerPeerRequest(ctx context.Context, run peerRun, req 
 			rec = &peerRequest{Key: key, Method: req.Method, CreatedAt: time.Now().UnixMilli()}
 			f := &h.state.Federation
 			f.Requests = append(f.Requests, rec)
-			for i := 0; len(f.Requests) > peerRequestsKept && i < len(f.Requests)-1; {
-				if f.Requests[i].Done {
-					f.Requests = slices.Delete(f.Requests, i, i+1)
-				} else {
-					i++
+			// Counted for each Run, so a busy one never drops an answer another still has to ask for.
+			own := func(r *peerRequest) bool { return strings.HasPrefix(r.Key, run.ConversationID+"\n") }
+			kept := 0
+			for _, r := range f.Requests {
+				if own(r) {
+					kept++
 				}
 			}
+			f.Requests = slices.DeleteFunc(f.Requests, func(r *peerRequest) bool {
+				drop := kept > peerRequestsKept && own(r) && r.Done
+				if drop {
+					kept--
+				}
+				return drop
+			})
 			if err := h.saveLockedErr(); err != nil {
 				f.Requests = slices.DeleteFunc(f.Requests, func(r *peerRequest) bool { return r == rec })
 				h.mu.Unlock()
@@ -343,6 +363,25 @@ func (s *runtimeServer) peerWorkerStart(ctx context.Context, run peerRun, raw js
 	}
 	// Nothing here speaks for a chat or terminal of this computer.
 	p.On, p.Item, p.Run, p.CallerTerminal, p.CallerWorktree, p.CallerToolToken = "", "", "", "", "", ""
+	p.Task, p.TaskID = "", "" // it names its Task with adoptTaskId, never one of this Orca's
+	h := s.orchestration
+	h.mu.Lock()
+	if cur := h.peerRunLocked(run.ConversationID); cur == nil || cur.Closed {
+		h.mu.Unlock()
+		return nil, rpcError("run_closed", "The Orca that coordinates this Run gave it up")
+	}
+	if h.peerStarting == nil {
+		h.peerStarting = map[string]int{}
+	}
+	h.peerStarting[run.ConversationID]++
+	h.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.peerStarting[run.ConversationID]--; h.peerStarting[run.ConversationID] <= 0 {
+			delete(h.peerStarting, run.ConversationID)
+		}
+	}()
 	p.peer = &peerStart{address: peerAddress(run.ConversationID), runID: run.RunID}
 	if p.RetryOf != "" {
 		dispatchID, rpcErr := s.peerRunDispatch(run, p.RetryOf)
@@ -415,11 +454,21 @@ func (s *runtimeServer) peerWorkerSend(ctx context.Context, run peerRun, method 
 	return s.sendOrchestrationMail(ctx, method, p)
 }
 
-// peerRunCancel stops every live worker of a Run its home gave up.
+// peerRunCancel stops every live worker of a Run its home gave up. A start still under way has no
+// worker to stop yet: it counts as remaining, and the home asks again.
 func (s *runtimeServer) peerRunCancel(ctx context.Context, run peerRun) (any, *orcarpc.RPCError) {
 	h := s.orchestration
 	var live []string
 	h.mu.Lock()
+	if cur := h.peerRunLocked(run.ConversationID); cur != nil && !cur.Closed {
+		cur.Closed = true
+		if err := h.saveLockedErr(); err != nil {
+			cur.Closed = false
+			h.mu.Unlock()
+			return nil, rpcError("runtime_error", "Could not close the Run: "+err.Error())
+		}
+	}
+	remaining := h.peerStarting[run.ConversationID]
 	for _, w := range h.state.Workers {
 		if w.RunID == run.RunID && w.Remote == nil && workerStillLive(w.Status) && w.Status != "closed" {
 			live = append(live, w.DispatchID)
@@ -431,7 +480,7 @@ func (s *runtimeServer) peerRunCancel(ctx context.Context, run peerRun) (any, *o
 			return nil, rpcErr
 		}
 	}
-	return map[string]any{"stopped": len(live), "remaining": 0}, nil
+	return map[string]any{"stopped": len(live), "remaining": remaining}, nil
 }
 
 // ---------- pull and acknowledge ----------

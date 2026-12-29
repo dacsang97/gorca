@@ -23,8 +23,8 @@ func (h *orchestrationHub) botReplyLocked(msg *orchMessage) bool {
 	}
 	if isPeerAddress(msg.From) {
 		// An answer from an agent on a paired server to what this chat asked there.
-		c := h.peerMailLocked(strings.TrimPrefix(msg.From, peerAddressPrefix))
-		return c != nil && c.Home
+		c, asked := h.peerMailLocked(strings.TrimPrefix(msg.From, peerAddressPrefix)), h.messageLocked(msg.ReplyTo)
+		return c != nil && c.Home && asked != nil && asked.From == msg.To && asked.To == msg.From
 	}
 	orig := h.messageLocked(msg.ReplyTo)
 	// The request's sender counts too: an unproven --from would have the answer wake a chat that

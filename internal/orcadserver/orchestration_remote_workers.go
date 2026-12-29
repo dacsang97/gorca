@@ -21,7 +21,11 @@ type remoteWorker struct {
 	ServerName     string `json:"serverName"`
 	ConversationID string `json:"conversationId"`
 	// DispatchID is the server's own id for the worker; commands here take either.
-	DispatchID   string `json:"dispatchId,omitempty"`
+	DispatchID string `json:"dispatchId,omitempty"`
+	// Earlier are the server's Dispatches this one continues: it may run a follow-up as a new one.
+	Earlier []string `json:"earlier,omitempty"`
+	// TaskID is the Task's id there when it is not this Orca's.
+	TaskID       string `json:"taskId,omitempty"`
 	WorktreeID   string `json:"worktreeId,omitempty"`
 	WorktreePath string `json:"worktreePath,omitempty"`
 	RequestID    string `json:"requestId,omitempty"`
@@ -29,6 +33,16 @@ type remoteWorker struct {
 	Start       json.RawMessage `json:"start,omitempty"`
 	StopRequest string          `json:"stopRequest,omitempty"`
 	LastFailure string          `json:"lastFailure,omitempty"`
+}
+
+// clone copies w for use outside h.mu: the server's half changes under it.
+func (w *orchWorker) clone() orchWorker {
+	cp := *w
+	if w.Remote != nil {
+		remote := *w.Remote
+		cp.Remote = &remote
+	}
+	return cp
 }
 
 func workerHost(w *orchWorker) string {
@@ -148,6 +162,9 @@ func (s *runtimeServer) startRemoteWorker(ctx context.Context, p workerStartPara
 
 	h.mu.Lock()
 	runID := firstNonempty(p.Run, h.state.CurrentRunID)
+	if t := h.taskLocked(taskID); t != nil {
+		runID = t.RunID // a Task stays in its Run, and so do its attempts on a server
+	}
 	link := h.openLinkLocked(srv, runID, now)
 	if taskID == "" {
 		taskID = newOrchID("task")
@@ -159,8 +176,9 @@ func (s *runtimeServer) startRemoteWorker(ctx context.Context, p workerStartPara
 		return nil, rpcError("not_found", "Task not found: "+taskID)
 	}
 	t.Status, t.Result, t.AssigneeID, t.UpdatedAt = "in_progress", "", dispatchID, now
+	serverTask := h.serverTaskLocked(link, taskID)
 	start := map[string]any{
-		"spec": spec, "taskTitle": title, "adoptTaskId": taskID, "worktree": worktree, "agent": agent,
+		"spec": spec, "taskTitle": title, "adoptTaskId": firstNonempty(serverTask, taskID), "worktree": worktree, "agent": agent,
 	}
 	for name, v := range map[string]string{
 		"repo": p.Repo, "name": p.Name, "baseBranch": p.BaseBranch, "displayName": p.DisplayName, "model": p.Model, "effort": p.Effort,
@@ -181,11 +199,13 @@ func (s *runtimeServer) startRemoteWorker(ctx context.Context, p workerStartPara
 		CoordinatorTerminal: coordinator, KeepOpen: p.KeepOpen, ChatLineage: chatLineage,
 		CreatedWorktree: strings.HasPrefix(worktree, "new-"), CreatedAt: now, UpdatedAt: now,
 		Remote: &remoteWorker{
-			ServerID: srv.id, ServerName: srv.name, ConversationID: link.ConversationID,
+			ServerID: srv.id, ServerName: srv.name, ConversationID: link.ConversationID, TaskID: serverTask,
 			RequestID: firstNonempty(strings.TrimSpace(p.RetryRequest), peerRequestID("start", workerID)), Start: mustJSON(start),
 		},
 	}
 	h.state.Workers = append(h.state.Workers, w)
+	r.claim(dispatchID) // before the loop can see it: this call sends it and reports how that went
+	defer r.release(dispatchID)
 	if err := h.saveLockedErr(); err != nil {
 		h.state.Workers = slices.DeleteFunc(h.state.Workers, func(x *orchWorker) bool { return x == w })
 		t.Status, t.UpdatedAt = "failed", now
@@ -224,12 +244,13 @@ func (s *runtimeServer) resumeRemoteStart(ctx context.Context, requestID string)
 	if dispatchID == "" {
 		return nil, nil, false
 	}
-	if owed {
+	if r := s.remoteOrchestration(); owed && r.claim(dispatchID) {
+		defer r.release(dispatchID)
 		var refused *orcarpc.RPCError
 		if err := s.remoteOrchestration().sendStart(context.WithoutCancel(ctx), dispatchID); errors.As(err, &refused) {
 			return nil, refused, true
 		}
-	} else if failure != "" {
+	} else if !owed && failure != "" {
 		return nil, rpcError("start_failed", failure), true
 	}
 	return s.remoteStartReceipt(dispatchID, ""), nil, true
@@ -243,9 +264,8 @@ func (s *runtimeServer) remoteStartReceipt(dispatchID, warning string) map[strin
 	if w == nil || w.Remote == nil {
 		return map[string]any{"dispatchId": dispatchID}
 	}
-	cp := *w
-	remote := *w.Remote
-	cp.Remote = &remote
+	cp := w.clone()
+	remote := *cp.Remote
 	receipt := map[string]any{
 		"dispatchId": w.DispatchID, "taskId": w.TaskID, "workerId": w.ID, "agent": w.Agent, "status": w.Status,
 		"server":           map[string]any{"id": remote.ServerID, "name": remote.ServerName},
@@ -268,6 +288,27 @@ func (s *runtimeServer) remoteStartReceipt(dispatchID, warning string) map[strin
 		receipt["note"] = "This shell is not a GOrca terminal, so nothing can wake you: read results with `" + s.cliCommandName() + " orchestration check`."
 	}
 	return receipt
+}
+
+// serverTaskLocked is the id the server of link knows a Task by, "" for this Orca's own. A server
+// keeps a Task id in the Run it first came with, so a Task that ran there under an earlier pairing
+// needs another.
+func (h *orchestrationHub) serverTaskLocked(link *remoteLink, taskID string) string {
+	elsewhere := false
+	for i := len(h.state.Workers) - 1; i >= 0; i-- {
+		w := h.state.Workers[i]
+		if w == nil || w.Remote == nil || w.TaskID != taskID {
+			continue
+		}
+		if w.Remote.ConversationID == link.ConversationID {
+			return w.Remote.TaskID
+		}
+		elsewhere = elsewhere || w.Remote.ServerID == link.ServerID
+	}
+	if elsewhere {
+		return newOrchID("task")
+	}
+	return ""
 }
 
 // openLinkLocked is the open link of a Run to a server, made on first use.
@@ -300,23 +341,28 @@ func (h *orchestrationHub) remoteLinkOfLocked(w *orchWorker) (remoteLink, *orcar
 	return *l, nil
 }
 
-// sendStart sends a start the server has not answered. A refusal fails the worker and its Task;
-// no answer keeps the start owed.
+// claim marks a start or message as being sent; false when another send of it is under way. Who
+// claims it hears how it went, so a refusal is reported once.
+func (r *remoteOrchestration) claim(id string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.sendingNow[id] {
+		return false
+	}
+	r.sendingNow[id] = true
+	return true
+}
+
+func (r *remoteOrchestration) release(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.sendingNow, id)
+}
+
+// sendStart sends a start the server has not answered; the caller holds its claim. A refusal fails
+// the worker and its Task; no answer keeps the start owed.
 func (r *remoteOrchestration) sendStart(ctx context.Context, dispatchID string) error {
 	h := r.s.orchestration
-	r.mu.Lock()
-	if r.starting[dispatchID] {
-		r.mu.Unlock()
-		return nil
-	}
-	r.starting[dispatchID] = true
-	r.mu.Unlock()
-	defer func() {
-		r.mu.Lock()
-		delete(r.starting, dispatchID)
-		r.mu.Unlock()
-	}()
-
 	h.mu.Lock()
 	w := h.workerLocked(dispatchID)
 	if w == nil || w.Remote == nil || w.Remote.Start == nil {
@@ -345,8 +391,8 @@ func (r *remoteOrchestration) sendStart(ctx context.Context, dispatchID string) 
 	}
 	err := r.call(ctx, link.server(), "orchestration.workerStart", params,
 		link.envelope(r.s.machineLabel(ctx), requestID), remoteMutateTimeout, &answer)
-	if err == nil && answer.DispatchID == "" {
-		err = &remoteFailure{server: link.ServerName, sent: true, err: errors.New("its answer named no Dispatch")}
+	if err == nil && !serverDispatchID(answer.DispatchID) {
+		err = rpcError("invalid_runtime_response", link.ServerName+" answered without naming the worker it started. Check there before starting another.")
 	}
 	var refused *orcarpc.RPCError
 	if err != nil && !errors.As(err, &refused) {
@@ -488,9 +534,8 @@ func (s *runtimeServer) dispatchRemoteWorkerCommand(ctx context.Context, req loc
 		h.mu.Unlock()
 		return nil, nil, false
 	}
-	cp := *w
-	remote := *w.Remote
-	cp.Remote = &remote
+	cp := w.clone()
+	remote := *cp.Remote
 	if req.Method == "orchestration.workerShow" || req.Method == "orchestration.dispatchShow" {
 		h.mu.Unlock()
 		return map[string]any{"worker": cp, "dispatch": cp}, nil, true
@@ -551,7 +596,7 @@ func (s *runtimeServer) dispatchRemoteWorkerCommand(ctx context.Context, req loc
 			w.Retained = false
 		}
 		w.UpdatedAt = time.Now().UnixMilli()
-		cp = *w
+		cp = w.clone()
 		h.saveLocked()
 	}
 	h.mu.Unlock()
@@ -673,9 +718,28 @@ func (r *remoteOrchestration) sendOwed(ctx context.Context, serverID string) err
 	}
 	h.mu.Unlock()
 
+	mail = slices.DeleteFunc(mail, func(m orchMessage) bool {
+		if m.CreatedAt >= time.Now().Add(-remoteListenFor).UnixMilli() {
+			return false
+		}
+		if r.claim(m.ID) {
+			defer r.release(m.ID)
+			h.mu.Lock()
+			if cur := h.messageLocked(m.ID); cur != nil {
+				cur.Relayed = true
+			}
+			h.mu.Unlock()
+			r.mailRefused(ctx, m, "The server could not be reached for a week. This Orca stopped trying.")
+		}
+		return true
+	})
 	var refused *orcarpc.RPCError
 	for _, id := range starts {
+		if !r.claim(id) {
+			continue
+		}
 		err := r.sendStart(ctx, id)
+		r.release(id)
 		if errors.As(err, &refused) {
 			// Its starter was told it was still open; tell it how that ended.
 			h.mu.Lock()
@@ -721,7 +785,12 @@ func (r *remoteOrchestration) sendOwed(ctx context.Context, serverID string) err
 		}
 	}
 	for _, m := range mail {
-		if _, err := r.sendMail(ctx, m.ID); errors.As(err, &refused) {
+		if !r.claim(m.ID) {
+			continue
+		}
+		_, err := r.sendMail(ctx, m.ID)
+		r.release(m.ID)
+		if errors.As(err, &refused) {
 			r.mailRefused(ctx, m, refused.Message)
 		} else if err != nil {
 			return err
