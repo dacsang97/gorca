@@ -124,8 +124,10 @@ func (v *view) sshFields(f *sshForm, pickConfig bool) *ui.TextInputElement {
 	}
 	pair(func() { machineField(f.username, "Username", "Your SSH config decides if empty", p) }, func() { machineField(f.port, "Port", "22", p) })
 	pair(func() { machineField(f.label, "Label", "Dev box", p) }, func() { machineField(f.identityFile, "Identity file", "~/.ssh/id_ed25519 (optional)", p) })
-	uikit.Button("Advanced", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, Active: f.advanced.Get}).
-		OnClick(func() { f.advanced.Set(!f.advanced.Peek()) })
+	ui.Row().Style(style.Width(style.Fill)).Children(func() {
+		uikit.Button("Advanced", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, TrailingIcon: icons.ChevronDown, Active: f.advanced.Get}).
+			OnClick(func() { f.advanced.Set(!f.advanced.Peek()) })
+	})
 	ui.Show(f.advanced, func() {
 		pair(func() { machineField(f.jumpHost, "Jump host", "user@bastion (optional)", p) }, func() { machineField(f.proxyCommand, "Proxy command", "Optional", p) })
 		uikit.Checkbox(f.reconnect, "Reconnect on launch", nil, p, nil)
