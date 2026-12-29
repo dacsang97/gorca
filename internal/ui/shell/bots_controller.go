@@ -1157,6 +1157,8 @@ func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 			upd(b, updates)
 		},
 		OnSetPermMode: a.setBotPermission,
+
+		SkipAgentSwitchConfirm: func() bool { return !a.settings.AskBotAgentSwitch },
 		OnOpenAgentSettings: func() {
 			a.settings.ActiveTab = settings.TabAgents
 			a.openSettings()

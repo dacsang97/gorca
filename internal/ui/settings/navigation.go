@@ -47,6 +47,7 @@ var pages = [...]page{
 	TabUpdates:      {"Updates", "Updates on this computer keep your terminal sessions open.", "check for updates upgrade release version app desktop software orcad core orca web shell runtime helpers install download repair restart", icons.Refresh},
 	TabExperimental: {"Experimental", "Opt in to features that are still being tested.", "threads sidebar history osc 7577 program resume terminal recovery restart pi", icons.Sparkles},
 	TabAgents:       {"Agents", "Choose how agents open, and see which agent CLIs this computer has.", "agent cli detect detected installed install available refresh path default open as chat terminal surface claude code codex antigravity agy pi omp oh my pi opencode gemini copilot cursor aider amp docs", icons.Bot},
+	TabBots:         {"Bots", "Your AI teammates with a name, memory and automations.", "bot bots enable disable teammate switch agent confirm ask automatic cleanup delete finished workspaces worktree idle connectors discord github webhooks", icons.Bot},
 }
 
 var navGroups = [...]struct {
@@ -55,7 +56,7 @@ var navGroups = [...]struct {
 }{
 	{"Connections", []Tab{TabRuntime, TabHosts}},
 	{"Workspace", []Tab{TabAppearance, TabKeybindings}},
-	{"Setup", []Tab{TabAgents, TabIntegrations, TabProfiles, TabUpdates, TabExperimental}},
+	{"Setup", []Tab{TabAgents, TabBots, TabIntegrations, TabProfiles, TabUpdates, TabExperimental}},
 	{"Advanced", []Tab{TabDeveloper}},
 }
 
@@ -129,6 +130,8 @@ func (v *view) page(tab Tab) {
 				v.appearancePage()
 			case TabAgents:
 				v.agentsPage()
+			case TabBots:
+				v.botsPage()
 			case TabIntegrations:
 				v.integrationsPage()
 			case TabHosts:

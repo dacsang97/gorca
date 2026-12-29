@@ -157,7 +157,7 @@ func (v *view) agentPage() {
 				at := option{title: label, agent: agentID, missing: isMissing, detail: choose(isMissing, "Unavailable on this computer", "")}
 				v.choice(at, func() bool { return v.bot().Agent == agentID }, func() {
 					b := v.bot()
-					if b.ChatSessionID != "" && cb.OnSetBotSetup != nil {
+					if b.ChatSessionID != "" && cb.OnSetBotSetup != nil && (cb.SkipAgentSwitchConfirm == nil || !cb.SkipAgentSwitchConfirm()) {
 						d.confirmAgent = agentID
 						return
 					}

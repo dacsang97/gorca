@@ -78,6 +78,7 @@ func (a *App) startSettingsWatch() {
 		go a.watchTailnetSettings(ctx)
 		a.watchSSHHosts()
 		go a.refreshSettingsHosts()
+		go a.refreshBotsSettings()
 	}
 	if a.ListRemoteServers != nil {
 		go a.refreshRemoteServers()
@@ -116,7 +117,7 @@ func (a *App) renderSettings(p theme.Palette) {
 		}
 	})
 	launchAtLogin, changeLaunchAtLogin := systemLoginStarter()
-	settings.Render(a.settings, func() state.RuntimeStatus { return a.localRuntimeStatus(a.snapshot()) }, p, settings.Callbacks{
+	cb := settings.Callbacks{
 		RenderCloudAccount: a.renderCloudAccount,
 		OnBack:             a.backFromSettings,
 		OnChangeTheme: func(mode theme.Mode) {
@@ -195,7 +196,9 @@ func (a *App) renderSettings(p theme.Palette) {
 			a.backFromSettings()
 			a.loadMigrationPreview("")
 		},
-	})
+	}
+	a.botsSettingsCallbacks(&cb, p)
+	settings.Render(a.settings, func() state.RuntimeStatus { return a.localRuntimeStatus(a.snapshot()) }, p, cb)
 }
 
 func (a *App) macPermissionTargetPath() string {

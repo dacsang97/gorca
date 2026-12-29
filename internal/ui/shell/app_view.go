@@ -123,6 +123,8 @@ type App struct {
 	launcher           launcherHost
 	agentSurfaceSaves  atomic.Uint64
 	agentSurfaceSaving sync.Mutex
+	botsSettingsSeq    atomic.Uint64       // numbers each read of the Bots settings
+	botsSettingsFaces  map[string]bots.Bot // the bots it shows, by machine and bot ID
 	shellInventory     map[string]shellChoiceInventory
 
 	settingsReturnSection string

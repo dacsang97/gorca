@@ -1055,7 +1055,12 @@ func readWorkspaceCleanupRuns(store *profile.Store) []workspaceCleanupRun {
 	return history.Runs
 }
 
+// workspaceCleanupHistoryMu: a scheduled pass and a requested run may save their reports at once.
+var workspaceCleanupHistoryMu sync.Mutex
+
 func persistWorkspaceCleanupRun(store *profile.Store, run workspaceCleanupRun) error {
+	workspaceCleanupHistoryMu.Lock()
+	defer workspaceCleanupHistoryMu.Unlock()
 	path := cleanupHistoryPath(store)
 	if err := orcad.EnsurePrivateDir(filepath.Dir(path)); err != nil {
 		return err
