@@ -122,6 +122,12 @@ func (v *view) settingsRoot() {
 		)
 	})
 
+	if cb.OnExport != nil {
+		ui.Show(homed, func() {
+			uikit.Button("Export bot…", p, uikit.ButtonProps{Icon: icons.Upload, Variant: uikit.BtnGhost, Size: theme.SizeSM}).
+				Key("export-bot").OnClick(func() { v.change(func() { cb.OnExport(v.bot()) }) })
+		})
+	}
 	ui.Show(v.read(func() bool { return d.remove }), func() {
 		v.panelNote(func() string { return "Delete " + v.bot().Name + "? Its home folder will stay on disk." })
 		ui.Row().Style(style.Gap(8)).Children(func() {

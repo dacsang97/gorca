@@ -92,7 +92,7 @@ var botsMobileWriteStubs = map[string]bool{
 var botsBuiltWrites = map[string]bool{
 	"bots.avatar.upload": true, "bots.chats.seen": true,
 	"bots.create": true, "bots.createOffer": true, "bots.update": true, "bots.set": true, "bots.delete": true,
-	"bots.import.orca": true, "bots.chat.open": true, "bots.home.restore": true,
+	"bots.import.orca": true, "bots.import.bundle": true, "bots.export.start": true, "bots.export.read": true, "bots.chat.open": true, "bots.home.restore": true,
 	"bots.chat.reset": true, "bots.chats.open": true, "bots.session.start": true,
 	"bots.kickoff.retry": true, "bots.memory.save": true,
 }
@@ -226,6 +226,15 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 		return wrapBots(out, err)
 	case "bots.import.orca":
 		out, err := s.botsImportOrca(ctx, req.Params)
+		return wrapBots(out, err)
+	case "bots.import.bundle":
+		out, err := s.botsImportBundle(ctx, req.Params)
+		return wrapBots(out, err)
+	case "bots.export.start":
+		out, err := s.botsExportStart(ctx, req.Params)
+		return wrapBots(out, err)
+	case "bots.export.read":
+		out, err := s.botsExportRead(ctx, req.Params)
 		return wrapBots(out, err)
 	case "bots.home.restore":
 		out, err := s.botsHomeRestore(ctx, req.Params)

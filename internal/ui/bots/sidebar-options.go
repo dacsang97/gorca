@@ -44,6 +44,11 @@ func (v *view) options() {
 		theme.HDivider(p.BorderSubtle)
 		option("Hide paused bots", o.hidePaused, func() { o.hidePaused = !o.hidePaused; save() })
 		option("Hide sleeping bots", o.hideSleeping, func() { o.hideSleeping = !o.hideSleeping; save() })
+		if v.canExportBots() {
+			theme.HDivider(p.BorderSubtle)
+			uikit.MenuRow(menu, icons.Upload, "Export bots…", "", false, nil, p).Key("export-bots").
+				OnClick(func() { v.change(func() { v.exportBots(nil) }) })
+		}
 		if o.changed() {
 			theme.HDivider(p.BorderSubtle)
 			option("Reset bot options", false, func() { *o = sidebarView{}; save() })
@@ -90,7 +95,7 @@ func (s *State) sidebarEntries(cb Callbacks, active bool) []sidebarEntry {
 		entries = append(entries, entry)
 	}
 	if v.order == sortCustom {
-		slices.SortStableFunc(entries, func(a, b sidebarEntry) int { return s.orderIndex(a.bot.ID) - s.orderIndex(b.bot.ID) })
+		s.sortCustomEntries(entries)
 	} else if v.order != "" {
 		slices.SortStableFunc(entries, func(a, b sidebarEntry) int {
 			if v.order == "Agent Activity" {
@@ -113,23 +118,13 @@ func (s *State) sidebarEntries(cb Callbacks, active bool) []sidebarEntry {
 	return entries
 }
 
-// botRowMenu is a bot row's right-click menu: where it sits in the list. Moving one makes the
-// owner's own order the sort.
-func (v *view) botRowMenu(m *ui.Menu, id string, visible []string) {
-	i := slices.Index(visible, id)
-	move := func(delta int) func() {
-		return func() {
-			v.change(func() {
-				if v.s.moveBotBy(id, visible, delta) {
-					v.s.saveLayout(v.cb)
-				}
-			})
+// sortCustomEntries puts bots in the owner's own order; bots it does not list follow, by name.
+func (s *State) sortCustomEntries(entries []sidebarEntry) {
+	place := func(e sidebarEntry) int {
+		if i := slices.Index(s.order, e.bot.ID); i >= 0 {
+			return i
 		}
+		return len(s.order)
 	}
-	if i > 0 {
-		m.Item("Move up").OnClick(move(-1))
-	}
-	if i >= 0 && i < len(visible)-1 {
-		m.Item("Move down").OnClick(move(1))
-	}
+	slices.SortStableFunc(entries, func(a, b sidebarEntry) int { return place(a) - place(b) })
 }

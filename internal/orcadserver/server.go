@@ -121,6 +121,7 @@ type runtimeServer struct {
 	lookLastStart   time.Time
 	desktopBinaries []string // the GOrca desktop's possible executables (desktop_identity.go)
 	botToolsOnce    sync.Once
+	botTransfers    botTransfers
 	botToolsSt      *botToolsState // bot tools (P13): the loopback front and sign-ins
 
 	fileSavesMu sync.Mutex

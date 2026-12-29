@@ -10,20 +10,19 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 	"sync"
 
+	"github.com/dacsang97/gorca/internal/botbundle"
 	"github.com/dacsang97/gorca/internal/botsecret"
-
 	"github.com/dacsang97/gorca/internal/orcadserver/profile"
 )
 
 const (
-	botImportMaxFileBytes  = 2 << 20
-	botImportMaxTotalBytes = 20 << 20
-	botImportMaxFiles      = 2000
+	botImportMaxFileBytes  = botbundle.MaxFileBytes
+	botImportMaxTotalBytes = botbundle.MaxTotalBytes
+	botImportMaxFiles      = botbundle.MaxFiles
 )
 
 // Orca session, dispatch and workspace ids a record may carry; none of them mean anything here.
@@ -137,40 +136,7 @@ func normalizeImportedBot(b botRecord) bool {
 
 // botImportSkip is the shared secret and generated-file matcher (P14's import reader uses it too).
 func botImportSkip(rel string, isDir bool) bool {
-	rel = filepath.ToSlash(rel)
-	base := strings.ToLower(path.Base(rel))
-	if isDir {
-		switch base {
-		case "credentials", "devices", "identity", "sessions", "vault", "mcp-tokens", "logs", "sandboxes",
-			".git", "node_modules", ".ssh", ".aws", ".kube", ".gnupg", ".docker":
-			return true
-		}
-		return false
-	}
-	switch rel {
-	case "bot.json", "AGENTS.md", "CLAUDE.md", "tools.json":
-		return true
-	}
-	switch base {
-	case "auth.json", ".npmrc", ".netrc", ".pypirc", ".pgpass", "kubeconfig", "known_hosts", "authorized_keys":
-		return true
-	}
-	for _, suffix := range []string{".pem", ".key", ".enc", ".p12", ".pfx", ".jks", ".keystore", ".kdbx", ".ppk"} {
-		if strings.HasSuffix(base, suffix) {
-			return true
-		}
-	}
-	for _, prefix := range []string{".env", "auth-profiles", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_"} {
-		if strings.HasPrefix(base, prefix) {
-			return true
-		}
-	}
-	for _, word := range []string{"secret", "token", "credential", "keychain", "vault", "password", "kubeconfig"} {
-		if strings.Contains(base, word) {
-			return true
-		}
-	}
-	return false
+	return botbundle.PrivateName(filepath.ToSlash(rel), isDir)
 }
 
 // botImportSecretText matches key material and well-known token shapes (the shared patterns).
@@ -188,30 +154,40 @@ func botImportHasSecret(data []byte) bool {
 	return botImportSecretLine(data) != 0
 }
 
-// botImportAllowed lists what an import copies: the soul, memory notes and skills.
-func botImportAllowed(rel string) bool {
-	rel = filepath.ToSlash(rel)
-	switch {
-	case rel == "SOUL.md", rel == "MEMORY.md":
-		return true
-	case strings.HasPrefix(rel, "memory/") && strings.HasSuffix(strings.ToLower(rel), ".md"):
-		return true
-	case strings.HasPrefix(rel, "skills/"):
-		return true
-	}
-	return false
-}
-
 type botImportResult struct {
 	Files   map[string][]byte
 	Skipped []string
 }
 
-// readOrcaBotHome reads an Orca bot home read-only, through an os.Root so nothing it opens can
-// leave the home even if a folder is swapped for a link while it walks. A linked home is refused,
-// linked entries are skipped and reported, and only allowed files without secrets are kept.
+// skippedHomeFile is a file readBotHomeParts left, and why: the line of its first secret, or Why, which
+// is empty for a file bots do not carry.
+type skippedHomeFile struct {
+	Path, Why  string
+	SecretLine int
+}
+
+// readOrcaBotHome is what an import takes from an Orca bot's home.
 func readOrcaBotHome(src string) (botImportResult, error) {
-	res := botImportResult{Files: map[string][]byte{}}
+	var skipped []string
+	files, err := readBotHomeParts(src, nil, func(f skippedHomeFile) {
+		switch {
+		case f.SecretLine != 0:
+			skipped = append(skipped, fmt.Sprintf("%s: line %d looks like a secret", f.Path, f.SecretLine))
+		case f.Why != "":
+			skipped = append(skipped, f.Path+" ("+f.Why+")")
+		default:
+			skipped = append(skipped, f.Path)
+		}
+	})
+	return botImportResult{Files: files, Skipped: skipped}, err
+}
+
+// readBotHomeParts reads the files a bot carries from a home, read-only and through an os.Root so
+// nothing it opens can leave the home even if a folder is swapped for a link while it walks. A linked
+// home is refused, linked entries are skipped and told to skip, and only carried files without
+// secrets are kept. enter says which folders to look in, nil for all.
+func readBotHomeParts(src string, enter func(dir string) bool, skip func(skippedHomeFile)) (map[string][]byte, error) {
+	res := map[string][]byte{}
 	st, err := os.Lstat(src)
 	if err != nil {
 		return res, err
@@ -231,7 +207,7 @@ func readOrcaBotHome(src string) (botImportResult, error) {
 		}
 		rel := filepath.FromSlash(p)
 		if d.Type()&fs.ModeSymlink != 0 {
-			res.Skipped = append(res.Skipped, p+" (link)")
+			skip(skippedHomeFile{Path: p, Why: "link"})
 			return nil
 		}
 		if d.IsDir() {
@@ -240,34 +216,37 @@ func readOrcaBotHome(src string) (botImportResult, error) {
 				return fs.SkipDir
 			}
 			if lst, lErr := r.Lstat(rel); lErr != nil || lst.Mode()&os.ModeSymlink != 0 || !lst.IsDir() {
-				res.Skipped = append(res.Skipped, p+" (link)")
+				skip(skippedHomeFile{Path: p, Why: "link"})
+				return fs.SkipDir
+			}
+			if enter != nil && !enter(p) {
 				return fs.SkipDir
 			}
 			return nil
 		}
-		if !d.Type().IsRegular() || botImportSkip(rel, false) || !botImportAllowed(rel) {
-			res.Skipped = append(res.Skipped, p)
+		if !d.Type().IsRegular() || botImportSkip(rel, false) || !botbundle.CarriedFile(filepath.ToSlash(rel)) {
+			skip(skippedHomeFile{Path: p})
 			return nil
 		}
-		if len(res.Files) >= botImportMaxFiles {
-			res.Skipped = append(res.Skipped, p+" (too many files)")
+		if len(res) >= botImportMaxFiles {
+			skip(skippedHomeFile{Path: p, Why: "too many files"})
 			return nil
 		}
 		data, readErr := readRootFile(r, rel, botImportMaxFileBytes)
 		switch {
 		case errors.Is(readErr, errBotHomeSymlink):
-			res.Skipped = append(res.Skipped, p+" (link)")
+			skip(skippedHomeFile{Path: p, Why: "link"})
 			return nil
 		case readErr != nil || total+int64(len(data)) > botImportMaxTotalBytes:
-			res.Skipped = append(res.Skipped, p+" (unreadable or too large)")
+			skip(skippedHomeFile{Path: p, Why: "unreadable or too large"})
 			return nil
 		}
 		if line := botImportSecretLine(data); line != 0 {
-			res.Skipped = append(res.Skipped, fmt.Sprintf("%s: line %d looks like a secret", p, line))
+			skip(skippedHomeFile{Path: p, SecretLine: line})
 			return nil
 		}
 		total += int64(len(data))
-		res.Files[p] = data
+		res[p] = data
 		return nil
 	})
 	return res, err

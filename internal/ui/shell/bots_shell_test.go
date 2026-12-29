@@ -235,7 +235,7 @@ func TestBotsLocalNavigation(t *testing.T) {
 	if app.Bots.ChatID != "" || !tester.HasText("Start a chat with Alpha") {
 		t.Fatal("home chat was not selected")
 	}
-	click("New bot or group")
+	click("New bot, group or folder")
 	click("New bot")
 	if !tester.HasText("Create") {
 		t.Fatalf("missing create action: %v", tester.Texts())
@@ -249,7 +249,7 @@ func TestBotsLocalNavigation(t *testing.T) {
 		t.Fatal("picture choice was lost")
 	}
 	click("Cancel")
-	click("New bot or group")
+	click("New bot, group or folder")
 	click("New group")
 	if !tester.HasText("Create group") {
 		t.Fatal("missing group form")
@@ -337,7 +337,7 @@ func TestWorkspaceTemplateGallery(t *testing.T) {
 		}
 		tester.Frame()
 	}
-	click("New bot or group")
+	click("New bot, group or folder")
 	click("Browse templates")
 	if !tester.HasText("Search templates") || !tester.HasText("Use template") {
 		t.Fatal(tester.Texts())

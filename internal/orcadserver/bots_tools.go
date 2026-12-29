@@ -708,22 +708,7 @@ func (s *runtimeServer) botsToolsAdd(ctx context.Context, raw json.RawMessage) (
 	if t.remote() {
 		t.NeedsSignIn = probeNeedsSignIn(ctx, t.URL)
 	}
-	err = s.itemTx(ctx, func(tx *sql.Tx) error {
-		var n int
-		_ = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM bot_tools WHERE bot_id = ?`, botID).Scan(&n)
-		if n >= botToolsMax {
-			return botErr("limit_reached", fmt.Sprintf("A bot has at most %d tools of its own", botToolsMax))
-		}
-		var taken int
-		_ = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM bot_tools WHERE bot_id = ? AND name = ?`, botID, t.Name).Scan(&taken)
-		if taken > 0 {
-			return botErr("already_exists", fmt.Sprintf("This bot already has a tool named %q; name this one with --name", t.Name))
-		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO bot_tools(bot_id, name, kind, url, command, needs_sign_in, pending, version, added_at) VALUES(?, ?, ?, ?, ?, ?, ?, 1, ?)`,
-			botID, t.Name, t.Kind, nullIfEmpty(t.URL), commandJSON(t.Command), boolInt(t.NeedsSignIn), boolInt(t.Pending), t.AddedAt)
-		return err
-	})
-	if err != nil {
+	if err := s.insertBotTool(ctx, t); err != nil {
 		return nil, err
 	}
 	if len(env) > 0 {
@@ -743,6 +728,25 @@ func (s *runtimeServer) botsToolsAdd(ctx context.Context, raw json.RawMessage) (
 	}
 	out["note"] = strings.Join(notes, " ")
 	return out, nil
+}
+
+// insertBotTool saves a new tool of t.BotID.
+func (s *runtimeServer) insertBotTool(ctx context.Context, t botTool) error {
+	return s.itemTx(ctx, func(tx *sql.Tx) error {
+		var n int
+		_ = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM bot_tools WHERE bot_id = ?`, t.BotID).Scan(&n)
+		if n >= botToolsMax {
+			return botErr("limit_reached", fmt.Sprintf("A bot has at most %d tools of its own", botToolsMax))
+		}
+		var taken int
+		_ = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM bot_tools WHERE bot_id = ? AND name = ?`, t.BotID, t.Name).Scan(&taken)
+		if taken > 0 {
+			return botErr("already_exists", fmt.Sprintf("This bot already has a tool named %q; name this one with --name", t.Name))
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO bot_tools(bot_id, name, kind, url, command, needs_sign_in, pending, version, added_at) VALUES(?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+			t.BotID, t.Name, t.Kind, nullIfEmpty(t.URL), commandJSON(t.Command), boolInt(t.NeedsSignIn), boolInt(t.Pending), t.AddedAt)
+		return err
+	})
 }
 
 func nullIfEmpty(v string) any {

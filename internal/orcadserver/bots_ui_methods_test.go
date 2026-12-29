@@ -25,7 +25,7 @@ func TestEveryBotsMethodTheDesktopCallsHasARealHandler(t *testing.T) {
 		"bots.tools.add", "bots.tools.connect", "bots.tools.details", "bots.tools.finishSignIn", "bots.tools.list",
 		"bots.tools.remove", "bots.tools.setHostMcpServers", "bots.tools.update", "bots.work.list",
 		"bots.discord.connectToken", "bots.discord.state", "bots.discord.guilds", "bots.discord.install",
-		"bots.discord.join", "bots.discord.disconnect", "bots.discord.people", "bots.discord.unlink",
+		"bots.export.start", "bots.export.read", "bots.import.bundle", "bots.discord.join", "bots.discord.disconnect", "bots.discord.people", "bots.discord.unlink",
 	}
 	for _, m := range methods {
 		_, rerr, handled := e.srv.dispatchBotsDomain(context.Background(), localrpc.Request{ID: "1", Method: m, Params: []byte(fmt.Sprintf(`{"botId":%q}`, e.alpha))})

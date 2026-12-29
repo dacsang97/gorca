@@ -114,7 +114,7 @@ func (v *view) newMenu() {
 	s, p, cb := v.s, v.p, v.cb
 	open := ui.NewSignal(false)
 	menu := ui.MenuBase(open)
-	uikit.StyleHeaderIcon(menu.Trigger.Key("bots-add"), icons.Plus, p, uikit.ActionIconProps{Title: "New bot or group", Active: open.Get})
+	uikit.StyleHeaderIcon(menu.Trigger.Key("bots-add"), icons.Plus, p, uikit.ActionIconProps{Title: "New bot, group or folder", Active: open.Get})
 	menu.Popup(func(panel ui.Element) {
 		uikit.StyleMenuPopup(panel, 222, p)
 		row := func(icon *ui.SVG, label string, disabled func() bool, run func()) {
@@ -127,8 +127,12 @@ func (v *view) newMenu() {
 				cb.OnOpen()
 			}
 		})
+		row(icons.FolderPlus, "New folder", v.read(func() bool { return len(s.Bots)+len(s.Groups) == 0 }), func() { s.newFolder() })
 		theme.HDivider(p.BorderSubtle)
 		row(icons.Sparkles, "Browse templates", nil, v.startBot("template"))
+		if cb.OnImportFile != nil {
+			row(icons.FilePlus, "Import from file…", nil, cb.OnImportFile)
+		}
 		row(icons.Download, "Import from another app…", nil, v.startImport)
 	})
 }
@@ -167,70 +171,89 @@ func (v *view) collapseAll() {
 	})
 }
 
-// list is the groups and bots that match the search, each bot with its chats.
+// listRow is a row of the list: a folder, a group, or a bot with its chats.
+type listRow struct {
+	key    string
+	in     string // the folder it shows in
+	bot    botRow
+	room   groupRow
+	folder folderRow
+}
+
+// listing is the rows that show, and every row as arranged, which moving one reorders.
+type listing struct {
+	rows []listRow
+	at   arrangement
+}
+
+func (v *view) listing(on bool) listing {
+	s, query := v.s, v.s.query()
+	out := listing{at: s.arrange(s.sidebarEntries(v.cb, on), s.Groups)}
+	found := map[string]listRow{}
+	for _, b := range v.botRows(on) {
+		found[b.id] = listRow{key: b.id, bot: b}
+	}
+	for _, g := range s.Groups {
+		if strings.Contains(strings.ToLower(g.Name), query) {
+			found[groupKey(g.ID)] = listRow{key: groupKey(g.ID), room: s.groupRow(g, on, v.cb)}
+		}
+	}
+	for _, key := range out.at.root {
+		id, isFolder := strings.CutPrefix(key, folderKeyPrefix)
+		if !isFolder {
+			if row, ok := found[key]; ok {
+				out.rows = append(out.rows, row)
+			}
+			continue
+		}
+		var members []listRow
+		for _, member := range out.at.members[id] {
+			if row, ok := found[member]; ok {
+				row.in = id
+				members = append(members, row)
+			}
+		}
+		// A search shows what it finds, also in a folded folder.
+		if query != "" && len(members) == 0 {
+			continue
+		}
+		folder := newFolderRow(*s.folder(id), members, query != "")
+		out.rows = append(out.rows, listRow{key: key, folder: folder})
+		if folder.open() {
+			out.rows = append(out.rows, members...)
+		}
+	}
+	return out
+}
+
+// list is the folders, groups and bots that match the search, each bot with its chats.
 func (v *view) list(active func() bool) {
 	s, cb := v.s, v.cb
 	ago := newClock()
-	type listRow struct {
-		group bool
-		id    string
-		bot   botRow
-		room  groupRow
-	}
-	// Groups stand among the bots where the sort puts them; visible are the bots as listed, which
-	// moving one reorders.
-	type listing struct {
-		rows    []listRow
-		visible []string
-	}
-	listed := rx.DeriveDeep(func() listing {
-		ago.track()
-		on := active()
-		var groups []Group
-		for _, g := range s.Groups {
-			if strings.Contains(strings.ToLower(g.Name), s.query()) {
-				groups = append(groups, g)
-			}
-		}
-		entries := s.sidebarEntries(v.cb, on)
-		slots := s.groupSlots(entries, groups)
-		bots := v.botRows(on)
-		var out listing
-		at := 0
-		groupsAt := func(i int) {
-			for _, g := range slots[i] {
-				out.rows = append(out.rows, listRow{group: true, id: g.ID, room: s.groupRow(g, on, v.cb)})
-			}
-		}
-		for i, e := range entries {
-			groupsAt(i)
-			out.visible = append(out.visible, e.bot.ID)
-			if at < len(bots) && bots[at].id == e.bot.ID {
-				out.rows = append(out.rows, listRow{id: e.bot.ID, bot: bots[at]})
-				at++
-			}
-		}
-		groupsAt(len(entries))
-		return out
-	}, &s.Rev)
+	listed := rx.DeriveDeep(func() listing { ago.track(); return v.listing(active()) }, &s.Rev)
 	rows := rx.DeriveDeep(func() []listRow { return listed.Get().rows })
-	visible := func() []string { return listed.Peek().visible }
+	at := func() arrangement { return listed.Peek().at }
 	ui.Column().Style(fill, style.Padding(0, uikit.SidebarInset, 4, uikit.SidebarInset), style.Gap(2)).Children(func() {
 		ui.Show(func() bool { s.Rev.Track(); return s.SearchOpen || !rx.On(cb.Embedded) }, func() {
 			v.input(func() string { return s.Search }, func(q string) { s.Search = q }, uikit.InputProps{Label: "Search bots and chats", Placeholder: "Search bots and chats", Clearable: true, Variant: uikit.FieldSidebarSearch}).Key("bot-search")
 		})
-		type key struct {
-			group bool
-			id    string
-		}
-		ui.ForStore(rows, func(r listRow) key { return key{r.group, r.id} }, func(row *ui.Store[listRow]) {
-			if row.Peek().group {
-				v.groupRow(func() groupRow { return row.Get().room }, ago)
+		ui.ForStore(rows, func(r listRow) string { return r.key }, func(row *ui.Store[listRow]) {
+			key := row.Peek().key
+			switch {
+			case isFolderKey(key):
+				v.folderRow(func() folderRow { return row.Get().folder }, ago, at)
+				return
+			case strings.HasPrefix(key, groupKeyPrefix):
+				v.inFolder(func() bool { return row.Get().in != "" }, func() {
+					v.groupRow(func() groupRow { return row.Get().room }, ago, at)
+				})
 				return
 			}
-			bot := func() botRow { return row.Get().bot }
-			v.botRow(bot, ago, visible)
-			ui.Show(func() bool { return len(bot().chats)+len(bot().older) > 0 }, func() { v.botChats(bot, ago) })
+			v.inFolder(func() bool { return row.Get().in != "" }, func() {
+				bot := func() botRow { return row.Get().bot }
+				v.botRow(bot, ago, at)
+				ui.Show(func() bool { return len(bot().chats)+len(bot().older) > 0 }, func() { v.botChats(bot, ago) })
+			})
 		})
 		ui.Show(func() bool { return len(rows.Get()) == 0 }, func() {
 			ui.Show(v.read(func() bool { return s.view.hidePaused || s.view.hideSleeping }), func() {

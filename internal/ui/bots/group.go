@@ -499,26 +499,30 @@ func (s *State) groupRow(g Group, active bool, cb Callbacks) groupRow {
 	return row
 }
 
-// renderGroupRow is a group in the sidebar, drawn as a bot's row.
-func (v *view) groupRow(row func() groupRow, ago clock) {
+// groupRow is a group in the sidebar, drawn as a bot's row.
+func (v *view) groupRow(row func() groupRow, ago clock, at func() arrangement) {
 	id := ui.Untrack(row).id
-	v.sidebarCard(sidebarCard{
+	card := v.sidebarCard(sidebarCard{
 		key: "group-card-" + id, buttonKey: "group-row-" + id, name: func() string { return row().name },
 		host: func() string { return row().host }, line: func() string { return row().line }, at: func() int64 { return row().at },
 		current: func() bool { return row().current }, standing: func() standing { return row().standing() },
 		asks:    func() string { return asksText(row().asking) },
 		picture: func() { v.groupFaces(id, sidebarPicture) },
-		open: func() {
-			if v.cb.OnRoom == nil {
-				return
-			}
-			v.s.Page = ""
-			v.cb.OnRoom(id, "", 0)
-			if v.cb.OnOpen != nil {
-				v.cb.OnOpen()
-			}
-		},
+		open:    func() { v.openGroup(id) },
 	}, ago)
+	v.movable(card, groupKey(id), at, nil)
+}
+
+// openGroup has a group's page show.
+func (v *view) openGroup(id string) {
+	if v.cb.OnRoom == nil {
+		return
+	}
+	v.s.Page = ""
+	v.cb.OnRoom(id, "", 0)
+	if v.cb.OnOpen != nil {
+		v.cb.OnOpen()
+	}
 }
 
 // groupSlots places the groups among the sidebar's bots as the list is sorted: by name, or by

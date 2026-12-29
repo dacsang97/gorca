@@ -383,6 +383,19 @@ func main() {
 		})
 	}
 
+	app.PickBotFiles = func() ([]string, error) {
+		winMu.Lock()
+		w := win
+		winMu.Unlock()
+		return mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:      w,
+			Title:       "Import Bots",
+			Multiple:    true,
+			ButtonLabel: "Open",
+			Filters:     []mygo.FileFilter{{Name: "Exported bots", Extensions: []string{"zip"}}},
+		})
+	}
+
 	app.PickSavePath = func(name string) (string, error) {
 		winMu.Lock()
 		w := win
