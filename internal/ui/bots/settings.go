@@ -46,6 +46,16 @@ func (d *DetailPanel) openPreferences(b Bot, page string) {
 	}
 }
 
+// ShowSettings opens b's settings in its right panel, on page or on their first one when page is "".
+func (s *State) ShowSettings(b Bot, page string) {
+	defer s.Rev.Touch()
+	d := &s.Panel
+	d.own(b.ID)
+	s.Page, d.Hidden, d.tab = "", false, panelHome
+	d.home()
+	d.openPreferences(b, page)
+}
+
 // RefreshConnectors marks the connectors view to reload in place without losing open folds.
 func (d *DetailPanel) RefreshConnectors() {
 	if d.prefs.connectors != nil {

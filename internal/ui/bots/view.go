@@ -43,29 +43,31 @@ type Callbacks struct {
 	RenderChat                 func(bot Bot)
 	RenderEditor               func(bot Bot, file string)
 
-	OnAnswer            func(bot Bot, item Item, ask int, option, busyKey string)
-	OnApproveTool       func(bot Bot, tool Tool)
-	OnRemoveTool        func(bot Bot, tool Tool)
-	OnSetPrecheck       func(bot Bot, auto Automation, command string)
-	OnLookAround        func(bot Bot, on bool)
-	OnRename            func(bot Bot, name string)
-	OnSetAgent          func(bot Bot, agent string)
-	OnSetBotSetup       func(bot Bot, agent string, launch *BotLaunch)
-	OnSetPermMode       func(bot Bot, mode string)
-	OnOpenAgentSettings func()
-	AgentModels         func(machineID, agent string) tabstrip.LauncherModels
-	HostPermissions     func(machineID string) (orcarpc.AgentPermissions, bool)
-	OnNotification      func(bot Bot, key string, on bool)
-	OnTidyUp            func(bot Bot, on bool, every, at string)
-	OnLookOptions       func(bot Bot, updates map[string]any)
-	OnUpkeepNow         func(bot Bot)
-	SettingsAgents      func() map[string]bool
-	FolderPath          func(Bot) string
-	LoadConnectors      func(Bot, bool, func(ConnectorStatus, error))
-	OnAddConnector      func(Bot, string, string, string, func())
-	LoadSkills          func(Bot, func([]string, error))
-	LoadSkillScan       func(Bot, func(SkillScan, error))
-	OnBindProject       func(Bot, string)
+	OnAnswer      func(bot Bot, item Item, ask int, option, busyKey string)
+	OnApproveTool func(bot Bot, tool Tool)
+	OnRemoveTool  func(bot Bot, tool Tool)
+	OnSetPrecheck func(bot Bot, auto Automation, command string)
+	OnLookAround  func(bot Bot, on bool)
+	OnRename      func(bot Bot, name string)
+	OnSetAgent    func(bot Bot, agent string)
+	OnSetBotSetup func(bot Bot, agent string, launch *BotLaunch)
+	// SkipAgentSwitchConfirm: the owner turned off the question before a bot's agent is switched.
+	SkipAgentSwitchConfirm func() bool
+	OnSetPermMode          func(bot Bot, mode string)
+	OnOpenAgentSettings    func()
+	AgentModels            func(machineID, agent string) tabstrip.LauncherModels
+	HostPermissions        func(machineID string) (orcarpc.AgentPermissions, bool)
+	OnNotification         func(bot Bot, key string, on bool)
+	OnTidyUp               func(bot Bot, on bool, every, at string)
+	OnLookOptions          func(bot Bot, updates map[string]any)
+	OnUpkeepNow            func(bot Bot)
+	SettingsAgents         func() map[string]bool
+	FolderPath             func(Bot) string
+	LoadConnectors         func(Bot, bool, func(ConnectorStatus, error))
+	OnAddConnector         func(Bot, string, string, string, func())
+	LoadSkills             func(Bot, func([]string, error))
+	LoadSkillScan          func(Bot, func(SkillScan, error))
+	OnBindProject          func(Bot, string)
 	// OnSidebarLayout keeps the Bots sidebar's folds, sort and order for the next run.
 	OnSidebarLayout func(SidebarLayout)
 	// OnDiscord calls bots.discord.<method> for the bot; OnMembers replaces who can ask it; OpenURL

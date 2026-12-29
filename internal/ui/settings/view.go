@@ -25,6 +25,7 @@ const (
 	TabExperimental
 	TabDeveloper
 	TabAgents
+	TabBots
 )
 
 type HelperStatus struct {
@@ -110,6 +111,15 @@ type State struct {
 	AgentsBusy   bool
 	AgentsFailed bool
 
+	// Bots is nil until this computer's bots were first read; BotsFailed tells that it could not be.
+	Bots       *BotsStatus
+	BotsFailed bool
+	// BotsBusy holds the switches being saved, by machine ID and setting.
+	BotsBusy map[string]bool
+	// AskBotAgentSwitch: moving a bot with a chat to another agent is confirmed first.
+	AskBotAgentSwitch bool
+	botsFolded        map[string]*ui.Signal[bool]
+
 	AgentHooks             *agenthooks.SetupStatus
 	AgentHooksBusy         bool
 	ProgramResumeError     string
@@ -164,6 +174,9 @@ func NewState() *State {
 		ThemeMode:   theme.ModeDark,
 		FontSize:    theme.DefaultCodeFontSize,
 		ShowAppRail: true,
+
+		AskBotAgentSwitch: true,
+		botsFolded:        map[string]*ui.Signal[bool]{},
 
 		RemoteLinkDraft:        ui.NewSignal(""),
 		ConfirmForcePID:        ui.NewSignal(0),
@@ -254,6 +267,17 @@ type Callbacks struct {
 	OnCopyMacPermPath         func(path string)
 	OnRevealMacPermPath       func(path string)
 	OnConfigureDeveloper      func(orcarpc.DeveloperPatch)
+	// OnSetBots turns bots on or off on a machine, and OnSetBotCleanup the deletion of its bots'
+	// finished workspaces. "" is this computer.
+	OnSetBots       func(machineID string, on bool)
+	OnSetBotCleanup func(machineID string, on bool)
+	// OnAskBotAgentSwitch sets whether switching a bot's agent is confirmed.
+	OnAskBotAgentSwitch func(ask bool)
+	// OnOpenBot opens a bot's settings, on its Connectors page when connectors is set.
+	OnOpenBot     func(machineID, botID string, connectors bool)
+	OnRefreshBots func()
+	// RenderBotFace draws a bot's round picture.
+	RenderBotFace func(machineID, botID string, size float32)
 	// OnCopyText copies text and confirms with a toast naming what was copied.
 	OnCopyText func(what, text string)
 }

@@ -27,6 +27,8 @@ type appPreferences struct {
 	ShowAppRail              *bool             `json:"showAppRail,omitempty"`
 	HideAutomationWorkspaces *bool             `json:"hideAutomationWorkspaces,omitempty"`
 	HideBotWorkspaces        *bool             `json:"hideBotCreatedWorkspaces,omitempty"`
+	// SkipBotAgentSwitchConfirm: switching a bot's agent is not confirmed.
+	SkipBotAgentSwitchConfirm bool `json:"skipBotAgentSwitchConfirm,omitempty"`
 }
 
 // LoadAppPreferences applies the saved theme and font size from
@@ -52,6 +54,7 @@ func (a *App) LoadAppPreferences() {
 		a.setFontSize(prefs.FontSize)
 	}
 	a.setMachineNames(prefs.MachineNames)
+	a.settings.AskBotAgentSwitch = !prefs.SkipBotAgentSwitchConfirm
 	if prefs.ShowAppRail != nil {
 		a.settings.ShowAppRail = *prefs.ShowAppRail
 		if !*prefs.ShowAppRail && a.currentSection() == "automations" {
@@ -96,6 +99,8 @@ func (a *App) saveAppPreferences() {
 		ShowAppRail:              &showRail,
 		HideAutomationWorkspaces: &hideAuto,
 		HideBotWorkspaces:        &hideBots,
+
+		SkipBotAgentSwitchConfirm: !a.settings.AskBotAgentSwitch,
 	}, "", "  ")
 	if err != nil {
 		return

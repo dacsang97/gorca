@@ -302,3 +302,24 @@ func TestBotWebhookDetailsAndRecentCalls(t *testing.T) {
 	}
 	checkReactive(t, tt)
 }
+
+// A bot with a chat is moved to another agent only after a question, unless the owner turned it off.
+func TestBotAgentSwitchAsksUnlessTurnedOff(t *testing.T) {
+	for _, skip := range []bool{false, true} {
+		b := BotFromRecord(map[string]any{"id": "b", "name": "Alpha", "agent": "claude", "folderWorkspaceId": "ws1", "chatSessionId": "home"})
+		s := NewState()
+		s.SetBots([]Bot{b})
+		s.Panel.openPreferences(b, "")
+		agent := ""
+		tt := mountBot(t, s, Callbacks{
+			Palette: theme.Dark, SkipAgentSwitchConfirm: func() bool { return skip },
+			OnSetBotSetup: func(_ Bot, to string, _ *BotLaunch) { agent = to },
+		}, "b", func(v *view) { v.settings() }, 280, 1100)
+		click := clicker(t, tt)
+		click("Open Agent and model")
+		click("Codex")
+		if asked := tt.HasText("Switch agent"); asked == skip || (agent == "codex") != skip {
+			t.Fatalf("skip %v: asked %v, switched to %q", skip, asked, agent)
+		}
+	}
+}

@@ -60,6 +60,7 @@ func everyPage() *State {
 	s.SavedRemotes = []orcarpc.SavedRemoteSummary{{ID: "studio", Name: "Studio"}, {ID: "desk", Name: "Desktop"}}
 	s.SSHTargets = []orcarpc.SSHTarget{{ID: "ssh", Label: "Build box"}}
 	s.InboundDevices = []orcarpc.SanitizedPairedDevice{{DeviceID: "one", Name: "First desktop", Scope: "runtime"}, {DeviceID: "two", Name: "Second desktop", Scope: "runtime"}}
+	s.Bots = botsFixture()
 	return s
 }
 

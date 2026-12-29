@@ -455,6 +455,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		s.startOrchestrationDelivery(ctx)
 		s.remoteOrchestration().start(ctx)
 		s.startBotItemsSweep(ctx)
+		s.startBotWorkspaceCleanup(ctx)
 		s.startGithubPoller(ctx)
 		s.startWebhookListenerKeeper(ctx)
 		s.startDiscordKeeper(ctx)
