@@ -73,14 +73,20 @@ type State struct {
 	RemoteReach      *ui.Signal[string]
 	RemoteBusy       bool
 	RemoteLinkCopied bool
-	RemoteShareError string
-	HostTailscaleIP  string
-	HostLANIP        string
-	SwitchingMachine bool
-	SwitchTargetID   string
-	InboundDevices   []orcarpc.SanitizedPairedDevice
-	InboundBusy      bool
-	InboundError     string
+	// RemoteLink is the access link made last, RemoteLinkID the device it makes, and
+	// RemoteLinkExpiresAt when it ends unused (Unix ms).
+	RemoteLink          string
+	RemoteLinkID        string
+	RemoteLinkExpiresAt int64
+	RemoteLinkUsed      bool
+	RemoteShareError    string
+	HostTailscaleIP     string
+	HostLANIP           string
+	SwitchingMachine    bool
+	SwitchTargetID      string
+	InboundDevices      []orcarpc.SanitizedPairedDevice
+	InboundBusy         bool
+	InboundError        string
 
 	search *ui.Signal[string]
 	// focusMachineInput asks the add machine form to take the keyboard, and
@@ -198,7 +204,8 @@ type Callbacks struct {
 	OnRemoveRemote      func(id string)
 	OnRenameMachine     func(id, label string)
 	SharedRemoteCatalog func() bool
-	OnCopyRemoteLink    func(address, reach string, rotate bool)
+	OnCreateRemoteLink  func(address, reach string)
+	OnCopyRemoteLink    func()
 	OnOpenMobilePairing func()
 	OnChangeBindMode    func(mode orcad.BindMode)
 	OnDismissSafeStg    func()

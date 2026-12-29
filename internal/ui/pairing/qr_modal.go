@@ -26,6 +26,7 @@ type State struct {
 	Loading         bool
 	Reach           string // "" (Automatic), "tailnet" (Tailscale), "lan" (LAN), "relay" (Orca Relay)
 	PairingURL      string
+	ExpiresAt       int64 // when the shown code ends, Unix ms; 0 when unknown
 	Endpoint        string
 	ConnectionMode  string
 	ErrorMsg        string
@@ -46,6 +47,7 @@ func NewState() *State {
 // Clear scrubs sensitive pairing URL & QR image from memory on modal close.
 func (s *State) Clear() {
 	s.PairingURL = ""
+	s.ExpiresAt = 0
 	s.Endpoint = ""
 	s.ConnectionMode = ""
 	s.QRBitmap = nil
@@ -83,6 +85,7 @@ func (s *State) SetOffer(offer *orcarpc.CreatePairingOfferResult) error {
 		return err
 	}
 	s.PairingURL = offer.PairingURL
+	s.ExpiresAt = offer.ExpiresAt
 	if offer.Endpoint != nil {
 		s.Endpoint = *offer.Endpoint
 	}
@@ -96,6 +99,19 @@ func (s *State) SetOffer(offer *orcarpc.CreatePairingOfferResult) error {
 }
 
 // EncodeQRImage generates a crisp black-on-white RGBA QR image with ECC level M and 4-module quiet zone.
+// offerRefreshLead is how long before its end a shown code is replaced. The runtime reuses an offer
+// only with more than this left, so the replacement is a fresh one.
+const offerRefreshLead = time.Minute
+
+// TakeRefresh reports, once for each code, that the one shown is about to end.
+func (s *State) TakeRefresh(now time.Time) bool {
+	if !s.Open || s.Loading || s.ExpiresAt == 0 || now.Before(time.UnixMilli(s.ExpiresAt).Add(-offerRefreshLead)) {
+		return false
+	}
+	s.ExpiresAt = 0
+	return true
+}
+
 func EncodeQRImage(content string, scale int) (*image.RGBA, error) {
 	if scale <= 0 {
 		scale = 6

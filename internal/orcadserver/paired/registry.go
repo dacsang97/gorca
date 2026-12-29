@@ -1,6 +1,7 @@
 package paired
 
 import (
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -130,12 +131,27 @@ type CreateOfferRequest struct {
 	Reach               string // "this-computer" | "network"
 	EmbeddedTailnet     bool
 	GrantDesktopControl bool
-	// OwnerApp: the owner confirmed this pairing in Orca's own dialog (or on a headless server's
+	// OwnerApp: the owner made this offer in the GOrca desktop (or on a headless server's
 	// terminal); the device it makes is the owner's app (grant "owner-app").
-	OwnerApp          bool
+	OwnerApp bool
+	// TerminalOffer: a terminal of a computer with the desktop made it (GrantTerminalOffer).
+	TerminalOffer bool
+	// TTL is how long the offer can be used for the first time; defaultOfferTTL when zero.
+	TTL               time.Duration
 	Rotate            bool
 	CreatedByDeviceID string
 }
+
+// How long an offer made in the desktop can be used, as in Orca. Others keep defaultOfferTTL.
+const (
+	MobileOfferTTL  = 10 * time.Minute
+	RuntimeOfferTTL = time.Hour
+	defaultOfferTTL = 24 * time.Hour
+)
+
+// GrantTerminalOffer marks a device paired by an offer from a terminal on a computer that has the
+// desktop: it is never taken for the owner's app, whatever its scope. Its forks inherit it.
+const GrantTerminalOffer = "terminal-offer"
 
 const diskCheckInterval = time.Second
 
@@ -162,6 +178,21 @@ type DeviceRegistry struct {
 	lastStatUnixNano atomic.Int64
 	conns            map[string]map[*Connection]struct{}
 	onMutated        func(kind string)
+	onPaired         func(PairedDevice)
+}
+
+// PairedDevice is a device that connected for the first time.
+type PairedDevice struct {
+	DeviceID, Name, Scope string
+	Source                string // as Principal.SourceClass, or "relay"
+}
+
+// SetPairedObserver registers an observer of devices that connect for the first time, this
+// computer's own credential and delegated devices excepted.
+func (r *DeviceRegistry) SetPairedObserver(fn func(PairedDevice)) {
+	r.mu.Lock()
+	r.onPaired = fn
+	r.mu.Unlock()
 }
 
 // SetMutationObserver registers an observer invoked after security-relevant device credential/revoke mutations.
@@ -728,6 +759,9 @@ func (r *DeviceRegistry) authenticateBearer(
 	if d.ParentDeviceID == "" {
 		delete(r.sessionTokens, d.DeviceID)
 	}
+	if d.LastSeenAt == 0 && d.ParentDeviceID == "" && d.PairingReach != "this-computer" && r.onPaired != nil {
+		go r.onPaired(PairedDevice{DeviceID: d.DeviceID, Name: d.Name, Scope: d.Scope, Source: sourceClass})
+	}
 	d.LastSeenAt = nowMS
 	if sourceClass != "" {
 		d.LastSourceClass = sourceClass
@@ -1171,13 +1205,17 @@ func (r *DeviceRegistry) CreateOffer(
 	if req.OwnerApp {
 		grants = append(grants, "owner-app")
 	}
+	if req.TerminalOffer {
+		grants = append(grants, GrantTerminalOffer)
+	}
+	ttlMS := cmp.Or(req.TTL, defaultOfferTTL).Milliseconds()
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.reloadIfChangedLocked()
 
 	nowMS := time.Now().UnixMilli()
-	const offerReuseMarginMS = int64(5 * time.Minute / time.Millisecond)
+	const offerReuseMarginMS = int64(time.Minute / time.Millisecond)
 
 	// Sweep expired never-seen pairing offers so stale expired tickets never linger on disk.
 	sweptExpired := false
@@ -1204,7 +1242,7 @@ func (r *DeviceRegistry) CreateOffer(
 			if d.CredentialKind == "" && plainTok != "" && d.LastSeenAt == 0 &&
 				d.Scope == scope && d.PairingReach == reach && d.EmbeddedTailnet == req.EmbeddedTailnet &&
 				slices.Equal(d.Grants, grants) &&
-				(d.OfferExpiresAt == nil || *d.OfferExpiresAt-nowMS > offerReuseMarginMS) {
+				d.OfferExpiresAt != nil && *d.OfferExpiresAt-nowMS > offerReuseMarginMS && *d.OfferExpiresAt-nowMS <= ttlMS {
 				chosen = d
 				chosenPlainToken = plainTok
 				break
@@ -1236,7 +1274,7 @@ func (r *DeviceRegistry) CreateOffer(
 			return orcarpc.CreatePairingOfferResult{}, err
 		}
 		tokHex := hex.EncodeToString(tokBytes[:])
-		exp := nowMS + (24 * time.Hour).Milliseconds()
+		exp := nowMS + ttlMS
 		label := fmt.Sprintf("Mobile %s", time.Now().Format("1/2/2006"))
 		if scope == "runtime" {
 			if reach == "this-computer" {
@@ -1297,6 +1335,7 @@ func (r *DeviceRegistry) CreateOffer(
 		Scope:      scope,
 		Endpoint:   &epCopy,
 		DeviceID:   chosen.DeviceID,
+		ExpiresAt:  *chosen.OfferExpiresAt,
 		PairingURL: "orca://pair?code=" + base64.RawURLEncoding.EncodeToString(offerJSON),
 	}, nil
 }

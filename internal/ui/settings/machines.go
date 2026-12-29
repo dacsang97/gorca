@@ -139,7 +139,7 @@ func (v *view) machinesPage() {
 	uikit.SectionGroup("", "", p, func() {
 		v.runtimeMachineRow("", rx.Derive(v.localMachine, &s.Rev).Get, icons.Desktop)
 	})
-	if cb.OnCopyRemoteLink != nil {
+	if cb.OnCreateRemoteLink != nil {
 		ui.Show(s.shareMachineOpen, v.shareLocalRuntime)
 	}
 	machines := rx.DeriveDeep(v.remoteMachines, &s.Rev)
@@ -231,7 +231,7 @@ func (v *view) runtimeMachineRow(id string, item func() machine, icon *ui.SVG) {
 						Tooltip: "Pair Orca Mobile via QR code",
 					}).OnClick(cb.OnOpenMobilePairing)
 				}
-				if cb.OnCopyRemoteLink != nil {
+				if cb.OnCreateRemoteLink != nil {
 					uikit.Button("Share this machine", p, uikit.ButtonProps{Size: theme.SizeSM, Active: s.shareMachineOpen.Get}).
 						OnClick(v.do(func() {
 							s.shareMachineOpen.Set(!s.shareMachineOpen.Peek())

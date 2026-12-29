@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -277,6 +278,7 @@ func (r *DeviceRegistry) SyncDelegatedMobileDevices(
 			PairingReach:           reach,
 			CredentialRevision:     1,
 			ParentDeviceID:         parent.DeviceID,
+			Grants:                 terminalOfferMark(parent.Grants),
 			PhoneKey:               spec.PhoneKey,
 			OriginClientInstanceID: clientInstanceID,
 		}
@@ -360,6 +362,14 @@ func (r *DeviceRegistry) ListRelayableMobilePhones() []DelegatedPhoneSpec {
 	return out
 }
 
+// terminalOfferMark is what a device made by another takes of its grants: that a terminal paired it.
+func terminalOfferMark(grants []string) []string {
+	if slices.Contains(grants, GrantTerminalOffer) {
+		return []string{GrantTerminalOffer}
+	}
+	return nil
+}
+
 // CreateDelegatedMobileOffer mints a short-lived (10m) direct mobile pairing offer chained to
 // a delegated phone (`caller.DeviceID`) so revoking the phone or its parent desktop revokes this offer too.
 func (r *DeviceRegistry) CreateDelegatedMobileOffer(
@@ -416,6 +426,7 @@ func (r *DeviceRegistry) CreateDelegatedMobileOffer(
 		EmbeddedTailnet:    embeddedTailnet,
 		CredentialRevision: 1,
 		CreatedByDeviceID:  callerEntry.DeviceID,
+		Grants:             terminalOfferMark(callerEntry.Grants),
 		Ticket:             true,
 		OfferExpiresAt:     &exp,
 	}

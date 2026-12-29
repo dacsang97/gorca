@@ -524,16 +524,14 @@ func TestMachinesAddFormKeepsDraftUntilSuccess(t *testing.T) {
 	s.ActiveTab = TabHosts
 	s.BeginAddMachine()
 	var added string
-	var copiedReach string
+	var createdReach string
 	var ssh orcarpc.SSHTarget
 	tester := newTester(t, false, func() {
 		Render(s, rx.Const(state.RuntimeStatus{Connected: true}), theme.Colors, Callbacks{
 			OnAddRemoteLink: func(link string) { added = link },
 			OnAddSSH:        func(target orcarpc.SSHTarget) { ssh = target },
-			OnCopyRemoteLink: func(_, reach string, rotate bool) {
-				if !rotate {
-					copiedReach = reach
-				}
+			OnCreateRemoteLink: func(_, reach string) {
+				createdReach = reach
 			},
 		})
 	}, 820, 880)
@@ -572,10 +570,10 @@ func TestMachinesAddFormKeepsDraftUntilSuccess(t *testing.T) {
 	if err := tester.Click("LAN"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tester.Click("Copy link"); err != nil || copiedReach != "lan" {
-		t.Fatalf("Machines did not copy the local access link: %v", err)
+	if err := tester.Click("Create link"); err != nil || createdReach != "lan" {
+		t.Fatalf("Machines did not create the local access link: %v", err)
 	}
-	if err := tester.Click("Share this machine"); err != nil || tester.HasText("Copy link") {
+	if err := tester.Click("Share this machine"); err != nil || tester.HasText("Create link") {
 		t.Fatalf("sharing controls did not collapse: %v", err)
 	}
 	if err := tester.Click("Runtime"); err != nil || tester.HasText("Share this computer") {
@@ -794,14 +792,15 @@ func TestShareThisMachineRoutePreviewFeedbackAndInboundFilter(t *testing.T) {
 
 	var switchedBind orcad.BindMode
 	var openedQR bool
-	var copiedReach string
+	createdReach := "none"
 	rt := state.RuntimeStatus{Connected: true, Owned: true, BindMode: string(orcad.BindModeAuto)}
 	tester := newTester(t, true, func() {
 		Render(s, func() state.RuntimeStatus { return rt }, theme.Colors, Callbacks{
-			OnCopyRemoteLink: func(_, reach string, _ bool) {
-				copiedReach = reach
-				s.RemoteLinkCopied = true
+			OnCreateRemoteLink: func(_, reach string) {
+				createdReach = reach
+				s.SetRemoteLink(&orcarpc.CreatePairingOfferResult{PairingURL: "orca://pair?code=fixture", DeviceID: "pending-ticket", ExpiresAt: time.Now().Add(time.Hour).UnixMilli()})
 			},
+			OnCopyRemoteLink:    func() { s.RemoteLinkCopied = true },
 			OnOpenMobilePairing: func() { openedQR = true },
 			OnChangeBindMode:    func(m orcad.BindMode) { switchedBind = m },
 			OnInboundAccess:     func(string) {},
@@ -820,9 +819,16 @@ func TestShareThisMachineRoutePreviewFeedbackAndInboundFilter(t *testing.T) {
 	if err := tester.Click("Mobile QR"); err != nil || !openedQR {
 		t.Fatalf("Mobile QR button failed: err=%v opened=%v", err, openedQR)
 	}
-	if err := tester.Click("Copy link"); err != nil || copiedReach != "" || !tester.HasText("Copied") {
-		t.Fatalf("Copy link feedback failed: err=%v reach=%q", err, copiedReach)
+	if tester.HasText("Copy link") {
+		t.Fatal("a link is offered before one was made")
 	}
+	if err := tester.Click("Create link"); err != nil || createdReach != "" || !tester.HasText("orca://pair?code=fixture") {
+		t.Fatalf("Create link: err=%v reach=%q %v", err, createdReach, tester.Texts())
+	}
+	if err := tester.Click("Copy link"); err != nil || !tester.HasText("Copied") {
+		t.Fatalf("Copy link feedback failed: %v", err)
+	}
+	saveSettingsSnapshot(t, "settings-share-machine-link-dark", tester)
 
 	// Loopback bind policy surfaces an inline recovery banner inside Share this computer.
 	rt.BindMode = string(orcad.BindModeLoopback)
@@ -848,10 +854,29 @@ func TestShareThisMachineRoutePreviewFeedbackAndInboundFilter(t *testing.T) {
 	tester.Advance(300 * time.Millisecond)
 	refresh(s, tester)
 	saveSettingsSnapshot(t, "settings-share-machine-custom-compact-light", tester)
-	copyBox, okCopy := tester.Find("Copy link")
-	rotBox, okRot := tester.Find("Rotate and copy")
-	if !okCopy || !okRot || copyBox.X+copyBox.W > 700 || copyBox.Y != rotBox.Y {
-		t.Fatalf("expected Copy link and Rotate and copy aligned without overflow at 700px: copy=%+v rot=%+v", copyBox, rotBox)
+	if err := tester.Click("Create link"); err != nil || createdReach != "custom" {
+		t.Fatalf("Create link for a custom address: err=%v reach=%q", err, createdReach)
+	}
+	refresh(s, tester)
+	saveSettingsSnapshot(t, "settings-share-machine-link-compact-light", tester)
+	if box, ok := tester.Find("Copy link"); !ok || box.X+box.W > 700 {
+		t.Fatalf("Copy link overflows at 700px: %+v", box)
+	}
+	// Used, it no longer expires; expired or revoked, it is gone.
+	used := int64(1)
+	s.RemoteLinkExpiresAt = time.Now().Add(-time.Minute).UnixMilli()
+	refresh(s, tester)
+	if tester.HasText("Copy link") || !tester.HasText("Link expired") {
+		t.Fatalf("an expired link is still offered: %v", tester.Texts())
+	}
+	s.RemoteLinkExpiresAt = time.Now().Add(time.Hour).UnixMilli()
+	s.SetInboundDevices([]orcarpc.SanitizedPairedDevice{{DeviceID: "pending-ticket", Scope: "runtime", LastSeenAt: &used}})
+	if s.remoteLinkExpiry(time.Now()) != "" || s.RemoteLink == "" {
+		t.Fatal("a used link still says it expires")
+	}
+	s.SetInboundDevices(nil)
+	if s.RemoteLink != "" {
+		t.Fatal("a revoked link is still offered")
 	}
 }
 

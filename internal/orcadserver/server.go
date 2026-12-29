@@ -143,6 +143,7 @@ type runtimeServer struct {
 	tabRetirements []sessionTabRetirement
 
 	clientEventsMu sync.Mutex
+	pairingNotices []json.RawMessage // for the desktop once it attaches; under clientEventsMu
 	clientEvents   map[string]*clientEventSubscriber
 
 	browserHostOnce sync.Once
@@ -380,6 +381,9 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 			}
 		}
 	}()
+	registry.SetPairedObserver(func(d paired.PairedDevice) {
+		s.notifyDesktopPairing(orcarpc.DesktopPairingNotice{Kind: orcarpc.PairingDevicePaired, DeviceID: d.DeviceID, DeviceName: d.Name, Scope: d.Scope, Source: d.Source})
+	})
 	registry.SetMutationObserver(func(kind string) {
 		profile.RecordPostCutoverMutation(root, kind)
 		if kind == "device_revoked" {

@@ -67,6 +67,9 @@ func (a *App) openPairing() {
 				}
 				a.Pairing.HostTailscaleIP = hostTS
 				a.Pairing.HostLANIP = hostLAN
+				if a.Pairing.TakeRefresh(time.Now()) {
+					go a.requestMobilePairingOfferWithReach(ctx, a.Pairing.Reach, true, false)
+				}
 				a.InvalidateViews()
 			})
 			a.refreshPairedDevices(ctx)

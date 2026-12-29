@@ -75,7 +75,7 @@ func FormatActionProblem(b *Bot, what, raw string) ActionNotice {
 			if host != "" {
 				return ActionNotice{
 					Title:       "Can’t change permissions on " + host + " from this connection",
-					Description: "Change permissions in GOrca on " + host + " or on your paired phone. To allow this computer, pair " + host + " again from GOrca and confirm the prompt.",
+					Description: "Change permissions in GOrca on " + host + " or on your paired phone. To allow this computer, pair " + host + " again from GOrca.",
 					Toast:       "Change permissions on " + host + " or a paired phone, or re-pair " + host + " to approve this computer.",
 					Tone:        uikit.ToneWarning,
 					OwnerLocked: true,

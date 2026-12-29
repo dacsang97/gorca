@@ -30,6 +30,13 @@ func (s *runtimeServer) desktopReply(req localrpc.Request) (any, *orcarpc.RPCErr
 		if sub.windowReplies == nil {
 			sub.windowReplies = make(map[string]chan bool)
 		}
+		for _, notice := range s.pairingNotices {
+			select {
+			case sub.events <- notice:
+			default:
+			}
+		}
+		s.pairingNotices = nil
 	} else if response := sub.windowReplies[p.RequestID]; response != nil {
 		response <- p.Opened
 		delete(sub.windowReplies, p.RequestID)
@@ -38,6 +45,35 @@ func (s *runtimeServer) desktopReply(req localrpc.Request) (any, *orcarpc.RPCErr
 	}
 	sub.focused = p.Focused
 	return map[string]bool{"ok": true}, nil
+}
+
+// pairingNoticesKept is how many pairings wait for a closed desktop: as many as it shows at once.
+const pairingNoticesKept = 3
+
+// notifyDesktopPairing tells the desktop on this computer, and no paired client, of a pairing.
+// With none attached, the last few wait for it.
+func (s *runtimeServer) notifyDesktopPairing(n orcarpc.DesktopPairingNotice) {
+	n.Type = orcarpc.DesktopPairingEvent
+	event, _ := json.Marshal(n)
+	s.clientEventsMu.Lock()
+	defer s.clientEventsMu.Unlock()
+	sent := false
+	for _, sub := range s.clientEvents {
+		if sub.windowReplies == nil {
+			continue
+		}
+		select {
+		case sub.events <- event:
+			sent = true
+		default:
+		}
+	}
+	if !sent {
+		s.pairingNotices = append(s.pairingNotices, event)
+		if extra := len(s.pairingNotices) - pairingNoticesKept; extra > 0 {
+			s.pairingNotices = s.pairingNotices[extra:]
+		}
+	}
 }
 
 func (s *runtimeServer) desktopWindow(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {

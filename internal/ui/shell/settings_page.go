@@ -141,6 +141,7 @@ func (a *App) renderSettings(p theme.Palette) {
 		OnRemoveRemote:            a.removeSavedMachine,
 		OnRenameMachine:           a.renameMachine,
 		SharedRemoteCatalog:       func() bool { a.rev.Track(); return a.SharedRemoteCatalog },
+		OnCreateRemoteLink:        a.createRemoteServerLink,
 		OnCopyRemoteLink:          a.copyRemoteServerLink,
 		OnOpenMobilePairing:       a.openPairing,
 		OnChangeBindMode:          func(mode orcad.BindMode) { go a.restartOrcadBindMode(mode) },
@@ -476,28 +477,46 @@ func (a *App) addRemoteServer(link string) {
 	}()
 }
 
-func (a *App) copyRemoteServerLink(address, reach string, rotate bool) {
-	if a.CreateRemoteLink == nil || a.CopyText == nil || a.settings.RemoteBusy {
+// createRemoteServerLink makes a fresh access link and shows it in Settings, ending the last unused one.
+func (a *App) createRemoteServerLink(address, reach string) {
+	if a.CreateRemoteLink == nil || a.settings.RemoteBusy {
 		return
 	}
 	a.settings.RemoteBusy = true
-	a.settings.RemoteLinkCopied = false
-	a.settings.RemoteShareError = ""
+	a.settings.ClearRemoteLink()
 	go func() {
-		link, err := a.CreateRemoteLink(context.Background(), address, reach, rotate)
+		offer, err := a.CreateRemoteLink(context.Background(), address, reach)
 		a.postUI(func() {
 			a.settings.RemoteBusy = false
 			if err != nil {
 				a.settings.RemoteShareError = err.Error()
-				a.PostToast("Could not create access link: " + err.Error())
 			} else {
-				a.CopyText(link)
-				a.settings.RemoteLinkCopied = true
+				a.settings.SetRemoteLink(offer)
 				a.updateInboundMachineAccess("")
+				if offer.ExpiresAt > 0 {
+					// Reread the grants then too: a link used just before its end stays valid.
+					time.AfterFunc(time.Until(time.UnixMilli(offer.ExpiresAt)), func() {
+						a.postUI(func() {
+							if a.settings.RemoteLinkID == offer.DeviceID {
+								a.updateInboundMachineAccess("")
+							}
+							a.invalidateSettings()
+						})
+					})
+				}
 			}
 			a.invalidateSettings()
 		})
 	}()
+}
+
+func (a *App) copyRemoteServerLink() {
+	if a.CopyText == nil || a.settings.RemoteLink == "" {
+		return
+	}
+	a.CopyText(a.settings.RemoteLink)
+	a.settings.RemoteLinkCopied = true
+	a.invalidateSettings()
 }
 
 func (a *App) invalidateSettings() {
@@ -522,7 +541,7 @@ func (a *App) updateInboundMachineAccess(revokeID string) {
 			if err != nil {
 				a.settings.InboundError = err.Error()
 			} else {
-				a.settings.InboundDevices = devices
+				a.settings.SetInboundDevices(devices)
 			}
 			a.invalidateSettings()
 		})

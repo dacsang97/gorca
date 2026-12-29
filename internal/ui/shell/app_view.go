@@ -85,7 +85,7 @@ type App struct {
 	AddRemoteServer     func(context.Context, string) error
 	RemoveRemoteServer  func(string) error
 	SharedRemoteCatalog bool
-	CreateRemoteLink    func(context.Context, string, string, bool) (string, error)
+	CreateRemoteLink    func(ctx context.Context, address, reach string) (*orcarpc.CreatePairingOfferResult, error)
 	LocalMachineAccess  func(context.Context, string) ([]orcarpc.SanitizedPairedDevice, error)
 	LoadMachineCatalog  func(context.Context, string, func(sidebar.MachineCatalog)) error
 	// ConnectMachine opens a client of its own to machine id ("" is this

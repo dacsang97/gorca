@@ -288,7 +288,7 @@ func botAgentLabel(agent string) string {
 func (s *runtimeServer) isBotPermissionPersonCaller(ctx context.Context) bool {
 	p, _ := ctx.Value(rpcPrincipalKey{}).(*paired.Principal)
 	if p != nil {
-		if p.HasCapability(orcarpc.CLIAgentCallerClientCapability) {
+		if p.HasCapability(orcarpc.CLIAgentCallerClientCapability) || p.HasGrant(paired.GrantTerminalOffer) {
 			return false
 		}
 		if appGrade(p) {

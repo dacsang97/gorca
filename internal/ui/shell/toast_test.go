@@ -8,27 +8,32 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/settings"
 )
 
-func TestCopyRemoteLinkConfirmsSuccessInlineOnly(t *testing.T) {
+func TestCreateThenCopyRemoteLinkConfirmsInlineOnly(t *testing.T) {
 	const fixtureLink = "https://example.invalid/access"
 	app := &App{settings: settings.NewState()}
-	app.CreateRemoteLink = func(context.Context, string, string, bool) (string, error) {
-		return fixtureLink, nil
+	app.CreateRemoteLink = func(context.Context, string, string) (*orcarpc.CreatePairingOfferResult, error) {
+		return &orcarpc.CreatePairingOfferResult{Available: true, PairingURL: fixtureLink, DeviceID: "link"}, nil
 	}
 	var copied string
 	app.CopyText = func(value string) { copied = value }
 	posted := make(chan func(), 1)
 	app.PostUI = func(fn func()) { posted <- fn }
 
-	app.copyRemoteServerLink("", "lan", false)
+	app.createRemoteServerLink("", "lan")
 	select {
 	case fn := <-posted:
 		fn()
 	case <-time.After(time.Second):
-		t.Fatal("copy did not report its result")
+		t.Fatal("creating the link did not report its result")
 	}
+	if copied != "" || app.settings.RemoteLink != fixtureLink {
+		t.Fatal("the new link is not shown, or was copied unasked")
+	}
+	app.copyRemoteServerLink()
 	if copied != fixtureLink || !app.settings.RemoteLinkCopied || app.settings.RemoteBusy {
 		t.Fatal("the link was not copied and confirmed inline")
 	}
@@ -49,5 +54,16 @@ func TestDeadlineToastLogsSourceWithoutUserContent(t *testing.T) {
 	}
 	if got := buf.String(); !strings.Contains(got, "toast_test.go:") || strings.Contains(got, "private-host") {
 		t.Fatalf("expected only the timeout and its call site, got %q", got)
+	}
+}
+
+func TestPairingNoticesOfferTheRightAction(t *testing.T) {
+	app := &App{}
+	app.NotifyPairing(orcarpc.DesktopPairingNotice{Kind: orcarpc.PairingOfferedByCLI, DeviceID: "a", Scope: "mobile"})
+	app.NotifyPairing(orcarpc.DesktopPairingNotice{Kind: orcarpc.PairingDevicePaired, DeviceID: "a", DeviceName: "Mai's laptop", Scope: "runtime", Source: "tailnet"})
+	got := app.pendingNotices
+	if len(got) != 2 || got[0].ID != got[1].ID || got[0].Action != "Revoke" || got[1].Action != "Manage" ||
+		got[1].Title != "Remote client paired" || got[1].Description != "Mai's laptop connected over Tailnet." {
+		t.Fatalf("notices: %+v", got)
 	}
 }

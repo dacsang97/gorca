@@ -73,7 +73,7 @@ func TestUnrelatedChangesMakeNothing(t *testing.T) {
 	}
 	tester := newTester(t, true, func() {
 		Render(s, func() state.RuntimeStatus { return rt }, theme.Colors, Callbacks{
-			Profiles: profiles, ActiveProfileID: func() string { return "a" }, OnInboundAccess: func(string) {}, OnCopyRemoteLink: func(string, string, bool) {},
+			Profiles: profiles, ActiveProfileID: func() string { return "a" }, OnInboundAccess: func(string) {}, OnCreateRemoteLink: func(string, string) {},
 			OnAddRemoteLink: func(string) {}, OnAddSSH: func(orcarpc.SSHTarget) {}, OnRemoveRemote: func(string) {}, OnRenameMachine: func(string, string) {},
 			OnHelperAction: func(string) {}, OnRetryMachine: func(string) {},
 		})
