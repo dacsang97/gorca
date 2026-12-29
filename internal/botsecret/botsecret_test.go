@@ -1,6 +1,8 @@
 package botsecret
 
 import (
+	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -102,5 +104,31 @@ func TestMoreNeverReadFiles(t *testing.T) {
 	}
 	if ImportReadRefusal("/h/.config/other/notes.md") != "" {
 		t.Error("an ordinary config file refused")
+	}
+}
+
+func TestFindShapeIsShape(t *testing.T) {
+	parts := []string{
+		"sk-", "sk_live_", "rk_test_", "ghp_", "gh", "github_pat_", "xoxb-", "xapp-1-", "AKIA", "ASIA", "akia", "AIza", "eyJ", ".eyJ", ".",
+		"password", "PassWd", "api_key", "API-KEY", "secret key", "secret_key", "\u017fecret_key", "whsec_", "orcawh_", "-----BEGIN ", "RSA PRIVATE KEY", "-",
+		"abcdefghij", "ABCDEFGHIJ012345", "0123456789", "a", "Z", "_", " ", "\n", "=", ": ", "é", "\xff",
+	}
+	r := rand.New(rand.NewPCG(1, 2))
+	found := 0
+	for range 40000 {
+		var text []byte
+		for range 1 + r.IntN(9) {
+			text = append(text, parts[r.IntN(len(parts))]...)
+		}
+		want, got := Shape.FindIndex(text), findShape(text)
+		if !slices.Equal(got, want) {
+			t.Fatalf("%q: %v, want %v", text, got, want)
+		}
+		if want != nil {
+			found++
+		}
+	}
+	if found < 1000 {
+		t.Fatalf("only %d texts held a shape", found)
 	}
 }
