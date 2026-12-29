@@ -29,7 +29,8 @@ func rpcPrincipalOf(ctx context.Context) *paired.Principal {
 	return nil
 }
 
-// appGrade: a paired phone, or a device whose pairing the owner confirmed (grant "owner-app").
+// appGrade: a paired phone, or a device paired from the owner's app (grant "owner-app"); never one a
+// terminal of a computer with the desktop paired.
 func appGrade(p *paired.Principal) bool {
-	return p != nil && (p.Scope == "mobile" || p.HasGrant("owner-app"))
+	return p != nil && !p.HasGrant(paired.GrantTerminalOffer) && (p.Scope == "mobile" || p.HasGrant("owner-app"))
 }

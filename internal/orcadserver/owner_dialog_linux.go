@@ -33,8 +33,7 @@ const ownerDialogTimeoutSeconds = "120"
 
 // nativeOwnerDialog shows the confirmation in a zenity box with Allow and Cancel (the default).
 // Only a box the owner answered Allow gives nil. errNoOwnerDialog means there is no graphical
-// session or no trusted zenity, which a headless server's pairing takes as consent
-// (pairingOfferConsent). Everything else, a box that failed, crashed or was killed included, is
+// session or no trusted zenity. Everything else, a box that failed, crashed or was killed included, is
 // errOwnerDeclined: any program of the same user can make the box fail.
 //
 // Nothing checks who pressed Allow: X11 lets any program of the same user send input to any

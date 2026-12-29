@@ -85,7 +85,7 @@ type App struct {
 	AddRemoteServer     func(context.Context, string) error
 	RemoveRemoteServer  func(string) error
 	SharedRemoteCatalog bool
-	CreateRemoteLink    func(context.Context, string, string, bool) (string, error)
+	CreateRemoteLink    func(ctx context.Context, address, reach string) (*orcarpc.CreatePairingOfferResult, error)
 	LocalMachineAccess  func(context.Context, string) ([]orcarpc.SanitizedPairedDevice, error)
 	LoadMachineCatalog  func(context.Context, string, func(sidebar.MachineCatalog)) error
 	// ConnectMachine opens a client of its own to machine id ("" is this
@@ -186,6 +186,7 @@ type App struct {
 	discoveryRunning atomic.Bool
 	AddPathModalOpen *ui.Signal[bool]
 	AddPathInput     *ui.Signal[string]
+	sshHosts         *sshHostsState
 	terminalRename   terminalRenameState
 
 	Sidebar                *sidebar.State
@@ -301,6 +302,7 @@ func NewApp(store *state.Store, sup *orcad.Supervisor, layoutPath string) *App {
 		chatStatuses:     make(map[string]chatStatus),
 		AddPathModalOpen: ui.NewSignal(false),
 		AddPathInput:     ui.NewSignal(""),
+		sshHosts:         newSSHHostsState(),
 		terminalRename:   terminalRenameState{name: ui.NewSignal(""), open: ui.NewSignal(false)},
 		Migration:        &MigrationModalState{},
 		Browsers:         make(map[string]*browserpane.State),

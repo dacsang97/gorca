@@ -23,7 +23,6 @@ package orcadserver
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -33,7 +32,6 @@ import (
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
 	"github.com/dacsang97/gorca/internal/orcadserver/paired"
-	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
 // desktopCodeCheck checks the desktop's code signature. A no-op until releases are signed with a
@@ -252,36 +250,27 @@ func (s *runtimeServer) isDesktopPeer(ctx context.Context) bool {
 	return false
 }
 
-// pairingOfferConsent decides a pairing offer. The desktop's own local credential (runtime,
-// this computer only) is made without asking and is never the owner's app. Any other pairing makes
-// a device that acts as the owner, so:
-//   - on a computer with the GOrca desktop, only the desktop offers it, and orcad asks the owner
-//     in its own dialog first ("orca pairing" from a terminal there is refused);
-//   - on a headless server, its terminal offers it, as before, and orcad asks too when it can
-//     show a dialog.
-//
-// A pairing made so is the owner's app (ownerApp).
-func (s *runtimeServer) pairingOfferConsent(ctx context.Context, scope, reach string) (bool, *orcarpc.RPCError) {
+// pairingCaller is who asked for a pairing offer. As in Orca, asking is the consent: orcad shows no
+// dialog, and an unused offer soon expires, is announced in the desktop and can be revoked.
+type pairingCaller struct {
+	// desktop: the GOrca desktop asked, on a click in it.
+	desktop bool
+	// ownerApp: the device the offer makes is the owner's app: one offered by the desktop, or by a
+	// terminal of a headless server, which has nowhere else to pair from.
+	ownerApp bool
+	// terminal: another program of a computer that has the desktop asked ("orca pair"). Its device
+	// connects, but is never the owner's app: an agent in a terminal could otherwise make itself one
+	// and answer its own confirmations.
+	terminal bool
+}
+
+func (s *runtimeServer) pairingOfferCaller(ctx context.Context, scope, reach string) pairingCaller {
+	has := s.hasDesktop()
+	desktop := has && s.isDesktopPeer(ctx)
+	// The desktop's own credential for this computer sits in a file any program of the user's can
+	// read, so it is never the owner's app.
 	selfLocal := scope == "runtime" && reach == "this-computer"
-	if s.hasDesktop() && !s.isDesktopPeer(ctx) {
-		return false, rpcError("forbidden", "Open the GOrca app on this computer to pair a device")
-	}
-	if selfLocal {
-		return false, nil
-	}
-	what := "a phone"
-	if scope == "runtime" {
-		what = "another computer"
-	}
-	detail := "Pair " + what + " with Orca on this computer. Once paired, it acts as you in Orca: it can see webhook keys, approve tools and change your bots."
-	switch err := askOwner(ctx, "GOrca: pair a new device", "pair "+what, detail); {
-	case err == nil:
-		return true, nil
-	case errors.Is(err, errNoOwnerDialog) && !s.hasDesktop():
-		return true, nil // a headless server with no screen: its terminal is the owner's
-	default:
-		return false, botsRPCError(ownerAskError(err))
-	}
+	return pairingCaller{desktop: desktop, ownerApp: !selfLocal && (desktop || !has), terminal: has && !desktop}
 }
 
 type desktopAppKey struct{}

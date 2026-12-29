@@ -57,39 +57,6 @@ func TestOwnerDialogAllowsOnlyWhenTheBoxAnswersAllow(t *testing.T) {
 	}
 }
 
-// Where orcad knows no desktop, a pairing goes ahead without a dialog only when there is none to
-// show: a box another program killed, or kept from starting, must not count as that.
-func TestPairingIsRefusedWhenItsDialogIsKilled(t *testing.T) {
-	e := newMailEnv(t)
-	oldDialog := ownerDialog
-	ownerDialog = func(ctx context.Context, title, _, detail string) error { return nativeOwnerDialog(ctx, title, detail) }
-	t.Cleanup(func() { ownerDialog = oldDialog })
-	cli := peerCtx(t, os.Args[0])
-	pair := func() (bool, string) {
-		app, err := e.srv.pairingOfferConsent(cli, "mobile", "network")
-		if err != nil {
-			return app, err.Code
-		}
-		return app, ""
-	}
-
-	withSession(t, ":99", "")
-	fakeDialog(t, "kill -TERM $$")
-	if app, code := pair(); app || code != "not_confirmed" {
-		t.Fatalf("a killed box: app=%v code=%q, want not_confirmed", app, code)
-	}
-	if err := os.Chmod(linuxDialogProgram, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if app, code := pair(); app || code != "not_confirmed" {
-		t.Fatalf("a box that could not start: app=%v code=%q, want not_confirmed", app, code)
-	}
-	withSession(t, "", "")
-	if app, code := pair(); !app || code != "" {
-		t.Fatalf("a headless server: app=%v code=%q, want a pairing", app, code)
-	}
-}
-
 func TestOwnerDialogNeverAllowsWithoutASessionOrAProgram(t *testing.T) {
 	args := fakeDialog(t, "exit 0")
 	withSession(t, "", "")

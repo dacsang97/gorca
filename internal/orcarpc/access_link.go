@@ -118,10 +118,33 @@ func AddRemoteAccessLink(ctx context.Context, root, link string, opts ConnectOpt
 // AddRemoteAccessLinkWithName saves a verified runtime access link under an
 // explicit local name. An empty name preserves the runtime-reported name.
 func AddRemoteAccessLinkWithName(ctx context.Context, root, link, name string, opts ConnectOptions) (SavedRemoteSummary, error) {
+	return addRemoteAccessLink(ctx, root, link, name, "", opts)
+}
+
+// AddTunneledRemote is AddRemoteAccessLinkWithName for a server reached at endpoint, the local end
+// of a tunnel, instead of at the address its link names.
+func AddTunneledRemote(ctx context.Context, root, link, name, endpoint string) (SavedRemoteSummary, error) {
+	return addRemoteAccessLink(ctx, root, link, name, endpoint, ConnectOptions{})
+}
+
+// RemoteAlreadySavedError is a link to a server the catalog holds already.
+type RemoteAlreadySavedError struct {
+	ID string // of the saved server
+}
+
+func (*RemoteAlreadySavedError) Error() string { return "This Orca server is already saved" }
+
+// ErrRemoteNameTaken: a saved server has the name asked for.
+var ErrRemoteNameTaken = errors.New("A saved Orca server already uses that name")
+
+func addRemoteAccessLink(ctx context.Context, root, link, name, endpointOverride string, opts ConnectOptions) (SavedRemoteSummary, error) {
 	explicitName := strings.TrimSpace(name) != ""
 	offer, pin, err := parseRemoteAccessLink(link)
 	if err != nil {
 		return SavedRemoteSummary{}, err
+	}
+	if endpointOverride != "" {
+		offer.Endpoint = endpointOverride
 	}
 	addRemoteMu.Lock()
 	defer addRemoteMu.Unlock()
@@ -155,6 +178,7 @@ func AddRemoteAccessLinkWithName(ctx context.Context, root, link, name string, o
 	// Examine even records that this version cannot otherwise interpret.
 	for _, raw := range records {
 		var record struct {
+			ID        string `json:"id"`
 			Endpoints []struct {
 				Key string `json:"publicKeyB64"`
 			} `json:"endpoints"`
@@ -163,7 +187,7 @@ func AddRemoteAccessLinkWithName(ctx context.Context, root, link, name string, o
 			for _, endpoint := range record.Endpoints {
 				other, err := DecodeBase64Key32(endpoint.Key)
 				if err == nil && bytes.Equal(other, pin) {
-					return SavedRemoteSummary{}, errors.New("This Orca server is already saved")
+					return SavedRemoteSummary{}, &RemoteAlreadySavedError{ID: record.ID}
 				}
 			}
 		}
@@ -225,7 +249,7 @@ func AddRemoteAccessLinkWithName(ctx context.Context, root, link, name string, o
 	if explicitName {
 		for _, existing := range catalog.Summaries() {
 			if normalizeRemoteName(existing.Name) == normalizeRemoteName(name) {
-				return SavedRemoteSummary{}, errors.New("A saved Orca server already uses that name")
+				return SavedRemoteSummary{}, ErrRemoteNameTaken
 			}
 		}
 	}

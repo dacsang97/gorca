@@ -260,42 +260,35 @@ func TestOnlyAPhoneOrTheDesktopIsTheApp(t *testing.T) {
 	}
 }
 
-// On a computer with the desktop, only the desktop offers a phone's pairing; a headless server's
-// terminal still does.
-func TestPairingAsksTheOwnerAndMakesAnApp(t *testing.T) {
+// Asking for a pairing is the consent, as in Orca: nobody is asked in a dialog. What the desktop, or
+// a headless server's terminal, offers is the owner's app; what a terminal beside the desktop does is not.
+func TestPairingNeverAsksAndOnlyTheOwnersAppMakesAnApp(t *testing.T) {
 	e := newMailEnv(t)
 	cli := peerCtx(t, os.Args[0])
-	// Headless (no desktop): the terminal pairs; orcad asks when it can show a dialog.
-	old := ownerDialog
-	ownerDialog = func(context.Context, string, string, string) error { return errNoOwnerDialog }
-	if app, err := e.srv.pairingOfferConsent(cli, "mobile", "network"); err != nil || !app {
-		t.Fatalf("headless with no screen: %v %+v", app, err)
+	if c := e.srv.pairingOfferCaller(cli, "mobile", "network"); !c.ownerApp || c.terminal || c.desktop {
+		t.Fatalf("a headless server's terminal: %+v", c)
 	}
-	ownerDialog = func(context.Context, string, string, string) error { return errOwnerDeclined }
-	if _, err := e.srv.pairingOfferConsent(cli, "mobile", "network"); err == nil {
-		t.Fatal("a headless pairing the owner declined")
-	}
-	ownerDialog = old
-	desktop, askedP, answerP := e.withDesktop(t)
+	desktop, askedP, _ := e.withDesktop(t)
 	app := peerCtx(t, desktop)
-	// With a desktop: never from a terminal.
-	if _, err := e.srv.pairingOfferConsent(cli, "runtime", "network"); err == nil || err.Code != "forbidden" {
-		t.Fatalf("a terminal's pairing: %+v", err)
+	for _, scope := range []string{"mobile", "runtime"} {
+		if c := e.srv.pairingOfferCaller(cli, scope, "network"); c.ownerApp || !c.terminal || c.desktop {
+			t.Fatalf("a terminal beside the desktop, %s: %+v", scope, c)
+		}
+		if c := e.srv.pairingOfferCaller(app, scope, "network"); !c.ownerApp || c.terminal || !c.desktop {
+			t.Fatalf("the desktop, %s: %+v", scope, c)
+		}
 	}
-	if _, err := e.local(t, cli, "pairing.createOffer", map[string]any{"scope": "mobile", "address": "127.0.0.1"}); err == nil || err.Code != "forbidden" {
-		t.Fatalf("the CLI's offer: %+v", err)
+	if c := e.srv.pairingOfferCaller(app, "runtime", "this-computer"); c.ownerApp {
+		t.Fatalf("the desktop's own credential: %+v", c)
 	}
-	// The desktop's own local credential: no question, and never the owner's app.
-	if ownerApp, err := e.srv.pairingOfferConsent(app, "runtime", "this-computer"); err != nil || ownerApp || len(*askedP) != 0 {
-		t.Fatalf("the desktop's own credential: %v %+v %q", ownerApp, err, *askedP)
+	if len(*askedP) != 0 {
+		t.Fatalf("asked: %q", *askedP)
 	}
-	// A phone or another computer from the desktop: asked; declined refuses, allowed is an app.
-	if _, err := e.srv.pairingOfferConsent(app, "mobile", "network"); err == nil || err.Code != "not_confirmed" {
-		t.Fatalf("declined: %+v", err)
-	}
-	*answerP = nil
-	if ownerApp, err := e.srv.pairingOfferConsent(app, "runtime", "network"); err != nil || !ownerApp || !strings.Contains((*askedP)[len(*askedP)-1], "pair a new device") {
-		t.Fatalf("allowed: %v %+v %q", ownerApp, err, *askedP)
+	for _, scope := range []string{"mobile", "runtime"} {
+		p := &paired.Principal{Scope: scope, PairingReach: "network", DeviceID: "d", Grants: []string{paired.GrantTerminalOffer}}
+		if appGrade(p) || e.srv.isBotPermissionPersonCaller(withRPCPrincipal(context.Background(), p)) {
+			t.Fatalf("a %s device a terminal paired acts as the owner", scope)
+		}
 	}
 	if !appGrade(&paired.Principal{Scope: "runtime", Grants: []string{"desktop-control", "owner-app"}}) || appGrade(&paired.Principal{Scope: "runtime", Grants: []string{"desktop-control"}}) {
 		t.Fatal("owner-app grant")
@@ -680,5 +673,34 @@ func TestRelaySessionRequiresActiveDesktopProfile(t *testing.T) {
 	offer, rpcErr := e.local(t, app, "pairing.createOffer", map[string]any{"scope": "mobile", "reach": "relay"})
 	if rpcErr != nil || offer["reason"] != "relay_offline" || len(*asked) != 0 {
 		t.Fatal("offline pairing should provide sign-in guidance before consent", offer, rpcErr)
+	}
+}
+
+// A pairing notice goes to the attached desktop only, and waits for it when there is none.
+func TestPairingNoticesReachTheDesktopOnly(t *testing.T) {
+	e := newMailEnv(t)
+	for _, id := range []string{"1", "2", "3", "4"} {
+		e.srv.notifyDesktopPairing(orcarpc.DesktopPairingNotice{Kind: orcarpc.PairingDevicePaired, DeviceID: id, Scope: "mobile"})
+	}
+	desktop := &clientEventSubscriber{events: make(chan json.RawMessage, 8)}
+	phone := &clientEventSubscriber{events: make(chan json.RawMessage, 8)}
+	e.srv.clientEventsMu.Lock()
+	e.srv.clientEvents = map[string]*clientEventSubscriber{"desktop": desktop, "phone": phone}
+	e.srv.clientEventsMu.Unlock()
+	attach, _ := json.Marshal(map[string]any{"subscriptionId": "desktop"})
+	if _, err := e.srv.desktopReply(localrpc.Request{Method: "gorca.window.attach", Params: attach}); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.notifyDesktopPairing(orcarpc.DesktopPairingNotice{Kind: orcarpc.PairingOfferedByCLI, DeviceID: "5", Scope: "runtime"})
+	var got []string
+	for len(desktop.events) > 0 {
+		var n orcarpc.DesktopPairingNotice
+		if err := json.Unmarshal(<-desktop.events, &n); err != nil || n.Type != orcarpc.DesktopPairingEvent {
+			t.Fatalf("notice: %+v %v", n, err)
+		}
+		got = append(got, n.DeviceID)
+	}
+	if strings.Join(got, "") != "2345" || len(phone.events) != 0 {
+		t.Fatalf("desktop got %v, a paired client %d", got, len(phone.events))
 	}
 }

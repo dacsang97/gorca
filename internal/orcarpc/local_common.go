@@ -475,6 +475,7 @@ type CreatePairingOfferResult struct {
 	PairingURL     string  `json:"pairingUrl,omitempty"`
 	Endpoint       *string `json:"endpoint,omitempty"`
 	DeviceID       string  `json:"deviceId,omitempty"`
+	ExpiresAt      int64   `json:"expiresAt,omitempty"` // when the unused offer ends, Unix ms
 	WebClientURL   *string `json:"webClientUrl,omitempty"`
 	ConnectionMode *string `json:"connectionMode,omitempty"`
 	QR             *string `json:"qr,omitempty"`

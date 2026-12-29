@@ -300,6 +300,7 @@ func (a *App) renderOverlays(p theme.Palette) {
 	a.renderMigrationModal(p)
 	a.renderUpdateNotices(p)
 	a.renderTerminalRename(p)
+	a.renderSSHPrompt(p)
 	a.renderPeekOverlay(p)
 	explorer.RenderQuickOpenModal(a.Search, a.searchCallbacks(p))
 	a.renderPairing(p)

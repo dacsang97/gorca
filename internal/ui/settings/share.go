@@ -3,8 +3,10 @@ package settings
 import (
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/orcad"
+	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
@@ -79,10 +81,12 @@ func (v *view) shareLocalRuntime() {
 	address := func() string { return strings.TrimSpace(s.RemoteAddress.Get()) }
 	malformed := func() bool { return strings.ContainsAny(address(), " \t/") }
 	disabled := func() bool { return busy() || custom() && (address() == "" || malformed()) }
-	copied := follow(v, func() bool { return s.RemoteLinkCopied && !s.RemoteBusy })
+	copied := follow(v, func() bool { return s.RemoteLinkCopied })
+	link := follow(v, func() string { return s.shownRemoteLink(time.Now()) })
+	expiry := follow(v, func() string { return s.remoteLinkExpiry(time.Now()) })
 	shareError := follow(v, func() string { return s.RemoteShareError })
 	// Another address makes the last link and its error stale.
-	edited := v.do(func() { s.RemoteLinkCopied, s.RemoteShareError = false, "" })
+	edited := v.do(s.ClearRemoteLink)
 
 	uikit.SectionGroup("Share this computer", "", p, func() {
 		uikit.SettingRow("Network address", func() string { return shown.Get().detail }, icons.Globe, p, func() {
@@ -151,36 +155,96 @@ func (v *view) shareLocalRuntime() {
 		})
 
 		theme.HDivider(p.BorderSubtle)
-		copyLink := func(rotate bool) func() {
-			return v.do(func() {
-				if cb.OnCopyRemoteLink == nil || ui.Untrack(disabled) {
+		uikit.SettingRow("Access link", func() string {
+			if text := expiry(); text != "" {
+				return text
+			}
+			return "Create a link, then paste it into Add machine on the other computer."
+		}, nil, p, func() {
+			uikit.Button("Create link", p, uikit.ButtonProps{
+				Variant:  uikit.BtnPrimary,
+				Size:     theme.SizeSM,
+				Loading:  busy,
+				Disabled: disabled,
+			}).OnClick(v.do(func() {
+				if ui.Untrack(disabled) {
 					return
 				}
 				to := ""
 				if ui.Untrack(custom) {
 					to = ui.Untrack(address)
 				}
-				s.RemoteShareError = ""
-				cb.OnCopyRemoteLink(to, s.RemoteReach.Peek(), rotate)
+				cb.OnCreateRemoteLink(to, s.RemoteReach.Peek())
+			}))
+		})
+		ui.Show(func() bool { return link() != "" }, func() {
+			ui.Row().Style(style.Width(style.Fill), style.Padding(0, 16, 14, 16), style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Text(link).Style(style.Font("monospace"), style.FontSize(theme.FontXS), style.TextColor(p.TextMuted), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+				swapIconButton("Copy link", copyIcon(copied), p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeSM}).
+					OnClick(v.do(func() {
+						if cb.OnCopyRemoteLink != nil {
+							cb.OnCopyRemoteLink()
+						}
+					}))
+				ui.Show(copied, func() {
+					uikit.Tag("Copied", p, uikit.TagProps{Tone: uikit.ToneSuccess, Icon: icons.Check})
+				})
 			})
-		}
-		uikit.SettingRow("Access link", "Paste into Add machine on the other computer.", nil, p, func() {
-			ui.Show(copied, func() {
-				uikit.Tag("Copied", p, uikit.TagProps{Tone: uikit.ToneSuccess, Icon: icons.Check})
-			})
-			uikit.Button("Rotate and copy", p, uikit.ButtonProps{
-				Variant:  uikit.BtnDefault,
-				Size:     theme.SizeSM,
-				Icon:     icons.Refresh,
-				Disabled: disabled,
-				Tooltip:  "Invalidate previous unused link and copy a fresh one",
-			}).OnClick(copyLink(true))
-			swapIconButton("Copy link", copyIcon(copied), p, uikit.ButtonProps{
-				Variant:  uikit.BtnPrimary,
-				Size:     theme.SizeSM,
-				Loading:  busy,
-				Disabled: disabled,
-			}).OnClick(copyLink(false))
 		})
 	})
+}
+
+// SetRemoteLink shows a link just made.
+func (s *State) SetRemoteLink(offer *orcarpc.CreatePairingOfferResult) {
+	s.ClearRemoteLink()
+	s.RemoteLink, s.RemoteLinkID, s.RemoteLinkExpiresAt = offer.PairingURL, offer.DeviceID, offer.ExpiresAt
+}
+
+// ClearRemoteLink forgets the last link and its error.
+func (s *State) ClearRemoteLink() {
+	s.RemoteLink, s.RemoteLinkID, s.RemoteLinkExpiresAt = "", "", 0
+	s.RemoteLinkCopied, s.RemoteLinkUsed, s.RemoteShareError = false, false, ""
+}
+
+// OpenShare shows Machines with the sharing controls open.
+func (s *State) OpenShare() {
+	s.ActiveTab = TabHosts
+	s.shareMachineOpen.Set(true)
+}
+
+// SetInboundDevices takes the devices allowed in, and what became of the last link: used (it no
+// longer expires), or revoked (it is gone).
+func (s *State) SetInboundDevices(devices []orcarpc.SanitizedPairedDevice) {
+	s.InboundDevices = devices
+	if s.RemoteLinkID == "" || s.remoteLinkExpired(time.Now()) {
+		return
+	}
+	for _, d := range devices {
+		if d.DeviceID == s.RemoteLinkID {
+			s.RemoteLinkUsed = d.LastSeenAt != nil && *d.LastSeenAt > 0
+			return
+		}
+	}
+	s.ClearRemoteLink()
+}
+
+func (s *State) remoteLinkExpired(now time.Time) bool {
+	return s.RemoteLinkExpiresAt > 0 && !s.RemoteLinkUsed && now.UnixMilli() >= s.RemoteLinkExpiresAt
+}
+
+func (s *State) shownRemoteLink(now time.Time) string {
+	if s.remoteLinkExpired(now) {
+		return ""
+	}
+	return s.RemoteLink
+}
+
+func (s *State) remoteLinkExpiry(now time.Time) string {
+	switch {
+	case s.RemoteLink == "" || s.RemoteLinkExpiresAt == 0 || s.RemoteLinkUsed:
+		return ""
+	case s.remoteLinkExpired(now):
+		return "Link expired"
+	}
+	return "Unused link expires at " + time.UnixMilli(s.RemoteLinkExpiresAt).Format("15:04")
 }

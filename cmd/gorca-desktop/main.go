@@ -306,35 +306,36 @@ func main() {
 		}
 		return owner.ListPairedDevices(ctx)
 	}
-	app.CreateRemoteLink = func(ctx context.Context, address, reach string, rotate bool) (string, error) {
+	app.CreateRemoteLink = func(ctx context.Context, address, reach string) (*orcarpc.CreatePairingOfferResult, error) {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		info, err := sup.Start(ctx)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		if reach == "lan" {
 			address, err = localLANAddress()
 			if err != nil {
-				return "", err
+				return nil, err
 			}
 		}
 		owner, err := orcarpc.NewLocalClientFromMetadata(info.Metadata)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
-		grant := true
+		defer owner.Close()
+		grant, rotate := true, true
 		offer, err := owner.CreatePairingOffer(ctx, orcarpc.CreatePairingOfferParams{
 			Scope: "runtime", Reach: "network", Address: address, RequireTailnet: reach == "tailnet",
 			GrantDesktopControl: &grant, Rotate: &rotate,
 		})
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		if !offer.Available || offer.PairingURL == "" {
-			return "", fmt.Errorf("runtime pairing unavailable (%s): %s", offer.Reason, offer.Guidance)
+			return nil, fmt.Errorf("runtime pairing unavailable (%s): %s", offer.Reason, offer.Guidance)
 		}
-		return offer.PairingURL, nil
+		return offer, nil
 	}
 	store.SetInvalidate(app.InvalidateViews)
 	openExternalHTTP := func(rawURL string) {
@@ -490,7 +491,7 @@ func main() {
 				go func() {
 					var subscription string
 					for raw := range evCh {
-						desktopEvent(ctx, r.client, raw, &subscription, func() *mygo.Window { winMu.Lock(); defer winMu.Unlock(); return win }, app.OpenMobilePairing, active)
+						desktopEvent(ctx, r.client, raw, &subscription, func() *mygo.Window { winMu.Lock(); defer winMu.Unlock(); return win }, app.OpenMobilePairing, app.NotifyPairing, active)
 						if active() {
 							app.HandleClientEvent(raw)
 						}

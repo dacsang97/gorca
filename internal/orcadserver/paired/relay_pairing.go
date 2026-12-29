@@ -79,7 +79,7 @@ func (h *RelayHost) CreateOffer(ctx context.Context, ownerApp bool, endpoint, ke
 		return empty, errRelayOffline
 	}
 	r := h.opts.Registry
-	out, err := r.CreateOffer(CreateOfferRequest{Scope: "mobile", Reach: "relay", OwnerApp: ownerApp, Rotate: true}, endpoint, key, nil)
+	out, err := r.CreateOffer(CreateOfferRequest{Scope: "mobile", Reach: "relay", OwnerApp: ownerApp, Rotate: true, TTL: MobileOfferTTL}, endpoint, key, nil)
 	if err != nil {
 		return empty, err
 	}
@@ -122,6 +122,7 @@ func (h *RelayHost) CreateOffer(ctx context.Context, ownerApp bool, endpoint, ke
 	out.PairingURL = prefix + base64.RawURLEncoding.EncodeToString(raw)
 	mode := "automatic"
 	out.Endpoint, out.ConnectionMode = nil, &mode
+	out.ExpiresAt = min(out.ExpiresAt, int64(expires))
 	success = true
 	return out, nil
 }

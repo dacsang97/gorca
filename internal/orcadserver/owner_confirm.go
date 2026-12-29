@@ -1,8 +1,8 @@
 package orcadserver
 
 // Four actions run or expose something no agent should reach (setting a precheck, approving a
-// command tool, seeing or setting a webhook's key, binding the webhook listener off loopback), and
-// pairing a device makes a new owner's app. From a paired phone, the phone is the owner's
+// command tool, seeing or setting a webhook's key, binding the webhook listener off loopback). From
+// a paired phone, the phone is the owner's
 // confirmation. From the GOrca desktop, orcad asks the owner itself, in a dialog it shows (never
 // one the client draws) naming exactly what the request will do. macOS then has them prove it is
 // them (Touch ID or their password); Windows takes the dialog's answer alone, and so does Linux
@@ -128,7 +128,7 @@ if (!c.canEvaluatePolicyError(2, e)) { 'unavailable' } else {
 var ownerAskSlot = make(chan struct{}, 1)
 
 // askOwner shows a checked detail in orcad's own confirmation; summary is one short line of it
-// (what, and its name: a tool and its program, a hook id, an address, "pair a phone").
+// (what, and its name: a tool and its program, a hook id, an address).
 func askOwner(ctx context.Context, title, summary, detail string) error {
 	if len([]rune(detail)) > ownerDetailMax {
 		return errDetailTooLarge
@@ -216,7 +216,7 @@ func ownerAskError(err error) error {
 }
 
 // appOnlyGuidance: what a caller that is not the owner's app is told.
-const appOnlyGuidance = "Only the owner does this: in the GOrca app installed on this computer, or on a paired phone. A connection paired before GOrca checked this is not enough: pair again from the GOrca app (it asks you to confirm)."
+const appOnlyGuidance = "Only the owner does this: in the GOrca app installed on this computer, or on a paired phone. A connection paired before GOrca checked this is not enough: pair again from the GOrca app."
 
 // appOnlyNoDesktop: the same, where orcad knows no GOrca desktop here (an app run from a disk
 // image or another folder, or Linux): only a paired phone does it.

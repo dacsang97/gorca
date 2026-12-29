@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/theme"
@@ -281,5 +282,20 @@ func TestMobileRelayAccountAndQR(t *testing.T) {
 	refresh(st, tt)
 	if st.QRBitmap == nil || tt.HasText("Resolving address…") || tt.HasText("Listen on network…") {
 		t.Fatal(tt.Texts())
+	}
+}
+
+func TestShownCodeIsRefreshedOnceBeforeItEnds(t *testing.T) {
+	now := time.UnixMilli(1_700_000_000_000)
+	st := NewState()
+	st.Open = true
+	if err := st.SetOffer(&orcarpc.CreatePairingOfferResult{Available: true, PairingURL: "orca://pair?code=a", ExpiresAt: now.Add(10 * time.Minute).UnixMilli()}); err != nil {
+		t.Fatal(err)
+	}
+	if st.TakeRefresh(now.Add(8 * time.Minute)) {
+		t.Fatal("refreshed a code with two minutes left")
+	}
+	if !st.TakeRefresh(now.Add(9*time.Minute)) || st.TakeRefresh(now.Add(9*time.Minute)) {
+		t.Fatal("a code about to end is refreshed exactly once")
 	}
 }

@@ -73,14 +73,20 @@ type State struct {
 	RemoteReach      *ui.Signal[string]
 	RemoteBusy       bool
 	RemoteLinkCopied bool
-	RemoteShareError string
-	HostTailscaleIP  string
-	HostLANIP        string
-	SwitchingMachine bool
-	SwitchTargetID   string
-	InboundDevices   []orcarpc.SanitizedPairedDevice
-	InboundBusy      bool
-	InboundError     string
+	// RemoteLink is the access link made last, RemoteLinkID the device it makes, and
+	// RemoteLinkExpiresAt when it ends unused (Unix ms).
+	RemoteLink          string
+	RemoteLinkID        string
+	RemoteLinkExpiresAt int64
+	RemoteLinkUsed      bool
+	RemoteShareError    string
+	HostTailscaleIP     string
+	HostLANIP           string
+	SwitchingMachine    bool
+	SwitchTargetID      string
+	InboundDevices      []orcarpc.SanitizedPairedDevice
+	InboundBusy         bool
+	InboundError        string
 
 	search *ui.Signal[string]
 	// focusMachineInput asks the add machine form to take the keyboard, and
@@ -126,9 +132,14 @@ type State struct {
 	MacPermissions     macosperm.Status
 	MacPermissionsBusy bool
 
-	NewSSHLabel *ui.Signal[string]
-	NewSSHHost  *ui.Signal[string]
-	NewSSHUser  *ui.Signal[string]
+	// SSHConfigHosts are the Hosts of this computer's ~/.ssh/config.
+	SSHConfigHosts []orcarpc.SSHConfigHost
+	// SSHTesting is the SSH host being tested.
+	SSHTesting string
+	newSSH     *sshForm
+	editSSH    *sshForm
+	editSSHID  *ui.Signal[string]
+	editingSSH *ui.Signal[bool]
 }
 
 // confirmation is a dialog asking before it acts on one thing of a list. The
@@ -173,9 +184,10 @@ func NewState() *State {
 		ConfirmTailnetSignOut:  ui.NewSignal(false),
 		EditingTailnetHostname: ui.NewSignal(false),
 		TailnetHostnameDraft:   ui.NewSignal(""),
-		NewSSHLabel:            ui.NewSignal(""),
-		NewSSHHost:             ui.NewSignal(""),
-		NewSSHUser:             ui.NewSignal(""),
+		newSSH:                 newSSHForm(),
+		editSSH:                newSSHForm(),
+		editSSHID:              ui.NewSignal(""),
+		editingSSH:             ui.NewSignal(false),
 	}
 }
 
@@ -190,6 +202,10 @@ type Callbacks struct {
 	OnChangeFontSize    func(size int)
 	OnChangeShowAppRail func(show bool)
 	OnAddSSH            func(target orcarpc.SSHTarget)
+	OnUpdateSSH         func(target orcarpc.SSHTarget)
+	OnConnectSSH        func(id string)
+	OnDisconnectSSH     func(id string)
+	OnTestSSH           func(id string)
 	OnRemoveSSH         func(id string)
 	OnRetryMachine      func(id string)
 	MachineProbeStatus  func(id string) string
@@ -198,7 +214,8 @@ type Callbacks struct {
 	OnRemoveRemote      func(id string)
 	OnRenameMachine     func(id, label string)
 	SharedRemoteCatalog func() bool
-	OnCopyRemoteLink    func(address, reach string, rotate bool)
+	OnCreateRemoteLink  func(address, reach string)
+	OnCopyRemoteLink    func()
 	OnOpenMobilePairing func()
 	OnChangeBindMode    func(mode orcad.BindMode)
 	OnDismissSafeStg    func()

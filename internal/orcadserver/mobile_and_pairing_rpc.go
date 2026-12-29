@@ -1289,10 +1289,7 @@ func (s *runtimeServer) dispatchOwnerPairing(ctx context.Context, req localrpc.R
 				return orcarpc.CreatePairingOfferResult{Scope: scope, Reason: "relay_offline", Guidance: "Check your Orca Cloud account in Settings → Profiles, then retry once Relay is connected."}, nil
 			}
 		}
-		ownerApp, rpcErr := s.pairingOfferConsent(ctx, scope, reach)
-		if rpcErr != nil {
-			return nil, rpcErr
-		}
+		caller := s.pairingOfferCaller(ctx, scope, reach)
 		if p.EmbeddedTailnetOnly && reach != "network" {
 			return nil, rpcError("invalid_argument", "Embedded Tailscale requires network reach")
 		}
@@ -1308,7 +1305,7 @@ func (s *runtimeServer) dispatchOwnerPairing(ctx context.Context, req localrpc.R
 		}
 
 		if reach == "relay" {
-			offer, err := s.cloudRelay.CreateOffer(ctx, ownerApp, fmt.Sprintf("ws://127.0.0.1:%d", s.currentWSPort()), pubB64)
+			offer, err := s.cloudRelay.CreateOffer(ctx, caller.ownerApp, fmt.Sprintf("ws://127.0.0.1:%d", s.currentWSPort()), pubB64)
 			if err != nil {
 				return nil, rpcError("runtime_error", err.Error())
 			}
@@ -1460,12 +1457,21 @@ func (s *runtimeServer) dispatchOwnerPairing(ctx context.Context, req localrpc.R
 
 		rotate := p.Rotate != nil && *p.Rotate
 		grantDC := p.GrantDesktopControl != nil && *p.GrantDesktopControl
+		var ttl time.Duration // a terminal's offer, as a headless server's, keeps the default
+		if caller.desktop && reach == "network" {
+			ttl = paired.RuntimeOfferTTL
+			if scope == "mobile" {
+				ttl = paired.MobileOfferTTL
+			}
+		}
 		out, err := s.registry.CreateOffer(paired.CreateOfferRequest{
 			Scope:               scope,
 			Reach:               reach,
 			EmbeddedTailnet:     tailnetEndpoint != "",
 			GrantDesktopControl: grantDC,
-			OwnerApp:            ownerApp,
+			OwnerApp:            caller.ownerApp,
+			TerminalOffer:       caller.terminal,
+			TTL:                 ttl,
 			Rotate:              rotate,
 		}, offerEndpoint, pubB64, desc)
 		if err != nil {
@@ -1473,6 +1479,9 @@ func (s *runtimeServer) dispatchOwnerPairing(ctx context.Context, req localrpc.R
 		}
 		if rotate || grantDC {
 			profile.RecordPostCutoverMutation(s.root, "grants_updated")
+		}
+		if caller.terminal && (scope != "runtime" || reach != "this-computer") {
+			s.notifyDesktopPairing(orcarpc.DesktopPairingNotice{Kind: orcarpc.PairingOfferedByCLI, DeviceID: out.DeviceID, Scope: scope})
 		}
 		return out, nil
 

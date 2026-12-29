@@ -37,6 +37,7 @@ const BuildVersion = orcad.GoCandidateVersion
 var ErrConfiguration = errors.New("orcad_configuration_error")
 
 type runtimeServer struct {
+	ssh            *sshHosts
 	id             string
 	root           string
 	endpoint       string
@@ -143,6 +144,7 @@ type runtimeServer struct {
 	tabRetirements []sessionTabRetirement
 
 	clientEventsMu sync.Mutex
+	pairingNotices []json.RawMessage // for the desktop once it attaches; under clientEventsMu
 	clientEvents   map[string]*clientEventSubscriber
 
 	browserHostOnce sync.Once
@@ -362,6 +364,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		terminal.server = s
 	}
 	s.catalog.server = s
+	s.ssh = newSSHHosts(s)
 	s.tabSnapVersion.Store(1)
 	s.portForwards = newPortForwardHub(s)
 	s.agentSessions = newAgentSessionManager(s)
@@ -380,6 +383,9 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 			}
 		}
 	}()
+	registry.SetPairedObserver(func(d paired.PairedDevice) {
+		s.notifyDesktopPairing(orcarpc.DesktopPairingNotice{Kind: orcarpc.PairingDevicePaired, DeviceID: d.DeviceID, DeviceName: d.Name, Scope: d.Scope, Source: d.Source})
+	})
 	registry.SetMutationObserver(func(kind string) {
 		profile.RecordPostCutoverMutation(root, kind)
 		if kind == "device_revoked" {
@@ -516,6 +522,8 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		case <-time.After(5 * time.Second):
 		}
 	}()
+	s.ssh.start(ctx)
+	defer s.ssh.stop()
 	s.automations.Start(ctx)
 	defer s.automations.Quiesce()
 	localExit := make(chan error, 1)
@@ -841,6 +849,8 @@ func (s *runtimeServer) dispatchLocal(ctx context.Context, req localrpc.Request)
 		out, rpcErr = s.dispatchResourceManager(ctx, req)
 	case "gorca.resources.worktrees", "gorca.resources.removeWorktree":
 		out, rpcErr = s.dispatchResourceWorktrees(ctx, req)
+	case "gorca.ssh.connect", "gorca.ssh.disconnect", "gorca.ssh.test", "gorca.ssh.answerPrompt", "gorca.ssh.configHosts":
+		out, rpcErr = s.dispatchOwnerSSH(ctx, req)
 	case "gorca.window.attach", "gorca.window.reply":
 		out, rpcErr = s.desktopReply(req)
 	case "gorca.sessionTabs.publishLayout":

@@ -11,7 +11,7 @@ import (
 
 // The local CLI and app share the owner socket. Paired hosts cannot ask
 // this desktop to focus a window or open a pairing sheet.
-func desktopEvent(ctx context.Context, client *orcarpc.Client, raw json.RawMessage, subscription *string, window func() *mygo.Window, openMobile func(), active func() bool) {
+func desktopEvent(ctx context.Context, client *orcarpc.Client, raw json.RawMessage, subscription *string, window func() *mygo.Window, openMobile func(), onPairing func(orcarpc.DesktopPairingNotice), active func() bool) {
 	if client.Local == nil {
 		return
 	}
@@ -25,6 +25,13 @@ func desktopEvent(ctx context.Context, client *orcarpc.Client, raw json.RawMessa
 		defer cancel()
 		w := window()
 		_ = client.Local.Call(callCtx, "gorca.window.attach", map[string]any{"subscriptionId": event.SubscriptionID, "focused": w != nil && w.IsFocused()}, nil)
+		return
+	}
+	if event.Type == orcarpc.DesktopPairingEvent {
+		var notice orcarpc.DesktopPairingNotice
+		if json.Unmarshal(raw, &notice) == nil {
+			onPairing(notice)
+		}
 		return
 	}
 	if event.Type != "gorcaWindowRequest" || *subscription == "" || event.RequestID == "" {
