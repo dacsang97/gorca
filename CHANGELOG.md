@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.35.0](https://github.com/dacsang97/gorca/compare/v0.34.3...v0.35.0) (2026-12-29)
+
+
+### Features
+
+* **bots:** folders, export and import, and workers on paired servers ([#411](https://github.com/dacsang97/gorca/issues/411)) ([387d91a](https://github.com/dacsang97/gorca/commit/387d91a9d993ae48bc5906298a9940de72a0e92d))
+
+
+### Bug Fixes
+
+* **cli:** reject malformed stdin text before dispatch ([#410](https://github.com/dacsang97/gorca/issues/410)) ([d828c63](https://github.com/dacsang97/gorca/commit/d828c63dba41d63d3f9a856cc45b184bee3ae516))
+
 ## [0.34.3](https://github.com/dacsang97/gorca/compare/v0.34.2...v0.34.3) (2026-12-28)
 
 
