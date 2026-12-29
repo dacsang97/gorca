@@ -131,6 +131,21 @@ func (s *runtimeServer) logTerminalInputBlocked(handle, reason string, seq uint6
 	})
 }
 
+// loggedRPCParams is what the log may show of a call: nothing of those that carry a secret.
+func loggedRPCParams(method string, raw json.RawMessage) string {
+	switch method {
+	case "pairing.relaySession", "webhooks.cloudDeliver", "bots.discord.connectToken", "notifications.registerPush", "gorca.ssh.answerPrompt":
+		return ""
+	}
+	if strings.HasPrefix(method, "gorca.agentHooks.") {
+		return ""
+	}
+	if snippet := truncateRedactedJSON(raw, 240); snippet != "{}" {
+		return snippet
+	}
+	return ""
+}
+
 func (s *runtimeServer) logRPCOutcome(transport string, principal *paired.Principal, method string, rawParams json.RawMessage, rpcErr *orcarpc.RPCError, dur time.Duration) {
 	if rpcErr == nil && !shouldLogMethodSuccess(method) {
 		return
@@ -151,10 +166,8 @@ func (s *runtimeServer) logRPCOutcome(transport string, principal *paired.Princi
 	if deviceID != "" {
 		fields["deviceId"] = deviceID
 	}
-	if method != "pairing.relaySession" && method != "webhooks.cloudDeliver" && method != "bots.discord.connectToken" && method != "notifications.registerPush" && method != "gorca.ssh.answerPrompt" && !strings.HasPrefix(method, "gorca.agentHooks.") {
-		if pSnip := truncateRedactedJSON(rawParams, 240); pSnip != "" && pSnip != "{}" {
-			fields["params"] = pSnip
-		}
+	if pSnip := loggedRPCParams(method, rawParams); pSnip != "" {
+		fields["params"] = pSnip
 	}
 	if rpcErr != nil {
 		fields["errorCode"] = rpcErr.Code

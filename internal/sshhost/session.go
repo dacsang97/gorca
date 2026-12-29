@@ -91,6 +91,12 @@ func Open(ctx context.Context, t orcarpc.SSHTarget, ask AskFunc, localPort, remo
 }
 
 func (s *Session) read(stdout io.Reader) {
+	exited := make(chan struct{})
+	go func() {
+		// Wait also closes our end of the pipes, which a process that ssh left behind may keep open.
+		_ = s.cmd.Wait()
+		close(exited)
+	}()
 	r := bufio.NewReaderSize(stdout, 64<<10)
 	for {
 		line, err := r.ReadString('\n')
@@ -101,7 +107,8 @@ func (s *Session) read(stdout io.Reader) {
 			break
 		}
 	}
-	_ = s.cmd.Wait()
+	_ = s.stdin.Close()
+	<-exited
 	close(s.done)
 	close(s.lines)
 	s.askpass.close()

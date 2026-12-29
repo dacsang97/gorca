@@ -62,6 +62,7 @@ func newTestParityServer(t *testing.T) (*runtimeServer, string) {
 		orchestration: newOrchestrationHub(root),
 		catalog:       cat,
 	}
+	s.ssh = newSSHHosts(s)
 	s.portForwards = newPortForwardHub(s)
 	s.agentSessions = newAgentSessionManager(s)
 	t.Cleanup(func() {
