@@ -85,7 +85,7 @@ func (n *batchDialog) list() {
 		}
 		if len(d.entries) >= batchSearchFrom {
 			n.input(func() string { return d.search }, func(q string) { d.search = q },
-				uikit.InputProps{Label: "Search bots", Placeholder: "Search bots", Prefix: icons.Search, Clearable: true}).Key("batch-search")
+				uikit.InputProps{Label: choose(d.Import, "Search bots to import", "Search bots to export"), Placeholder: "Search bots", Prefix: icons.Search, Clearable: true}).Key("batch-search")
 		}
 		pickable := func() []*BatchEntry {
 			var out []*BatchEntry

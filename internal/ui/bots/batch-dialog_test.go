@@ -61,8 +61,14 @@ func TestExportBotsOfAFolder(t *testing.T) {
 		}
 	}
 	tt, click := batchTester(t, s, Callbacks{LocalActions: LocalActions{OnBatchGather: gather, OnBatchSave: func(d *BatchDraft) { saved = d }}})
-	click("Options for Work")
-	click("Export bots…")
+	if err := tt.RightClick("Work"); err != nil {
+		t.Fatal(err, tt.Texts())
+	}
+	tt.Frame()
+	if err := tt.ChooseMenuItem("Export bots…"); err != nil {
+		t.Fatal(err, tt.Menu())
+	}
+	settle(tt)
 	if !tt.HasText("1 of 3") || !tt.HasText("Export 1…") || !tt.HasText("1 file") {
 		t.Fatal(tt.Texts())
 	}
@@ -208,17 +214,20 @@ func TestSearchingALongExport(t *testing.T) {
 	s.SetBots(list)
 	s.Batch = s.newExportBatch(nil)
 	tt, click := batchTester(t, s, Callbacks{LocalActions: LocalActions{OnBatchGather: func(*BatchDraft) {}}})
-	if err := tt.Focus("Search bots"); err != nil {
-		t.Fatal(err)
+	search := func(text string) {
+		t.Helper()
+		if err := tt.Focus("Search bots to export"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Type(text)
+		settle(tt)
 	}
-	tt.Type("bot 0")
-	settle(tt)
+	search("bot 0")
 	click("All matches")
 	if n := s.Batch.count(func(e *BatchEntry) bool { return e.on }); n != 10 {
 		t.Fatalf("%d ticked", n)
 	}
-	tt.Type("zz")
-	settle(tt)
+	search("zz")
 	if !tt.HasText("No bots match your search") || strings.Contains(strings.Join(tt.Texts(), "\n"), "Export 1") {
 		t.Fatal(tt.Texts())
 	}
