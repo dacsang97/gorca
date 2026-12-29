@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.36.0](https://github.com/dacsang97/gorca/compare/v0.35.1...v0.36.0) (2026-12-29)
+
+
+### Features
+
+* **bots:** add a Bots settings page and clean up finished bot workspaces ([#418](https://github.com/dacsang97/gorca/issues/418)) ([8af9f1c](https://github.com/dacsang97/gorca/commit/8af9f1cb8624f268a68527a2154fe14d758dd9e2))
+* connect SSH hosts and pair devices the way Orca does ([#415](https://github.com/dacsang97/gorca/issues/415)) ([c56d64b](https://github.com/dacsang97/gorca/commit/c56d64bc394a8e4b66ff7dc75dfd02a78d0d799f))
+
 ## [0.35.1](https://github.com/dacsang97/gorca/compare/v0.35.0...v0.35.1) (2026-12-29)
 
 
