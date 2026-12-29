@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/orcadserver/paired"
 	"github.com/dacsang97/gorca/internal/orcarpc"
@@ -402,6 +403,11 @@ func TestAWorkerIsClosedWhenItsServerIsRemoved(t *testing.T) {
 	if err := orcarpc.RemoveSavedRemote(m.home.srv.root, m.server.ID); err != nil {
 		t.Fatal(err)
 	}
+	// The list of paired servers is read every few seconds; read it now.
+	r := m.home.srv.remoteOrchestration()
+	r.mu.Lock()
+	r.catalog = time.Time{}
+	r.mu.Unlock()
 	waitFor(t, "the worker to be closed", func() bool { return m.home.worker(id).Status == "failed" })
 	waitFor(t, "Alpha to hear why", func() bool {
 		turns := m.home.sendsTo(m.home.alphaHome)
@@ -459,14 +465,20 @@ func TestAResetDuringAStartLeavesNoWorkerBehind(t *testing.T) {
 	m := newTwoMachines(t)
 	entered, release := make(chan struct{}), make(chan struct{})
 	m.duringStart(func() { close(entered); <-release })
-	done := make(chan struct{})
+	done := make(chan *orcarpc.RPCError, 1)
 	go func() {
-		defer close(done)
-		_, _, _ = m.home.srv.dispatchOrchestration(context.Background(), nil, localRequest("orchestration.workerStart", map[string]any{
-			"on": m.server.Name, "worktree": "id:" + m.worktree.ID, "agent": "claude", "spec": "x",
+		_, rpcErr, _ := m.home.srv.dispatchOrchestration(context.Background(), nil, localRequest("orchestration.workerStart", map[string]any{
+			"callerToolToken": "tt_alpha", "on": m.server.Name, "worktree": "id:" + m.worktree.ID, "agent": "claude", "spec": "x",
 		}))
+		done <- rpcErr
 	}()
-	<-entered
+	select {
+	case <-entered:
+	case rpcErr := <-done:
+		t.Fatalf("the start ended before the server began it: %+v", rpcErr)
+	}
+	letGo := sync.OnceFunc(func() { close(release) })
+	defer letGo()
 	m.home.mustOrchestrate(t, "reset", map[string]any{})
 	waitFor(t, "the server to close the Run", func() bool {
 		h := m.far.srv.orchestration
@@ -474,7 +486,7 @@ func TestAResetDuringAStartLeavesNoWorkerBehind(t *testing.T) {
 		defer h.mu.Unlock()
 		return len(h.state.Federation.PeerRuns) == 1 && h.state.Federation.PeerRuns[0].Closed
 	})
-	close(release)
+	letGo()
 	<-done
 	waitFor(t, "the late worker to stop", func() bool { return m.far.onlyWorker(t).Status == "stopped" })
 }
