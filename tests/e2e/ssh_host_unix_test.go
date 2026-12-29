@@ -43,7 +43,7 @@ func TestSSHHostBecomesAMachine(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		if t.Failed() {
-			log, _ := os.ReadFile(filepath.Join(hostProfile, "server.log"))
+			log, _ := os.ReadFile(filepath.Join(filepath.Dir(hostProfile), "server.log"))
 			t.Logf("the host's server said:\n%s", log)
 		}
 		if meta, err := orcad.ReadRuntimeMetadata(hostProfile); err == nil {

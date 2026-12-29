@@ -26,6 +26,7 @@ const ServeFlag = "--ssh-serve"
 
 const (
 	servePrefix = "gorca-ssh-serve "
+	// Beside the profile, which holds only what the server puts there.
 	serverLog   = "server.log"
 	serverImage = "server-image.json"
 )
@@ -79,10 +80,8 @@ func serve(ctx context.Context, o serveOptions) (Served, error) {
 	if err != nil {
 		return res, err
 	}
-	if err := os.MkdirAll(filepath.Dir(o.dataDir), 0o700); err != nil {
-		return res, err
-	}
-	if err := orcad.EnsurePrivateDir(o.dataDir); err != nil {
+	// The server makes its profile itself: a folder that is there already must be one.
+	if err := orcad.EnsurePrivateDir(filepath.Dir(o.dataDir)); err != nil {
 		return res, err
 	}
 	meta := liveServer(o.dataDir)
@@ -146,7 +145,7 @@ func liveServer(dataDir string) *orcad.RuntimeMetadata {
 
 func startedFrom(dataDir string, meta *orcad.RuntimeMetadata, self string) bool {
 	var image imageRecord
-	raw, err := os.ReadFile(filepath.Join(dataDir, serverImage))
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(dataDir), serverImage))
 	return err == nil && json.Unmarshal(raw, &image) == nil && image.PID == meta.PID && image.StartedAt == meta.StartedAt && image.Path == self
 }
 
@@ -179,7 +178,7 @@ func start(ctx context.Context, self string, o serveOptions) (*orcad.RuntimeMeta
 			_ = probe.Close()
 		}
 	}
-	logPath := filepath.Join(o.dataDir, serverLog)
+	logPath := filepath.Join(filepath.Dir(o.dataDir), serverLog)
 	mode := os.O_CREATE | os.O_WRONLY | os.O_APPEND
 	if st, err := os.Stat(logPath); err == nil && st.Size() > 5<<20 {
 		mode |= os.O_TRUNC
@@ -223,7 +222,7 @@ func start(ctx context.Context, self string, o serveOptions) (*orcad.RuntimeMeta
 		}
 		if meta := liveServer(o.dataDir); meta != nil && meta.PID == cmd.Process.Pid {
 			raw, _ := json.Marshal(imageRecord{PID: meta.PID, StartedAt: meta.StartedAt, Path: self})
-			return meta, orcad.WritePrivateFileAtomic(filepath.Join(o.dataDir, serverImage), raw)
+			return meta, orcad.WritePrivateFileAtomic(filepath.Join(filepath.Dir(o.dataDir), serverImage), raw)
 		}
 	}
 }
