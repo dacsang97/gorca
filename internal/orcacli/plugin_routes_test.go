@@ -17,7 +17,7 @@ func parseAndRoutePluginTest(t *testing.T, command string, args ...string) (stri
 	specs := effectiveCommandSpecs()
 	argv := append(strings.Fields(command), args...)
 	parsed := NormalizeCommandPositionals(specs, ParseArgs(argv, specs))
-	params := flagsToCamelParams(parsed, t.TempDir(), nil)
+	params := flagsToCamelParams(parsed)
 	method, ok := pluginRoute(command, parsed, params)
 	if !ok {
 		t.Fatalf("pluginRoute(%q) did not handle route", command)
