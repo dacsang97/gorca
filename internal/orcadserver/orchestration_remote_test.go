@@ -348,8 +348,10 @@ func TestMailToABotOnAPairedServerBringsItsAnswerBack(t *testing.T) {
 func TestAWorkerIsClosedWhenItsServerIsRemoved(t *testing.T) {
 	m := newTwoMachines(t)
 	_, id := m.start(t)
-	m.http.CloseClientConnections()
+	// Closing the test server leaves its open WebSockets alone: stop the listener so nothing can
+	// connect again, then drop the connection this Orca holds.
 	m.http.Close()
+	m.home.srv.remoteOrchestration().closeAll()
 	out := m.home.mustOrchestrate(t, "workerStop", map[string]any{"dispatch": id})
 	if out["state"] != "stop_requested" || m.home.worker(id).Remote.StopRequest == "" {
 		t.Fatalf("a stop the server did not confirm: %v", out)
