@@ -290,6 +290,9 @@ func (a *App) visibleBrowsers() map[string]bool {
 // renderOverlays makes the dialogs of the workspace, which show over it when opened.
 func (a *App) renderOverlays(p theme.Palette) {
 	ui.Show(func() bool { a.Bots.Rev.Track(); return a.Bots.NewBot != nil }, func() { a.renderNewBot(p) })
+	ui.Show(func() bool { a.Bots.Rev.Track(); return a.Bots.FolderEdit != nil }, func() { bots.RenderFolderDialog(a.Bots, a.botsCallbacks(p)) })
+	ui.Show(func() bool { a.Bots.Rev.Track(); return a.Bots.Batch != nil }, func() { bots.RenderBatch(a.Bots, a.botsCallbacks(p)) })
+	ui.Show(func() bool { a.Bots.Rev.Track(); return a.Bots.Bundle != nil }, func() { bots.RenderBundle(a.Bots, a.botsCallbacks(p)) })
 	items := ui.NewMemoFunc(func() []command.Item { return a.commandPaletteItems(a.snapshot()) }, sameSlice[command.Item])
 	command.Palette(a.Palette, items, func(id string) { a.dispatchCommand(id, a.Store.Snapshot()) })
 	a.renderAddPathModal(p)

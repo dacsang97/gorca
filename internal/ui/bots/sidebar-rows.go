@@ -95,7 +95,7 @@ func (v *view) botRows(active bool) []botRow {
 	return rows
 }
 
-func (v *view) botRow(row func() botRow, ago clock, visible func() []string) {
+func (v *view) botRow(row func() botRow, ago clock, at func() arrangement) {
 	id := ui.Untrack(row).id
 	name := func() string { return row().name }
 	card := v.sidebarCard(sidebarCard{
@@ -110,20 +110,20 @@ func (v *view) botRow(row func() botRow, ago clock, visible func() []string) {
 		controlled: func() bool { return row().foldable && !row().searching },
 		controls:   func() []ui.Element { return v.botRowControls(row) },
 	}, ago)
-	// A bot moves by its menu, or by dragging its row onto another to land just before that one.
-	over := ui.NewSignal(false)
-	card.ContextMenu(func(m *ui.Menu) { v.botRowMenu(m, id, visible()) }).
-		Drag(botRowDrag{ID: id}).
-		OnDragOver(func(drag botRowDrag, in bool) { over.Set(in && drag.ID != id) }).
-		OnDrop(func(drag botRowDrag, _ ui.Point) {
-			over.Set(false)
+	v.movable(card, id, at, func(m *ui.Menu) {
+		// A bot waiting to be imported or without a home has no files to export.
+		if b := v.s.byID(id); v.cb.OnExport == nil || b == nil || !b.foldable() {
+			return
+		}
+		m.Separator()
+		m.Item("Export bot…").OnClick(func() {
 			v.change(func() {
-				if v.s.query() == "" && v.s.moveBotBefore(drag.ID, id, visible()) {
-					v.s.saveLayout(v.cb)
+				if b := v.s.byID(id); b != nil {
+					v.cb.OnExport(*b)
 				}
 			})
-		}).
-		Style(style.When(over, style.BorderWidth(1), style.BorderColor(v.p.Accent)))
+		})
+	})
 }
 
 // botRowControls start a chat with a bot and fold its chats.

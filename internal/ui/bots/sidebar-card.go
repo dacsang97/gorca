@@ -36,6 +36,8 @@ type sidebarCard struct {
 	waiting          func() int    // how many things wait for the owner; nil shows the mark alone
 	picture          func()
 	open             func()
+	// openAsks opens what waits for the owner, from the line that says so. nil leaves the line to open.
+	openAsks func()
 	// controls makes the buttons that lie over the row's end while it is hovered or the keyboard is
 	// on one of them, for as long as controlled holds. nil has none.
 	controls   func() []ui.Element
@@ -81,8 +83,14 @@ func (v *view) sidebarCard(c sidebarCard, ago clock) ui.Element {
 									ui.Text(c.host).Style(v.small(p.TextMuted), oneLine, style.MinWidth(0))
 								})
 							})
-							ui.Text(c.line).Style(v.small(p.TextMuted), oneLine, grow,
-								style.When(func() bool { return c.standing() == botAsking }, style.TextColor(p.Warning)))
+							asking := func() bool { return c.standing() == botAsking }
+							ui.Show(func() bool { return c.openAsks != nil && asking() }, func() {
+								ui.ButtonBase().Key(c.buttonKey+"-asks").Label(c.line).Style(style.MinWidth(0), style.Shrink(1), style.Radius(theme.RadiusXS), style.Cursor(style.CursorPointer), style.Hover(style.Background(p.WarningSoft))).
+									OnClick(func() { v.change(c.openAsks) }).
+									Children(func() { ui.Text(c.line).Style(v.small(p.Warning), oneLine) })
+							}, func() {
+								ui.Text(c.line).Style(v.small(p.TextMuted), oneLine, grow, style.When(asking, style.TextColor(p.Warning)))
+							})
 							ui.Show(func() bool { return waiting() > 0 }, func() {
 								ui.Row().Style(style.Height(16), style.MinWidth(16), style.PaddingX(5), style.NoShrink(true), centered, style.Radius(theme.RadiusPill), style.Background(p.WarningSoft)).
 									Tooltip(c.asks).Children(func() {

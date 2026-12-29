@@ -118,11 +118,11 @@ func TestMoveUpMoveDownAndDragMakeTheOwnersOrderTheSort(t *testing.T) {
 		t.Fatalf("the order was not saved: %+v", saved)
 	}
 	// Dropping a row on another puts it just before that one.
-	visible := []string{"a", "c", "b"}
-	if !s.moveBotBefore("b", "a", visible) || !slices.Equal(s.order, []string{"b", "a", "c"}) {
+	at := s.arrange(s.sidebarEntries(cb, false), nil)
+	if !s.dropRow("b", "a", at) || !slices.Equal(s.order, []string{"b", "a", "c"}) {
 		t.Fatalf("drag to the front: %v", s.order)
 	}
-	if s.moveBotBefore("b", "b", []string{"b", "a", "c"}) {
+	if s.dropRow("b", "b", at) {
 		t.Fatal("dropping a row on itself moved it")
 	}
 	s.Rev.Touch()

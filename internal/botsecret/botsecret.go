@@ -9,12 +9,18 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // Shape matches key material and well-known token shapes inside text. Each needs a non-word
 // character (or the start) before it, so kebab-case words that happen to contain "sk-" or "xox"
 // ("task-management-skill") are not secrets.
-var Shape = regexp.MustCompile(strings.Join([]string{
+var Shape = regexp.MustCompile(shapes)
+
+// shapeHere is Shape at the start of the text only.
+var shapeHere = regexp.MustCompile(`\A(?:` + shapes + `)`)
+
+var shapes = strings.Join([]string{
 	`(?:^|[^A-Za-z0-9_-])sk-(?:ant-|proj-)?[A-Za-z0-9_\-]{20,}`,
 	`(?:^|[^A-Za-z0-9_])(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}`,
 	`(?:^|[^A-Za-z0-9_])gh[pousr]_[A-Za-z0-9]{30,}`,
@@ -27,7 +33,53 @@ var Shape = regexp.MustCompile(strings.Join([]string{
 	`(?im)(?:^|[^A-Za-z0-9_])(?:password|passwd|api[_-]?key|secret[_-]?key)\s*[:=]\s*\S{6,}`,
 	`-----BEGIN [A-Z ]*PRIVATE KEY`,
 	`(?:^|[^A-Za-z0-9_])(?:whsec_|orcawh_)[A-Za-z0-9+/=_-]{8,}`,
-}, "|"))
+}, "|")
+
+// shapeLeads is what each of shapes begins with, after the character before it, in lower case.
+var shapeLeads = []string{
+	"sk-", "sk_", "rk_", "gh", "github_pat_", "xox", "xapp-", "akia", "asia", "aiza", "eyj",
+	"passw", "api", "secret", keyBlockLead, "whsec_", "orcawh_",
+}
+
+const keyBlockLead = "-----begin "
+
+// findShape is Shape.FindIndex(data), but tries Shape only where one of shapeLeads stands: over a
+// long text the expression alone takes seconds a megabyte.
+func findShape(data []byte) []int {
+	// Without regard to case, s and k are also these two letters.
+	if bytes.Contains(data, []byte("\u017f")) || bytes.Contains(data, []byte("\u212a")) {
+		return Shape.FindIndex(data)
+	}
+	for i := range data {
+		lead := leadAt(data[i:])
+		if lead == "" {
+			continue
+		}
+		start := i
+		if i > 0 && lead != keyBlockLead {
+			_, n := utf8.DecodeLastRune(data[:i])
+			start -= n // the shape takes the character before it
+		}
+		if loc := shapeHere.FindIndex(data[start:]); loc != nil {
+			return []int{start, start + loc[1]}
+		}
+	}
+	return nil
+}
+
+func leadAt(data []byte) string {
+	switch data[0] | 0x20 {
+	case 's', 'r', 'g', 'x', 'a', 'e', 'p', 'w', 'o', '-':
+	default:
+		return ""
+	}
+	for _, lead := range shapeLeads {
+		if len(data) >= len(lead) && data[0]|0x20 == lead[0] && strings.EqualFold(string(data[:len(lead)]), lead) {
+			return lead
+		}
+	}
+	return ""
+}
 
 // Orca's line checks: a secret word, then a value ("password: x", "API key is x", "Bearer x"),
 // matched with camelCase and snake_case split into words; and key shapes no word names.
@@ -59,7 +111,7 @@ func words(line string) string {
 
 // LooksSecret reports whether one line looks like it holds a secret.
 func LooksSecret(line string) bool {
-	if secretLine.MatchString(words(line)) || secretShape.MatchString(line) || Shape.MatchString(line) || netrcLine.MatchString(line) {
+	if secretLine.MatchString(words(line)) || secretShape.MatchString(line) || findShape([]byte(line)) != nil || netrcLine.MatchString(line) {
 		return true
 	}
 	for _, m := range passwordWord.FindAllStringSubmatch(line, -1) {
@@ -317,7 +369,7 @@ func envDefaultHoldsSecret(tail []byte) bool {
 // one (the character a shape takes after it, or a value running into it) is still found.
 func FindSecret(data []byte) int {
 	for off := 0; off < len(data); {
-		loc := Shape.FindIndex(data[off:])
+		loc := findShape(data[off:])
 		if loc == nil {
 			return 0
 		}

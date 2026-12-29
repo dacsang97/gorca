@@ -204,6 +204,12 @@ type workerStartParams struct {
 	On              string `json:"on"`
 	CallerToolToken string `json:"callerToolToken"`
 	Item            string `json:"item"`
+	RetryRequest    string `json:"retryRequest"`
+	// AdoptTaskID and ChatLineage come only from the paired Orca that coordinates the Run: its id
+	// for the Task, and whether the worker belongs to a chat there. peer is set by the runtime.
+	AdoptTaskID string `json:"adoptTaskId"`
+	ChatLineage bool   `json:"chatLineage"`
+	peer        *peerStart
 }
 
 // resolveWorkerWorktree picks the workspace a worker runs in, creating a Git
@@ -267,14 +273,18 @@ func localRequest(method string, params any) localrpc.Request {
 // orchestrationWorkerStart launches an agent in its own tab with the dispatch
 // brief, records the Dispatch, and returns its receipt.
 func (s *runtimeServer) orchestrationWorkerStart(ctx context.Context, raw json.RawMessage) (any, *orcarpc.RPCError) {
-	h := s.orchestration
 	var p workerStartParams
 	if json.Unmarshal(raw, &p) != nil {
 		return nil, rpcError("invalid_argument", "Invalid worker-start parameters")
 	}
-	if strings.TrimSpace(p.On) != "" {
-		return nil, rpcError("unsupported", "GOrca starts workers on this computer only; --on is not supported yet")
+	if p.AdoptTaskID != "" {
+		return nil, rpcError("invalid_argument", "Only the paired Orca coordinating a Run names its Task ids")
 	}
+	return s.startWorker(ctx, p)
+}
+
+func (s *runtimeServer) startWorker(ctx context.Context, p workerStartParams) (any, *orcarpc.RPCError) {
+	h := s.orchestration
 	var prior *orchWorker
 	if retryOf := strings.TrimSpace(p.RetryOf); retryOf != "" {
 		h.mu.Lock()
@@ -288,6 +298,9 @@ func (s *runtimeServer) orchestrationWorkerStart(ctx context.Context, raw json.R
 			return nil, rpcError("not_found", "Dispatch not found: "+retryOf)
 		}
 		withRetryWorkerLaunchDefaults(&p, prior)
+	}
+	if p.peer == nil && (strings.TrimSpace(p.On) != "" || prior != nil && prior.Remote != nil) {
+		return s.startRemoteWorker(ctx, p, prior)
 	}
 	spec := strings.TrimSpace(firstNonempty(p.Spec, p.Prompt))
 	taskTitle := ""
@@ -315,7 +328,7 @@ func (s *runtimeServer) orchestrationWorkerStart(ctx context.Context, raw json.R
 	title := firstNonempty(explicitTitle, taskTitle, taskTitleFromSpec(spec))
 
 	callerSession := s.sessionOfToolToken(p.CallerToolToken)
-	chatLineage := s.startsInChatLineage(callerSession, p.CallerTerminal, prior)
+	chatLineage := s.startsInChatLineage(callerSession, p.CallerTerminal, prior) || p.peer != nil && p.ChatLineage
 	useStructuredChat := chatLineage && s.agentSessions != nil && chatAgentFor(agent) != nil
 
 	// Validate the launch before creating anything.
@@ -340,14 +353,9 @@ func (s *runtimeServer) orchestrationWorkerStart(ctx context.Context, raw json.R
 
 	now := time.Now().UnixMilli()
 	workerID, dispatchID := newOrchID("wrk"), newOrchID("dsp")
-	coordinator := strings.TrimSpace(p.CallerTerminal)
-	if callerSession != "" {
-		if callerWorkerTerm := s.workerTerminalOfSession(callerSession); callerWorkerTerm != "" {
-			coordinator = callerWorkerTerm
-		} else {
-			// Started from a bot's chat: the worker's reports wake that chat.
-			coordinator = sessionMailbox(callerSession)
-		}
+	coordinator := s.workerCoordinator(callerSession, p.CallerTerminal)
+	if p.peer != nil {
+		coordinator = p.peer.address
 	}
 	itemBot := ""
 	if item := strings.TrimSpace(p.Item); item != "" {
@@ -376,8 +384,19 @@ func (s *runtimeServer) orchestrationWorkerStart(ctx context.Context, raw json.R
 	h.mu.Lock()
 	runID := firstNonempty(p.Run, h.state.CurrentRunID)
 	taskID := firstNonempty(p.Task, p.TaskID)
+	newTaskID := ""
+	if p.peer != nil {
+		runID = p.peer.runID
+		taskID = firstNonempty(p.AdoptTaskID, taskID)
+		if t := h.taskLocked(taskID); t == nil {
+			taskID, newTaskID = "", taskID
+		} else if t.RunID != runID {
+			h.mu.Unlock()
+			return nil, rpcError("request_mismatch", "That Task id belongs to another Run on this server")
+		}
+	}
 	if taskID == "" {
-		taskID = newOrchID("task")
+		taskID = firstNonempty(newTaskID, newOrchID("task"))
 		h.state.Tasks = append(h.state.Tasks, &orchTask{
 			ID: taskID, RunID: runID, Title: title, Description: spec,
 			Status: "in_progress", AssigneeID: dispatchID, CreatedAt: now, UpdatedAt: now,
@@ -387,6 +406,9 @@ func (s *runtimeServer) orchestrationWorkerStart(ctx context.Context, raw json.R
 		return nil, rpcError("not_found", "Task not found: "+taskID)
 	} else {
 		t.Status, t.AssigneeID, t.UpdatedAt = "in_progress", dispatchID, now
+		if p.peer != nil {
+			t.Result = "" // its home hears this attempt's result, not the last one's
+		}
 	}
 	h.saveLocked()
 	h.mu.Unlock()
@@ -485,13 +507,30 @@ func (s *runtimeServer) orchestrationWorkerStart(ctx context.Context, raw json.R
 	return receipt, nil
 }
 
-// orchestrationSend stores mail and wakes its recipient. A worker_done settles
-// its Task and closes the worker unless it is kept open.
+// workerCoordinator is where a worker's reports go: the chat that starts it, the chat worker that
+// does, or the terminal it is started from.
+func (s *runtimeServer) workerCoordinator(callerSession, callerTerminal string) string {
+	if callerSession == "" {
+		return strings.TrimSpace(callerTerminal)
+	}
+	if term := s.workerTerminalOfSession(callerSession); term != "" {
+		return term
+	}
+	// Started from a bot's chat: the worker's reports wake that chat.
+	return sessionMailbox(callerSession)
+}
+
 func (s *runtimeServer) orchestrationSend(ctx context.Context, method string, raw json.RawMessage) (any, *orcarpc.RPCError) {
 	var p orchSendParams
 	if json.Unmarshal(raw, &p) != nil {
 		return nil, rpcError("invalid_argument", "Invalid message parameters")
 	}
+	return s.sendOrchestrationMail(ctx, method, p)
+}
+
+// sendOrchestrationMail stores mail and wakes its recipient. A worker_done settles
+// its Task and closes the worker unless it is kept open.
+func (s *runtimeServer) sendOrchestrationMail(ctx context.Context, method string, p orchSendParams) (any, *orcarpc.RPCError) {
 	// A structured session is known by its tool token: a bot's chat sends as its session mailbox,
 	// while a structured chat worker sends as its minted `term_<handle>` (with VerifiedTerminal set).
 	callerMailbox := ""
@@ -508,6 +547,13 @@ func (s *runtimeServer) orchestrationSend(ctx context.Context, method string, ra
 			p.From = callerMailbox
 			p.SenderVerified, p.SenderTrusted = true, true
 		}
+	}
+	if p.peer != "" {
+		// The paired Orca that coordinates this Run, established by its pairing.
+		p.From, p.SenderVerified, p.SenderTrusted = p.peer, true, true
+	}
+	if out, rpcErr, handled := s.sendToRemote(ctx, method, p, callerSid, callerMailbox); handled {
+		return out, rpcErr
 	}
 	if files := p.attachedFiles(); len(files) > 0 {
 		base := strings.TrimSpace(firstNonempty(p.Body, p.Message, p.Question))
@@ -684,6 +730,10 @@ type orchSendParams struct {
 	// SenderTrusted: a sender the bot's final answer may go back to (a chat proven by its tool
 	// token, or a worker this bot started, proven by its terminal token).
 	SenderTrusted bool `json:"-"`
+	// On names the paired server whose agent or bot takes this mail; peer is set by the runtime
+	// for mail from a paired Orca (its peer: address).
+	On   string `json:"on"`
+	peer string
 }
 
 func (p orchSendParams) attachedFiles() []string {
@@ -745,6 +795,9 @@ func (h *orchestrationHub) recordMessageLocked(method string, p orchSendParams, 
 		if orig.BotID != "" && orig.BotOutcome == "" {
 			orig.BotOutcome = "answered"
 		}
+		if isPeerAddress(orig.From) && strings.HasPrefix(from, botMailboxPrefix) && orig.To != from {
+			return orchMessage{}, nil, rpcError("forbidden", "That message was sent to another chat. Nothing was sent.")
+		}
 		to, replyTo = orig.From, orig.ID
 		if w := h.workerLocked(orig.DispatchID); w != nil &&
 			(to == w.TerminalHandle || to == "dispatch:"+w.DispatchID) {
@@ -775,6 +828,9 @@ func (h *orchestrationHub) recordMessageLocked(method string, p orchSendParams, 
 		to = firstNonempty(w.TerminalHandle, p.To)
 	case strings.TrimSpace(p.To) != "":
 		to = strings.TrimSpace(p.To)
+		if isPeerAddress(to) && !h.mayMailPeerLocked(to, from, p.DispatchID) {
+			return orchMessage{}, nil, rpcError("forbidden", "That address belongs to another agent's conversation. Nothing was sent.")
+		}
 	default:
 		w := h.senderWorkerLocked(p.DispatchID, from)
 		if w == nil {
@@ -794,8 +850,8 @@ func (h *orchestrationHub) recordMessageLocked(method string, p orchSendParams, 
 		case w.Status != "running" && w.Status != "exited": // A late report still settles its Task.
 			return orchMessage{}, nil, rpcError("already_reported", "Dispatch "+w.DispatchID+" already finished ("+w.Status+")")
 		}
-		if strings.HasPrefix(to, botMailboxPrefix) {
-			// A report into a bot's chat must come from that worker's own terminal, proven by its
+		if strings.HasPrefix(to, botMailboxPrefix) || isPeerAddress(to) {
+			// A report into a bot's chat, or to a coordinator on another computer, must come from that worker's own terminal, proven by its
 			// terminal token; a handle or --from naming it proves nothing. Checked before anything changes.
 			if p.VerifiedTerminal == "" || p.VerifiedTerminal != w.TerminalHandle {
 				return orchMessage{}, nil, rpcError("forbidden", "worker_done to a bot must come from the worker's own terminal")
@@ -810,7 +866,7 @@ func (h *orchestrationHub) recordMessageLocked(method string, p orchSendParams, 
 		if t := h.taskLocked(w.TaskID); t != nil {
 			t.Status, t.Result, t.UpdatedAt = map[string]string{"succeeded": "completed", "failed": "failed"}[outcome], body, now
 		}
-		cp := *w
+		cp := w.clone()
 		settled = &cp
 		p.TaskID, p.DispatchID, p.Outcome = w.TaskID, w.DispatchID, outcome
 	}
@@ -1028,6 +1084,12 @@ func (h *orchestrationHub) workerLocked(idOrHandle string) *orchWorker {
 	for i := len(h.state.Workers) - 1; i >= 0; i-- {
 		w := h.state.Workers[i]
 		if w.ID == idOrHandle || w.DispatchID == idOrHandle || (w.TerminalHandle != "" && w.TerminalHandle == idOrHandle) {
+			return w
+		}
+	}
+	// A server's own id for a worker, after everything named here: it cannot stand in for one.
+	for i := len(h.state.Workers) - 1; i >= 0; i-- {
+		if w := h.state.Workers[i]; w.Remote != nil && w.Remote.DispatchID == idOrHandle {
 			return w
 		}
 	}

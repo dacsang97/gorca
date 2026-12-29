@@ -92,6 +92,8 @@ type runtimeServer struct {
 	portForwards          *portForwardHub
 	clipboard             *clipboardUploadManager
 	orchestration         *orchestrationHub
+	remoteOrchOnce        sync.Once
+	remoteOrch            *remoteOrchestration
 	inputGate             *inputGate
 	agentSessions         *agentSessionManager
 	agentHooks            *agentHookManager
@@ -121,6 +123,7 @@ type runtimeServer struct {
 	lookLastStart   time.Time
 	desktopBinaries []string // the GOrca desktop's possible executables (desktop_identity.go)
 	botToolsOnce    sync.Once
+	botTransfers    botTransfers
 	botToolsSt      *botToolsState // bot tools (P13): the loopback front and sign-ins
 
 	fileSavesMu sync.Mutex
@@ -444,6 +447,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		go mux.routeEvents()
 		s.startAgentPresenceWatcher(ctx)
 		s.startOrchestrationDelivery(ctx)
+		s.remoteOrchestration().start(ctx)
 		s.startBotItemsSweep(ctx)
 		s.startGithubPoller(ctx)
 		s.startWebhookListenerKeeper(ctx)

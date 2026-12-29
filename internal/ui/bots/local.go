@@ -113,6 +113,8 @@ type (
 	Work       struct {
 		DispatchID, ChatID, TaskID, WorkerStatus, PR, Title string
 		SessionID, Terminal, WorktreeID, Agent              string
+		// Server is the paired server the worker runs on; "" is this computer.
+		Server string
 	}
 	MemoryRow struct {
 		At       int64
@@ -125,7 +127,11 @@ type (
 
 type LocalState struct {
 	view                 sidebarView
-	order                []string // the owner's own order of bots
+	order                []string // the owner's own order of rows, by key
+	folders              []BotFolder
+	FolderEdit           *FolderDraft // the folder dialog that shows
+	Bundle               *BundleDraft // the export or import dialog that shows
+	Batch                *BatchDraft  // the same for several bots; Bundle opens over it
 	layoutRead           bool
 	Collapsed, ShowOlder map[string]bool
 	Folded, SearchOpen   bool
@@ -163,13 +169,24 @@ type LocalActions struct {
 	OnItemReassign func(Bot, Item, string)
 	OnItemOpened   func(Bot, Item)
 
-	OnLook           func(b Bot, avatar, color, outfit string)
-	GenerateAvatar   func(context.Context, string, string, func([]byte, error))
-	UploadAvatar     func(Bot, []byte)
-	OnUndo           func(Bot, string)
-	OnLookNow        func(Bot)
-	OnCreate         func(NewBotRequest)
-	OnImport         func()
+	OnLook         func(b Bot, avatar, color, outfit string)
+	GenerateAvatar func(context.Context, string, string, func([]byte, error))
+	UploadAvatar   func(Bot, []byte)
+	OnUndo         func(Bot, string)
+	OnLookNow      func(Bot)
+	OnCreate       func(NewBotRequest)
+	OnImport       func()
+	// OnExport opens the export dialog of a bot, and OnExportSave saves what it shows.
+	OnExport     func(Bot)
+	OnExportSave func(*BundleDraft)
+	// OnImportFile asks for files of exported bots and shows them; OnImportBundle makes the bot.
+	OnImportFile   func()
+	OnImportBundle func(*BundleDraft)
+	// OnBatchGather reads the files of the bots ticked for an export, OnBatchSave saves them as one
+	// file, and OnBatchImport makes the bots the dialog has queued.
+	OnBatchGather    func(*BatchDraft)
+	OnBatchSave      func(*BatchDraft)
+	OnBatchImport    func(*BatchDraft)
 	OnNewChat        func(Bot)
 	OnDelete         func(Bot)
 	OnRestore        func(Bot)

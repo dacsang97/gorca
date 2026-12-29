@@ -76,6 +76,8 @@ type App struct {
 	BrowseFolder   func() (string, error)
 	// BrowseFiles opens the system's picker for files to attach; nil when there is none.
 	BrowseFiles func() ([]string, error)
+	// PickBotFiles asks for zips of exported bots; it answers none when the owner cancels.
+	PickBotFiles func() ([]string, error)
 	// PickSavePath asks where to save a file, offering name; it answers "" when the owner cancels.
 	PickSavePath        func(name string) (string, error)
 	OnSwitchRemote      func(id string)

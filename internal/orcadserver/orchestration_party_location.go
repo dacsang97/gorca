@@ -255,7 +255,7 @@ func (s *runtimeServer) orchestrationSessionWorkers(raw json.RawMessage) map[str
 			}
 			rows = append(rows, map[string]any{
 				"id":              w.ID,
-				"host":            "local",
+				"host":            workerHost(w),
 				"dispatchId":      firstNonempty(w.DispatchID, w.ID),
 				"chatSessionId":   chatSID,
 				"worktreeId":      wtID,

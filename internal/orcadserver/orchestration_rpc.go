@@ -71,6 +71,10 @@ type orchWorker struct {
 	Retained  bool   `json:"retained,omitempty"`
 	CreatedAt int64  `json:"createdAt"`
 	UpdatedAt int64  `json:"updatedAt"`
+	// Remote: the worker runs on a paired server; this is the coordinating Orca's record of it.
+	Remote *remoteWorker `json:"remote,omitempty"`
+	// PeerReported is the state last queued for the Orca that coordinates this worker.
+	PeerReported string `json:"peerReported,omitempty"`
 }
 
 type orchApproval struct {
@@ -118,6 +122,13 @@ type orchMessage struct {
 	SenderTrusted bool `json:"senderTrusted,omitempty"`
 	// ItemNumber: mail about one of the bot's items (bots_items_mail.go).
 	ItemNumber int64 `json:"itemNumber,omitempty"`
+	// Relayed: queued for the paired Orca it is addressed to.
+	Relayed bool `json:"relayed,omitempty"`
+	// PeerParty: who on the paired Orca sent it, for the answer.
+	PeerParty string `json:"peerParty,omitempty"`
+	// PeerChat is the --chat of mail to a bot on a paired server.
+	PeerChat string `json:"peerChat,omitempty"`
+	PeerItem string `json:"peerItem,omitempty"`
 }
 
 type orchGate struct {
@@ -138,6 +149,7 @@ type persistedOrchState struct {
 	Approvals    []*orchApproval `json:"approvals,omitempty"`
 	Messages     []*orchMessage  `json:"messages,omitempty"`
 	Gates        []*orchGate     `json:"gates,omitempty"`
+	Federation   orchFederation  `json:"federation,omitzero"`
 }
 
 type orchSubscriber struct {
@@ -160,6 +172,14 @@ type orchestrationHub struct {
 	agentMisses map[string]int
 	// saveHookForTest makes a save fail in tests.
 	saveHookForTest func() error
+	// peerSignal is closed when something is queued for a paired Orca; peerInflight holds the
+	// requests from paired Orcas running now (both guarded by mu).
+	peerSignal   chan struct{}
+	peerInflight map[string]chan struct{}
+	// peerStarting counts the starts under way for each paired Orca's Run.
+	peerStarting map[string]int
+	// peerDeliverMu takes mail from paired Orcas one at a time, so a resend finds the first.
+	peerDeliverMu sync.Mutex
 }
 
 func newOrchestrationHub(root string) *orchestrationHub {
@@ -223,6 +243,7 @@ func (h *orchestrationHub) saveLocked() {
 
 // saveLockedErr saves the hub and says whether it reached the disk.
 func (h *orchestrationHub) saveLockedErr() error {
+	h.syncPeerQueueLocked()
 	if h.saveHookForTest != nil {
 		if err := h.saveHookForTest(); err != nil {
 			return err
@@ -248,7 +269,7 @@ func (h *orchestrationHub) dockSnapshotLocked(party string) map[string]any {
 	workers := make([]*orchWorker, 0, len(h.state.Workers))
 	for _, w := range h.state.Workers {
 		if party == "" || party == "default" || w.Party == "" || w.Party == party {
-			cp := *w
+			cp := w.clone()
 			workers = append(workers, &cp)
 		}
 	}
@@ -344,6 +365,12 @@ func (s *runtimeServer) dispatchOrchestration(ctx context.Context, principal *pa
 	h := s.orchestration
 	if h == nil {
 		return nil, rpcError("runtime_error", "Orchestration hub is not initialized"), true
+	}
+	if out, rpcErr, handled := s.dispatchPeerOrchestration(ctx, principal, req); handled {
+		return out, rpcErr, true
+	}
+	if out, rpcErr, handled := s.dispatchRemoteWorkerCommand(ctx, req); handled {
+		return out, rpcErr, true
 	}
 	now := time.Now().UnixMilli()
 
@@ -533,7 +560,7 @@ func (s *runtimeServer) dispatchOrchestration(ctx context.Context, principal *pa
 		}
 		for _, w := range h.state.Workers {
 			if w.RunID == want {
-				cp := *w
+				cp := w.clone()
 				workers = append(workers, &cp)
 			}
 		}
@@ -666,7 +693,7 @@ func (s *runtimeServer) dispatchOrchestration(ctx context.Context, principal *pa
 			return nil, rpcError("not_found", "Dispatch not found: "+p.Dispatch), true
 		}
 		w.KeepOpen, w.UpdatedAt = true, now
-		cp := *w
+		cp := w.clone()
 		h.saveLocked()
 		h.mu.Unlock()
 		return map[string]any{"ok": true, "worker": cp}, nil, true
@@ -686,7 +713,7 @@ func (s *runtimeServer) dispatchOrchestration(ctx context.Context, principal *pa
 		var found *orchWorker
 		for _, w := range h.state.Workers {
 			if w.ID == want || w.DispatchID == want {
-				cp := *w
+				cp := w.clone()
 				found = &cp
 				break
 			}
@@ -795,9 +822,12 @@ func (s *runtimeServer) dispatchOrchestration(ctx context.Context, principal *pa
 
 	case "orchestration.reset":
 		h.mu.Lock()
-		h.state = persistedOrchState{}
+		h.removePeerWorkersLocked("The server's orchestration state was reset.")
+		h.cancelLinksLocked()
+		h.state = persistedOrchState{Federation: h.state.Federation}
 		h.saveLocked()
 		h.mu.Unlock()
+		s.remoteOrchestration().kick()
 		h.broadcastDockUpdate(s.id)
 		return map[string]any{"ok": true}, nil, true
 	}

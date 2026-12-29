@@ -257,12 +257,12 @@ func TestSidebarStartsABotAndAGroup(t *testing.T) {
 	s.SetBots([]Bot{{ID: "a", Name: "Scout"}, {ID: "b", Name: "Tess"}})
 	s.Rev.Touch()
 	settle(tt)
-	click("New bot or group")
+	click("New bot, group or folder")
 	click("New group")
 	if s.Page != "group" {
 		t.Fatal(s.Page)
 	}
-	click("New bot or group")
+	click("New bot, group or folder")
 	click("Browse templates")
 	if s.NewBot == nil || s.NewBot.Panel != "template" {
 		t.Fatal(s.NewBot)

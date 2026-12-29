@@ -23,6 +23,26 @@ type Request struct {
 	Params                any                    `json:"params,omitempty"`
 	ExecutionHost         any                    `json:"executionHost,omitempty"`
 	ExpectedRuntimeSource *ExpectedRuntimeSource `json:"expectedRuntimeSource,omitempty"`
+	OrchestrationEnvelope
+}
+
+// OrchestrationContractVersion is Orca's ORCHESTRATION_CONTRACT_VERSION.
+const OrchestrationContractVersion = 1
+
+// OrchestrationEnvelope is what one Orca sends beside the parameters when it coordinates a Run
+// whose workers live on the Orca it calls (remote-owned-wire.ts). RequestID makes a retried
+// mutation run once.
+type OrchestrationEnvelope struct {
+	ContractVersion int                   `json:"orchestrationContractVersion,omitempty"`
+	RequestID       string                `json:"orchestrationRequestId,omitempty"`
+	PeerRun         *OrchestrationPeerRun `json:"orchestrationPeerRun,omitempty"`
+}
+
+// OrchestrationPeerRun names the calling Orca's Run and the conversation that carries it.
+type OrchestrationPeerRun struct {
+	RunID          string `json:"runId"`
+	ConversationID string `json:"conversationId"`
+	Label          string `json:"label"`
 }
 
 // EnvelopeMeta carries runtime identity metadata from Orca.

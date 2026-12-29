@@ -533,6 +533,7 @@ func (s *runtimeServer) settleBotMail(sid string, ids []string, outcome, replyTe
 		}
 		s.deliverSessionMail(context.Background(), mb)
 	}
+	s.remoteOrchestration().kick() // an answer may be for a worker or agent on a paired server
 }
 
 func (h *orchestrationHub) hasReplyLocked(id, from string) bool {
@@ -632,7 +633,7 @@ const (
 
 var botMailTypes = map[string]bool{"status": true, "question": true, "handoff": true, "escalation": true, "answer": true, "worker_done": true}
 
-var botMailboxText = regexp.MustCompile(`^(orca_session_id:[A-Za-z0-9_-]{1,100}|term_[A-Za-z0-9_-]{1,100}|coordinator)$`)
+var botMailboxText = regexp.MustCompile(`^(orca_session_id:[A-Za-z0-9_-]{1,100}|peer:peerconv_[0-9a-f]{12}|term_[A-Za-z0-9_-]{1,100}|coordinator)$`)
 
 // prepareBotMail checks and routes mail whose recipient is a bot: bot:<name>, or a bot chat named
 // by its orca_session_id mailbox. The sender is what the runtime established (a tool token, else
@@ -1081,6 +1082,19 @@ func (s *runtimeServer) buildMailMessageSource(ctx context.Context, mailbox stri
 							out.Relation = "worker"
 						}
 						break
+					}
+				}
+				h.mu.Unlock()
+			}
+		case strings.HasPrefix(addr, "dispatch:"), isPeerAddress(addr):
+			if h := s.orchestration; h != nil {
+				h.mu.Lock()
+				if w := h.workerLocked(addr); w != nil {
+					out.Name, out.Agent, out.Relation = remoteWorkerName(w), w.Agent, "worker"
+				} else if isPeerAddress(addr) {
+					var coordinator bool
+					if out.Name, coordinator = h.peerLabelLocked(addr); coordinator {
+						out.Relation = "coordinator"
 					}
 				}
 				h.mu.Unlock()

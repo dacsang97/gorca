@@ -485,7 +485,7 @@ func githubRepoOfRemote(url string) string {
 
 func (s *runtimeServer) botWorkView(ctx context.Context, r botWorkRow, ghBudget *int) map[string]any {
 	workerStatus := "gone"
-	var worktreeID, sessionID, terminalHandle, agent, title string
+	var worktreeID, sessionID, terminalHandle, agent, title, server string
 	var blocked bool
 	if h := s.orchestration; h != nil {
 		h.mu.Lock()
@@ -493,6 +493,9 @@ func (s *runtimeServer) botWorkView(ctx context.Context, r botWorkRow, ghBudget 
 			workerStatus, worktreeID = w.Status, w.WorktreeID
 			sessionID, terminalHandle, agent = w.WorkerSessionID, w.TerminalHandle, w.Agent
 			title, blocked = workerTitleOf(w), w.Blocked
+			if w.Remote != nil {
+				server = w.Remote.ServerName
+			}
 		}
 		h.mu.Unlock()
 	}
@@ -519,6 +522,9 @@ func (s *runtimeServer) botWorkView(ctx context.Context, r botWorkRow, ghBudget 
 	}
 	if agent != "" {
 		v["agent"] = agent
+	}
+	if server != "" {
+		v["server"] = server
 	}
 	if r.ClosedAt.Valid {
 		v["closedAt"], v["closeReason"] = r.ClosedAt.Int64, r.CloseReason.String
@@ -620,11 +626,14 @@ func (s *runtimeServer) botWorkNote(ctx context.Context, chatID string) string {
 	}
 	var parts []string
 	for _, r := range rows {
-		status, title, agent, wtID := "", "", "", ""
+		status, title, agent, wtID, server := "", "", "", "", ""
 		if h := s.orchestration; h != nil {
 			h.mu.Lock()
 			if w := h.workerLocked(r.DispatchID); w != nil {
 				status, title, agent, wtID = w.Status, firstNonempty(w.TaskID, w.DispatchID), w.Agent, w.WorktreeID
+				if w.Remote != nil {
+					server = w.Remote.ServerName
+				}
 			}
 			h.mu.Unlock()
 		}
@@ -651,6 +660,9 @@ func (s *runtimeServer) botWorkNote(ctx context.Context, chatID string) string {
 		}
 		if wsLabel != "" {
 			meta = append(meta, fmt.Sprintf("in %q", sanitizeSingleLineNote(wsLabel, 48)))
+		}
+		if server != "" {
+			meta = append(meta, fmt.Sprintf("on server %q", sanitizeSingleLineNote(server, 48)))
 		}
 		desc += " (" + strings.Join(meta, ", ") + ")"
 		parts = append(parts, desc)

@@ -197,12 +197,8 @@ func (a *App) localBotActions() bots.LocalActions {
 				if len(d.PicturePNG) > 0 && b.ID != "" {
 					upload(b, d.PicturePNG)
 				}
-				s.Page, s.GroupID, s.Editing, s.ChatID, s.Search = "", "", "", "", ""
-				s.SelectedID, s.Tab = b.ID, bots.TabChat
 				s.NewBot = nil
-				a.botsMeta.focusNewBot = b.ID
-				s.Folded = false
-				a.SetActiveSection(apprail.SectionBots)
+				a.showNewBot(b.ID)
 				if d.Template != nil {
 					s.Asks[b.ID] = "Help me get started. " + d.Template.First
 					for i, schedule := range d.Schedules {
@@ -226,6 +222,13 @@ func (a *App) localBotActions() bots.LocalActions {
 			s.Sources = nil
 			run(a.currentActiveMachineID(), "sources", "bots.import.sources", nil, func(out map[string]any) { bots.DecodeInto(out["sources"], &s.Sources) })
 		},
+		OnExport:       a.exportBot,
+		OnExportSave:   func(d *bots.BundleDraft) { d.Working = true; go a.saveBotExport(d) },
+		OnImportFile:   func() { go a.openBotBundle(a.currentActiveMachineID()) },
+		OnImportBundle: func(d *bots.BundleDraft) { d.Working = true; go a.importBot(d) },
+		OnBatchGather:  a.gatherBots,
+		OnBatchSave:    func(d *bots.BatchDraft) { d.Working = true; go a.saveBatchExport(d) },
+		OnBatchImport:  func(d *bots.BatchDraft) { go a.importBatch(d) },
 		OnNewChat: func(b bots.Bot) {
 			run(b.MachineID, "new-chat", "bots.session.start", map[string]any{"botId": b.ID}, func(out map[string]any) {
 				if s.SelectedID == b.ID && s.GroupID == "" {

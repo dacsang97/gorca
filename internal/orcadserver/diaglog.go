@@ -74,7 +74,7 @@ func rpcWaitsByDesign(method string) bool {
 	if meta, _ := rpcMetadata(method); meta.Stream {
 		return true
 	}
-	return strings.HasSuffix(strings.ToLower(method), "wait")
+	return method == "orchestration.peerMailPull" || strings.HasSuffix(strings.ToLower(method), "wait")
 }
 
 func truncateRedactedJSON(raw []byte, limit int) string {

@@ -3294,7 +3294,7 @@ func (s *runtimeServer) dispatchOrchestrationRemaining(ctx context.Context, req 
 		if s.orchestration != nil {
 			s.orchestration.mu.Lock()
 			for _, w := range s.orchestration.state.Workers {
-				cp := *w
+				cp := w.clone()
 				workers = append(workers, &cp)
 			}
 			s.orchestration.mu.Unlock()
@@ -3305,7 +3305,7 @@ func (s *runtimeServer) dispatchOrchestrationRemaining(ctx context.Context, req 
 		return map[string]any{"workers": workers}, nil, true
 	case "orchestration.workerTranscript", "orchestration.federationReadOutput":
 		return map[string]any{"transcript": "", "lines": []string{}}, nil, true
-	case "orchestration.federationFleetSnapshot", "orchestration.federationPull", "orchestration.peerMailPull":
+	case "orchestration.federationFleetSnapshot", "orchestration.federationPull":
 		return map[string]any{"workers": []any{}, "messages": []any{}}, nil, true
 	default:
 		return map[string]any{"ok": true}, nil, true
