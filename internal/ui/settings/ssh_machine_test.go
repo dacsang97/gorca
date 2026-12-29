@@ -42,12 +42,14 @@ func TestSSHHostRowTellsAndSteersTheConnection(t *testing.T) {
 	if !tt.HasText("Setting up GOrca on the host… 42%") {
 		t.Fatalf("a host being set up shows %v", tt.Texts())
 	}
+	saveSettingsSnapshot(t, "ssh-setting-up", tt)
 	click("Cancel Build box", "disconnect ssh")
 	host(orcarpc.SSHTarget{ConnectionStatus: orcarpc.SSHAuthFailed, Error: "Check the key."})
 	refresh(s, tt)
 	if !tt.HasText("Auth failed") || !tt.HasText("Check the key.") {
 		t.Fatalf("a refused host shows %v", tt.Texts())
 	}
+	saveSettingsSnapshot(t, "ssh-auth-failed", tt)
 	host(orcarpc.SSHTarget{ConnectionStatus: orcarpc.SSHConnected, Connected: true})
 	refresh(s, tt)
 	click("Disconnect Build box", "disconnect ssh")
@@ -61,7 +63,46 @@ func TestSSHHostRowTellsAndSteersTheConnection(t *testing.T) {
 	if err := tt.Click("Edit…"); err != nil {
 		t.Fatal(err)
 	}
+	saveSettingsSnapshot(t, "ssh-edit", tt)
 	click("Save", "update ssh dev@10.0.0.2:2222")
+}
+
+func TestSSHFormShowsWhatIsWrongWhereItIsTyped(t *testing.T) {
+	s := NewState()
+	s.ActiveTab = TabHosts
+	s.SSHConfigHosts = []orcarpc.SSHConfigHost{{Alias: "work", Host: "10.0.0.3", Username: "me"}}
+	s.BeginAddMachine()
+	s.addMachineSSH.Set(true)
+	var added orcarpc.SSHTarget
+	tt := newTester(t, true, func() {
+		Render(s, rx.Const(state.RuntimeStatus{Connected: true}), theme.Colors, Callbacks{
+			OnAddRemoteLink: func(string) {}, OnAddSSH: func(t orcarpc.SSHTarget) { added = t },
+		})
+	}, 820, 880)
+	refresh(s, tt)
+	if err := tt.Click("Choose from ~/.ssh/config"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("work · me@10.0.0.3"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("Advanced"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("Add and connect"); err != nil || added.Destination() != "work" {
+		t.Fatalf("added %+v, %v", added, err)
+	}
+	s.SSHHostRefused(false, "That SSH host is already in GOrca.")
+	refresh(s, tt)
+	if !tt.HasText("That SSH host is already in GOrca.") {
+		t.Fatalf("the refusal is not shown: %v", tt.Texts())
+	}
+	saveSettingsSnapshot(t, "ssh-add", tt)
+	s.SSHHostSaved()
+	refresh(s, tt)
+	if tt.HasText("Add and connect") {
+		t.Fatal("the form stayed open after the host was saved")
+	}
 }
 
 func TestSSHFormReadsWhatPeopleType(t *testing.T) {
