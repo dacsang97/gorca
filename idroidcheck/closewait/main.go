@@ -23,8 +23,12 @@ func main() {
 		}
 		ended := make(chan error, 1)
 		go func() {
-			_, err := syscall.Read(fd, make([]byte, 2048))
-			ended <- err
+			for { // a route socket has messages of its own
+				if _, err := syscall.Read(fd, make([]byte, 2048)); err != nil {
+					ended <- err
+					return
+				}
+			}
 		}()
 		time.Sleep(200 * time.Millisecond)
 		fmt.Printf("%s: close = %v\n", s.name, syscall.Close(fd))

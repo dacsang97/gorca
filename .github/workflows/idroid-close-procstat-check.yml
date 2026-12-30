@@ -20,7 +20,7 @@ jobs:
         include:
           - { kernel: main, repo: tiann/iDroid, commit: 98d6e2f2e02f0b9f2dd439477de68e1fd08344b9 }
           - { kernel: close, repo: dacsang97/iDroid, commit: 8dfd4fd569f207f04e22d7b5cf1376c8d9c6463d }
-          - { kernel: procstat, repo: dacsang97/iDroid, commit: 7eb1fb9104d4424f00c67e42d7416d8e1cdff294 }
+          - { kernel: procstat, repo: dacsang97/iDroid, commit: ed3daf99439e888484b65d69aa22d42a57dc5a4b }
     steps:
       - uses: actions/checkout@v7
         with:
