@@ -89,7 +89,13 @@ func (v *view) renderTimelineItem(id string) {
 		return ""
 	}).Get, func(key string) {
 		if key == "" {
-			v.renderItem(id, false)
+			ui.DynamicOn(follow(s, func() botUpdate { return s.tl.updates[id] }).Get, func(u botUpdate) {
+				if u.number != 0 {
+					v.renderUpdate(u)
+				} else {
+					v.renderItem(id, false)
+				}
+			})
 			return
 		}
 		member := func() {

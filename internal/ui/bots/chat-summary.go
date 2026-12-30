@@ -33,10 +33,12 @@ const (
 
 // standing tells what b is at; a group's work often runs in its members' own chats.
 func (s *State) standing(b Bot, cb Callbacks) standing {
-	if s.NeedsYou(b.ID)+s.PendingTools(b.ID) > 0 {
+	d := s.Detail(b.ID)
+	chats := liveChats(d.Chats, cb)
+	if s.NeedsYou(b.ID)+s.PendingTools(b.ID)+d.extraNeeds(chats, nil) > 0 {
 		return botAsking
 	}
-	_, _, at := botActivity(b, liveChats(s.Detail(b.ID).Chats, cb))
+	_, _, at := botActivity(b, chats)
 	return at
 }
 

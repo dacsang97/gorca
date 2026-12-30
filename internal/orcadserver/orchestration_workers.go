@@ -497,6 +497,7 @@ func (s *runtimeServer) startWorker(ctx context.Context, p workerStartParams) (a
 	}
 	workStarted = true
 	s.markBotWorkRunning(ctx, dispatchID, taskID)
+	s.addBotWorkTip(ctx, callerSession, "codeWork", receipt)
 	if itemBot != "" {
 		if err := s.linkWorkerToItem(ctx, itemBot, callerSession, strings.TrimSpace(p.Item), dispatchID); err != nil {
 			receipt["itemWarning"] = "The worker started, but linking it to the item failed: " + err.Error()
@@ -610,8 +611,8 @@ func (s *runtimeServer) sendOrchestrationMail(ctx context.Context, method string
 		}
 		return nil, rpcErr
 	}
-	if p.ItemRecorded {
-		return map[string]any{"recorded": true, "item": p.ItemNumber, "next": "Recorded on the item; nothing wakes the bot for it."}, nil
+	if p.statusReceipt != nil {
+		return p.statusReceipt, nil
 	}
 	var live map[string]terminalView
 	if method == "orchestration.reply" {
@@ -672,7 +673,11 @@ func (s *runtimeServer) sendOrchestrationMail(ctx context.Context, method string
 			"message": "Queued: " + hold + ". The recipient can read the message with orchestration check.",
 		}}
 	}
-	if msg.Type == "question" {
+	if msg.BotID != "" && msg.Type == "handoff" {
+		receipt["next"] = "The recipient takes over the job. Tell the asker who has it; delivery does not mean it has been read."
+	} else if msg.BotID != "" && msg.Type == "question" {
+		receipt["next"] = "The job stays with you. The answer comes by mail and wakes you to finish it; delivery does not mean it has been read."
+	} else if msg.Type == "question" {
 		receipt["next"] = "End your turn now; Orca will try to wake you when the answer arrives. You can also read it with orchestration check."
 	}
 	if settle != nil {
@@ -720,10 +725,9 @@ type orchSendParams struct {
 	// by the runtime only when it does.
 	CallerTerminalToken string `json:"callerTerminalToken"`
 	VerifiedTerminal    string `json:"-"`
-	// ItemNumber: the bot item this mail is about; ItemRecorded: a status kept on the item.
-	ItemNumber   int64  `json:"-"`
-	ItemRecorded bool   `json:"-"`
-	BotID        string `json:"-"`
+	ItemNumber          int64  `json:"-"`
+	statusReceipt       map[string]any
+	BotID               string `json:"-"`
 	// SenderVerified: Orca, not the caller, established who sent it (a tool token, or the
 	// terminal of a worker this bot started).
 	SenderVerified bool `json:"-"`
@@ -792,7 +796,7 @@ func (h *orchestrationHub) recordMessageLocked(method string, p orchSendParams, 
 		if orig.Type == "status" {
 			return orchMessage{}, nil, rpcError("invalid_argument", "Status messages take no reply; send a new message instead")
 		}
-		if isPeerAddress(orig.From) && strings.HasPrefix(from, botMailboxPrefix) && orig.To != from {
+		if (orig.BotID != "" || isPeerAddress(orig.From)) && strings.HasPrefix(from, botMailboxPrefix) && orig.To != from {
 			return orchMessage{}, nil, rpcError("forbidden", "That message was sent to another chat. Nothing was sent.")
 		}
 		to, replyTo = orig.From, orig.ID

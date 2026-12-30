@@ -1361,12 +1361,14 @@ func (s *runtimeServer) buildWorktreePSUncoalesced(ctx context.Context, filterWT
 				}
 			}
 			emittedSessions[rec.SessionID] = true
+			canFork := terminalForkRefusal(rec) == ""
 			extraRows = append(extraRows, agentRow{
 				wtID: rec.WorktreeID,
 				row: orcarpc.WorktreeAgentRow{
 					PaneKey:             rec.SessionID,
 					OrcaSessionID:       rec.SessionID,
 					ChatTabID:           rec.TabID,
+					CanForkTerminal:     canFork,
 					State:               st,
 					AgentType:           rec.Agent,
 					ConversationName:    convName,
@@ -1375,14 +1377,15 @@ func (s *runtimeServer) buildWorktreePSUncoalesced(ctx context.Context, filterWT
 					StructuredHostOwned: true,
 				},
 				proc: orcarpc.WorktreeProcess{
-					ID:         rec.SessionID,
-					WorktreeID: rec.WorktreeID,
-					SessionID:  rec.SessionID,
-					ChatTabID:  rec.TabID,
-					Agent:      rec.Agent,
-					Name:       firstNonempty(convName, rec.Agent, "Agent"),
-					Status:     st,
-					UpdatedAt:  updAt,
+					ID:              rec.SessionID,
+					WorktreeID:      rec.WorktreeID,
+					SessionID:       rec.SessionID,
+					ChatTabID:       rec.TabID,
+					CanForkTerminal: canFork,
+					Agent:           rec.Agent,
+					Name:            firstNonempty(convName, rec.Agent, "Agent"),
+					Status:          st,
+					UpdatedAt:       updAt,
 				},
 			})
 		}
@@ -2890,11 +2893,83 @@ func readCachedMobileWebBrotliAsset(root *os.Root, buildID, assetPath string, wa
 
 // ---------- Remaining AgentSession, AIVault & Orchestration Sub-methods ----------
 
+type threadDeleteTarget struct {
+	SessionID, Worktree, TabID string
+	Closed                     bool
+}
+
+func (s *runtimeServer) deleteThread(ctx context.Context, target threadDeleteTarget, homeOnly bool) *orcarpc.RPCError {
+	m, store := s.agentSessions, s.catalog.currentStore()
+	fid, folder := strings.CutPrefix(target.Worktree, "folder:")
+	if m == nil || store == nil || homeOnly && !folder || fid == "" || !isValidSafeIdentifier(target.SessionID) {
+		return rpcError("invalid_argument", "Invalid thread identity")
+	}
+	if folder {
+		if refusal := s.catalog.refuseDirectBotHomeRemoval(ctx, fid); refusal != nil {
+			return refusal
+		}
+	}
+	if !homeOnly {
+		wt, err := s.catalog.resolveWorktree(ctx, target.Worktree)
+		if err != nil {
+			return err
+		}
+		if wt.ID != target.Worktree || wt.ArchivedFlag() {
+			return rpcError("invalid_argument", "Workspace unavailable")
+		}
+	}
+
+	s.tabLifecycleMu.Lock()
+	defer s.tabLifecycleMu.Unlock()
+	profileID := store.ActiveProfileID()
+	if profileID == "" || store != s.catalog.currentStore() || ctx.Err() != nil {
+		return rpcError("invalid_argument", "The active profile changed")
+	}
+	if folder {
+		home := filepath.Join(store.Root(), "profiles", profileID, "threads", "home")
+		found := false
+		for _, fw := range store.Workspace().FolderWorkspaces {
+			if fw.ID == fid {
+				isHome := fw.ProjectGroupID == "" && workspace.PathsEqual(fw.FolderPath, home)
+				found = !fw.IsArchived && homeOnly == isHome
+				break
+			}
+		}
+		if !found {
+			return rpcError("invalid_argument", "The thread is not in the expected workspace")
+		}
+	}
+	m.mu.Lock()
+	rec := m.sessions[target.SessionID]
+	valid := rec != nil && rec.Bot == nil && rec.threadWorkspaceID() == target.Worktree &&
+		rec.TabClosed == target.Closed && (target.TabID == "" || rec.tabID() == target.TabID)
+	var tabID string
+	if valid {
+		tabID = rec.tabID()
+	}
+	m.mu.Unlock()
+	if !valid {
+		return rpcError("stale_tab", "The thread changed. Try again.")
+	}
+
+	// Remove only this chat's saved tab, never a workspace or a terminal.
+	if err := persistClosedSessionTabs(ctx, store, target.Worktree, map[string]bool{target.SessionID: true, tabID: true}, nil); err != nil {
+		return rpcError("runtime_error", err.Error())
+	}
+	m.closeOrDeleteSession(ctx, target.SessionID, true)
+	if _, err := os.Stat(filepath.Join(m.dir, target.SessionID+".json")); !errors.Is(err, os.ErrNotExist) {
+		return rpcError("runtime_error", "Could not remove the saved conversation")
+	}
+	return nil
+}
+
 func (s *runtimeServer) dispatchAgentSessionRemaining(ctx context.Context, principal *paired.Principal, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
 	var p struct {
-		SessionID string `json:"sessionId"`
-		Worktree  string `json:"worktree"`
-		Agent     string `json:"agent"`
+		HomeThread    *threadDeleteTarget `json:"homeThread"`
+		ProjectThread *threadDeleteTarget `json:"projectThread"`
+		SessionID     string              `json:"sessionId"`
+		Worktree      string              `json:"worktree"`
+		Agent         string              `json:"agent"`
 	}
 	_ = json.Unmarshal(req.Params, &p)
 
@@ -2925,6 +3000,17 @@ func (s *runtimeServer) dispatchAgentSessionRemaining(ctx context.Context, princ
 		}
 		return nil, rpcError("runtime_error", "Agent sessions unavailable"), true
 	case "agentSession.close", "agentSession.delete":
+		if req.Method == "agentSession.delete" && (p.HomeThread != nil || p.ProjectThread != nil) {
+			target := p.HomeThread
+			if target == nil {
+				target = p.ProjectThread
+			}
+			if refusal := s.deleteThread(ctx, *target, p.HomeThread != nil); refusal != nil {
+				return nil, refusal, true
+			}
+			s.broadcastSessionTabsUpdated(target.Worktree)
+			return map[string]any{"ok": true, "deletedSessionId": target.SessionID}, nil, true
+		}
 		if p.SessionID != "" && !isValidSafeIdentifier(p.SessionID) {
 			return nil, rpcError("invalid_argument", "Invalid sessionId"), true
 		}
@@ -3358,7 +3444,10 @@ func (s *runtimeServer) dispatchSCMAndTrackers(ctx context.Context, req localrpc
 		return map[string]any{"pr": nil, "review": nil}, nil, true
 	case "hostedReview.getCreationEligibility":
 		return map[string]any{"eligible": false, "reason": "provider_unconfigured"}, nil, true
-	case "github.listIssues", "github.listWorkItems", "github.listLabels", "github.listAssignableUsers", "github.listBindableAccounts", "gitlab.listIssues", "gitlab.listMRs", "gitlab.listWorkItems", "gitlab.listLabels", "gitlab.listAssignableUsers", "gitlab.todos", "linear.listIssues", "linear.agentIssueList", "linear.mcpListIssues", "linear.listProjects", "linear.agentProjectList", "linear.listTeams", "linear.agentTeamList", "linear.listCustomViews", "jira.listIssues", "jira.searchIssues", "jira.listProjects", "jira.listFavouriteFilters":
+	case "github.listWorkItems":
+		result, err := s.githubWorkItems(ctx, req.Params)
+		return result, err, true
+	case "github.listIssues", "github.listLabels", "github.listAssignableUsers", "github.listBindableAccounts", "gitlab.listIssues", "gitlab.listMRs", "gitlab.listWorkItems", "gitlab.listLabels", "gitlab.listAssignableUsers", "gitlab.todos", "linear.listIssues", "linear.agentIssueList", "linear.mcpListIssues", "linear.listProjects", "linear.agentProjectList", "linear.listTeams", "linear.agentTeamList", "linear.listCustomViews", "jira.listIssues", "jira.searchIssues", "jira.listProjects", "jira.listFavouriteFilters":
 		return map[string]any{"items": []any{}, "issues": []any{}, "mrs": []any{}, "projects": []any{}, "teams": []any{}, "labels": []any{}, "users": []any{}, "accounts": []any{}, "views": []any{}, "filters": []any{}, "todos": []any{}}, nil, true
 	case "gitlab.diagnoseAuth", "bitbucket.status", "linear.status", "jira.status", "jira.readStatus":
 		return map[string]any{"connected": false, "authenticated": false}, nil, true

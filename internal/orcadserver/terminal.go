@@ -94,17 +94,18 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 	}
 	var p struct {
 		orcarpc.TerminalCreateParams
-		Terminal       string `json:"terminal"`
-		Text           string `json:"text"`
-		Enter          bool   `json:"enter"`
-		Interrupt      bool   `json:"interrupt"`
-		Screen         bool   `json:"screen"`
-		ScrollbackRows int    `json:"scrollbackRows"`
-		Condition      string `json:"condition"`
-		For            string `json:"for"`
-		TimeoutMS      int    `json:"timeoutMs"`
-		Limit          int    `json:"limit"`
-		InputKind      string `json:"inputKind"`
+		TerminalFork   *orcarpc.ChatTerminalFork `json:"terminalFork"`
+		Terminal       string                    `json:"terminal"`
+		Text           string                    `json:"text"`
+		Enter          bool                      `json:"enter"`
+		Interrupt      bool                      `json:"interrupt"`
+		Screen         bool                      `json:"screen"`
+		ScrollbackRows int                       `json:"scrollbackRows"`
+		Condition      string                    `json:"condition"`
+		For            string                    `json:"for"`
+		TimeoutMS      int                       `json:"timeoutMs"`
+		Limit          int                       `json:"limit"`
+		InputKind      string                    `json:"inputKind"`
 		InputSequence  *struct {
 			SessionID string `json:"sessionId"`
 			Seq       uint64 `json:"seq"`
@@ -116,6 +117,17 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 	}
 	if len(req.Params) > 0 && json.Unmarshal(req.Params, &p) != nil {
 		return nil, rpcError("invalid_argument", "Invalid terminal parameters")
+	}
+
+	if req.Method == "terminal.create" && p.TerminalFork != nil {
+		if t.server == nil {
+			return nil, rpcError("runtime_error", "Chat host unavailable")
+		}
+		launch, err := t.server.agentSessions.terminalForkLaunch(p.Worktree, p.TerminalFork)
+		if err != nil {
+			return nil, err
+		}
+		p.TerminalCreateParams = launch
 	}
 
 	if req.Method == "terminal.wait" {

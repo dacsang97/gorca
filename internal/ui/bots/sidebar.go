@@ -198,6 +198,11 @@ func (v *view) listing(on bool) listing {
 			found[groupKey(g.ID)] = listRow{key: groupKey(g.ID), room: s.groupRow(g, on, v.cb)}
 		}
 	}
+	if len(s.pins) > 0 {
+		slices.SortStableFunc(out.at.root, func(a, b string) int {
+			return choose(found[b].bot.pinned, 1, 0) - choose(found[a].bot.pinned, 1, 0)
+		})
+	}
 	for _, key := range out.at.root {
 		id, isFolder := strings.CutPrefix(key, folderKeyPrefix)
 		if !isFolder {
@@ -236,6 +241,12 @@ func (v *view) list(active func() bool) {
 	ui.Column().Style(fill, style.Padding(0, uikit.SidebarInset, 4, uikit.SidebarInset), style.Gap(2)).Children(func() {
 		ui.Show(func() bool { s.Rev.Track(); return s.SearchOpen || !rx.On(cb.Embedded) }, func() {
 			v.input(func() string { return s.Search }, func(q string) { s.Search = q }, uikit.InputProps{Label: "Search bots and chats", Placeholder: "Search bots and chats", Clearable: true, Variant: uikit.FieldSidebarSearch}).Key("bot-search")
+		})
+		ui.Show(func() bool {
+			list := rows.Get()
+			return len(list) > 0 && list[0].bot.pinned
+		}, func() {
+			ui.Text("Pinned").Style(v.small(v.p.TextMuted), medium, style.Padding(10, 10, 6, 10))
 		})
 		ui.ForStore(rows, func(r listRow) string { return r.key }, func(row *ui.Store[listRow]) {
 			key := row.Peek().key
@@ -286,52 +297,27 @@ func (v *view) openChat(botID, id string, home bool) {
 	v.s.Tab, v.s.ChatID = TabChat, choose(home, "", id)
 }
 
-// foldedPreview keeps every bot in reach while Bots is folded: one face per bot, bots that
-// need you first, then working ones, ties in the list's order. Each face opens its bot; one that
-// needs you wears a warning ring.
+// foldedPreview preserves sidebar priority even when only a few faces fit.
 func (v *view) foldedPreview(active func() bool) {
-	type preview struct {
-		id, label string
-		face      face
-		attention bool
-	}
-	rank := func(e sidebarEntry) int {
-		switch {
-		case e.attention:
-			return 0
-		case e.running:
-			return 1
-		}
-		return 2
-	}
-	faces := rx.DeriveDeep(func() []preview {
+	faces := rx.DeriveDeep(func() []botPreview {
 		entries := v.s.sidebarEntries(v.cb, active())
-		slices.SortStableFunc(entries, func(a, b sidebarEntry) int { return rank(a) - rank(b) })
-		faces := make([]preview, len(entries))
+		faces := make([]botPreview, len(entries))
 		for i, e := range entries {
-			status := "Idle"
-			switch {
-			case e.attention:
-				status = "Needs you"
-			case e.running:
-				status = "Working"
-			case e.bot.Paused:
-				status = "Paused"
-			}
-			faces[i] = preview{e.bot.ID, e.bot.Name + " · " + status, faceOf(e.bot), e.attention}
+			faces[i] = e.preview()
 		}
 		return faces
 	}, &v.s.Rev)
 	ring := func(col style.Color) style.Attr { return style.Of(style.BorderWidth(1.5), style.BorderColor(col)) }
 	ui.Row().Key("bots-folded-preview").Style(style.Gap(3), style.Align(style.Center), style.MinWidth(0), style.Overflow(style.Clip), style.Padding(0, 0, 0, 2)).Children(func() {
-		ui.ForStore(faces, func(f preview) string { return f.id }, func(row *ui.Store[preview]) {
-			label := func() string { return row.Get().label }
+		ui.ForStore(faces, func(f botPreview) string { return f.id }, func(row *ui.Store[botPreview]) {
+			label := func() string { f := row.Get(); return f.name + " · " + f.status }
 			id := row.Peek().id
-			ui.ButtonBase().Key("bot-face-"+id).Label(label).Tooltip(label).
+			anchor := ui.ButtonBase().Key("bot-face-"+id).Label(label).ContextMenu(func(m *ui.Menu) { v.pinMenu(m, id) }).
 				Style(square(20), style.Radius(10), style.Cursor(style.CursorPointer), style.Hover(ring(v.p.BorderStrong)),
 					style.When(func() bool { return row.Get().attention }, ring(v.p.Warning), style.Hover(ring(v.p.Warning)))).
 				OnClick(func() { v.change(func() { v.openBot(id) }) }).
 				Children(func() { v.botFace(func() face { return row.Get().face }, 16).Style(style.Radius(8)) })
+			v.previewCard(anchor, id, row.Get, rx.Const(true), ui.Placement{Offset: 4})
 		})
 	})
 }

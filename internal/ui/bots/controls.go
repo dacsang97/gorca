@@ -16,11 +16,16 @@ import (
 // view is one mount of a part of the Bots area: the model it follows, what it
 // asks of the app, and the bot it is about, if any.
 type view struct {
-	s     *State
-	p     theme.Palette
-	cb    Callbacks
-	botID string
-	bot   func() Bot
+	s            *State
+	p            theme.Palette
+	cb           Callbacks
+	botID        string
+	bot          func() Bot
+	answerInBox  func(string)
+	toggleAnswer func(int)
+	itemTextKey  func(ui.TextKey) bool
+	waitOn       func(Item)
+	rowFocus     *itemRowFocus
 }
 
 func newView(s *State, cb Callbacks) *view { return &view{s: s, p: cb.Palette, cb: cb} }
@@ -202,16 +207,15 @@ func (v *view) panelRow(id string, title, detail func() string, icon *ui.SVG, ru
 }
 
 // face is what a bot's avatar is drawn from.
-type face struct{ avatar, tint, outfit, agent string }
+type face struct{ avatar, tint, outfit, agent, name string }
 
-func faceOf(b Bot) face { return face{b.Avatar, b.AvatarColor, b.AvatarOutfit, b.Agent} }
+func faceOf(b Bot) face { return face{b.Avatar, b.AvatarColor, b.AvatarOutfit, b.Agent, b.Name} }
 
-// picture shows the bot's avatar, or its agent's mark without one. A mascot with a color or an
-// outfit of its own shows that look.
+// Explicit images and styled mascots take precedence over name tiles.
 func (v *view) picture(get func() face, size, mark float32, ink style.Color) {
 	type shown struct {
 		pic                 *ui.Bitmap
-		agent               string
+		agent, name         string
 		look, color, outfit string
 	}
 	ui.DynamicOn(v.read(func() shown {
@@ -222,22 +226,31 @@ func (v *view) picture(get func() face, size, mark float32, ink style.Color) {
 		if pic := Picture(f.avatar); pic != nil {
 			return shown{pic: pic}
 		}
-		return shown{agent: f.agent}
+		return shown{agent: f.agent, name: f.name, color: f.tint}
 	}), func(at shown) {
 		if at.look != "" {
 			RenderMascotLook(at.look, at.color, at.outfit, size, 0)
 		} else if at.pic != nil {
 			ui.Image(at.pic).Style(style.Width(size), style.Height(size))
+		} else if initials := botInitials(at.name); initials != "" {
+			bg, fg := nameTileColors(at.name, at.color)
+			ui.Row().Style(square(size), centered, style.Radius(size/4), style.Background(bg)).Children(func() {
+				ui.Text(initials).Style(style.FontSize(size*0.43), semibold, style.SingleLine(true), style.TextColor(fg))
+			})
 		} else {
 			icons.RenderAgent(at.agent, mark, ink)
 		}
 	})
 }
 
-// botFace is a bot's avatar on its tint, or its agent's mark without one.
+// botFace supplies the backdrop for transparent pictures and unnamed bots.
 func (v *view) botFace(get func() face, size float32) ui.Element {
 	return ui.Row().Style(square(size), centered, style.Background(func() style.Color {
-		if tinted, ok := faceFills[get().tint]; ok {
+		f := get()
+		if f.avatar == "" && f.name != "" {
+			return style.Hex("#000000").Alpha(0)
+		}
+		if tinted, ok := faceFills[f.tint]; ok {
 			return tinted
 		}
 		return v.p.FillTertiary

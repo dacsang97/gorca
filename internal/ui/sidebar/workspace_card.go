@@ -137,6 +137,44 @@ type cardLead struct {
 }
 
 func (l *projectList) workspaceCard(key string) {
+	l.withWorkspaceRows(key, l.workspaceHeading)
+}
+
+func (l *projectList) workspaceHeaderCard(key string) {
+	l.withWorkspaceRows(key, l.headerRow)
+}
+
+func (l *projectList) withWorkspaceRows(key string, heading func(string)) {
+	if l.cb.ThreadTabs == nil && l.threads == nil {
+		heading(key)
+		return
+	}
+	ui.Column().Style(fillWidth).Children(func() {
+		heading(key)
+		// A project's stable header key may begin or cease to represent
+		// a single workspace as spaces are added or removed.
+		ui.DynamicOn(track(l.view, func() string {
+			if l.s.LegacySidebar || l.s.ThreadsView {
+				return ""
+			}
+			return l.model.Get().rows[key].worktree.ID
+		}), func(workspaceID string) {
+			if workspaceID == "" {
+				return
+			}
+			r, ok := l.row(key)
+			if !ok {
+				return
+			}
+			if l.threads != nil {
+				l.workspaceThreads(key, r.machine.ID, workspaceID)
+			}
+			l.inlineThreadTabs(r.machine.ID, workspaceID)
+		})
+	})
+}
+
+func (l *projectList) workspaceHeading(key string) {
 	st, p, cb := l.s, l.p, l.cb
 	now := ui.NewMemo(func() cardView { return l.cardView(key) })
 	title := func() string { return now.Get().title }

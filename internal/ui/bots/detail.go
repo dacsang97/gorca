@@ -22,6 +22,9 @@ type DetailPanel struct {
 	member                 string
 	people                 peopleDraft
 	activity               *itemActivity
+	walk                   *itemWalk
+	returnItem             int
+	returnWalk             *itemWalk
 	history                *historySearch
 	prefs                  botPreferences
 	Hidden                 bool
@@ -31,11 +34,13 @@ type DetailPanel struct {
 	itemSearchOpen         bool
 	tab, item              int
 	settings, needsOnly    bool
+	focusHome              bool
 	folded                 map[string]bool
 	groupRows              map[string]int
 	descOpen               map[int]bool
 	commentOpen            map[int64]bool
 	otherDrafts            map[string]string
+	checkedDrafts          map[string]uint16
 	hideReplyMark          map[int]bool
 	strip                  *tabstrip.State
 	open, files            []string
@@ -47,7 +52,7 @@ type DetailPanel struct {
 }
 
 func newDetailPanel() DetailPanel {
-	return DetailPanel{split: ui.NewSignal[float32](32), strip: tabstrip.NewState()}
+	return DetailPanel{split: ui.NewSignal[float32](33.5), strip: tabstrip.NewState()}
 }
 
 // own makes the panel owner's: a bot's id, or "group:" and a group's. Another owner starts afresh.

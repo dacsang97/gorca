@@ -94,18 +94,29 @@ func connectorsOf(st *settings.BotsStatus, machineID string) []settings.BotConne
 func (a *App) readBotsMachine(target botMachineTarget) (out settings.BotsMachine, records []bots.Bot) {
 	out = settings.BotsMachine{ID: target.id, Name: target.name}
 	var list struct {
-		Bots             []map[string]any
-		BotsEnabled      bool
-		WorkspaceCleanup *bool
+		Bots                      []map[string]any
+		BotsEnabled               bool
+		WorkspaceCleanup          *bool
+		BotCodeWork, BotQuestions string
+		IsOwnerApp                *bool
 	}
 	if a.botsCallFor(target.id, botsCallTimeout, "bots.list", map[string]any{}, &list) != nil {
 		out.Failed = true
 		return out, nil
 	}
 	out.Enabled, out.Cleanup = list.BotsEnabled, list.WorkspaceCleanup
+	if list.IsOwnerApp == nil || *list.IsOwnerApp {
+		out.CodeWork, out.Questions = list.BotCodeWork, list.BotQuestions
+	}
 	for _, rec := range list.Bots {
 		b := bots.BotFromRecord(rec)
 		b.MachineID = target.id
+		if out.CodeWork == "" && (list.IsOwnerApp == nil || *list.IsOwnerApp) {
+			if defaults, ok := rec["workChoiceDefaults"].(map[string]any); ok {
+				out.CodeWork, _ = defaults["codeWork"].(string)
+				out.Questions, _ = defaults["questions"].(string)
+			}
+		}
 		records = append(records, b)
 		state := "Active"
 		switch {
@@ -219,7 +230,20 @@ func (a *App) setBotsOption(machineID, name, key string, on bool, what string) {
 	a.settings.BotsBusy[busy] = true
 	a.invalidateSettings()
 	go func() {
-		err := a.botsCallFor(machineID, botsCallTimeout, "settings.update", map[string]any{key: on}, nil)
+		var value any = on
+		switch name {
+		case settings.BotsCodeWorkSwitch:
+			value = "self"
+			if on {
+				value = "workers"
+			}
+		case settings.BotsQuestionsSwitch:
+			value = "chat"
+			if on {
+				value = "needs-you"
+			}
+		}
+		err := a.botsCallFor(machineID, botsCallTimeout, "settings.update", map[string]any{key: value}, nil)
 		if err == nil {
 			a.refreshBotsList()
 		}
@@ -229,9 +253,14 @@ func (a *App) setBotsOption(machineID, name, key string, on bool, what string) {
 				a.PostToast(what + " could not be saved: " + err.Error())
 			} else {
 				a.changeBotsMachine(machineID, func(m *settings.BotsMachine) {
-					if name == settings.BotsCleanupSwitch {
+					switch name {
+					case settings.BotsCleanupSwitch:
 						m.Cleanup = &on
-					} else {
+					case settings.BotsCodeWorkSwitch:
+						m.CodeWork = value.(string)
+					case settings.BotsQuestionsSwitch:
+						m.Questions = value.(string)
+					case settings.BotsEnabledSwitch:
 						m.Enabled = on
 					}
 				})
@@ -281,6 +310,17 @@ func (a *App) botsSettingsCallbacks(cb *settings.Callbacks, p theme.Palette) {
 	}
 	cb.OnSetBotCleanup = func(machineID string, on bool) {
 		a.setBotsOption(machineID, settings.BotsCleanupSwitch, "gorcaBotWorkspaceCleanup", on, "Automatic cleanup")
+	}
+	cb.OnSetBotWorkers = func(id string, on bool) {
+		a.setBotsOption(id, settings.BotsCodeWorkSwitch, settings.BotsCodeWorkSwitch, on, "Use worker agents")
+	}
+	cb.OnSetBotQuestions = func(id string, on bool) {
+		a.setBotsOption(id, settings.BotsQuestionsSwitch, settings.BotsQuestionsSwitch, on, "Track tasks and questions")
+	}
+	cb.WorkspaceShortcut = workspaceShortcut
+	cb.OnBotItemKeys = func(keys bots.ItemKeys) {
+		a.settings.BotItemKeys = keys
+		a.saveAppPreferences()
 	}
 	cb.OnAskBotAgentSwitch = func(ask bool) {
 		a.settings.AskBotAgentSwitch = ask

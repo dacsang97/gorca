@@ -951,6 +951,9 @@ func (m *Manager) handleTerminalKey(t *terminal.Terminal, mods ui.Modifiers, key
 }
 
 func isAppShortcutAllowedOverTerminal(mods ui.Modifiers, key ui.Key) bool {
+	if key == ui.KeyT && mods == ui.Ctrl|ui.Shift {
+		return true
+	}
 	if mods&ui.Cmd == 0 {
 		return false
 	}

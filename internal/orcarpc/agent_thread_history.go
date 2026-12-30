@@ -83,6 +83,29 @@ func (c *Client) AgentSessionReveal(ctx context.Context, sessionID string) (work
 	return out.WorkspaceID, out.Agent, nil
 }
 
+// DeleteHomeThread deliberately omits the legacy top-level sessionId. A host
+// without the Home guard must not interpret this as an unconditional delete.
+func (c *Client) DeleteHomeThread(ctx context.Context, worktree, sessionID, tabID string, closed bool) error {
+	return c.deleteThread(ctx, "homeThread", worktree, sessionID, tabID, closed)
+}
+
+func (c *Client) DeleteProjectThread(ctx context.Context, worktree, sessionID, tabID string, closed bool) error {
+	return c.deleteThread(ctx, "projectThread", worktree, sessionID, tabID, closed)
+}
+
+func (c *Client) deleteThread(ctx context.Context, kind, worktree, sessionID, tabID string, closed bool) error {
+	var out struct{ DeletedSessionID string }
+	if err := c.Call(ctx, "agentSession.delete", map[string]any{
+		kind: map[string]any{"worktree": worktree, "sessionId": sessionID, "tabId": tabID, "closed": closed},
+	}, &out); err != nil {
+		return err
+	}
+	if sessionID == "" || out.DeletedSessionID != sessionID {
+		return errors.New("the host did not confirm deletion of this thread")
+	}
+	return nil
+}
+
 // CloseThreadTab requires a retirement receipt. A delegated close may return
 // closed without committing the removal, so it must not be treated as history.
 func (c *Client) CloseThreadTab(ctx context.Context, worktreeID, tabID string) error {

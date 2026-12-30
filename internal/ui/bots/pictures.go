@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"embed"
 	"image/png"
+	"strconv"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/style"
@@ -21,6 +24,47 @@ var (
 	mascots = []string{"A1", "B1", "D1", "E1", "F1", "G1", "H1", "H2", "I1", "J1", "K2", "L2", "M1", "N1", "O1", "P3", "Q1", "R3", "T1"}
 	bitmaps sync.Map
 )
+
+// Use word initials, or the first two characters of a single name.
+func botInitials(name string) string {
+	var first, second rune
+	for word := range strings.FieldsSeq(name) {
+		r, width := utf8.DecodeRuneInString(word)
+		if first != 0 {
+			second = unicode.ToUpper(r)
+			continue
+		}
+		first = unicode.ToUpper(r)
+		if width < len(word) {
+			r, _ = utf8.DecodeRuneInString(word[width:])
+			second = unicode.ToUpper(r)
+		}
+	}
+	if second != 0 {
+		return string([]rune{first, second})
+	}
+	if first != 0 {
+		return string(first)
+	}
+	return ""
+}
+
+var nameTilePalette = [...]string{"#7a50d0", "#1f8a5c", "#d53c8c", "#4a5567", "#da483b", "#2474d7", "#f4f4f2"}
+
+func nameTileColors(name, tint string) (style.Color, style.Color) {
+	if len(tint) == 7 && tint[0] == '#' {
+		if _, err := strconv.ParseUint(tint[1:], 16, 24); err == nil {
+			return style.Hex(tint), choose(IsDarkMascotColor(tint), style.Hex("#ffffff"), style.Hex("#171717"))
+		}
+	}
+	// Keep the same color across list reordering and different avatar sizes.
+	var hash uint32
+	for _, r := range name {
+		hash = hash*31 + uint32(r)
+	}
+	bg := nameTilePalette[hash%uint32(len(nameTilePalette))]
+	return style.Hex(bg), choose(bg == "#f4f4f2", style.Hex("#171717"), style.Hex("#ffffff"))
+}
 
 func decodePicture(data []byte) *ui.Bitmap {
 	cfg, err := png.DecodeConfig(bytes.NewReader(data))

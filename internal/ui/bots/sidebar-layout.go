@@ -22,6 +22,7 @@ type SidebarLayout struct {
 	HideSleeping bool        `json:"hideSleeping,omitempty"`
 	Order        []string    `json:"order,omitempty"`
 	Folders      []BotFolder `json:"folders,omitempty"`
+	Pins         []string    `json:"pins,omitempty"`
 }
 
 // ParseSidebarLayout reads the gorcaBotsSidebar ui setting; nil when none was saved or it is not
@@ -38,7 +39,7 @@ func ParseSidebarLayout(v any) *SidebarLayout {
 	if json.Unmarshal(raw, &out) != nil {
 		return nil
 	}
-	if !slices.Contains([]string{"", "Agent Activity", "Recent", sortCustom}, out.Sort) {
+	if !slices.Contains([]string{"", "Name", "Agent Activity", "Recent", sortCustom}, out.Sort) {
 		out.Sort = ""
 	}
 	out.Folders = readFolders(out.Folders)
@@ -47,7 +48,7 @@ func ParseSidebarLayout(v any) *SidebarLayout {
 
 // CurrentSidebarLayout is what to save now: the folds that are still on, the sort, the folders and the order.
 func (s *State) CurrentSidebarLayout() SidebarLayout {
-	out := SidebarLayout{Folded: s.Folded, Sort: s.view.order, HidePaused: s.view.hidePaused, HideSleeping: s.view.hideSleeping, Order: slices.Clone(s.order), Folders: cloneFolders(s.folders)}
+	out := SidebarLayout{Folded: s.Folded, Sort: s.view.order, HidePaused: s.view.hidePaused, HideSleeping: s.view.hideSleeping, Order: slices.Clone(s.order), Folders: cloneFolders(s.folders), Pins: slices.Clone(s.pins)}
 	for id, on := range s.Collapsed {
 		if on {
 			out.Collapsed = append(out.Collapsed, id)
@@ -74,6 +75,7 @@ func (s *State) ApplySidebarLayout(l *SidebarLayout) {
 	}
 	s.view.order, s.view.hidePaused, s.view.hideSleeping = l.Sort, l.HidePaused, l.HideSleeping
 	s.order, s.folders = slices.Clone(l.Order), cloneFolders(l.Folders)
+	s.pins = slices.Clone(l.Pins)
 }
 
 // LayoutRead says whether the saved layout has been taken in (or none was saved).
@@ -85,4 +87,11 @@ func (s *State) saveLayout(cb Callbacks) {
 	if cb.OnSidebarLayout != nil {
 		cb.OnSidebarLayout(s.CurrentSidebarLayout())
 	}
+}
+
+func (s *State) orderIndex(id string) int {
+	if i := slices.Index(s.order, id); i >= 0 {
+		return i
+	}
+	return len(s.order)
 }

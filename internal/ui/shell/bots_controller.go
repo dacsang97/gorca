@@ -44,6 +44,7 @@ const (
 )
 
 type botsMeta struct {
+	workIntro   botWorkNotice
 	files       botFilesPanel
 	focusNewBot string
 	roomSeq     uint64
@@ -545,6 +546,7 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 	}
 
 	type machineBotsResult struct {
+		intro       *botWorkIntro
 		target      botMachineTarget
 		botsEnabled bool
 		isDesktop   bool
@@ -566,10 +568,11 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 			var res machineBotsResult
 			res.target = tgt
 			var list struct {
-				Bots        []map[string]any `json:"bots"`
-				BotsEnabled bool             `json:"botsEnabled"`
-				IsDesktop   *bool            `json:"isDesktop"`
-				IsOwnerApp  *bool            `json:"isOwnerApp"`
+				Bots         []map[string]any `json:"bots"`
+				BotsEnabled  bool             `json:"botsEnabled"`
+				BotWorkIntro *botWorkIntro    `json:"botWorkIntro"`
+				IsDesktop    *bool            `json:"isDesktop"`
+				IsOwnerApp   *bool            `json:"isOwnerApp"`
 			}
 			if err := a.botsCallFor(tgt.id, botsCallTimeout, "bots.list", map[string]any{"includeItemActivity": true}, &list); err != nil {
 				res.err = err
@@ -577,6 +580,9 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 				return
 			}
 			res.botsEnabled = list.BotsEnabled
+			if list.IsOwnerApp == nil || *list.IsOwnerApp {
+				res.intro = list.BotWorkIntro
+			}
 			res.isDesktop = list.IsDesktop == nil || *list.IsDesktop
 			if tgt.id == "" && (pages || a.botsMeta.machineName.Load() == nil) {
 				var status orcarpc.StatusResult
@@ -654,6 +660,7 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		sidebarBots []bots.Bot
 		read        = map[string]bool{} // the machines that answered this time
 		answers     = map[string]botsAnswer{}
+		intros      = map[string]botWorkIntro{}
 	)
 	for _, res := range results {
 		if res.err != nil {
@@ -674,6 +681,9 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		}
 		succeeded++
 		read[res.target.id], answers[res.target.id] = true, botsListed
+		if res.intro != nil && res.botsEnabled {
+			intros[res.target.id] = *res.intro
+		}
 		if res.botsEnabled || len(res.bots) > 0 {
 			anyEnabled = true
 		}
@@ -779,6 +789,7 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		if a.Bots.Apply(r) && r.LayoutRead {
 			a.botsMeta.layoutRead.Store(true)
 		}
+		a.mergeBotWorkIntros(intros)
 		a.syncItemActivity(read, seq)
 		a.pollLookRuns()
 		a.InvalidateViews()
@@ -829,10 +840,19 @@ func (a *App) loadBotPage(b bots.Bot) *bots.Detail {
 
 	a.loadChatActivity(b.MachineID, b.ID, d)
 	var items struct {
-		Items []bots.Item `json:"items"`
+		Items            []bots.Item    `json:"items"`
+		Counts           map[string]int `json:"counts"`
+		NextClosedCursor string         `json:"nextClosedCursor"`
 	}
 	if a.botsCallFor(b.MachineID, botsCallTimeout, "bots.items.owner.list", map[string]any{"botId": b.ID, "all": true, "limit": 200}, &items) == nil {
 		d.Items = items.Items
+		d.ClosedTotal = items.Counts["done"] + items.Counts["canceled"]
+		if len(items.Items) > 0 {
+			last := items.Items[len(items.Items)-1]
+			if last.Status == "done" || last.Status == "canceled" {
+				d.ClosedCursor = items.NextClosedCursor
+			}
+		}
 	}
 	var tools struct {
 		Own            []bots.Tool `json:"own"`
@@ -989,40 +1009,44 @@ func (a *App) botsDoWith(machineID, what, bot, busyKey string, timeout time.Dura
 	go func() {
 		var out map[string]any
 		err := a.botsCallFor(machineID, timeout, method, params, &out)
-		a.postUI(func() {
-			if busyKey != "" {
-				delete(a.Bots.Busy, busyKey)
-			}
-			if err != nil {
-				a.Bots.ActionError = err.Error()
-				var target *bots.Bot
-				if bot != "" {
-					target = a.botByID(bot)
-				}
-				if target == nil && machineID != "" {
-					target = &bots.Bot{MachineID: machineID, MachineName: a.botMachineName(machineID)}
-				}
-				notice := bots.FormatActionProblem(target, what, err.Error())
-				if notice.OwnerLocked {
-					a.markMachineOwnerAppLocked(machineID)
-				}
-				text := notice.Toast
-				if failed != nil {
-					if own := failed(err); own != "" {
-						text = own
-					}
-				}
-				a.Bots.Rev.Touch()
-				a.PostToast(text)
-			} else if after != nil {
-				after(out)
-			}
-			a.InvalidateViews()
-		})
-		if err == nil {
-			a.refreshBots(false, bot)
-		}
+		a.finishBotAction(machineID, what, bot, busyKey, out, err, after, failed)
 	}()
+}
+
+func (a *App) finishBotAction(machineID, what, bot, busyKey string, out map[string]any, err error, after func(map[string]any), failed func(error) string) {
+	a.postUI(func() {
+		if busyKey != "" {
+			delete(a.Bots.Busy, busyKey)
+		}
+		if err != nil {
+			a.Bots.ActionError = err.Error()
+			var target *bots.Bot
+			if bot != "" {
+				target = a.botByID(bot)
+			}
+			if target == nil && machineID != "" {
+				target = &bots.Bot{MachineID: machineID, MachineName: a.botMachineName(machineID)}
+			}
+			notice := bots.FormatActionProblem(target, what, err.Error())
+			if notice.OwnerLocked {
+				a.markMachineOwnerAppLocked(machineID)
+			}
+			text := notice.Toast
+			if failed != nil {
+				if own := failed(err); own != "" {
+					text = own
+				}
+			}
+			a.Bots.Rev.Touch()
+			a.PostToast(text)
+		} else if after != nil {
+			after(out)
+		}
+		a.InvalidateViews()
+	})
+	if err == nil {
+		a.refreshBots(false, bot)
+	}
 }
 
 func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
@@ -1066,6 +1090,22 @@ func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 		}
 	}
 	return bots.Callbacks{
+		HostUnavailable: func(machineID string) string {
+			a.rev.Track()
+			a.mu.RLock()
+			defer a.mu.RUnlock()
+			if machineID == a.activeMachineID && a.client != nil {
+				return ""
+			}
+			if a.ConnectMachine == nil && a.botClients[machineID] == nil {
+				return "Offline"
+			}
+			status := a.machineCatalogs[machineID].Status
+			if status == "Connected" {
+				return ""
+			}
+			return status
+		},
 		RenderCloudWebhooksNotice: a.renderCloudWebhooksNotice,
 		RenderCloudWebhook:        a.renderCloudWebhook,
 		LoadWebhookCalls: func(b bots.Bot, hookID string, finish func([]bots.HookCall, error)) {
@@ -1084,14 +1124,15 @@ func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 				})
 			}()
 		},
-		SearchChats:    a.searchBotChats,
-		LoadItemEvents: a.loadItemEvents,
-		Mentions:       a.itemMentions(pal),
-		LocalActions:   a.localBotActions(),
-		Palette:        pal,
-		RailVisible:    a.railVisible,
-		OnRefresh:      func() { go a.refreshBots(true, "") },
-		OnBack:         func() { a.SetActiveSection(apprail.SectionWorkspaces) },
+		SearchChats:     a.searchBotChats,
+		LoadItemEvents:  a.loadItemEvents,
+		LoadClosedItems: a.loadClosedItems,
+		Mentions:        a.itemMentions(pal),
+		LocalActions:    a.localBotActions(),
+		Palette:         pal,
+		RailVisible:     a.railVisible,
+		OnRefresh:       func() { go a.refreshBots(true, "") },
+		OnBack:          func() { a.SetActiveSection(apprail.SectionWorkspaces) },
 		LiveChat: func(ch bots.Chat) bots.Chat {
 			a.rev.Track()
 			if sess := a.chatSession(ch.ID); sess != nil {
@@ -1160,6 +1201,7 @@ func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 		},
 		OnSetPermMode: a.setBotPermission,
 
+		ItemKeys:               &a.settings.BotItemKeys,
 		SkipAgentSwitchConfirm: func() bool { return !a.settings.AskBotAgentSwitch },
 		OnOpenAgentSettings: func() {
 			a.settings.ActiveTab = settings.TabAgents

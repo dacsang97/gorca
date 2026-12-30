@@ -6,6 +6,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/orcaskills"
+	"github.com/dacsang97/gorca/internal/ui/bots"
 	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
@@ -52,13 +53,14 @@ type HelperStatus struct {
 type State struct {
 	Rev rx.Rev
 
-	ActiveTab    Tab
-	ThemeMode    theme.Mode
-	FontSize     int
-	ShowAppRail  bool
-	SSHTargets   []orcarpc.SSHTarget
-	WSLDistros   []orcarpc.WSLDistro
-	SavedRemotes []orcarpc.SavedRemoteSummary
+	ActiveTab     Tab
+	ThemeMode     theme.Mode
+	FontSize      int
+	ShowAppRail   bool
+	LegacySidebar bool
+	SSHTargets    []orcarpc.SSHTarget
+	WSLDistros    []orcarpc.WSLDistro
+	SavedRemotes  []orcarpc.SavedRemoteSummary
 	// MachineNames holds the labels the user gave saved machines in GOrca,
 	// by machine ID.
 	MachineNames   map[string]string
@@ -115,9 +117,11 @@ type State struct {
 	Bots       *BotsStatus
 	BotsFailed bool
 	// BotsBusy holds the switches being saved, by machine ID and setting.
-	BotsBusy map[string]bool
+	BotsBusy      map[string]bool
+	BotWorkTarget string
 	// AskBotAgentSwitch: moving a bot with a chat to another agent is confirmed first.
 	AskBotAgentSwitch bool
+	BotItemKeys       bots.ItemKeys
 	botsFolded        map[string]*ui.Signal[bool]
 
 	AgentHooks             *agenthooks.SetupStatus
@@ -176,6 +180,7 @@ func NewState() *State {
 		ShowAppRail: true,
 
 		AskBotAgentSwitch: true,
+		BotItemKeys:       bots.DefaultItemKeys(),
 		botsFolded:        map[string]*ui.Signal[bool]{},
 
 		RemoteLinkDraft:        ui.NewSignal(""),
@@ -214,6 +219,9 @@ type Callbacks struct {
 	OnChangeTheme       func(mode theme.Mode)
 	OnChangeFontSize    func(size int)
 	OnChangeShowAppRail func(show bool)
+	OnUnifiedSidebar    func(enabled bool)
+	ChatStart           func() string
+	OnChatStart         func(string)
 	OnAddSSH            func(target orcarpc.SSHTarget)
 	OnUpdateSSH         func(target orcarpc.SSHTarget)
 	OnConnectSSH        func(id string)
@@ -269,8 +277,13 @@ type Callbacks struct {
 	OnConfigureDeveloper      func(orcarpc.DeveloperPatch)
 	// OnSetBots turns bots on or off on a machine, and OnSetBotCleanup the deletion of its bots'
 	// finished workspaces. "" is this computer.
-	OnSetBots       func(machineID string, on bool)
-	OnSetBotCleanup func(machineID string, on bool)
+	OnSetBots         func(machineID string, on bool)
+	OnSetBotCleanup   func(machineID string, on bool)
+	OnSetBotWorkers   func(machineID string, on bool)
+	OnSetBotQuestions func(machineID string, on bool)
+	OnBotItemKeys     func(bots.ItemKeys)
+	WorkspaceShortcut func(ui.KeyShortcut) bool
+
 	// OnAskBotAgentSwitch sets whether switching a bot's agent is confirmed.
 	OnAskBotAgentSwitch func(ask bool)
 	// OnOpenBot opens a bot's settings, on its Connectors page when connectors is set.

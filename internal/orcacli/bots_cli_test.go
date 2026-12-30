@@ -11,6 +11,19 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
+func TestBotWorkFlags(t *testing.T) {
+	specs := effectiveCommandSpecs()
+	p := NormalizeCommandPositionals(specs, ParseArgs(strings.Fields("bot set --all-bots --code-work self --questions chat"), specs))
+	if err := ValidateCommandAndFlags(specs, p); err != nil {
+		t.Fatal(err)
+	}
+	method, params, _, err := mapCLICommandToRPC("bot set", p, ".", strings.NewReader(""))
+	row, ok := params.(map[string]any)
+	if err != nil || !ok || method != "bots.set" || row["allBots"] != true || row["codeWork"] != "self" || row["questions"] != "chat" {
+		t.Fatal(method, params, err)
+	}
+}
+
 func TestBotCommandsMapToOrcaMethods(t *testing.T) {
 	cases := map[string]string{
 		"bot new-chat":         "bots.chat.reset",

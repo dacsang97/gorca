@@ -243,7 +243,7 @@ func (l *projectList) render() {
 					case rowMachine:
 						l.machineRow(r.key)
 					case rowHeader:
-						l.headerRow(r.key)
+						l.workspaceHeaderCard(r.key)
 					default:
 						l.workspaceCard(r.key)
 					}

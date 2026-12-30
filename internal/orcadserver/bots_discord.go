@@ -1095,9 +1095,15 @@ func discordMentionPattern(self string) *regexp.Regexp {
 	return regexp.MustCompile(`<@!?` + regexp.QuoteMeta(self) + `>`)
 }
 
+var discordBotSettingsLink = regexp.MustCompile(`\[([^\[\]]+)\]\(bot-settings:(?:code-work|questions)\)`)
+
 // splitDiscordText cuts a reply into messages under Discord's 2000 characters, at line ends where
 // it can.
 func splitDiscordText(text string) []string {
+	// Settings open only in the app. Keep their labels before a message boundary can split a link.
+	if strings.Contains(text, "](bot-settings:") {
+		text = discordBotSettingsLink.ReplaceAllString(text, "$1")
+	}
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return nil

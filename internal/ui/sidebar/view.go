@@ -26,6 +26,7 @@ type view struct {
 	data *ui.Memo[catalog]
 	// projectsBody is the Projects section, whose height bounds the seam above it.
 	projectsBody ui.Element
+	threads      *threadList
 }
 
 func never[T any](_, _ T) bool { return false }
@@ -92,7 +93,9 @@ func (v *view) botsFolded() bool {
 
 // projectsFolded reports a folded Projects section. Projects folds only while Bots shows, so the
 // list always comes back when bots go away.
-func (v *view) projectsFolded() bool { return v.botsShown() && v.s.ProjectsFolded }
+func (v *view) projectsFolded() bool {
+	return v.botsShown() && v.s.ProjectsFolded && (v.s.LegacySidebar || !v.s.ThreadsView || v.cb.LoadThreads == nil)
+}
 
 // hot reports whether the pointer is over el or it has the focus, for the
 // controls that a row makes only then.

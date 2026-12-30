@@ -128,6 +128,7 @@ type (
 type LocalState struct {
 	view                 sidebarView
 	order                []string // the owner's own order of rows, by key
+	pins                 []string // pinned bot IDs in pin order
 	folders              []BotFolder
 	FolderEdit           *FolderDraft // the folder dialog that shows
 	Bundle               *BundleDraft // the export or import dialog that shows
@@ -154,20 +155,27 @@ type LocalState struct {
 	// outlive a visit to another bot; opening a chat again brings its tab back.
 	closedTabs map[string]bool
 	Drafts     map[string]string
+	itemFiles  map[itemFileScope]*itemFileDraft
+	decisions  map[decisionScope]map[int]heldDecision
 	// picks are the bots picked in a draft, by its key.
 	picks map[string]*uikit.MentionPicks
 }
 type LocalActions struct {
-	OnSchedule     func(Bot, string, string, string)
-	OnAutomation   func(Automation, string)
-	OnToolSignIn   func(Bot, Tool, string)
-	LoadTool       func(Bot, *ToolEditor)
-	SaveTool       func(Bot, *ToolEditor)
-	OnItemChange   func(Bot, Item, string, string)
-	OnItemStatus   func(Bot, Item, string, string)
-	OnItemSnooze   func(Bot, Item, int64)
-	OnItemReassign func(Bot, Item, string)
-	OnItemOpened   func(Bot, Item)
+	OnBotWork       func(b Bot, topic, choice string)
+	OnSchedule      func(Bot, string, string, string)
+	OnAutomation    func(Automation, string)
+	OnToolSignIn    func(Bot, Tool, string)
+	LoadTool        func(Bot, *ToolEditor)
+	SaveTool        func(Bot, *ToolEditor)
+	OnItemChange    func(Bot, Item, string, string)
+	ReadItemPicture func(machineID, path string) ([]byte, error)
+	PickItemFiles   func(Bot, func([]ItemAttachment))
+	OnItemFiles     func(Bot, Item, string, string, []ItemAttachment)
+	OnDecisionReply func(Bot, Item, string, ItemReply, func())
+	OnItemStatus    func(Bot, Item, string, string)
+	OnItemSnooze    func(Bot, Item, int64)
+	OnItemReassign  func(Bot, Item, string)
+	OnItemOpened    func(Bot, Item)
 
 	OnLook         func(b Bot, avatar, color, outfit string)
 	GenerateAvatar func(context.Context, string, string, func([]byte, error))

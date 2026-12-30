@@ -507,6 +507,8 @@ type persistedAgentSession struct {
 	// ProviderSessionID is the agent's own conversation, which a new
 	// process resumes.
 	ProviderSessionID string `json:"providerSessionId,omitempty"`
+	// A journal rewind does not truncate the provider's transcript.
+	RewoundProviderID string `json:"rewoundProviderId,omitempty"`
 	// DriverState is the protocol state of the live provider process.
 	DriverState json.RawMessage `json:"driverState,omitempty"`
 	// Catalog is what the live conversation last reported of its models.
@@ -553,6 +555,7 @@ type persistedAgentSession struct {
 }
 
 type attachmentUploadState struct {
+	owner      string
 	uploadID   string
 	sessionID  string
 	name       string
@@ -566,6 +569,7 @@ type agentSessionManager struct {
 	dir           string
 	relayRoot     string
 	attachmentDir string
+	itemUploads   map[string]itemUpload
 
 	// relayTurnForTest, when set, takes a turn's options and turn in place of a provider.
 	relayTurnForTest  func(sessionID string, opts agentwire.Options, turn agentwire.Turn) error
@@ -1607,6 +1611,7 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 
 	case "agentSession.history":
 		var p struct {
+			TerminalFork bool           `json:"terminalFork"`
 			SessionID    string         `json:"sessionId"`
 			Worktree     string         `json:"worktree"`
 			Direction    string         `json:"direction"`
@@ -1615,6 +1620,13 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			FromSequence int            `json:"fromSequence"`
 		}
 		_ = json.Unmarshal(req.Params, &p)
+		if p.TerminalFork {
+			fork, err := m.terminalForkSource(p.SessionID)
+			if err != nil {
+				return nil, err, true
+			}
+			return map[string]any{"ok": true, "terminalFork": fork}, nil, true
+		}
 		if p.SessionID == "" {
 			m.mu.Lock()
 			summaries := m.statusSummariesLocked()
@@ -2284,6 +2296,9 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			m.mu.Unlock()
 			return mutationRefusal("agent_session_conflict", "Stop the running turn before rewinding", nil), nil, true
 		}
+		if cutIdx < len(rec.Items) && orcarpc.TerminalForkPrefix(rec.Agent) != "" {
+			rec.RewoundProviderID = rec.ProviderSessionID
+		}
 		rec.Items = rec.Items[:cutIdx]
 		epID, _ := orcad.NewUUIDv4()
 		rec.Epoch = "ep_" + epID[:12]
@@ -2464,6 +2479,7 @@ func (m *agentSessionManager) dispatchAttachments(principal *paired.Principal, r
 			return nil, rpcError("runtime_error", "Too many attachment uploads are in progress"), true
 		}
 		m.uploads[id] = &attachmentUploadState{
+			owner:      attachmentOwner(principal),
 			uploadID:   id,
 			sessionID:  firstNonempty(p.SessionID, p.Item),
 			name:       filepath.Base(firstNonempty(p.Name, "attachment.bin")),
@@ -2491,7 +2507,7 @@ func (m *agentSessionManager) dispatchAttachments(principal *paired.Principal, r
 		}
 		m.mu.Lock()
 		u := m.uploads[p.UploadID]
-		if u == nil {
+		if u == nil || u.owner != attachmentOwner(principal) {
 			m.mu.Unlock()
 			return nil, rpcError("not_found", "Upload not found"), true
 		}
@@ -2514,11 +2530,12 @@ func (m *agentSessionManager) dispatchAttachments(principal *paired.Principal, r
 		}
 		m.mu.Lock()
 		u := m.uploads[p.UploadID]
-		delete(m.uploads, p.UploadID)
-		m.mu.Unlock()
-		if u == nil {
+		if u == nil || u.owner != attachmentOwner(principal) {
+			m.mu.Unlock()
 			return nil, rpcError("not_found", "Upload not found"), true
 		}
+		delete(m.uploads, p.UploadID)
+		m.mu.Unlock()
 		if len(u.buf) != u.byteLength {
 			return nil, rpcError("invalid_argument", "Incomplete attachment upload"), true
 		}
@@ -2530,6 +2547,9 @@ func (m *agentSessionManager) dispatchAttachments(principal *paired.Principal, r
 		dst := filepath.Join(uploadDir, safeName)
 		if err := orcad.WritePrivateFileAtomic(dst, u.buf); err != nil {
 			return nil, rpcError("runtime_error", err.Error()), true
+		}
+		if u.sessionID != "" {
+			m.rememberItemUpload(dst, u)
 		}
 		if m.server != nil && m.server.root != "" {
 			profile.RecordPostCutoverMutation(m.server.root, "workspace_mutated")
@@ -2553,7 +2573,9 @@ func (m *agentSessionManager) dispatchAttachments(principal *paired.Principal, r
 		}
 		_ = json.Unmarshal(req.Params, &p)
 		m.mu.Lock()
-		delete(m.uploads, p.UploadID)
+		if u := m.uploads[p.UploadID]; u != nil && u.owner == attachmentOwner(principal) {
+			delete(m.uploads, p.UploadID)
+		}
 		m.mu.Unlock()
 		return map[string]any{"aborted": true}, nil, true
 

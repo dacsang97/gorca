@@ -28,7 +28,8 @@ import (
 
 // botSessionState rides on a bot chat's session record.
 type botSessionState struct {
-	BotID string `json:"botId"`
+	ownerWorkTurn, introTurn string
+	BotID                    string `json:"botId"`
 	// Only explicit picks in the composer seed later interactive chats.
 	ModelPickedAt int64 `json:"modelPickedAt,omitempty"`
 	// AgentFollowed is the bot's agent when this chat last took it, or its owner picked the
@@ -356,7 +357,9 @@ func (p botTurnPreface) applyLocked(rec *persistedAgentSession, turnID string, u
 	if p.recentChatsHash != "" {
 		st.RecentChatsHash = p.recentChatsHash
 	}
-	if p.personTurn {
+	st.ownerWorkTurn = ""
+	if p.personTurn && !unattended {
+		st.ownerWorkTurn = turnID
 		st.Questions = p.questions
 	}
 	if p.sentPreamble {
@@ -419,7 +422,13 @@ func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessio
 	p.cardAnswer = botCardAnswer(ctx)
 	p.personTurn = !p.cardAnswer && !p.mailTurn && !p.automationTurn && !p.groupTurn && !p.lookAroundTurn && !p.kickoffTurn && !p.takeOver && !botTurnUnattended(ctx) && !st.LookAround && st.GroupID == ""
 	directOnDevice := onDevice && p.personTurn
-	rules := botRulesBody(name, st.BotID, agent, s.cliCommandName(), directOnDevice)
+	work := s.readBotWorkSettings(ctx)
+	if work.Intro == nil && p.personTurn && ownerMessage(ctx) {
+		s.botWorkIntro(ctx, work, bots)
+	}
+	codeWork, questions := work.choices(b)
+	policy := botTurnPolicy{self: codeWork == "self", chat: questions == "chat"}
+	rules := policy.rulesBody(name, st.BotID, agent, s.cliCommandName(), directOnDevice)
 	p.rulesHash = botRulesHash(rules)
 	if m.relayRoot != "" && isValidSafeIdentifier(sessionID) {
 		if st, err := os.Stat(filepath.Join(m.relayRoot, sessionID, "stderr.log")); err == nil {
@@ -500,14 +509,14 @@ func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessio
 	}
 	// Every turn: dynamic changes to SOUL/MEMORY/topics, live work summary, recent chats, and active workers.
 	if !p.kickoffTurn && !p.lookAroundTurn {
-		notes := s.buildBotTurnNotes(ctx, st, sessionID, root, home, hasHome, p.sentPreamble, hasContext, directOnDevice)
+		notes := s.buildBotTurnNotes(ctx, st, sessionID, root, home, hasHome, p.sentPreamble, hasContext, directOnDevice, policy)
 		p.soulHash, p.memoryHash, p.topicsHash = notes.soulHash, notes.memoryHash, notes.topicsHash
 		p.liveWorkHash, p.recentChatsHash = notes.liveWorkHash, notes.recentChatHash
 		parts = append(parts, notes.parts...)
 	}
 	if p.personTurn && !directOnDevice && ownerMessage(ctx) {
 		p.previousQuestions = st.Questions
-		p.questions, parts = s.appendQuestionNotes(ctx, st, sessionID, p.sentPreamble, parts)
+		p.questions, parts = s.appendQuestionNotes(ctx, st, sessionID, p.sentPreamble, parts, policy)
 	} else {
 		p.personTurn = false
 	}

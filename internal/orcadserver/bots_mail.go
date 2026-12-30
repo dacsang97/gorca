@@ -67,10 +67,10 @@ func (s *runtimeServer) resolveBotMailRecipient(ctx context.Context, to, chat, i
 	var sid string
 	switch chat = strings.TrimSpace(chat); {
 	case callerInGroup:
-		if chat != "" {
-			return "", "", rpcError("invalid_argument", "Group room chats mail peers in the same room without --chat")
-		}
 		peerSid := s.groupPeerSession(ctx, callerSid, botID)
+		if chat != "" && chat != peerSid {
+			return "", "", rpcError("invalid_argument", "Group room chats may only mail peers in the same room")
+		}
 		if peerSid == "" {
 			return "", "", rpcError("bot_not_in_group", "That bot is not a member of this group room")
 		}
@@ -267,7 +267,7 @@ func (m *agentSessionManager) deliverBotMailTurn(ctx context.Context, sid string
 	// A turn has one final answer. Never forward it to unrelated requesters, or
 	// mix a worker's result with a question that arrived while the chat was busy.
 	for i, msg := range msgs {
-		if msg.Type == "question" || msg.Type == "handoff" || msg.Type == "worker_done" || msg.Type == "escalation" {
+		if len(msg.ItemAttachments) > 0 || msg.Type == "question" || msg.Type == "handoff" || msg.Type == "worker_done" || msg.Type == "escalation" {
 			msgs = msgs[:max(i, 1)]
 			break
 		}
@@ -296,8 +296,10 @@ func (m *agentSessionManager) deliverBotMailTurn(ctx context.Context, sid string
 		return "queued", nil, nil
 	}
 	ids := make([]string, len(fresh))
+	var paths []string
 	for i, msg := range fresh {
 		ids[i] = msg.ID
+		paths = append(paths, msg.ItemAttachments...)
 	}
 	var src *orcarpc.ChatMessageSource
 	var senderNames map[string]string
@@ -334,7 +336,7 @@ func (m *agentSessionManager) deliverBotMailTurn(ctx context.Context, sid string
 	rememberBotMailLocked(rec.Bot, ids)
 	if rec.Status == "running" || rec.AwaitingTurnEnd {
 		rec.QueuedMessages = append(rec.QueuedMessages, queuedUserMessage{
-			MessageID: "mail_" + ids[0], Text: text, State: "waiting", Unattended: true, MailIDs: ids, MailExempt: exempt, From: src,
+			MessageID: "mail_" + ids[0], Text: text, Paths: paths, State: "waiting", Unattended: true, MailIDs: ids, MailExempt: exempt, From: src,
 		})
 		rec.Sequence++
 		if err := m.saveSessionLocked(rec); err != nil {
@@ -359,7 +361,7 @@ func (m *agentSessionManager) deliverBotMailTurn(ctx context.Context, sid string
 	}
 	m.mu.Unlock()
 
-	body, _ := json.Marshal(text)
+	body := turnBody(text, paths)
 	turnCtx := withBotTurnMailSource(withBotTurnMail(withBotTurnUnattended(ctx), ids), src)
 	if exempt {
 		turnCtx = withBotTurnMailExempt(turnCtx)
@@ -413,7 +415,10 @@ func writeMailMessages(b *strings.Builder, msgs []orchMessage, cli string, sende
 		b.WriteString(quotePersonText(msg.Body))
 		b.WriteString("\n")
 		switch msg.Type {
-		case "question", "handoff", "escalation":
+		case "handoff":
+			fmt.Fprintf(b, "The job is yours now. Report acceptance and the result with `%s orchestration reply --id %s --body-file <file>`; each reply wakes the sender. Do not send status as an answer.\n", cli, msg.ID)
+		case "question", "escalation":
+			b.WriteString("The job stays with the sender; answer the question by mail.\n")
 			fmt.Fprintf(b, "Answer it with `%s orchestration reply --id %s --body-file <file>` (write the answer to a file first).\n", cli, msg.ID)
 		case "worker_done":
 			b.WriteString("A worker you started finished; its report is above.\n")
@@ -703,7 +708,15 @@ func (s *runtimeServer) prepareBotMail(ctx context.Context, method string, p *or
 		from, verified = coordinatorMailbox, false
 	}
 	p.From = from
-	if strings.TrimSpace(p.Chat) == "new" {
+	senderChat, dispatch := s.botMailCreator(callerMailbox, p.VerifiedTerminal)
+	inGroup := s.chatGroupID(senderChat) != ""
+	if dispatch != "" && typ == "handoff" {
+		return rpcError("invalid_argument", "Workers cannot hand off their job; ask a question or report to your coordinator")
+	}
+	if typ == "status" && senderChat != "" && !inGroup {
+		return s.recordBotStatus(ctx, p, to, senderChat, dispatch)
+	}
+	if !inGroup && strings.TrimSpace(p.Chat) == "new" {
 		if rpcErr := s.allowNewBotChat(ctx, strings.TrimPrefix(to, "bot:"), from); rpcErr != nil {
 			return rpcErr
 		}
@@ -718,14 +731,13 @@ func (s *runtimeServer) prepareBotMail(ctx context.Context, method string, p *or
 		if err != nil {
 			return botsRPCError(err)
 		}
-		chat, itemNumber = it.ChatID, it.Number
-		if typ == "status" {
-			// A status on an item is recorded there, not delivered.
-			if err := s.recordItemStatusMail(ctx, it, from, p.Subject, firstNonempty(p.Body, p.Message)); err != nil {
-				return botsRPCError(err)
-			}
-			p.ItemRecorded = true
+		itemNumber = it.Number
+		if !inGroup {
+			chat = it.ChatID
 		}
+	}
+	if inGroup {
+		callerMailbox = sessionMailbox(senderChat)
 	}
 	mailbox, botID, rpcErr := s.resolveBotMailRecipient(ctx, to, chat, "", p.Subject, callerMailbox)
 	if rpcErr != nil {

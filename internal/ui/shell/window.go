@@ -28,13 +28,23 @@ func (a *App) View() {
 	p := a.palette()
 	a.followThemeMode()
 	a.renderToasts()
+	a.dividerMoved = ui.NewSignal(false)
 
 	ui.Show(func() bool { a.rev.Track(); return a.migrationRequired() }, func() { a.renderMigrationSetup(p) }, func() {
 		inSettings := func() bool { return a.section() == apprail.SectionSettings }
 		// The shortcuts of the workspace must not act on tabs a page or a dialog covers.
-		ui.Show(func() bool { a.Bots.Rev.Track(); return !inSettings() && a.Bots.NewBot == nil }, a.workspaceShortcuts)
+		ui.Show(func() bool {
+			a.Bots.Rev.Track()
+			return !inSettings() && a.section() != threadLauncherSection && a.Bots.NewBot == nil
+		}, a.workspaceShortcuts)
 		a.renderBackgroundBrowsers()
-		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.BgChrome)).Children(func() {
+		ui.Row().Group().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.BgChrome)).ObserveInput(func(ev ui.InputEvent) {
+			// ObserveInput follows the hit, not the captured grip. Clear on
+			// the next press too if the release was outside this window.
+			if ev.Button == 0 && (ev.Kind == ui.InputPointerDown || ev.Kind == ui.InputPointerUp) {
+				a.dividerMoved.Set(false)
+			}
+		}).Children(func() {
 			ui.Show(a.railVisible, func() { a.renderRail(p) })
 			page := func() string {
 				if section := a.section(); section == apprail.SectionSettings || section == apprail.SectionAutomations {
@@ -164,11 +174,25 @@ func (a *App) renderMain(p theme.Palette) {
 					return !a.sidebarCollapsed() && !a.Sidebar.Activity
 				}
 				bots.Render(a.Bots, cb)
-			}, func() { a.renderWorkspaceArea(p) })
+			}, func() {
+				ui.DynamicOn(func() *threadLauncher {
+					if a.section() == threadLauncherSection {
+						return a.threads.launcher
+					}
+					return nil
+				}, func(launcher *threadLauncher) {
+					if launcher != nil {
+						a.renderThreadLauncher(launcher, p)
+					} else {
+						a.renderWorkspaceArea(p)
+					}
+				})
+			})
 		},
 	).Collapsed(a.sidebarCollapsed)
+	split.OnChange(a.onDividerMove)
 	ui.Effect(func() {
-		panel := a.rightPanelOpen()
+		panel := a.section() != threadLauncherSection && a.rightPanelOpen()
 		if inBots() {
 			a.Bots.Rev.Track()
 			panel = a.Bots.HasDetail() && !a.Bots.Panel.Hidden
@@ -179,6 +203,12 @@ func (a *App) renderMain(p theme.Palette) {
 		}
 		split.Limits(ui.SplitLimits{FirstMin: leftSidebarMin, FirstMax: 420, SecondMin: center})
 	})
+}
+
+func (a *App) onDividerMove() {
+	if a.dividerMoved != nil {
+		a.dividerMoved.Set(true)
+	}
 }
 
 func (a *App) rightPanelOpen() bool {
@@ -215,7 +245,8 @@ func (a *App) renderWorkspaceArea(p theme.Palette) {
 	p.PaneSplit(ui.SplitPercent, percent,
 		func() { a.renderWorkspace(p, inset) },
 		func() { ui.Show(a.rightPanelOpen, func() { a.renderRightSidebar(p) }) },
-	).Second().Collapsed(func() bool { return !a.rightPanelOpen() }).Limits(ui.SplitLimits{FirstMin: workbenchMin, SecondMin: rightSidebarMin})
+	).Second().Collapsed(func() bool { return !a.rightPanelOpen() }).Limits(ui.SplitLimits{FirstMin: workbenchMin, SecondMin: rightSidebarMin}).
+		OnChange(a.onDividerMove)
 }
 
 func (a *App) renderWorkspace(p theme.Palette, captionInset func() float32) {
@@ -298,6 +329,7 @@ func (a *App) renderOverlays(p theme.Palette) {
 	a.hostBrowser.Render(p)
 	a.renderMigrationModal(p)
 	a.renderUpdateNotices(p)
+	a.renderBotWorkNotice(p)
 	a.renderTerminalRename(p)
 	a.renderSSHPrompt(p)
 	a.renderPeekOverlay(p)
@@ -349,28 +381,46 @@ func (a *App) renderPairing(p theme.Palette) {
 	})
 }
 
+type workspaceKey struct {
+	mods ui.Modifiers
+	key  ui.Key
+}
+
+var workspaceKeys = [...]workspaceKey{
+	{ui.Cmd, ui.KeyO},
+	{ui.Cmd, ui.KeyK},
+	{ui.Cmd | ui.Shift, ui.KeyP},
+	{ui.Cmd, ui.KeyP},
+	{ui.Cmd | ui.Shift, ui.KeyF},
+	{ui.Cmd | ui.Alt, ui.KeyF},
+	{ui.Cmd, ui.KeyT},
+	{ui.Cmd | ui.Shift, ui.KeyT},
+	{ui.Cmd, ui.KeyW},
+	{ui.Cmd, ui.KeyD},
+	{ui.Cmd | ui.Shift, ui.KeyD},
+	{ui.Cmd, ui.KeyB},
+	{ui.Cmd, ui.KeyBackslash},
+	{ui.Cmd, ui.KeyComma},
+}
+
+func workspaceShortcut(k ui.KeyShortcut) bool {
+	for _, key := range workspaceKeys {
+		if key.mods == k.Mods && key.key == k.Key {
+			return true
+		}
+	}
+	return k.Mods == ui.Ctrl|ui.Shift && k.Key == ui.KeyT ||
+		k.Mods == ui.Cmd|ui.Shift && k.Key == ui.KeyEnter
+}
+
 // workspaceShortcuts are the keys of the workspace while the focus is outside
 // a terminal; HandleAppShortcut takes the same keys from inside one.
 func (a *App) workspaceShortcuts() {
-	for _, key := range []struct {
-		mods ui.Modifiers
-		key  ui.Key
-	}{
-		{ui.Cmd, ui.KeyO},
-		{ui.Cmd, ui.KeyK},
-		{ui.Cmd | ui.Shift, ui.KeyP},
-		{ui.Cmd, ui.KeyP},
-		{ui.Cmd | ui.Shift, ui.KeyF},
-		{ui.Cmd | ui.Alt, ui.KeyF},
-		{ui.Cmd, ui.KeyT},
-		{ui.Cmd, ui.KeyW},
-		{ui.Cmd, ui.KeyD},
-		{ui.Cmd | ui.Shift, ui.KeyD},
-		{ui.Cmd, ui.KeyB},
-		{ui.Cmd, ui.KeyBackslash},
-		{ui.Cmd, ui.KeyComma},
-	} {
+	for _, key := range workspaceKeys {
 		ui.Shortcut(key.mods, key.key, func() { a.HandleAppShortcut(key.mods, key.key) })
+	}
+	if ui.Cmd != ui.Ctrl {
+		ui.Shortcut(ui.Ctrl|ui.Shift, ui.KeyT, func() { a.HandleAppShortcut(ui.Ctrl|ui.Shift, ui.KeyT) })
 	}
 	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyEnter, func() {
 		a.Layout.ToggleZoom(a.Layout.FocusedPaneID)

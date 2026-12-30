@@ -622,8 +622,12 @@ func diffStat(files func() []*fileDiff, p theme.Palette) {
 			ui.Text(text).Style(style.FontSize(theme.FontXS+0.5), style.FontFeatures("tnum"), style.TextColor(ink), style.SingleLine(true))
 		}
 		ui.Row().Style(style.Gap(5), style.NoShrink(true)).Children(func() {
-			count(func() string { return "+" + strconv.Itoa(sum.Get().added) }, p.Success)
-			count(func() string { return "−" + strconv.Itoa(sum.Get().removed) }, p.Danger)
+			ui.Show(func() bool { return sum.Get().added > 0 }, func() {
+				count(func() string { return "+" + strconv.Itoa(sum.Get().added) }, p.Success)
+			})
+			ui.Show(func() bool { return sum.Get().removed > 0 }, func() {
+				count(func() string { return "−" + strconv.Itoa(sum.Get().removed) }, p.Danger)
+			})
 		})
 	})
 }

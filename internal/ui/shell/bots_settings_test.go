@@ -18,11 +18,43 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestBotWorkIntroCard(t *testing.T) {
+	app := sampleBotsApp(t)
+	app.mergeBotWorkIntros(map[string]botWorkIntro{"": {card: true}})
+	tester := newAppTester(app, func() { app.View() }, 1280, 800)
+	tester.Frame()
+	snapshot(t, tester, "bot-intro")
+	if !tester.HasText("New in Bots") {
+		t.Fatal(tester.Texts())
+	}
+	app.mergeBotWorkIntros(map[string]botWorkIntro{"studio": {questions: true}})
+	app.Bots.Rev.Touch()
+	tester.Frame()
+	if tester.HasText("New in Bots") {
+		t.Fatal("card repeated after another host explained questions")
+	}
+	defer app.StopSettingsWatch()
+	app.openChatLink("", "folder:ws1", "bot-settings:questions")
+	if app.currentSection() != apprail.SectionSettings || app.settings.ActiveTab != settings.TabBots || app.settings.BotWorkTarget != settings.BotsBusyKey("", settings.BotsQuestionsSwitch) {
+		t.Fatal("inherited question did not open the host default")
+	}
+	app.backFromSettings()
+	b := app.botOfWorkspace("", "folder:ws1")
+	b.CodeWork, b.Questions = "self", "needs-you"
+	for _, link := range []string{"bot-settings:code-work", "bot-settings:questions"} {
+		app.openChatLink("", "folder:ws1", link)
+		if app.Bots.SelectedID != "b1" || app.Bots.Panel.Hidden {
+			t.Fatal(link)
+		}
+		app.Bots.Panel.Hidden = true
+	}
+}
+
 func TestBotsSettingsReadSaveAndOpenABot(t *testing.T) {
 	app := NewApp(state.NewStore(nil), nil, "")
 	defer app.StopSettingsWatch()
 	var mu sync.Mutex
-	saved := map[string]any{"gorcaBotsEnabled": true, "gorcaBotWorkspaceCleanup": false}
+	saved := map[string]any{"gorcaBotsEnabled": true, "gorcaBotWorkspaceCleanup": false, "botCodeWork": "workers", "botQuestions": "needs-you"}
 	app.client = newTestLocalClient(t, func(_ context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -30,6 +62,7 @@ func TestBotsSettingsReadSaveAndOpenABot(t *testing.T) {
 		case "bots.list":
 			return map[string]any{
 				"botsEnabled": saved["gorcaBotsEnabled"], "workspaceCleanup": saved["gorcaBotWorkspaceCleanup"],
+				"botCodeWork": saved["botCodeWork"], "botQuestions": saved["botQuestions"],
 				"bots": []any{map[string]any{"id": "b1", "name": "Alpha", "agent": "omp"}},
 			}, nil
 		case "bots.connectors":
@@ -85,6 +118,17 @@ func TestBotsSettingsReadSaveAndOpenABot(t *testing.T) {
 	}
 	mu.Unlock()
 
+	var cb settings.Callbacks
+	app.botsSettingsCallbacks(&cb, theme.Dark)
+	cb.OnSetBotWorkers("", false)
+	until("self", func() bool { return local().CodeWork == "self" })
+	cb.OnSetBotQuestions("", false)
+	until("chat", func() bool { return local().Questions == "chat" })
+	mu.Lock()
+	if saved["botCodeWork"] != "self" || saved["botQuestions"] != "chat" {
+		t.Errorf("work defaults: %v", saved)
+	}
+	mu.Unlock()
 	app.openBotSettings("", "b1", true)
 	until("bot settings", func() bool { return app.currentSection() == apprail.SectionBots })
 	if app.Bots.SelectedID != "b1" || app.Bots.Panel.Hidden {
@@ -117,6 +161,26 @@ func TestBotConnectorSummaryNamesTheBotsThatUseEach(t *testing.T) {
 	}
 	if none := summarizeBotConnectors(list, []*bots.ConnectorStatus{nil, nil}); none[0].State != "Unavailable" {
 		t.Fatalf("unread connectors say %q", none[0].State)
+	}
+}
+
+func TestBotItemKeysRememberSwapsAndClears(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	app.PreferencesPath = filepath.Join(t.TempDir(), "preferences.json")
+	var cb settings.Callbacks
+	app.botsSettingsCallbacks(&cb, theme.Dark)
+	keys := bots.DefaultItemKeys()
+	keys[bots.ItemBack] = ui.KeyShortcut{}
+	keys[bots.ItemNext], keys[bots.ItemPrevious] = keys[bots.ItemPrevious], keys[bots.ItemNext]
+	cb.OnBotItemKeys(keys)
+	next := NewApp(state.NewStore(nil), nil, "")
+	next.PreferencesPath = app.PreferencesPath
+	next.LoadAppPreferences()
+	if got := *next.botsCallbacks(theme.Dark).ItemKeys; got != keys {
+		t.Fatalf("restored %v, want %v", got, keys)
+	}
+	if got := loadBotItemKeys(map[string]string{"next": "A", "back": "CmdOrCtrl+P", "previous": "bad key"}); got != bots.DefaultItemKeys() {
+		t.Fatalf("loaded typing, workspace or invalid shortcut: %v", got)
 	}
 }
 

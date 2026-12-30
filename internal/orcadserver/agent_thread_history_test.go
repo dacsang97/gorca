@@ -89,6 +89,16 @@ func TestThreadsRetireAndRevealTheSamePersistedChat(t *testing.T) {
 		len(restored.QueuedMessages) != 1 || restored.QueuedMessages[0].Text != "queued before closing" {
 		t.Fatalf("closing and reopening altered the conversation or its pending work: %+v", restored)
 	}
+	for _, tab := range []string{secondTab, thirdTab} {
+		_, err := s.dispatch(t.Context(), nil, localrpc.Request{Method: "agentSession.delete", Params: mustJSON(map[string]any{"projectThread": map[string]string{"sessionId": sid, "worktree": wt, "tabId": tab}})})
+		if tab == secondTab {
+			if err == nil || err.Code != "stale_tab" || listed() != thirdTab {
+				t.Fatalf("stale delete affected current chat: %v", err)
+			}
+		} else if err != nil || listed() != "" || reloaded.sessions[sid] != nil {
+			t.Fatalf("project chat was not removed: %v", err)
+		}
+	}
 }
 
 func threadTabInWorkspace(t *testing.T, s *runtimeServer, wt, sid string) string {

@@ -21,6 +21,7 @@ type threadState struct {
 	pending map[sidebar.ThreadKey]bool
 	// Only read and advanced on the desktop UI thread.
 	openSequence uint64
+	launcher     *threadLauncher
 	// starting is set while a new thread is being created.
 	starting atomic.Bool
 }
@@ -261,6 +262,7 @@ func putThread(rows map[sidebar.ThreadKey]sidebar.Thread, m sidebar.MachineCatal
 	wt := m.Spaces[i]
 	ag.MachineID, ag.WorktreeID = m.ID, wt.ID
 	row := sidebar.Thread{Agent: ag, WorkspaceName: wt.Name, MachineName: m.Name, Closed: closed, HostTabID: hostTabID}
+	row.ThreadHome = ag.SessionID != "" && ag.TerminalHandle == "" && sidebar.IsThreadHome(wt)
 	row.Latest = ag.StateSince
 	if row.Latest.IsZero() {
 		row.Latest = ag.UpdatedAt
@@ -269,6 +271,9 @@ func putThread(rows map[sidebar.ThreadKey]sidebar.Thread, m sidebar.MachineCatal
 	if previous, exists := rows[key]; exists {
 		if row.HostTabID == "" {
 			row.HostTabID = previous.HostTabID
+		}
+		if ag.ChatTabID == "" && row.HostTabID == previous.HostTabID && ag.Provider == previous.Agent.Provider {
+			row.Agent.CanForkTerminal = previous.Agent.CanForkTerminal
 		}
 		if previous.Latest.After(row.Latest) {
 			row.Latest = previous.Latest
@@ -320,6 +325,20 @@ func (a *App) threadNavigationOrigin() [3]string {
 	return [3]string{layout.ActiveWorkspaceID, paneID, tabID}
 }
 
+// beginThreadNavigation runs on the UI thread. A completed RPC may update
+// history, but must not steal focus from a later selection or host switch.
+func (a *App) beginThreadNavigation() func() bool {
+	a.cancelMachineSwitch()
+	a.threads.openSequence++
+	seq, cl, machine := a.threads.openSequence, a.Client(), a.currentActiveMachineID()
+	section, origin := a.currentSection(), a.threadNavigationOrigin()
+	return func() bool {
+		return seq == a.threads.openSequence && !a.settings.SwitchingMachine &&
+			a.Client() == cl && a.currentActiveMachineID() == machine &&
+			a.currentSection() == section && a.threadNavigationOrigin() == origin
+	}
+}
+
 func (a *App) openThread(row sidebar.Thread) {
 	ag := row.Agent
 	if a.openBotAgent(&ag) {
@@ -329,13 +348,11 @@ func (a *App) openThread(row sidebar.Thread) {
 	if ag.TerminalHandle == "" && !a.threadPending(key, true) {
 		return
 	}
-	a.threads.openSequence++
-	seq := a.threads.openSequence
-	a.cancelMachineSwitch()
+	current := a.beginThreadNavigation()
 	if ag.TerminalHandle != "" {
 		if a.needsBotPrimeOnMachine(ag.MachineID) && strings.HasPrefix(ag.TerminalHandle, "term_") && !a.isKnownLiveMachineTerminal(ag.MachineID, ag.TerminalHandle) {
 			a.tryOpenBotAgentAsync(ag, func() {
-				if a.threads.openSequence == seq {
+				if current() {
 					a.jumpToAgent(&ag)
 				}
 			})
@@ -344,7 +361,6 @@ func (a *App) openThread(row sidebar.Thread) {
 		a.jumpToAgent(&ag)
 		return
 	}
-	cl, origin, section := a.Client(), a.threadNavigationOrigin(), a.currentSection()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), machineActionTimeout)
 		defer cancel()
@@ -357,7 +373,7 @@ func (a *App) openThread(row sidebar.Thread) {
 		a.postUI(func() {
 			a.threadPending(key, false)
 			a.InvalidateViews()
-			if a.threads.openSequence != seq || a.Client() != cl || a.currentSection() != section || a.threadNavigationOrigin() != origin {
+			if !current() {
 				return
 			}
 			if a.openBotAgent(&ag) {
@@ -450,6 +466,7 @@ func (a *App) closeThread(row sidebar.Thread) {
 		} else {
 			if retired {
 				a.threadTabRetired(row)
+				defer close(a.rememberClosedThread(row))
 			}
 			a.mu.RLock()
 			cl := a.client
@@ -485,6 +502,10 @@ func (a *App) threadTabRetired(row sidebar.Thread) {
 	a.rememberThreadChat(ag.MachineID, orcarpc.AgentHistoryThread{
 		SessionID: ag.SessionID, WorktreeID: ag.WorktreeID, Title: ag.Name, Agent: ag.Provider, UpdatedAt: row.Latest,
 	})
+	a.removeThreadAgent(ag)
+}
+
+func (a *App) removeThreadAgent(ag state.AgentItem) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if machine, ok := a.machineCatalogs[ag.MachineID]; ok {
@@ -495,67 +516,168 @@ func (a *App) threadTabRetired(row sidebar.Thread) {
 	}
 }
 
-// startThread creates a chat with the first agent the host can run and opens
-// it. An empty worktree is the host's Home; an empty machine is the active one.
+func threadAgents(ctx context.Context, host *orcarpc.Client) ([]orcarpc.RegisteredAgent, string, error) {
+	agents, err := host.AgentSessionAgents(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	agents = slices.DeleteFunc(agents, func(candidate orcarpc.RegisteredAgent) bool {
+		return !candidate.Runnable() || candidate.Key() == ""
+	})
+	if len(agents) == 0 {
+		return nil, "", errors.New("no chat agent is installed on this host")
+	}
+	preferred := agents[0].Key()
+	if len(agents) > 1 {
+		settings, _ := host.AgentPermissions(ctx)
+		if slices.ContainsFunc(agents, func(candidate orcarpc.RegisteredAgent) bool { return candidate.Key() == settings.DefaultAgent }) {
+			preferred = settings.DefaultAgent
+		}
+	}
+	return agents, preferred, nil
+}
+
+func createThread(ctx context.Context, host *orcarpc.Client, wtID string) (orcarpc.AgentHistoryThread, error) {
+	_, agent, err := threadAgents(ctx, host)
+	if err != nil {
+		return orcarpc.AgentHistoryThread{}, err
+	}
+	return createThreadWithPrompt(ctx, host, wtID, agent, "")
+}
+
+func createThreadWithPrompt(ctx context.Context, host *orcarpc.Client, wtID, agent, prompt string) (orcarpc.AgentHistoryThread, error) {
+	if wtID == "" {
+		var err error
+		wtID, err = host.ThreadHome(ctx)
+		if err != nil {
+			return orcarpc.AgentHistoryThread{}, err
+		}
+	}
+	res, err := host.AgentSessionCreate(ctx, orcarpc.AgentSessionCreateParams{WorktreeID: wtID, Agent: agent, FirstMessage: prompt})
+	if err != nil {
+		return orcarpc.AgentHistoryThread{}, err
+	}
+	return orcarpc.AgentHistoryThread{
+		SessionID: res.SessionID, WorktreeID: wtID, Agent: agent, Title: res.Title, UpdatedAt: time.Now(), TabOpen: true,
+	}, nil
+}
+
+// The picker resolves the active host before dispatch. An empty machine ID
+// means local, including when opening its Home from another machine.
 func (a *App) startThread(machineID, wtID string) {
+	a.startBranchThreadChat(machineID, wtID, "", "", "", "")
+}
+
+func (a *App) chatStart() string {
+	a.Sidebar.Rev.Track()
+	if choice := a.Sidebar.NewChatsStartIn; choice != "" {
+		return choice
+	}
+	if a.Sidebar.ThreadsView {
+		return "last"
+	}
+	return "new"
+}
+
+func (a *App) recentThreadTarget(machineID, worktreeID string) (string, string) {
+	for _, host := range a.threadHosts() {
+		if host.ID != machineID {
+			continue
+		}
+		i := slices.IndexFunc(host.Spaces, func(w state.Worktree) bool { return w.ID == worktreeID })
+		if i < 0 {
+			break
+		}
+		repo := host.Spaces[i].RepoID
+		if repo == "" {
+			break
+		}
+		if a.chatStart() == "new" && slices.ContainsFunc(host.Projects, func(p state.Project) bool { return p.ID == repo && p.Kind == "git" }) {
+			return worktreeID, repo
+		}
+		last := a.Sidebar.LastChatWorkspace[sidebar.BotHomeKey(machineID, repo)]
+		homes := a.botHomeIDs()
+		for _, w := range host.Spaces {
+			if w.RepoID != repo || w.Archived || w.CreatedByAutomation || w.BotID != "" || homes[sidebar.BotHomeKey(machineID, w.ID)] || sidebar.IsThreadHome(w) {
+				continue
+			}
+			if w.Active {
+				return w.ID, ""
+			}
+			if w.ID == last || last == "" && w.IsMain {
+				worktreeID = w.ID
+			}
+		}
+		break
+	}
+	return worktreeID, ""
+}
+
+func (a *App) startBranchThreadChat(machineID, wtID, agent, prompt, newRepoID, baseBranch string) {
 	if !a.threads.starting.CompareAndSwap(false, true) {
 		return
 	}
+	current := a.beginThreadNavigation()
 	a.InvalidateViews()
-	if machineID == "" {
-		machineID = a.currentActiveMachineID()
-	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), machineActionTimeout)
+		wait := machineActionTimeout
+		if newRepoID != "" {
+			wait = createSpaceWait
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), wait)
 		defer cancel()
-		home := wtID == ""
-		var res *orcarpc.AgentSessionCreateResult
-		agent := ""
+		var chat orcarpc.AgentHistoryThread
+		var created *orcarpc.WorktreeInfo
 		err := a.withMachineClient(ctx, machineID, func(ctx context.Context, host *orcarpc.Client) error {
-			if home {
-				id, err := host.ThreadHome(ctx)
+			var err error
+			if newRepoID != "" {
+				created, err = host.WorkspaceCreate(ctx, newRepoID, "", baseBranch, true)
 				if err != nil {
 					return err
 				}
-				wtID = id
-			}
-			agents, err := host.AgentSessionAgents(ctx)
-			if err != nil {
-				return err
-			}
-			for _, candidate := range agents {
-				if candidate.Runnable() {
-					agent = candidate.Key()
-					break
+				if created == nil || created.ID == "" {
+					return errors.New("the machine did not return the new workspace")
 				}
+				wtID = created.ID
 			}
 			if agent == "" {
-				return errors.New("no chat agent is installed on this host")
+				chat, err = createThread(ctx, host, wtID)
+			} else {
+				chat, err = createThreadWithPrompt(ctx, host, wtID, agent, prompt)
 			}
-			res, err = host.AgentSessionCreate(ctx, orcarpc.AgentSessionCreateParams{WorktreeID: wtID, Agent: agent})
 			return err
 		})
 		if err == nil {
-			a.rememberThreadChat(machineID, orcarpc.AgentHistoryThread{
-				SessionID: res.SessionID, WorktreeID: wtID, Agent: agent, Title: res.Title, UpdatedAt: time.Now(), TabOpen: true,
-			})
-			// Home may be new to the catalog: read it before opening a tab in it.
+			a.rememberThreadChat(machineID, chat)
+		}
+		a.postUI(func() {
+			a.threads.starting.Store(false)
+			a.InvalidateViews()
+			if err != nil {
+				if created != nil && created.ID != "" {
+					if a.isActiveMachine(machineID) {
+						go a.RefreshInitialData(context.Background())
+					} else {
+						a.requestMachineCatalogRefresh()
+					}
+					a.PostToast("Workspace created, but the chat could not start: " + chatReason(err))
+					return
+				}
+				a.PostToast("Could not start thread: " + chatReason(err))
+				return
+			}
+			if current() {
+				a.jumpToAgent(&state.AgentItem{
+					ID: chat.SessionID, MachineID: machineID, WorktreeID: chat.WorktreeID, SessionID: chat.SessionID, Provider: chat.Agent, Name: chat.Title,
+				})
+			}
+			// A refresh can auto-select the first workspace on an empty host.
+			// Resolve the user's navigation intent before that happens.
 			if a.isActiveMachine(machineID) {
-				a.RefreshInitialData(ctx)
+				go a.RefreshInitialData(context.Background())
 			} else {
 				a.requestMachineCatalogRefresh()
 			}
-		}
-		a.threads.starting.Store(false)
-		a.InvalidateViews()
-		if err != nil {
-			a.PostToast("Could not start thread: " + chatReason(err))
-			return
-		}
-		a.postUI(func() {
-			a.jumpToAgent(&state.AgentItem{
-				ID: res.SessionID, MachineID: machineID, WorktreeID: wtID, SessionID: res.SessionID, Provider: agent, Name: res.Title,
-			})
 		})
 	}()
 }

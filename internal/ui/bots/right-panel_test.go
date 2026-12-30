@@ -97,6 +97,67 @@ func TestRightPanelHomeListsChatsWaitingForTheOwner(t *testing.T) {
 	}
 }
 
+func TestItemEditBeforeSending(t *testing.T) {
+	for _, multi := range []bool{false, true} {
+		s, tt, click := rightPanelTester(t, Bot{ID: "scout", Name: "Scout"}, 400, Callbacks{OnAnswer: func(_ Bot, _ Item, _ int, answer, _ string) { t.Fatalf("sent before confirmation: %q", answer) }})
+		s.Details["scout"] = &Detail{Items: []Item{{Number: 239, Title: "Review demo", Status: "needs_you", Questions: []Question{{Text: "What should we test?", Multi: multi, Options: []string{"Ambient | Compare ten minutes", "Focus | Check the loop"}, Recommended: 2}}}}}
+		s.Rev.Touch()
+		settle(tt)
+		click("Review demo")
+		for _, tc := range []struct {
+			key    ui.Key
+			target string
+		}{{ui.KeyDown, "Focus"}, {ui.KeyDown, "Ambient"}, {ui.KeyDown, "Other answer"}, {ui.KeyDown, "Focus"}, {ui.KeyUp, "Other answer"}} {
+			tt.Key(ui.Cmd, tc.key)
+			settle(tt)
+			if !tt.Focused(tc.target) {
+				t.Fatalf("focus should be on %s: %v", tc.target, tt.Texts())
+			}
+		}
+		click("Reply to item")
+		tt.Type("Test")
+		want := "Test Ambient "
+		if multi {
+			click("Focus")
+			click("Other answer")
+			tt.Type("Wind")
+			want = "Test Focus, Ambient, Wind "
+		}
+		tt.HoldModifiers(choose(multi, ui.Alt, ui.Shift))
+		click("Ambient")
+		tt.HoldModifiers(0)
+		if got := s.Drafts["item-scout-239"]; got != want || !tt.Focused("Reply to item") {
+			t.Fatalf("draft %q, expected %q with composer focus", got, want)
+		}
+		checkReactive(t, tt)
+	}
+}
+
+func TestItemMultiPicksSendOnlyLabels(t *testing.T) {
+	var replies []string
+	s, tt, click := rightPanelTester(t, Bot{ID: "research", Name: "Research"}, 405, Callbacks{OnAnswer: func(_ Bot, _ Item, _ int, option, _ string) { replies = append(replies, option) }})
+	s.Details["research"] = &Detail{Items: []Item{{
+		Number: 239, Title: "Review demo", Status: "needs_you",
+		Questions: []Question{{Text: "What should we test?", Multi: true, Options: []string{"Ambient | Loop for ten minutes", "Focus | Compare against the sample", "Sleep"}}},
+	}}}
+	s.Rev.Touch()
+	settle(tt)
+	click("Review demo")
+	tt.Key(0, ui.Key2)
+	settle(tt)
+	click("Ambient")
+	if len(replies) != 0 {
+		t.Fatalf("picked before Send: %v", replies)
+	}
+	click("Other answer")
+	tt.Type("Wind")
+	settle(tt)
+	click("Send")
+	if len(replies) != 1 || replies[0] != "Ambient, Focus, Wind" {
+		t.Fatalf("reply: %v", replies)
+	}
+}
+
 // Long answers wrap inside the item's card, recommended or not; a short one keeps its size.
 func TestItemPageWrapsLongAnswers(t *testing.T) {
 	const width = 360

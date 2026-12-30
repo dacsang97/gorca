@@ -256,7 +256,9 @@ func (r item) renderTurn() {
 		}
 		return "Show turn details"
 	})
-	ui.Column().Style(style.Width(style.Fill), style.Padding(theme.Space1, 0, theme.Space2, 0)).Children(func() {
+	bot := func() bool { return r.bot.Get() != "" }
+	ui.Column().Style(style.Width(style.Fill), style.Padding(theme.Space1, 0, theme.Space2, 0),
+		style.When(bot, style.Padding(9, 0, 9, 0))).Children(func() {
 		ui.DynamicOn(foldable.Get, func(folds bool) {
 			if !folds {
 				ui.Row().Style(style.MinHeight(theme.ControlXS), style.Gap(rowGap)).Children(func() {
@@ -284,7 +286,7 @@ func (r item) renderTurn() {
 			}, true).Tooltip(tip.Get).OnClick(r.toggle)
 			btn.Children(func() {
 				ui.Row().Style(style.Gap(theme.Space1), style.Align(style.Center)).Children(func() {
-					ui.Text(label).Style(style.FontSize(theme.FontBase), style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true), rowInk(p.TextMuted, p.TextPrimary))
+					ui.Text(label).Style(style.FontSize(theme.FontBase), style.When(bot, style.FontSize(theme.FontMD)), style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true), rowInk(p.TextMuted, p.TextPrimary))
 					chevron(open, p)
 				})
 			})

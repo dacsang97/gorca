@@ -18,6 +18,7 @@ import (
 // Render ones run once for each thing they show.
 type Callbacks struct {
 	LoadItemEvents            func(Bot, Item, func([]ItemEvent, bool, error))
+	LoadClosedItems           func(Bot, string, func([]Item, string, error))
 	SearchChats               func(Bot, string, func([]string, int, error))
 	RenderCloudWebhooksNotice func()
 	RenderCloudWebhook        func(string)
@@ -37,6 +38,7 @@ type Callbacks struct {
 	OnRefresh                  func()
 	OnSelect                   func(botID string)
 	LiveChat                   func(Chat) Chat
+	HostUnavailable            func(machineID string) string
 	OnRevealAsk                func(Bot, Chat) // brings the open prompt of a chat being opened into view
 	OnTab                      func(tab int)
 	RenderFiles                func(Bot)
@@ -51,6 +53,8 @@ type Callbacks struct {
 	OnRename      func(bot Bot, name string)
 	OnSetAgent    func(bot Bot, agent string)
 	OnSetBotSetup func(bot Bot, agent string, launch *BotLaunch)
+	ItemKeys      *ItemKeys
+
 	// SkipAgentSwitchConfirm: the owner turned off the question before a bot's agent is switched.
 	SkipAgentSwitchConfirm func() bool
 	OnSetPermMode          func(bot Bot, mode string)

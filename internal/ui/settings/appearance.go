@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/dacsang97/gorca/internal/ui/bots"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/style"
@@ -66,7 +67,49 @@ func (v *view) appearancePicker() {
 	uikit.Segmented(chosen, []string{"System", "Light", "Dark"}, v.p, uikit.SegmentedProps{OnChange: changed})
 }
 
-func keyboardPage(p theme.Palette) {
+func (v *view) keyboardPage() {
+	p := v.p
+	uikit.SectionGroup("Bot items", "Select a shortcut and press new keys. Escape always returns to the list.", p, func() {
+		keys := v.s.BotItemKeys
+		titles := [...]string{bots.ItemBack: "Back to items", bots.ItemPrevious: "Previous item", bots.ItemNext: "Next item"}
+		var fields [len(titles)]*ui.Signal[ui.KeyShortcut]
+		save := func() {
+			v.s.BotItemKeys = keys
+			if v.cb.OnBotItemKeys != nil {
+				v.cb.OnBotItemKeys(keys)
+			}
+		}
+		for action, title := range titles {
+			if action > 0 {
+				theme.HDivider(p.BorderSubtle)
+			}
+			value := ui.NewSignal(keys[action])
+			fields[action] = value
+			uikit.SettingRow(title, "", nil, p, func() {
+				ui.ShortcutRecorder(value).Label(title + " shortcut").Validate(func(k ui.KeyShortcut) error {
+					if v.cb.WorkspaceShortcut != nil && v.cb.WorkspaceShortcut(k) {
+						return fmt.Errorf("Already used by the workspace")
+					}
+					for other, chord := range keys {
+						if other != action && chord == k {
+							return fmt.Errorf("Used by %s", titles[other])
+						}
+					}
+					return nil
+				}).OnChange(func() {
+					keys[action] = value.Peek()
+					save()
+				})
+			})
+		}
+		uikit.Button("Reset bot shortcuts", p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeSM}).OnClick(func() {
+			keys = bots.DefaultItemKeys()
+			for i, field := range fields {
+				field.Set(keys[i])
+			}
+			save()
+		})
+	})
 	type shortcut struct {
 		title string
 		keys  []string

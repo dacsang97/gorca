@@ -133,7 +133,7 @@ func TestSpinnerOnlyRepaints(t *testing.T) {
 	}, 80, 40)
 	tt.Frame()
 	first, before := tt.Image(), tt.Stats()
-	tt.Advance(spinTurn / 3)
+	tt.Advance(4 * brailleStep)
 	if bytes.Equal(first.Pix, tt.Image().Pix) {
 		t.Fatal("the spinner did not turn")
 	}
@@ -144,7 +144,7 @@ func TestSpinnerOnlyRepaints(t *testing.T) {
 	SetAnimationsActive(false)
 	tt.Frame()
 	still := tt.Image()
-	tt.Advance(spinTurn / 3)
+	tt.Advance(4 * brailleStep)
 	if !bytes.Equal(still.Pix, tt.Image().Pix) {
 		t.Fatal("the spinner turns in an unfocused window")
 	}

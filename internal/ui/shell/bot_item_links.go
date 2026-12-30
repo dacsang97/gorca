@@ -190,6 +190,12 @@ func (a *App) itemChanged(out map[string]any) {
 
 // openBotLink opens a link in the text of a bot's item, as one in the chat beside it.
 func (a *App) openBotLink(b bots.Bot, link string) {
+	if isBotWorkLink(link) {
+		if a.Bots.GroupID == "" {
+			a.openWorkChoice(b, link)
+		}
+		return
+	}
 	number, ok := orcarpc.ItemLinkNumber(link)
 	switch {
 	case !ok:

@@ -1064,6 +1064,11 @@ func (s *runtimeServer) dispatch(ctx context.Context, principal *paired.Principa
 		if req.Method == "settings.update" {
 			var patch map[string]json.RawMessage
 			if json.Unmarshal(req.Params, &patch) == nil {
+				if patch["botCodeWork"] != nil || patch["botQuestions"] != nil || patch["botWorkIntro"] != nil {
+					if err := s.validateBotWorkPatch(ctx, req.Params, patch); err != nil {
+						return nil, botsRPCError(err)
+					}
+				}
 				_, hasDef := patch["agentPermissionDefault"]
 				_, hasOver := patch["agentPermissionOverrides"]
 				if hasDef || hasOver {

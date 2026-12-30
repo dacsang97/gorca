@@ -139,10 +139,17 @@ func formatSnoozeShort(untilMS int64) string {
 	if t.Year() == now.Year() && t.YearDay() == now.YearDay() {
 		return t.Format("15:04")
 	}
+	if t.Sub(now) >= 6*24*time.Hour {
+		return t.Format("Jan 2, 15:04")
+	}
 	return t.Format("Mon 15:04")
 }
 
 func (v *view) setItemStatus(it Item, status, note string) {
+	if status == "waiting" && note == "" && v.waitOn != nil {
+		v.waitOn(it)
+		return
+	}
 	b := v.bot()
 	if v.cb.OnItemStatus != nil {
 		v.cb.OnItemStatus(b, it, status, note)
@@ -162,15 +169,16 @@ func (v *view) setItemSnooze(it Item, until int64) {
 func (v *view) openItemDetail(it Item) {
 	d := &v.s.Panel
 	d.activity, d.item = nil, it.Number
-	if v.cb.OnItemOpened != nil && v.bot().shouldOpenItem(it) {
-		v.cb.OnItemOpened(v.bot(), it)
+	d.walk = v.detail().newWalk(it, strings.TrimSpace(d.itemSearch))
+	if it.Status != "needs_you" || len(it.Questions) == 0 {
+		d.walk.focus = "editor"
 	}
 }
 
 func (d *DetailPanel) CloseItem(number int) {
 	if d.item == number {
 		d.item = 0
-		d.activity = nil
+		d.activity, d.walk = nil, nil
 	}
 }
 
@@ -204,12 +212,15 @@ func (v *view) rightPanel() {
 	p, d := v.p, &v.s.Panel
 	titleBar := ui.Current().TitleBar()
 	ui.Column().Style(fill, style.Height(style.Fill), style.MinWidth(0), style.Background(p.BgSidebar), style.Overflow(style.Clip)).Children(func() {
-		ui.Row().Style(fill, style.Height(theme.HeaderH), style.PaddingLeft(6), style.PaddingRight(func() float32 { return 6 + titleBar.Get().Right }), style.Gap(2), style.NoShrink(true), style.Align(style.Center)).DragWindow().Children(func() {
-			v.panelTab(panelHome, "Home", icons.House)
-			v.panelTab(panelConnectors, "Connectors", icons.Plug)
-			v.panelTab(panelChats, "Chats", icons.MessageSquare)
-			v.panelTab(panelPeople, "People", icons.Users)
-			v.panelTab(panelFiles, "Files", icons.Folder)
+		header := ui.Row().Style(fill, style.Height(theme.HeaderH), style.PaddingLeft(6), style.PaddingRight(func() float32 { return 6 + titleBar.Get().Right }), style.Gap(2), style.NoShrink(true), style.Align(style.Center)).DragWindow()
+		size := header.Size()
+		wide := func() bool { return size.Get().Width-titleBar.Get().Right >= 388 }
+		header.Children(func() {
+			v.panelTab(panelHome, "Home", icons.House, wide)
+			v.panelTab(panelChats, "Chats", icons.MessageSquare, wide)
+			v.panelTab(panelFiles, "Files", icons.Folder, wide)
+			v.panelTab(panelPeople, "People", icons.Users, wide)
+			v.panelTab(panelConnectors, "Connectors", icons.Plug, wide)
 			ui.Box().Style(style.Grow(1))
 			v.panelToggle()
 		})
@@ -258,7 +269,15 @@ func (v *view) rightPanel() {
 
 // waiting counts what waits on the owner.
 func (v *view) waiting() int {
-	return v.s.NeedsYou(v.botID) + v.s.PendingTools(v.botID) + len(v.askingChats())
+	d := v.detail()
+	chats := liveChats(d.Chats, v.cb)
+	count := v.s.NeedsYou(v.botID) + v.s.PendingTools(v.botID) + d.extraNeeds(chats, nil)
+	for _, ch := range chats {
+		if ch.NeedsReply && !ch.Closed {
+			count++
+		}
+	}
+	return count
 }
 
 // askingChats are the bot's chats that wait for the owner, those with something to approve first.
@@ -272,6 +291,13 @@ func (v *view) askingChats() []Chat {
 	}
 	slices.SortStableFunc(chats, func(a, b Chat) int { return choose(a.Ask.Approval, 0, 1) - choose(b.Ask.Approval, 0, 1) })
 	return chats
+}
+
+func (v *view) revealAsk(ch Chat) {
+	v.openChat(v.botID, ch.ID, ch.Home)
+	if v.cb.OnRevealAsk != nil {
+		v.cb.OnRevealAsk(v.bot(), ch)
+	}
 }
 
 // panelAsks lists the chats that wait for the owner; each opens at what it asks.
@@ -289,18 +315,13 @@ func (v *view) panelAsks() {
 			return chatLabel(v.bot(), ch.Get())
 		}
 		v.panelRow("ask-"+ch.Peek().ID, title, func() string { return ch.Get().Ask.line() }, choose(ch.Peek().Ask.Approval, icons.Shield, icons.ChatQuestion), func() {
-			at := ch.Peek()
-			v.openChat(v.botID, at.ID, at.Home)
-			if v.cb.OnRevealAsk != nil {
-				v.cb.OnRevealAsk(v.bot(), at)
-			}
+			v.revealAsk(ch.Peek())
 		})
 	})
 }
 
-// panelTab opens a tab of the panel. Only the open tab carries its title; the others are
-// their glyph, with the title as tooltip and name. Home's count of what waits shows either way.
-func (v *view) panelTab(tab int, label string, icon *ui.SVG) {
+// Narrow panels retain the active label and Home count.
+func (v *view) panelTab(tab int, label string, icon *ui.SVG, wide func() bool) {
 	s, d := v.s, &v.s.Panel
 	open := v.read(func() bool { return d.tab == tab })
 	waiting := func() int {
@@ -312,7 +333,7 @@ func (v *view) panelTab(tab int, label string, icon *ui.SVG) {
 	v.styleGhost(ui.ButtonBase(), ghost{
 		icon: rx.Const(icon), active: open,
 		text: func() string {
-			return strings.TrimSpace(choose(open(), label, "") + " " + countText(waiting)())
+			return strings.TrimSpace(choose(open() || wide(), label, "") + " " + countText(waiting)())
 		},
 	}).Label("Bot " + label).Tooltip(func() string {
 		if n := waiting(); n > 0 {
@@ -329,9 +350,16 @@ func (v *view) panelTab(tab int, label string, icon *ui.SVG) {
 	})
 }
 
+func (d *DetailPanel) backFromItem() {
+	number, walk := d.item, d.walk
+	d.home()
+	d.returnItem, d.returnWalk = number, walk
+}
+
 func (d *DetailPanel) home() {
 	d.prefs.generator.stop()
 	d.settings, d.item, d.automation, d.suggestion, d.itemBot, d.linked = false, 0, "", "", "", nil
+	d.walk, d.returnWalk, d.returnItem = nil, nil, 0
 }
 
 // panelBack heads a page of the panel, which Escape leaves too.
@@ -345,15 +373,52 @@ func (v *view) panelBack(title string) {
 }
 
 func (v *view) panelHome() {
+	page := *v
+	v = &page
+	v.waitingDialog()
 	p, d := v.p, &v.s.Panel
+	rows := &itemRowFocus{groups: make(map[string]func() []Item), rows: make(map[int]ui.Element)}
+	v.rowFocus = rows
+	returning := d.returnItem != 0
+	if returning {
+		number, walk := d.returnItem, d.returnWalk
+		d.returnItem, d.returnWalk = 0, nil
+		ui.Current().After(0, func() {
+			returning = false
+			rows.restore(number, walk)
+		})
+	}
 	ui.Row().Style(fill, style.Padding(12, 10, 10, 14), style.Gap(10), style.Align(style.Center), style.NoShrink(true)).Children(v.panelHeader)
 	searchOpen := v.read(func() bool { return d.itemSearchOpen || strings.TrimSpace(d.itemSearch) != "" })
 	ui.Show(searchOpen, func() {
 		ui.Row().Style(fill, style.Padding(0, 12, 8, 12), style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-			v.input(func() string { return d.itemSearch }, func(q string) { d.itemSearch = q }, uikit.InputProps{
+			field := v.input(func() string { return d.itemSearch }, func(q string) { d.itemSearch = q }, uikit.InputProps{
 				Label:       "Search items",
 				Placeholder: "Filter items by title or #number…",
 				Size:        theme.SizeSM,
+				AutoFocus:   !returning,
+			})
+			field.OnTextKey(func(k ui.TextKey) bool {
+				if k.Mods != 0 || field.Composing() {
+					return false
+				}
+				if k.Key == ui.KeyEscape {
+					v.change(func() { d.itemSearch, d.itemSearchOpen = "", false })
+					return true
+				}
+				if strings.TrimSpace(d.itemSearch) == "" {
+					return false
+				}
+				switch k.Key {
+				case ui.KeyDown:
+					return rows.focus(rows.edge(0, 1))
+				case ui.KeyEnter:
+					if it := findItem(v.detail(), rows.edge(0, 1)); it != nil {
+						v.change(func() { v.openItemDetail(*it) })
+					}
+					return true
+				}
+				return false
 			}).Key("bot-item-search-input").Style(grow)
 			ui.Show(v.read(func() bool { return d.itemSearch != "" || d.itemSearchOpen }), func() {
 				uikit.ActionIcon(icons.Close, p, uikit.ActionIconProps{BoxSize: 24, GlyphSize: 13, Title: "Clear item search"}).
@@ -366,7 +431,17 @@ func (v *view) panelHome() {
 			})
 		})
 	})
-	ui.ScrollView().Key("bot-activity").Style(fill, style.Height(style.Fill)).Children(func() {
+	home := ui.ScrollView().Key("bot-activity").Label("Bot Home items").Focusable().Style(fill, style.Height(style.Fill))
+	ui.Watch(v.read(func() bool { return d.focusHome }), func(focus, _ bool) {
+		if focus {
+			ui.OnCleanup(ui.Current().After(0, func() {
+				d.focusHome = false
+				home.Focus()
+				v.s.Rev.Touch()
+			}))
+		}
+	})
+	home.Children(func() {
 		ui.Column().Style(fill, style.Padding(0, 8, 14, 10), style.Gap(4)).Children(v.panelSections)
 	})
 }
@@ -546,7 +621,24 @@ func (v *view) panelSections() {
 			ui.Show(func() bool { return query() == "" && tools() > 0 }, func() {
 				v.panelRow("pending-tools", func() string { return fmt.Sprintf("Approvals (%d)", tools()) }, rx.Const("Review pending tools"), icons.Shield, v.openPreferences("Tools"))
 			})
-			ui.Show(func() bool { return query() == "" }, v.panelAsks)
+			ui.Show(func() bool { return query() == "" }, func() {
+				v.panelAsks()
+				extra := rx.DeriveDeep(func() []previewRequest {
+					var asks []previewRequest
+					detail := v.detail()
+					detail.extraNeeds(liveChats(detail.Chats, cb), func(r previewRequest) { asks = append(asks, r) })
+					return asks
+				})
+				ui.ForStore(extra, func(r previewRequest) string { return r.key }, func(row *ui.Store[previewRequest]) {
+					v.panelRow(row.Peek().key, func() string { return row.Get().title }, func() string { return row.Get().hint }, row.Peek().icon, func() {
+						if row.Peek().tools {
+							v.openPreferences("Tools")()
+						} else {
+							v.openPendingWorker(row.Peek().worker)
+						}
+					})
+				})
+			})
 			v.panelItemGroup("needs_you", ago, maxNumWidth)
 			ui.Show(func() bool { return v.waiting() == 0 }, func() { v.panelNote("Nothing needs your attention.") })
 		})
@@ -582,13 +674,15 @@ func (v *view) panelSections() {
 		specs := []itemGroupSpec{
 			{id: "working", title: "Working", defaultFolded: false},
 			{id: "waiting", title: "Waiting", defaultFolded: false},
-			{id: "planned", title: "Planned", defaultFolded: false},
+			{id: "planned", title: "Planned", defaultFolded: true},
 			{id: "snoozed", title: "Snoozed", defaultFolded: true},
 			{id: "stale", title: "Stale", defaultFolded: true},
 			{id: "closed", title: "Closed", defaultFolded: true},
 		}
 		for _, spec := range specs {
-			count := func() int { return len(groupItems(spec.id)) }
+			count := func() int {
+				return v.detail().groupTotal(spec.id, query(), len(groupItems(spec.id)))
+			}
 			ui.Show(func() bool { return count() > 0 }, func() {
 				var headerActions func()
 				if spec.id == "stale" {
@@ -663,19 +757,7 @@ func (v *view) panelSections() {
 func (v *view) panelItemGroup(groupID string, ago clock, numWidth func() float32) {
 	d, p := &v.s.Panel, v.p
 	allRows := rx.DeriveDeep(func() []Item {
-		nowMS := time.Now().UnixMilli()
-		q := strings.TrimSpace(d.itemSearch)
-		var out []Item
-		for _, it := range v.detail().Items {
-			if classifyPanelItem(it, nowMS) != groupID {
-				continue
-			}
-			if q != "" && !matchesItemQuery(it, q) {
-				continue
-			}
-			out = append(out, it)
-		}
-		return out
+		return v.detail().orderedItems(groupID, strings.TrimSpace(d.itemSearch), time.Now().UnixMilli())
 	})
 	shownRows := rx.DeriveDeep(func() []Item {
 		list := allRows.Get()
@@ -686,15 +768,22 @@ func (v *view) panelItemGroup(groupID string, ago clock, numWidth func() float32
 		if d.groupRows != nil && d.groupRows[groupID] > capRows {
 			capRows = d.groupRows[groupID]
 		}
-		if len(list) <= capRows {
+		if len(list) <= capRows+1 {
 			return list
 		}
 		return list[:capRows]
 	})
+	v.rowFocus.groups[groupID] = shownRows.Get
+	ui.OnCleanup(func() { delete(v.rowFocus.groups, groupID) })
 	ui.ForStore(shownRows, func(it Item) int { return it.Number }, func(it *ui.Store[Item]) {
 		v.panelItemRow(it, groupID, ago, numWidth)
 	})
-	moreCount := v.read(func() int { return len(allRows.Get()) - len(shownRows.Get()) })
+	moreCount := v.read(func() int {
+		return v.detail().groupTotal(groupID, strings.TrimSpace(d.itemSearch), len(allRows.Get())) - len(shownRows.Get())
+	})
+	if groupID == "closed" {
+		v.closedPageStatus()
+	}
 	ui.Show(func() bool { return moreCount() > 0 }, func() {
 		ui.ButtonBase().Key("show-more-"+groupID).
 			Label(func() string { return fmt.Sprintf("Show %d more", moreCount()) }).
@@ -704,8 +793,11 @@ func (v *view) panelItemGroup(groupID string, ago clock, numWidth func() float32
 					if d.groupRows == nil {
 						d.groupRows = map[string]int{}
 					}
-					cur := max(defaultItemGroupRows, d.groupRows[groupID])
-					d.groupRows[groupID] = cur + 15
+					rows := len(allRows.Get())
+					d.groupRows[groupID] = max(defaultItemGroupRows, rows)
+					if groupID == "closed" && rows == len(shownRows.Get()) {
+						v.moreClosed(nil)
+					}
 				})
 			}).
 			Children(func() {
@@ -764,7 +856,7 @@ func (v *view) panelItemRow(store *ui.Store[Item], groupID string, ago clock, nu
 			{"done", "Mark done"},
 			{"canceled", "Cancel item"},
 		} {
-			if cur.Status == target.st {
+			if cur.Status == target.st && target.st != "waiting" {
 				continue
 			}
 			st := target.st
@@ -792,6 +884,23 @@ func (v *view) panelItemRow(store *ui.Store[Item], groupID string, ago clock, nu
 		mainBtn := ui.ButtonBase().Key("open-item-"+strconv.Itoa(number)).Label(title).
 			Style(grow, style.Cursor(style.CursorPointer)).
 			OnClick(func() { v.change(openDetail) })
+		v.rowFocus.rows[number] = mainBtn
+		ui.OnCleanup(func() {
+			if v.rowFocus.rows[number] == mainBtn {
+				delete(v.rowFocus.rows, number)
+			}
+		})
+		mainBtn.OnKey(func(ev ui.KeyEvent) bool {
+			if ev.Mods != 0 {
+				return false
+			}
+			d := &v.s.Panel
+			if ev.Key == ui.KeyEscape && (d.itemSearchOpen || d.itemSearch != "") {
+				v.change(func() { d.itemSearch, d.itemSearchOpen = "", false })
+				return true
+			}
+			return v.rowFocus.move(groupID, number, ev.Key, strings.TrimSpace(d.itemSearch) != "")
+		})
 		mainBtn.Children(func() {
 			ui.Row().Style(fill, style.Gap(6), style.Align(style.Start)).Children(func() {
 				ui.Row().Style(style.PaddingTop(3), style.NoShrink(true)).Children(func() {

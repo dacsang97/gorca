@@ -1,9 +1,15 @@
 package bots
 
 import (
+	"errors"
+	"image/png"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -53,6 +59,7 @@ func TestRightPanelItemsGroupsSearchAndDetailActions(t *testing.T) {
 				Title: "Shipped login fix", Status: "done",
 				CloseNote: "Merged and verified",
 			},
+			{UID: "u5", Number: 5, BotID: "b1", Title: "Check WebGL fallback", Status: "working"},
 		},
 	}
 
@@ -117,7 +124,7 @@ func TestRightPanelItemsGroupsSearchAndDetailActions(t *testing.T) {
 	// 3. Open item #1 detail page: sticky header, link chips, metadata grid,stepper, and formatted activity timeline.
 	click("Audit WebGL shaders")
 	for _, want := range []string{
-		"Item #1", "1 / 4", "Audit WebGL shaders", "Working",
+		"Item #1", "1 / 2", "Audit WebGL shaders", "Working",
 		"Shader audit", "web#42",
 		"Assignee", "Scout", "Chat", "Audit thread", "Done means", "Zero visual artifacts on Retina",
 		"Scout created this item (planned)", "Please double-check Safari.",
@@ -150,10 +157,23 @@ func TestRightPanelItemsGroupsSearchAndDetailActions(t *testing.T) {
 		t.Fatalf("reassign menu did not call OnItemReassign(b2): got %q", reassignedTo)
 	}
 
-	// Stepper moves to next item (#2), and Escape returns to bot home (first Escape dismisses any hover tooltip from settle).
+	// Status changes and new work must not move the owner into a different queue.
+	s.Details["b1"].Items[0].Status = "done"
+	s.Details["b1"].Items = append(s.Details["b1"].Items, Item{UID: "u6", Number: 6, BotID: "b1", Title: "New work", Status: "working"})
+	s.Rev.Touch()
+	settle(tt)
 	click("Next item")
-	if s.Panel.item != 2 || !tt.HasText("Wait for staging deploy") || !tt.HasText("CI deploy workflow") {
-		t.Fatalf("stepper Next item did not open item #2: item=%d texts=%v", s.Panel.item, tt.Texts())
+	if s.Panel.item != 5 || !tt.HasText("Check WebGL fallback") || !tt.HasText("2 / 2") {
+		t.Fatalf("stepper left the original section: item=%d texts=%v", s.Panel.item, tt.Texts())
+	}
+	tt.Key(ui.Cmd|ui.Alt, ui.KeyDown)
+	settle(tt)
+	if s.Panel.item != 5 {
+		t.Fatal("wrapped past end of section")
+	}
+	click("Previous item")
+	if s.Panel.item != 1 {
+		t.Fatal("lost changed item when stepping back")
 	}
 	tt.Key(0, ui.KeyEscape)
 	if s.Panel.item != 0 {
@@ -162,6 +182,244 @@ func TestRightPanelItemsGroupsSearchAndDetailActions(t *testing.T) {
 	settle(tt)
 	if s.Panel.item != 0 {
 		t.Fatalf("Escape did not leave item detail: item=%d", s.Panel.item)
+	}
+}
+
+func TestItemWalkClosedPageDoesNotReopenAfterBack(t *testing.T) {
+	var finish func([]Item, string, error)
+	b := Bot{ID: "scout", Name: "Scout"}
+	s, tt, click := rightPanelTester(t, b, 400, Callbacks{LoadClosedItems: func(_ Bot, cursor string, done func([]Item, string, error)) {
+		if cursor != "5" {
+			t.Fatalf("wrong closed cursor %q", cursor)
+		}
+		finish = done
+	}})
+	d := s.Details[b.ID]
+	first := Item{Number: 5, UID: "five", BotID: b.ID, Title: "Review notes", Status: "done"}
+	d.Items = []Item{first}
+	d.ClosedTotal, d.ClosedCursor = 2, "5"
+	s.Rev.Touch()
+	settle(tt)
+	click("Closed")
+	click("Review notes")
+	click("Next item")
+	if finish == nil {
+		t.Fatal("did not request next page")
+	}
+	if ui.Cmd == ui.Super {
+		tt.Key(ui.Cmd, ui.KeyBracketLeft)
+	} else {
+		tt.Key(ui.Alt, ui.KeyLeft)
+	}
+	settle(tt)
+	if s.Panel.item != 0 {
+		t.Fatal("back shortcut did not leave item")
+	}
+	finish([]Item{first, {Number: 3, UID: "three", BotID: b.ID, Title: "Earlier review", Status: "done"}}, "", nil)
+	settle(tt)
+	if s.Panel.item != 0 || !tt.HasText("Earlier review") || len(d.Items) != 2 {
+		t.Fatalf("late page reopened item or lost history: %v", tt.Texts())
+	}
+	click("Review notes")
+	click("Next item")
+	if s.Panel.item != 3 || !tt.HasText("2 / 2") {
+		t.Fatalf("wrong closed item: %v", tt.Texts())
+	}
+}
+
+func TestItemReadFailurePreservesDraftAndPreventsStaleReply(t *testing.T) {
+	b := Bot{ID: "research", Name: "Research"}
+	var finish func([]ItemEvent, bool, error)
+	s, tt, click := rightPanelTester(t, b, 400, Callbacks{LoadItemEvents: func(_ Bot, _ Item, done func([]ItemEvent, bool, error)) { finish = done }})
+	s.Details[b.ID].Items = []Item{{BotID: b.ID, Number: 42, Status: "working", Title: "Release review", Description: "Check totals"}}
+	s.Rev.Touch()
+	settle(tt)
+	click("Release review")
+	finish(nil, false, nil)
+	settle(tt)
+	click("Reply to item")
+	tt.Type("unsent")
+	click("Refresh item activity")
+	finish(nil, false, errors.New("host disconnected"))
+	settle(tt)
+	if tt.HasText("Reply to item") || !tt.HasText("Check totals") || !tt.HasText("host disconnected") {
+		t.Fatal(tt.Texts())
+	}
+	click("Retry")
+	finish(nil, false, nil)
+	settle(tt)
+	if !tt.HasText("unsent") {
+		t.Fatal("lost draft", tt.Texts())
+	}
+	click("Refresh item activity")
+	finish(nil, false, &orcarpc.RPCError{Code: "not_found"})
+	settle(tt)
+	if !tt.HasText("This item was deleted.") || tt.HasText("Reply to item") {
+		t.Fatal(tt.Texts())
+	}
+}
+
+func TestItemWalkPendingRetryAndEditorFocus(t *testing.T) {
+	b := Bot{ID: "scout", Name: "Scout"}
+	var finish func([]Item, string, error)
+	s, tt, click := rightPanelTester(t, b, 400, Callbacks{LoadClosedItems: func(_ Bot, _ string, done func([]Item, string, error)) {
+		finish = done
+	}})
+	d := s.Details[b.ID]
+	d.Items = []Item{
+		{Number: 5, UID: "five", BotID: b.ID, Title: "Review notes", Status: "done"},
+		{Number: 4, UID: "four", BotID: b.ID, Title: "Older notes", Status: "done"},
+	}
+	d.ClosedTotal, d.ClosedCursor = 4, "4"
+	s.Rev.Touch()
+	settle(tt)
+	click("Closed")
+	click("Review notes")
+	tt.Type("draft")
+	tt.Key(ui.Cmd|ui.Alt, ui.KeyDown)
+	settle(tt)
+	if s.Panel.item != 4 || !tt.Focused("Reply to item") || s.Drafts["item-scout-5"] != "draft" {
+		t.Fatalf("editor step lost draft or focus: %v %v", s.Drafts, tt.Texts())
+	}
+	click("Next item")
+	tt.Key(ui.Cmd|ui.Alt, ui.KeyUp)
+	settle(tt)
+	if finish == nil || s.Panel.item != 4 {
+		t.Fatal("pending page did not lock the walk")
+	}
+	finish(nil, "", errors.New("offline"))
+	settle(tt)
+	click("Retry")
+	finish([]Item{
+		{Number: 1, UID: "one", BotID: b.ID, Title: "First in page", Status: "done"},
+		{Number: 3, UID: "three", BotID: b.ID, Title: "Second in page", Status: "done"},
+	}, "", nil)
+	settle(tt)
+	if s.Panel.item != 1 || !tt.HasText("3 / 4") {
+		t.Fatalf("retry did not preserve page order: %v", tt.Texts())
+	}
+}
+
+func TestItemHeaderWaitingAndUnsnooze(t *testing.T) {
+	b := Bot{ID: "scout", Name: "Scout"}
+	var status, note string
+	var woke bool
+	s, tt, click := rightPanelTester(t, b, 400, Callbacks{
+		OnItemStatus: func(_ Bot, _ Item, st, text string) { status, note = st, text },
+		OnItemSnooze: func(_ Bot, _ Item, until int64) { woke = until == 0 },
+	})
+	until := time.Now().Add(time.Hour).UnixMilli()
+	s.Details[b.ID].Items = []Item{{Number: 5, UID: "five", BotID: b.ID, Title: "Review notes", Status: "working", SnoozedUntil: &until}}
+	s.Rev.Touch()
+	settle(tt)
+	click("Snoozed")
+	click("Review notes")
+	click("Unsnooze")
+	click("Status: Working")
+	click("Waiting")
+	click("Set Waiting")
+	if !woke || status != "" || !tt.HasText("Enter what this item is waiting on.") {
+		t.Fatalf("invalid wait or unsnooze: %v", tt.Texts())
+	}
+	click("Waiting on")
+	tt.Type("  CI  ")
+	tt.Key(0, ui.KeyEnter)
+	settle(tt)
+	if status != "waiting" || note != "CI" {
+		t.Fatalf("wait note = %q %q", status, note)
+	}
+}
+
+func TestItemWalkSearchKeysAndBack(t *testing.T) {
+	b := Bot{ID: "scout", Name: "Scout"}
+	s, tt, click := rightPanelTester(t, b, 400, Callbacks{})
+	s.Details[b.ID].Items = []Item{
+		{Number: 3, BotID: b.ID, Title: "Review UI", Status: "working"},
+		{Number: 2, BotID: b.ID, Title: "Review code", Status: "waiting"},
+		{Number: 1, BotID: b.ID, Title: "Other", Status: "waiting"},
+	}
+	s.Rev.Touch()
+	settle(tt)
+	click("Search items")
+	tt.Type("Review")
+	settle(tt)
+	tt.Key(0, ui.KeyDown)
+	settle(tt)
+	if !tt.Focused("Review UI") {
+		t.Fatalf("search did not enter results: %v", tt.Texts())
+	}
+	tt.Key(0, ui.KeyDown)
+	settle(tt)
+	if !tt.Focused("Review code") {
+		t.Fatalf("search did not cross sections: %v", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEnter)
+	settle(tt)
+	if s.Panel.item != 2 || !tt.HasText("1 / 1") {
+		t.Fatalf("wrong search result: %v", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	settle(tt)
+	if !tt.Focused("Review code") {
+		t.Fatalf("back lost row focus: %v", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	settle(tt)
+	click("Search items")
+	tt.Type("Review")
+	settle(tt)
+	tt.Key(0, ui.KeyEnter)
+	settle(tt)
+	if s.Panel.item != 3 {
+		t.Fatalf("Enter did not open first match: %v", tt.Texts())
+	}
+}
+
+func TestItemWalkFilteredNeedsYou(t *testing.T) {
+	b := Bot{ID: "scout", Name: "Khám phá"}
+	s, tt, click := rightPanelTester(t, b, 400, Callbacks{LoadItemEvents: func(_ Bot, it Item, done func([]ItemEvent, bool, error)) {
+		ev := ItemEvent{ID: 25, Kind: "commented", At: it.LastActivityAt}
+		ev.Actor.Kind, ev.Actor.BotID = "bot", b.ID
+		ev.Body.Text = "Em đã nghe thử hai mẫu. Mẫu đầu dùng tiếng mưa nhẹ, mẫu sau có thêm nhịp nền.\n\nAnh thử mỗi mẫu khoảng năm phút khi đọc hoặc viết, rồi chọn hướng mình nên làm tiếp nhé."
+		ev.Body.Asks = it.Questions
+		done([]ItemEvent{ev}, false, nil)
+	}})
+	now := time.Now()
+	title := "Demo âm thanh tập trung: nghe thử và chốt hướng đi"
+	s.Details[b.ID].Items = []Item{
+		{UID: "old", Number: 200, BotID: b.ID, Title: "Demo tiếp theo", Status: "needs_you"},
+		{UID: "other", Number: 240, BotID: b.ID, Title: "Ngoài bộ lọc", Status: "needs_you"},
+		{UID: "demo", Number: 239, BotID: b.ID, Title: title, Status: "needs_you", CreatedAt: now.Add(-31 * time.Minute).UnixMilli(), LastActivityAt: now.UnixMilli(), QuestionEvent: 25, Questions: []Question{{Text: "Nghe thử xong anh thấy mẫu nào hợp hơn?", Options: []string{"Chọn tiếng mưa | Làm bản thử dài hơn", "Chọn nhịp nền | Giảm âm lượng một chút"}}}},
+	}
+	s.Panel.itemSearch = "Demo"
+	s.Rev.Touch()
+	settle(tt)
+	click(title)
+	if !tt.HasText("1 / 2") {
+		t.Fatalf("expected filtered activity order: %v", tt.Texts())
+	}
+	click("Reply to item")
+	tt.Type("Chọn tiếng mưa.")
+	tt.Key(ui.Shift, ui.KeyEnter)
+	tt.Type("Giữ âm lượng thấp và gửi lại bản thử dài hơn nhé.")
+	settle(tt)
+	if dir := os.Getenv("GORCA_RENDER_SNAPSHOT_DIR"); dir != "" {
+		f, err := os.Create(filepath.Join(dir, "item-239.png"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, tt.Image()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	click("Next item")
+	if s.Panel.item != 200 || !tt.HasText("2 / 2") {
+		t.Fatalf("walk ignored filter: %v", tt.Texts())
+	}
+	click("Previous item")
+	if s.Panel.item != 239 || !tt.HasText("Chọn tiếng mưa.\nGiữ âm lượng thấp và gửi lại bản thử dài hơn nhé.") {
+		t.Fatal("returning to the item lost its multiline reply", tt.Texts())
 	}
 }
 
@@ -176,18 +434,21 @@ func TestItemDetailInlineNeedsYouQuickRepliesFoldingAndAutoScroll(t *testing.T) 
 		Chats: []Chat{{ID: "home-1", Home: true}},
 		Items: []Item{{
 			UID: "u4", Number: 4, BotID: "b1", ChatID: "home-1",
-			Title:         "Màn mẫu diorama: phòng đọc sách (màn 1)",
-			Status:        "needs_you",
-			QuestionEvent: 25,
+			Title:          "Màn mẫu diorama: phòng đọc sách (màn 1)",
+			Status:         "needs_you",
+			QuestionEvent:  25,
+			CreatedAt:      time.Now().Add(-3 * time.Hour).UnixMilli(),
+			LastActivityAt: time.Now().UnixMilli(),
 			Questions: []Question{{
 				Text:        "Anh cho dùng AI tạo ảnh để vẽ ý tưởng phòng không?",
-				Options:     []string{"Chỉ dùng Gemini", "Cho dùng OpenAI có sẵn", "Không dùng AI tạo ảnh"},
+				Options:     []string{"Chỉ dùng Gemini", "Cho dùng OpenAI có sẵn | Không mua thêm gói mới", "Không dùng AI tạo ảnh"},
 				Recommended: 2,
 			}},
 		}},
 	}
 
 	cb := Callbacks{
+		Palette: theme.Dark,
 		LoadItemEvents: func(_ Bot, _ Item, done func([]ItemEvent, bool, error)) {
 			var events []ItemEvent
 			ev1 := ItemEvent{ID: 1, Kind: "created", At: time.Now().Add(-3 * time.Hour).UnixMilli()}
@@ -251,6 +512,9 @@ func TestItemDetailInlineNeedsYouQuickRepliesFoldingAndAutoScroll(t *testing.T) 
 	}
 
 	tt := mountBot(t, s, cb, "b1", func(v *view) { v.itemPage(4) }, 390, 560)
+	if !tt.HasText(formatEventTimestamp(s.Details["b1"].Items[0].CreatedAt)) {
+		t.Fatalf("missing creation time: %v", tt.Texts())
+	}
 	click := clicker(t, tt)
 
 	// 1. Recommended option ("Cho dùng OpenAI có sẵn", Recommended=2) is placed FIRST with "Suggested" badge,
@@ -263,17 +527,39 @@ func TestItemDetailInlineNeedsYouQuickRepliesFoldingAndAutoScroll(t *testing.T) 
 	if recAt.Y >= firstOrigAt.Y {
 		t.Fatalf("recommended option (Y=%v) should render above non-recommended option (Y=%v)", recAt.Y, firstOrigAt.Y)
 	}
-	for _, want := range []string{"Needs you", "Suggested", "Replying to:", "Em cần anh quyết một việc trước khi vẽ concept."} {
+	for _, want := range []string{"Needs you", "Suggested", "Không mua thêm gói mới", "Replying to:", "Em cần anh quyết một việc trước khi vẽ concept."} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing %q in inline ask / composer view: %v", want, tt.Texts())
 		}
 	}
 
+	if dir := os.Getenv("GORCA_RENDER_SNAPSHOT_DIR"); dir != "" {
+		f, err := os.Create(filepath.Join(dir, "item-live-reply.png"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, tt.Image()); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// 2. Pressing key "1" picks the #1 displayed option (the recommended one!).
 	tt.Key(0, ui.Key1)
 	settle(tt)
 	if len(answers) != 1 || answers[0] != "Cho dùng OpenAI có sẵn" {
 		t.Fatalf("pressing 1 did not pick recommended option #1: got %v", answers)
+	}
+
+	click("Reply to item")
+	tt.Type("Draft")
+	click("Other answer")
+	tt.Type("thêm")
+	tt.Key(ui.Shift, ui.KeyEnter)
+	settle(tt)
+	tt.Type("files")
+	settle(tt)
+	if got := s.Drafts["item-b1-4"]; got != "Draft thêm files" || len(answers) != 1 {
+		t.Fatalf("Shift+Enter should move words and focus to the composer: %q, answers %v", got, answers)
 	}
 
 	// 3. Typing a custom answer into inline "Other…" and pressing Enter submits it via OnAnswer.

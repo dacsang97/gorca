@@ -43,11 +43,17 @@ type FlagValue struct {
 	Str    string
 }
 
+type flagEntry struct {
+	name string
+	val  FlagValue
+}
+
 type ParsedArgs struct {
 	CommandPath             []string
 	Flags                   map[string]FlagValue
 	AssignedFlags           map[string]bool
 	PositionalFlagConflicts []string
+	orderedFlags            []flagEntry
 }
 
 func (p ParsedArgs) HasFlag(name string) bool {
@@ -302,11 +308,7 @@ func setFlagValue(flags map[string]FlagValue, name, val string, repeatable bool)
 func ParseArgs(argv []string, specs []CommandSpec) ParsedArgs {
 	cmdIdx := findCliCommandIndex(argv, specs)
 	var cmdPath []string
-	type entry struct {
-		name string
-		val  FlagValue
-	}
-	var entries []entry
+	var entries []flagEntry
 	assignedFlags := make(map[string]bool)
 
 	for i := 0; i < len(argv); i++ {
@@ -318,7 +320,7 @@ func ParseArgs(argv []string, specs []CommandSpec) ParsedArgs {
 		assign := tok[2:]
 		if flag, val, hasEq := strings.Cut(assign, "="); hasEq {
 			assignedFlags[flag] = true
-			entries = append(entries, entry{name: flag, val: FlagValue{Str: val}})
+			entries = append(entries, flagEntry{name: flag, val: FlagValue{Str: val}})
 			continue
 		}
 		flag := assign
@@ -329,10 +331,10 @@ func ParseArgs(argv []string, specs []CommandSpec) ParsedArgs {
 		}
 		beforeCommand := len(cmdPath) == 0 && i+1 == cmdIdx
 		if isBool || beforeCommand || i+1 >= len(argv) || strings.HasPrefix(argv[i+1], "--") {
-			entries = append(entries, entry{name: flag, val: FlagValue{IsBool: true}})
+			entries = append(entries, flagEntry{name: flag, val: FlagValue{IsBool: true}})
 			continue
 		}
-		entries = append(entries, entry{name: flag, val: FlagValue{Str: argv[i+1]}})
+		entries = append(entries, flagEntry{name: flag, val: FlagValue{Str: argv[i+1]}})
 		i++
 	}
 
@@ -345,7 +347,12 @@ func ParseArgs(argv []string, specs []CommandSpec) ParsedArgs {
 			flags[e.name] = FlagValue{IsBool: true}
 		}
 	}
-	return ParsedArgs{CommandPath: cmdPath, Flags: flags, AssignedFlags: assignedFlags}
+	parsed := ParsedArgs{CommandPath: cmdPath, Flags: flags, AssignedFlags: assignedFlags}
+	// Bot item choices bind to the preceding question, before repeated flags flatten.
+	if spec != nil && slices.Equal(spec.Path, []string{"bot", "item", "set"}) {
+		parsed.orderedFlags = entries
+	}
+	return parsed
 }
 
 func NormalizeCommandPositionals(specs []CommandSpec, parsed ParsedArgs) ParsedArgs {
@@ -381,6 +388,7 @@ func NormalizeCommandPositionals(specs []CommandSpec, parsed ParsedArgs) ParsedA
 				CommandPath:             slices.Clone(spec.Path),
 				Flags:                   flags,
 				AssignedFlags:           parsed.AssignedFlags,
+				orderedFlags:            parsed.orderedFlags,
 				PositionalFlagConflicts: conflicts,
 			}
 		}
@@ -839,4 +847,4 @@ func jsonMarshalIndentNoEscape(v any) ([]byte, error) {
 
 // CommandSpecs is the CLI's command table, for checks outside this package (the bot preamble's
 // pin test names only commands this CLI has).
-func CommandSpecs() []CommandSpec { return getCommandSpecs() }
+func CommandSpecs() []CommandSpec { return effectiveCommandSpecs() }

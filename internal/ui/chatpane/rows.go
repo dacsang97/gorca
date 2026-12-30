@@ -44,6 +44,9 @@ func (v *view) renderRows(viewport ui.Element) {
 		if len(v.prompts.Get()) > 1 {
 			return theme.ControlXS + theme.Space2
 		}
+		if v.post == nil && v.bot.Get() != "" {
+			return 26
+		}
 		return 16
 	}
 	// top is the first row while it is in view.
@@ -60,7 +63,8 @@ func (v *view) renderRows(viewport ui.Element) {
 			}
 		})
 		row.Children(func() {
-			ui.Column().Style(style.Width(style.Fill), style.MaxWidth(contentWidth)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.MaxWidth(contentWidth),
+				style.When(func() bool { return v.post == nil && v.bot.Get() != "" }, style.PaddingRight(26))).Children(func() {
 				if v.post != nil {
 					v.post(id)
 					return
@@ -400,7 +404,8 @@ func (v *view) renderItem(id string, nested bool) {
 		case rowTool:
 			r.renderTool()
 		case rowDiff:
-			ui.Column().Style(style.Width(style.Fill), style.Padding(2, 0, 2, 0)).Children(func() { r.renderDiff(false) })
+			ui.Column().Style(style.Width(style.Fill), style.Padding(2, 0, 2, 0),
+				style.When(func() bool { return !nested && v.bot.Get() != "" }, style.Padding(12, 0, 8, 0))).Children(func() { r.renderDiff(false) })
 		case rowPlan:
 			r.renderPlan()
 		case rowSwitch:

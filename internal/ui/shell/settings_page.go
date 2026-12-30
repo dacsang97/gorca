@@ -133,6 +133,18 @@ func (a *App) renderSettings(p theme.Palette) {
 			a.saveAppPreferences()
 			a.InvalidateViews()
 		},
+		ChatStart: a.chatStart,
+		OnChatStart: func(value string) {
+			a.Sidebar.NewChatsStartIn = value
+			a.Sidebar.Rev.Touch()
+			a.saveAppPreferences()
+		},
+		OnUnifiedSidebar: func(enabled bool) {
+			a.Sidebar.LegacySidebar = !enabled
+			a.Sidebar.Rev.Touch()
+			a.saveAppPreferences()
+			a.InvalidateViews()
+		},
 		LaunchAtLogin:             launchAtLogin,
 		OnChangeLaunchAtLogin:     changeLaunchAtLogin,
 		OnAddSSH:                  func(target orcarpc.SSHTarget) { go a.addSSHTarget(target) },

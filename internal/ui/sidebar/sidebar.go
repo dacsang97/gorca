@@ -37,6 +37,8 @@ func RenderDialogs(s *State, cb Callbacks) {
 	v := newDialogView(s, cb, true)
 	v.renderNewSpaceDialog()
 	v.renderRemoveDialog()
+	v.renderDeleteThreadDialog()
+	v.threadSnoozeDialog()
 	v.renderRenameDialog()
 	if cb.RenderHandToBot != nil {
 		cb.RenderHandToBot()
@@ -49,12 +51,16 @@ type section struct {
 	list   searchKind
 	search searchKind
 	// inbox shows Activity as the inbox of a window with the app rail, as Orca does.
-	inbox bool
+	inbox                bool
+	unified, threadsOnly bool
 }
 
 func (v *view) section() section {
 	v.s.Rev.Track()
 	at := section{search: v.s.searches()}
+	if !v.s.Activity && v.cb.LoadThreads != nil && !v.s.LegacySidebar {
+		at.unified, at.threadsOnly = true, v.s.ThreadsView
+	}
 	if v.s.Activity {
 		at.list, at.inbox = searchActivity, get(v.cb.RailVisible)
 	}
@@ -88,12 +94,32 @@ func (v *view) full() {
 				search(func() int { return len(l.model.Peek().targets) }, l.openTarget)
 				l.render()
 			default:
+				v.threads = nil
+				if v.cb.LoadThreads != nil {
+					v.threads = v.newThreadList()
+				}
+				if at.threadsOnly {
+					threads := v.threads
+					tabs := threads.tabResults(true)
+					search(func() int { return len(threads.model.Peek().targets) + len(tabs.Peek()) }, func() { threads.openTarget(tabs.Peek()) })
+					ui.Show(v.botsShown, v.botsSplit)
+					v.projectsBody = ui.Column().Style(fillWidth, style.MinHeight(0), style.Grow(1), style.Basis(0))
+					v.projectsBody.Children(func() {
+						threads.unifiedHeader(true)
+						threads.unifiedRows(true, focused.Get, tabs)
+					})
+					break
+				}
 				l := v.newProjectList(focused.Get)
 				search(func() int { return len(l.model.Peek().targets) }, l.openTarget)
 				ui.Show(v.botsShown, v.botsSplit)
+				if at.unified {
+					v.threads.unifiedHeader(false)
+					v.threads.unifiedRows(false, focused.Get, v.threads.tabResults(false))
+				}
 				l.render()
-				if v.cb.LoadThreads != nil {
-					v.newThreadList().render()
+				if !at.unified && v.threads != nil {
+					v.threads.render()
 				}
 			}
 		})

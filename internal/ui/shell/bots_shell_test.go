@@ -410,8 +410,27 @@ func TestBotDetailPanelNavigation(t *testing.T) {
 	click("Expand Waiting")
 	check("Watch the release checks")
 	click("Ship 1.2")
-	check("Item #1", "Retry or rewrite?", "Mark done", "Start a chat with Alpha")
+	check("Reconnect to load this item’s activity.", "Start a chat with Alpha")
+	if tt.HasText("Reply to item") {
+		t.Fatal("offered to post before the item owner was confirmed")
+	}
+	connected := &itemLinks{App: app, t: t, tt: tt, queued: make(chan func(), 32)}
+	app.PostUI = func(fn func()) { connected.queued <- fn }
+	app.client = newTestLocalClient(t, func(_ context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
+		if req.Method == "bots.items.owner.show" {
+			return map[string]any{"item": map[string]any{"botId": "b1", "number": 1}}, nil
+		}
+		return nil, &orcarpc.RPCError{Code: "unavailable", Message: "Not available in this fixture"}
+	})
+	click("Retry")
+	connected.until("the item question", connected.shows("Retry or rewrite?"))
+	check("Item #1", "Retry or rewrite?", "Reply to item")
 	snapshot(t, tt, "panel-item")
+	app.mu.Lock()
+	app.client = nil
+	app.mu.Unlock()
+	app.InvalidateViews()
+	tt.changed()
 	click("Back to bot home")
 	click("Bot settings")
 	check("Settings", "Agent", "Permissions", "Computer", "Active", "Memory upkeep", "Soul", "Memory", "Tools", "Skills", "When it could not finish")

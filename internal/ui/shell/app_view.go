@@ -54,12 +54,15 @@ const (
 type App struct {
 	// rev is touched on the UI thread after a change of the App: see Refresh.
 	rev rx.Rev
+	// dividerMoved arms the terminal size hold for the current press only.
+	dividerMoved *ui.Signal[bool]
 	// refreshing is set while a refresh asked for has not run yet.
 	refreshing atomic.Bool
 	// titles names the terminals for the sidebar; nil until read after a change.
 	titles       *terminalTitles
 	chatRedraws  sync.Map // of *chatpane.SessionState: a redraw is on its way
 	chatStatuses map[string]chatStatus
+	closedTabs   []closedTab // guarded by mu
 
 	Store          *state.Store
 	Supervisor     *orcad.Supervisor
@@ -571,7 +574,8 @@ func (a *App) UpdateTerminalTitle(handle, title string) {
 
 // HandleAppShortcut routes allowed Cmd/Ctrl shortcuts intercepted while focus is inside a terminal.
 func (a *App) HandleAppShortcut(mods ui.Modifiers, key ui.Key) bool {
-	if mods&ui.Cmd == 0 {
+	reopen := key == ui.KeyT && (mods == ui.Cmd|ui.Shift || mods == ui.Ctrl|ui.Shift)
+	if mods&ui.Cmd == 0 && !reopen {
 		return false
 	}
 	if a.migrationRequired() {
@@ -598,7 +602,11 @@ func (a *App) HandleAppShortcut(mods ui.Modifiers, key ui.Key) bool {
 	case ui.KeyO:
 		a.triggerBrowseProjectFolder()
 	case ui.KeyT:
-		a.createTerminalTabAsync(a.Layout.FocusedPaneID, snap.ActiveWorktreeID)
+		if reopen {
+			a.reopenClosedTab()
+		} else {
+			a.createTerminalTabAsync(a.Layout.FocusedPaneID, snap.ActiveWorktreeID)
+		}
 	case ui.KeyW:
 		a.closeActiveTab()
 	case ui.KeyD:

@@ -243,7 +243,7 @@ func TestBotOldChatGetsTheSessionCLIRulesOnce(t *testing.T) {
 
 	e.m.mu.Lock()
 	rec := e.m.sessions[sid]
-	current := botRulesBody("Old", rec.Bot.BotID, "claude", "gorca", false)
+	current := botTurnPolicy{}.rulesBody("Old", rec.Bot.BotID, "claude", "gorca", false)
 	rec.Bot.RulesHash = botRulesHash(strings.ReplaceAll(current, "`gorca ", "`orca "))
 	e.m.mu.Unlock()
 
@@ -258,6 +258,43 @@ func TestBotOldChatGetsTheSessionCLIRulesOnce(t *testing.T) {
 	e.send(t, ctx, sid, "again")
 	if got := e.lastSend(t).text; strings.Contains(got, "[Orca rules update]") || got != botPersonLabel+"\n```\nagain\n```" {
 		t.Fatalf("second turn after the update: %q", got)
+	}
+}
+
+func TestBotWorkChoicesRefreshLiveTurnAndOpenQuestions(t *testing.T) {
+	e := newMailEnv(t)
+	ctx := withOwnerMessage(context.Background())
+	e.mustCall(t, "bots.items.add", map[string]any{"title": "Choose a region", "callerToolToken": "tt_alpha"})
+	e.mustCall(t, "bots.items.set", map[string]any{"id": "1", "ask": "Paris or Singapore?", "comment": "Deployment decision", "callerToolToken": "tt_alpha"})
+	first := e.srv.botPrefaceForSession(ctx, e.m, e.alphaHome)
+	e.m.mu.Lock()
+	rec := e.m.sessions[e.alphaHome]
+	rec.ProviderSessionID = "ongoing"
+	rec.Bot.RulesHash = first.rulesHash
+	rec.Bot.NeedsPreamble = false
+	rec.Bot.Questions = first.questions
+	rec.Bot.Questions.PersonTurns = 4
+	e.m.mu.Unlock()
+	e.mustCall(t, "bots.update", map[string]any{"botId": e.alpha, "updates": map[string]any{"codeWork": "self", "questions": "chat"}})
+	got := e.srv.botPrefaceForSession(ctx, e.m, e.alphaHome).text
+	for _, want := range []string{"[Orca rules update]", "Do code work yourself", "running worker finishes", "Paris or Singapore?", "ask it again here", "not on the item"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("updated turn missing %q", want)
+		}
+	}
+	for _, stale := range []string{"Delegate code work", "send it to the worker", "bot item add", "--status needs-you", "keep needs-you", "keep on items"} {
+		if strings.Contains(got, stale) {
+			t.Errorf("updated turn kept %q", stale)
+		}
+	}
+}
+
+func TestBotWorkChoicesAreIndependent(t *testing.T) {
+	for _, policy := range []botTurnPolicy{{self: true}, {chat: true}} {
+		rules := policy.rulesBody("Bot", "bot_1", "antigravity", "gorca-dev", false)
+		if strings.Contains(rules, "Delegate code work") == policy.self || strings.Contains(rules, "--status needs-you") == policy.chat {
+			t.Errorf("wrong delegation or question mode for %+v", policy)
+		}
 	}
 }
 
@@ -448,10 +485,10 @@ func TestBotQuietMarker(t *testing.T) {
 // `orca`) and one GOrca's CLI has; the preamble must not mention features later phases bring.
 func TestBotPreambleNamesOnlyRealCommands(t *testing.T) {
 	specs := orcacli.CommandSpecs()
-	want := strings.Count(botDelegationRule("claude")+"\n"+strings.Join(botPreambleTools(), "\n")+"\n"+strings.Join(botPreambleRules("claude", "bot_1", false), "\n")+"\n"+strings.Join(botPreambleGuides(), "\n"), "`orca ")
+	want := strings.Count(botTurnPolicy{}.codeRule("claude")+"\n"+strings.Join(botPreambleTools(), "\n")+"\n"+strings.Join(botTurnPolicy{}.rules("claude", "bot_1", false), "\n")+"\n"+strings.Join(botTurnPolicy{}.guides(), "\n"), "`orca ")
 	for _, cli := range []string{"gorca", "gorca-dev"} {
 		text := strings.Join([]string{
-			buildBotPreamble(botRulesBody("Bot", "bot_1", "claude", cli, false), "# Bot", "- a fact"),
+			buildBotPreamble(botTurnPolicy{}.rulesBody("Bot", "bot_1", "claude", cli, false), "# Bot", "- a fact"),
 			botFirstRunRules,
 		}, "\n")
 		if strings.Contains(text, "`orca ") || regexp.MustCompile(`\borca (bot|repo|worktree|orchestration|automations|skills|webhooks) `).MatchString(text) {
@@ -466,8 +503,8 @@ func TestBotPreambleNamesOnlyRealCommands(t *testing.T) {
 		}
 	}
 	text := strings.Join([]string{
-		buildBotPreamble(botRulesBody("Bot", "bot_1", "claude", "gorca", false), "# Bot", "- a fact"),
-		buildBotRulesUpdate(botRulesBody("Bot", "bot_1", "codex", "gorca", false)),
+		buildBotPreamble(botTurnPolicy{}.rulesBody("Bot", "bot_1", "claude", "gorca", false), "# Bot", "- a fact"),
+		buildBotRulesUpdate(botTurnPolicy{}.rulesBody("Bot", "bot_1", "codex", "gorca", false)),
 		botFirstRunRules,
 	}, "\n")
 	cmds := regexp.MustCompile("`gorca ([^`]+)`").FindAllStringSubmatch(text, -1)

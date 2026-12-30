@@ -166,9 +166,7 @@ func TestBotToolListAndEditor(t *testing.T) {
 	checkReactive(t, tt)
 }
 
-// Only the open tab of the bot panel carries its title, at any width; the others keep their glyph,
-// their name and tooltip, and Home its count of what waits.
-func TestNestedBotPanelTitlesOnlyTheOpenTab(t *testing.T) {
+func TestNestedBotPanelTitlesFitAvailableWidth(t *testing.T) {
 	b := Bot{ID: "a", Name: "Scout", Agent: "claude", WorkspaceID: "folder:a", ChatSessionID: "main"}
 	s := NewState()
 	s.SetBots([]Bot{b})
@@ -186,7 +184,8 @@ func TestNestedBotPanelTitlesOnlyTheOpenTab(t *testing.T) {
 			return m
 		}
 		got := texts()
-		if !got["Home 1"] || got["Chats"] || got["Files"] {
+		wide := width > 320
+		if !got["Home 1"] || got["Chats"] != wide || got["Files"] != wide {
 			t.Fatalf("%gpx, Home open: %v", width, tt.Texts())
 		}
 		for _, name := range []string{"Bot Home", "Bot Chats", "Bot Files"} {
@@ -199,7 +198,7 @@ func TestNestedBotPanelTitlesOnlyTheOpenTab(t *testing.T) {
 		}
 		tt.Frame()
 		got = texts()
-		if !got["Chats"] || got["Home"] || got["Home 1"] || !got["1"] || got["Files"] {
+		if !got["Chats"] || got["Home"] || got["Home 1"] != wide || (!wide && !got["1"]) || got["Files"] != wide {
 			t.Fatalf("%gpx, Chats open: %v", width, tt.Texts())
 		}
 	}

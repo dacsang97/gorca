@@ -224,7 +224,9 @@ func (s *runtimeServer) startRemoteWorker(ctx context.Context, p workerStartPara
 	started = true
 	s.markBotWorkRunning(ctx, dispatchID, taskID)
 	s.orchestrationChanged()
-	return s.remoteStartReceipt(dispatchID, warning), nil
+	receipt := s.remoteStartReceipt(dispatchID, warning)
+	s.addBotWorkTip(ctx, callerSession, "codeWork", receipt)
+	return receipt, nil
 }
 
 // resumeRemoteStart answers --retry-request for a start this Orca already made.

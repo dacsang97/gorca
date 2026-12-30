@@ -43,6 +43,8 @@ type RenderCallbacks struct {
 	// OnChanged runs after the user changed the tree itself: a divider was
 	// dragged or a pane moved.
 	OnChanged func()
+	// OnDividerMove runs for each user edit, before the next layout.
+	OnDividerMove func()
 	// Agent and Shell are followed.
 	Agent func(Tab) string
 	Shell func(Tab) string
@@ -63,7 +65,7 @@ func Render(layout *Layout, cb RenderCallbacks) {
 	}
 	c := ui.Current()
 	w := newWorkbench(layout)
-	drag := &dividerDrag{changed: func() {
+	drag := &dividerDrag{onMove: cb.OnDividerMove, changed: func() {
 		layout.Rev.Touch()
 		if cb.OnChanged != nil {
 			cb.OnChanged()
@@ -103,10 +105,14 @@ func Render(layout *Layout, cb RenderCallbacks) {
 // dividerDrag reports a drag of a divider once, as it ends.
 type dividerDrag struct {
 	held, dirty bool
+	onMove      func()
 	changed     func()
 }
 
 func (d *dividerDrag) moved() {
+	if d.onMove != nil {
+		d.onMove()
+	}
 	if d.dirty = true; !d.held {
 		d.end()
 	}

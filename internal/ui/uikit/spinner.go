@@ -4,13 +4,19 @@ import (
 	"math"
 	"time"
 
-	"github.com/dacsang97/gorca/internal/ui/icons"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-// A spinner turns once a spinTurn.
-const spinTurn = 900 * time.Millisecond
+// Braille frames step at 12 Hz (20 frames = 10 frames + 10 half-lit transitions).
+const (
+	brailleStep   = time.Second / 12
+	brailleFrames = 2 * len(brailleMasks)
+	pulsePeriod   = 1200 * time.Millisecond
+)
+
+// Bit n is dot n+1: 0-2 run down the left column, 3-5 down the right.
+var brailleMasks = [...]uint8{0x0b, 0x19, 0x39, 0x38, 0x3c, 0x34, 0x26, 0x27, 0x07, 0x0f}
 
 var animationsActive = ui.NewSignal(true)
 
@@ -21,9 +27,9 @@ func SetAnimationsActive(active bool) { animationsActive.Set(active) }
 // AnimationsActive reports whether continuous animations run, followed when read in a binding.
 func AnimationsActive() bool { return animationsActive.Get() }
 
-// Spinner renders a turning LoaderCircle, or a still one while the window is unfocused or the desktop
-// asks for less motion. Only its own box paints again: no binding, layout or view code runs as it
-// turns, and spinners share the clock, so they turn together and share frames.
+// Spinner renders Orca's moving braille-dots loader (or a pulsing dot on tiny <=8px badges).
+// While the window is unfocused or ReduceMotion is set, it stands still with all dots lit.
+// Only its own box paints again, and spinners share the clock so they step together.
 func Spinner(size float32, col s.Color) ui.Element {
 	c := ui.Current()
 	el := ui.Box().Style(s.Width(size), s.Height(size), s.NoShrink(true))
@@ -32,40 +38,65 @@ func Spinner(size float32, col s.Color) ui.Element {
 		turning = active
 		el.Repaint()
 	})
-	var path ui.Path
 	return el.Draw(func(p *ui.Painter, r ui.Rect) {
-		if !turning {
-			p.Icon(icons.LoaderCircle, r, col)
+		side := min(r.W, r.H)
+		if side <= 8 {
+			drawPulseDot(p, r, side, col, turning)
 			return
 		}
-		p.AnimationFrame()
-		turn := float64(p.Now().UnixNano()%int64(spinTurn)) / float64(spinTurn)
-		loaderArc(&path, r, float32(turn*2*math.Pi))
-		p.StrokePath(&path, min(r.W, r.H)*2/24, col)
+		if !turning {
+			drawBrailleDots(p, r, side, 0b111111, col)
+			return
+		}
+		p.AnimationFrameRate(12)
+		step := int((p.Now().UnixNano() / int64(brailleStep)) % int64(brailleFrames))
+		idx := step / 2
+		cur := brailleMasks[idx]
+		if step%2 == 0 {
+			drawBrailleDots(p, r, side, cur, col)
+			return
+		}
+		next := brailleMasks[(idx+1)%len(brailleMasks)]
+		drawBrailleDots(p, r, side, cur&next, col)
+		drawBrailleDots(p, r, side, cur^next, col.Alpha(.5))
 	})
 }
 
-// loaderArc lays LoaderCircle's 288° round-capped arc in r, turned by start
-// radians clockwise around r's center. It is drawn as geometry rather than
-// turning the icon's cached bitmap, which drifts off-center on a box that
-// does not sit on whole pixels and blurs the strokes between angles.
-func loaderArc(path *ui.Path, r ui.Rect, start float32) {
-	const segments = 6
-	const sweep = 288 * math.Pi / 180
-	step := float32(sweep / segments)
-	k := float32(4.0 / 3.0 * math.Tan(sweep/(4*segments)))
-	cx, cy := r.X+r.W/2, r.Y+r.H/2
-	rad := min(r.W, r.H) * 9 / 24
-	path.Reset()
-	a := start
-	x0, y0 := cx+rad*float32(math.Cos(float64(a))), cy+rad*float32(math.Sin(float64(a)))
-	path.MoveTo(x0, y0)
-	for range segments {
-		a1 := a + step
-		x1, y1 := cx+rad*float32(math.Cos(float64(a1))), cy+rad*float32(math.Sin(float64(a1)))
-		c1x, c1y := x0-k*rad*float32(math.Sin(float64(a))), y0+k*rad*float32(math.Cos(float64(a)))
-		c2x, c2y := x1+k*rad*float32(math.Sin(float64(a1))), y1-k*rad*float32(math.Cos(float64(a1)))
-		path.CubeTo(c1x, c1y, c2x, c2y, x1, y1)
-		x0, y0, a = x1, y1, a1
+func drawPulseDot(p *ui.Painter, r ui.Rect, side float32, col s.Color, turning bool) {
+	if turning {
+		p.AnimationFrameRate(12)
+		phase := float64(p.Now().UnixNano()%int64(pulsePeriod)) / float64(pulsePeriod)
+		alpha := 0.45 + 0.55*(0.5+0.5*math.Cos(phase*2*math.Pi))
+		col = col.Alpha(float32(alpha))
+	}
+	dot := max(side*0.72, 2)
+	p.Fill(ui.Rect{X: r.X + (r.W-dot)/2, Y: r.Y + (r.H-dot)/2, W: dot, H: dot}, col, dot/2)
+}
+
+// Geometry matches Orca's AgentWorkingBraille.tsx (12x12 box, 2x2 dots with 0.4 corner radius).
+func drawBrailleDots(p *ui.Painter, r ui.Rect, side float32, mask uint8, col s.Color) {
+	if mask == 0 {
+		return
+	}
+	const (
+		box      = 12.0
+		dot      = 2.0
+		corner   = 0.4
+		rowPitch = 10.0 / 3.0
+		top      = (box - (2*rowPitch + dot)) / 2
+	)
+	scale := side / box
+	ox := r.X + (r.W-side)/2
+	oy := r.Y + (r.H-side)/2
+	d := dot * scale
+	rad := corner * scale
+	cols := [2]float32{3 * scale, 7 * scale}
+	for b := range 6 {
+		if mask&(1<<b) == 0 {
+			continue
+		}
+		x := ox + cols[b/3]
+		y := oy + (top+float32(b%3)*rowPitch)*scale
+		p.Fill(ui.Rect{X: x, Y: y, W: d, H: d}, col, rad)
 	}
 }

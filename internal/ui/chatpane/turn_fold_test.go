@@ -7,6 +7,34 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/theme"
 )
 
+func TestBotItemAskOpensItemWithoutOpeningTurn(t *testing.T) {
+	const cmd = `orca bot item set 239 --status needs-you --ask "Which demo?"`
+	rows := []obj{
+		row("u", 1, userMsg("Compare the demos"), inTurn("turn")),
+		row("turn", 2, obj{"kind": "turn", "turnId": "turn", "state": "completed", "outcome": "success", "durationMs": 41000}),
+		row("ask", 3, tool("bash", obj{"command": cmd}, "completed", `{"item":{"number":239,"status":"needs_you","questions":[{"text":"Which demo?"}]}}`), inTurn("turn")),
+	}
+	s := newChat(t, snapshot(t, false, nil, rows...))
+	var opened string
+	s.ItemLinks = func() bool { return true }
+	s.MDOpts.OnLink = func(link string) bool { opened = link; return true }
+	view := pane(t, s, &Callbacks{Palette: theme.Dark, BotName: func() string { return "Scout" }}, 860, 640)
+	view.Frame()
+	if !view.HasText("Needs you") || view.HasText(cmd) {
+		t.Fatalf("collapsed ask: %v", view.Texts())
+	}
+	if err := view.Click("Which demo?"); err != nil || opened != "item:239" {
+		t.Fatalf("open ask: %v, link %q", err, opened)
+	}
+	if err := view.Click("Worked for 41s"); err != nil {
+		t.Fatal(err)
+	}
+	view.Frame()
+	if !view.HasText(cmd) || view.HasText("Needs you") {
+		t.Fatalf("expanded command: %v", view.Texts())
+	}
+}
+
 func TestSettledTurnFoldsIntermediateWorkLikeOrca(t *testing.T) {
 	const turnID = "turn-pr"
 	rows := []obj{

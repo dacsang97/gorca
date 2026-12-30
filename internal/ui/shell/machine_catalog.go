@@ -147,7 +147,8 @@ func readMachineAgents(ctx context.Context, cl *orcarpc.Client, machineID string
 			ID: pr.ID, MachineID: machineID, Name: name, Provider: pr.Agent, Role: pr.Role,
 			WorktreeID: pr.WorktreeID, WorktreeName: pr.WorktreeName, HostKind: pr.HostKind,
 			TerminalHandle: pr.TerminalHandle, SessionID: pr.SessionID, ChatTabID: pr.ChatTabID, ParentID: pr.ParentID,
-			Status: pr.Status, Summary: pr.Summary, Urgency: state.ParseUrgency(pr.Status), UpdatedAt: updatedAt, StateSince: stateSince,
+			CanForkTerminal: pr.CanForkTerminal,
+			Status:          pr.Status, Summary: pr.Summary, Urgency: state.ParseUrgency(pr.Status), UpdatedAt: updatedAt, StateSince: stateSince,
 		})
 	}
 	return agents, activity, nil

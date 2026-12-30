@@ -34,11 +34,15 @@ func imagePaths(images []botGroupImage) []string {
 // host (<store>/<upload>/<name>) of a type agents read inline: any other path, which a paired
 // client may have made up, is refused rather than read for it.
 func (s *runtimeServer) admitGroupImages(paths []string) ([]botGroupImage, error) {
+	return s.admitBotAttachments(paths, true)
+}
+
+func (s *runtimeServer) admitBotAttachments(paths []string, imagesOnly bool) ([]botGroupImage, error) {
 	if len(paths) == 0 {
 		return nil, nil
 	}
 	if len(paths) > groupImagesMax {
-		return nil, botErr("invalid_argument", fmt.Sprintf("A group post takes at most %d images", groupImagesMax))
+		return nil, botErr("invalid_argument", fmt.Sprintf("A message takes at most %d attachments", groupImagesMax))
 	}
 	if s.agentSessions == nil {
 		return nil, botErr("runtime_error", "Images can't be attached right now")
@@ -52,7 +56,10 @@ func (s *runtimeServer) admitGroupImages(paths []string) ([]botGroupImage, error
 	var total int64
 	for _, path := range paths {
 		name := filepath.Base(path)
-		if !filepath.IsAbs(path) || inlineImageMime(name) == "" {
+		if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+			return nil, botErr("invalid_argument", "Invalid attachment path")
+		}
+		if imagesOnly && inlineImageMime(name) == "" {
 			return nil, botErr("invalid_argument", "Group posts take PNG, JPEG, GIF and WebP images: "+name)
 		}
 		st, err := os.Lstat(path)
@@ -71,7 +78,7 @@ func (s *runtimeServer) admitGroupImages(paths []string) ([]botGroupImage, error
 			return nil, botErr("invalid_argument", name+" is larger than 50 MB")
 		}
 		if total += st.Size(); total > groupImagesMaxBytes {
-			return nil, botErr("invalid_argument", "The images of a group post are at most 64 MB together")
+			return nil, botErr("invalid_argument", "Attachments are at most 64 MB together")
 		}
 		images = append(images, botGroupImage{Path: filepath.Join(dir, rel), Name: name, Bytes: st.Size()})
 	}

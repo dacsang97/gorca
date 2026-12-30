@@ -17,11 +17,15 @@ type searchKind uint8
 const (
 	searchProjects searchKind = iota
 	searchActivity
+	searchThreads
 )
 
 func (k searchKind) label() string {
 	if k == searchActivity {
 		return "Search activity"
+	}
+	if k == searchThreads {
+		return "Search threads and tabs"
 	}
 	return "Search projects and workspaces"
 }
@@ -29,6 +33,9 @@ func (k searchKind) label() string {
 func (s *State) searches() searchKind {
 	if s.Activity {
 		return searchActivity
+	}
+	if !s.LegacySidebar && s.ThreadsView {
+		return searchThreads
 	}
 	return searchProjects
 }
