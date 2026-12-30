@@ -573,14 +573,20 @@ func (a *App) setChatOption(sessionID, key, value string, done func(*chatpane.Se
 	}, done)
 }
 
+func (a *App) legacySidebar() bool {
+	a.Sidebar.Rev.Track()
+	return a.Sidebar.LegacySidebar
+}
+
 // chatCallbacks is what the pane of a chat in worktreeID asks of its host.
 func (a *App) chatCallbacks(worktreeID string, p theme.Palette) chatpane.Callbacks {
 	return chatpane.Callbacks{
-		Palette:  p,
-		Offline:  a.offline,
-		OnToast:  a.PostToast,
-		Context:  rx.Derive(func() chatpane.Context { return a.chatContext(a.snapshot(), worktreeID) }).Get,
-		Mentions: func() []uikit.MentionCandidate { return a.chatMentions(worktreeID, p) },
+		Palette:       p,
+		LegacySidebar: a.legacySidebar,
+		Offline:       a.offline,
+		OnToast:       a.PostToast,
+		Context:       rx.Derive(func() chatpane.Context { return a.chatContext(a.snapshot(), worktreeID) }).Get,
+		Mentions:      func() []uikit.MentionCandidate { return a.chatMentions(worktreeID, p) },
 
 		ReadPicture: func(path string) ([]byte, error) { return a.readChatPicture(a.currentActiveMachineID(), path) },
 		OnSend: func(sessionID, messageID, text string, attachments []chatpane.PendingAttachment) {

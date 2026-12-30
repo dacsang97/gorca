@@ -95,6 +95,9 @@ func (s *SessionState) attach(files ...PendingAttachment) int {
 	}
 	room := max(attachmentLimit-len(s.attachments), 0)
 	took := min(room, len(files))
+	if took > 0 && s.pending != nil {
+		s.pending.filesChanged = true
+	}
 	for _, f := range files[:took] {
 		if f.State == nil {
 			f.State = &AttachmentState{}
@@ -139,8 +142,11 @@ func (s *SessionState) removeAttachment(i int) {
 	if i < 0 || i >= len(s.attachments) {
 		return
 	}
-	s.attachments = append(s.attachments[:i:i], s.attachments[i+1:]...)
-	s.Rev.Touch()
+	if s.pending != nil {
+		s.pending.filesChanged = true
+	}
+	s.attachments = slices.Delete(s.attachments, i, i+1)
+	s.FocusComposer()
 }
 
 // noteLocally shows reason above the composer, as a refused send does.
@@ -180,24 +186,29 @@ func (v *view) renderAttachments() {
 		at    int
 	}
 	ui.Show(func() bool { return len(chips.Get()) > 0 }, func() {
-		ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Wrap(true), style.Align(style.Center)).Children(func() {
-			ui.For(chips, func(chip attachmentChip) key { return key{chip.state, chip.at} }, func(chip attachmentChip) {
-				place := func() int {
-					if chip.state == nil {
-						return chip.at
+		pane := v.root.Size()
+		ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(func() float32 {
+			return max(draftPictureSize+6, pane.Get().Height/4)
+		}), style.MarginBottom(8)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Padding(6, 8, 0, 4), style.Gap(8), style.Wrap(true), style.Align(style.Center)).Children(func() {
+				ui.For(chips, func(chip attachmentChip) key { return key{chip.state, chip.at} }, func(chip attachmentChip) {
+					place := func() int {
+						if chip.state == nil {
+							return chip.at
+						}
+						return slices.IndexFunc(s.attachments, func(a PendingAttachment) bool { return a.State == chip.state })
 					}
-					return slices.IndexFunc(s.attachments, func(a PendingAttachment) bool { return a.State == chip.state })
-				}
-				remove := func() { s.removeAttachment(place()) }
-				if at := place(); isPicture(chip.name) && at >= 0 && at < len(s.attachments) {
-					v.renderDraftPicture(s.attachments[at], chip.err, remove)
-					return
-				}
-				glyph, label := icons.Paperclip, chip.name
-				if chip.err != "" {
-					glyph, label = icons.CircleX, chip.name+": "+chip.err
-				}
-				uikit.Tag(label, v.p, uikit.TagProps{Outlined: true, Icon: glyph, Closable: true, OnClose: remove})
+					remove := func() { s.removeAttachment(place()) }
+					if at := place(); isPicture(chip.name) && at >= 0 && at < len(s.attachments) {
+						v.renderDraftPicture(s.attachments[at], chip.err, remove)
+						return
+					}
+					glyph, label := icons.Paperclip, chip.name
+					if chip.err != "" {
+						glyph, label = icons.CircleX, chip.name+": "+chip.err
+					}
+					uikit.Tag(label, v.p, uikit.TagProps{Outlined: true, Icon: glyph, Closable: true, OnClose: remove})
+				})
 			})
 		})
 	})

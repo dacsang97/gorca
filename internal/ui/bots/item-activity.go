@@ -305,7 +305,9 @@ func (v *view) itemPage(number int) {
 		return maxY > 72 && maxY-y > 72
 	}
 
-	ui.Column().Style(fill, style.Height(style.Fill), style.MinHeight(0), style.Background(p.BgBase)).
+	root := ui.Column().Style(fill, style.Height(style.Fill), style.MinHeight(0), style.Background(p.BgBase))
+	pane := root.Size()
+	root.
 		OnScroll(func(ui.ScrollEvent) bool {
 			if closeMentionPicker != nil {
 				closeMentionPicker()
@@ -394,7 +396,7 @@ func (v *view) itemPage(number int) {
 					})
 				})
 
-				v.itemCommentDock(item, number, &closeMentionPicker, jumpToLatest, stepItem)
+				v.itemCommentDock(item, number, &closeMentionPicker, jumpToLatest, stepItem, pane)
 			})
 		})
 }
@@ -1732,7 +1734,7 @@ func (v *view) itemStepper(number int, step func(int)) {
 	})
 }
 
-func (v *view) itemCommentDock(item func() Item, number int, closePicker *func(), onRevealLatest func(), step func(int)) {
+func (v *view) itemCommentDock(item func() Item, number int, closePicker *func(), onRevealLatest func(), step func(int), pane ui.Reader[ui.Size]) {
 	s, d, p := v.s, &v.s.Panel, v.p
 	key := fmt.Sprintf("item-%s-%d", v.botID, number)
 	draft := v.read(func() string { return s.Drafts[key] })
@@ -1795,12 +1797,14 @@ func (v *view) itemCommentDock(item func() Item, number int, closePicker *func()
 		return "Add a comment…"
 	})
 
-	dock := ui.Column().Style(fill, style.Padding(8, 16, 12, 16), style.NoShrink(true))
+	narrow := func() bool { return pane.Get().Width < 288 }
+	dock := ui.Column().Style(fill, style.Padding(8, 16, 12, 16), style.When(narrow, style.PaddingX(12)), style.NoShrink(true))
 	dock.Children(func() {
 		ui.Column().Style(
 			fill,
 			style.Padding(10, 11),
-			style.Gap(7),
+			style.When(narrow, style.Padding(8)),
+			style.Gap(6),
 			style.Radius(14),
 			style.Background(p.ChatComposer),
 			style.BorderWidth(1),
@@ -1847,23 +1851,26 @@ func (v *view) itemCommentDock(item func() Item, number int, closePicker *func()
 				})
 			})
 
+			var field *ui.TextAreaElement
 			if v.cb.OnItemFiles != nil {
 				ui.DynamicOn(files, func(d *itemFileDraft) {
 					if d != nil {
-						v.itemFileChips(key, d.files)
+						ui.ScrollView().Style(fill, style.PaddingRight(8), style.MaxHeight(func() float32 {
+							return max(22, min(128, pane.Get().Height*0.14))
+						})).Children(func() {
+							v.itemFileChips(key, d.files, func() { field.Focus() })
+						})
 					}
 				})
 			}
-			field := v.itemReplyWithOpts(key, draft, placeholder, uikit.FieldBorderless, func() { v.change(reply) }, closePicker)
-			if d.walk != nil && d.walk.focus == "editor" {
-				d.walk.focus = ""
-				ui.Current().After(0, func() { v.answerInBox("") })
-			}
-			if v.cb.OnItemFiles != nil {
-				v.itemFileTransfers(dock, field, scope)
-			}
 
-			ui.Row().Style(fill, style.Gap(6), style.Align(style.Center)).Children(func() {
+			// Move the same editor above the tools when it wraps. Keep it there until
+			// cleared, so gaining the tools' width doesn't make it jump back inline.
+			grown := ui.NewSignal(false)
+			stacked := func() bool {
+				return pane.Get().Width < 520 || grown.Get() || strings.Contains(draft(), "\n")
+			}
+			ui.Row().Style(fill, style.Wrap(true), style.Gap(2), style.Align(style.Center)).Children(func() {
 				if v.cb.PickItemFiles != nil && v.cb.OnItemFiles != nil {
 					uikit.ActionIcon(icons.Plus, p, uikit.ActionIconProps{
 						Title: "Attach files", Tooltip: "Attach files", BoxSize: 26, GlyphSize: 16,
@@ -1876,6 +1883,30 @@ func (v *view) itemCommentDock(item func() Item, number int, closePicker *func()
 							}
 						})
 					})
+				}
+				slot := ui.Column().Style(style.MinWidth(0), style.Grow(2), style.Basis(0),
+					style.When(stacked, style.Order(-1), style.Basis(style.Percent(100))))
+				slot.Children(func() {
+					field = v.itemReplyWithOpts(key, draft, placeholder, uikit.FieldBorderless, func() { v.change(reply) }, closePicker)
+					field.Lines(1, 6).Style(style.LineHeight(20/theme.FontBase), style.Padding(6, 4),
+						style.When(stacked, style.PaddingX(0)),
+						style.MaxHeight(func() float32 { return max(32, min(132, pane.Get().Height/4)) }))
+				})
+				size := field.Size()
+				ui.Watch(func() [2]bool {
+					return [2]bool{draft() == "", size.Get().Height > 40}
+				}, func(state, _ [2]bool) {
+					empty, tall := state[0], state[1]
+					if empty || tall {
+						grown.Set(!empty)
+					}
+				})
+				if d.walk != nil && d.walk.focus == "editor" {
+					d.walk.focus = ""
+					ui.Current().After(0, func() { v.answerInBox("") })
+				}
+				if v.cb.OnItemFiles != nil {
+					v.itemFileTransfers(dock, field, scope)
 				}
 				v.itemStepper(number, step)
 				uikit.ActionIcon(icons.ArrowUp, p, uikit.ActionIconProps{

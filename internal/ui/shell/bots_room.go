@@ -213,9 +213,10 @@ func (a *App) renderBotThread(groupID, thread string, p theme.Palette) {
 	})
 
 	chatpane.RenderGroup(sess, room, chatpane.Callbacks{
-		Palette: p,
-		OnToast: a.PostToast,
-		Member:  picked.Get,
+		Palette:       p,
+		LegacySidebar: a.legacySidebar,
+		OnToast:       a.PostToast,
+		Member:        picked.Get,
 		OnSetMemberOption: func(id, key, value string) {
 			name := "the bot"
 			if b := a.botByID(a.botsMeta.responder); b != nil {

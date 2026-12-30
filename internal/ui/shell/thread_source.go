@@ -127,8 +127,12 @@ func (m *threadSourcePicker) renderTyped(p theme.Palette, bot, busy func() bool)
 	})
 	m.field.OnKeyUp(func(ev ui.KeyEvent) bool {
 		switch ev.Key {
-		case ui.KeyLeft, ui.KeyRight, ui.KeyHome, ui.KeyEnd:
+		case ui.KeyLeft, ui.KeyRight, ui.KeyUp, ui.KeyDown, ui.KeyHome, ui.KeyEnd, ui.KeyPageUp, ui.KeyPageDown:
 			caretMoved()
+		case ui.KeyA:
+			if ev.Mods == ui.Cmd {
+				caretMoved()
+			}
 		}
 		return false
 	})
@@ -146,7 +150,6 @@ func (m *threadSourcePicker) renderTyped(p theme.Palette, bot, busy func() bool)
 
 func (m *threadSourcePicker) stylePanel(panel ui.Element, page *ui.Signal[string], p theme.Palette) {
 	size := m.anchor.Size()
-	window := ui.Current().Size()
 	uikit.StyleMenuPopup(panel, 360, p)
 	panel.Style(s.Width(func() float32 { return size.Get().Width }), s.Padding(6), s.Radius(10), s.BorderWidth(1), s.BorderColor(p.BorderSubtle))
 	if page != nil {
@@ -154,14 +157,14 @@ func (m *threadSourcePicker) stylePanel(panel ui.Element, page *ui.Signal[string
 			if page.Get() == "" {
 				return 168
 			}
-			window.Get()
-			return max(100, min(320, m.anchor.LayoutBounds().Y-14))
+			// PopoverBase caps the panel to the room on the side it actually uses.
+			return 320
 		}))
 	}
 }
 
 func (m *threadSourcePicker) renderAdd(p theme.Palette, busy func() bool) {
-	btn := uikit.ActionIcon(icons.Plus, p, uikit.ActionIconProps{Title: "From an issue, PR or branch", Disabled: busy})
+	btn := uikit.ActionIcon(icons.Plus, p, uikit.ActionIconProps{Size: theme.SizeForm, Title: "From an issue, PR or branch", Disabled: busy})
 	btn.OnClick(func() {
 		m.typed.Set(false)
 		if m.gitRepo() == "" {
@@ -172,7 +175,20 @@ func (m *threadSourcePicker) renderAdd(p theme.Palette, busy func() bool) {
 	})
 	ui.PopoverBase(m.anchor, m.add, func(panel ui.Element) {
 		page := ui.NewSignal("")
+		lastPage := "issue"
 		m.stylePanel(panel, page, p)
+		panel.OnKey(func(ev ui.KeyEvent) bool {
+			if ev.Key != ui.KeyEscape || ev.Mods != 0 {
+				return false
+			}
+			if page.Peek() != "" {
+				page.Set("")
+			} else {
+				m.add.Set(false)
+				m.field.Focus()
+			}
+			return true
+		})
 		ui.DynamicOn(page.Get, func(kind string) {
 			if kind == "" {
 				ui.Text("Link").Style(s.FontSize(theme.FontSM), s.TextColor(p.TextMuted), s.Padding(4, 10))
@@ -192,6 +208,7 @@ func (m *threadSourcePicker) renderAdd(p theme.Palette, busy func() bool) {
 							m.linking.Set(true)
 							return
 						}
+						lastPage = item.kind
 						page.Set(item.kind)
 					}
 					row := ui.ButtonBase().Label(item.label).Disabled(busy).OnClick(open).Style(
@@ -205,7 +222,7 @@ func (m *threadSourcePicker) renderAdd(p theme.Palette, busy func() bool) {
 						}
 					})
 					buttons = append(buttons, row)
-					if i == 0 {
+					if item.kind == lastPage {
 						row.AutoFocus()
 					}
 					row.OnKey(func(ev ui.KeyEvent) bool {

@@ -162,6 +162,16 @@ func TextAreaBuffer(buf *ui.TextBuffer, p theme.Palette, props TextAreaProps) *u
 	return ta
 }
 
+// InsertAltNewline complements the text area's native Shift+Enter in message fields.
+func InsertAltNewline(field *ui.TextAreaElement, k ui.TextKey) bool {
+	if k.Key != ui.KeyEnter || k.Mods&^ui.Shift != ui.Alt {
+		return false
+	}
+	start, end := field.TextSelection()
+	field.ReplaceText(start, end, "\n")
+	return true
+}
+
 func inputMetrics(s theme.Size) (height, fontSize, padX, radius float32) {
 	if s == theme.SizeSM {
 		return theme.ControlSM, theme.FontSM, theme.Space2, theme.RadiusMD

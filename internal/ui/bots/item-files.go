@@ -111,14 +111,17 @@ func (v *view) itemFileTransfers(dock ui.Element, field *ui.TextAreaElement, sco
 	})
 }
 
-func (v *view) itemFileChips(key string, files []ItemAttachment) {
+func (v *view) itemFileChips(key string, files []ItemAttachment, focusEditor func()) {
 	p := v.p
 	ui.Row().Style(fill, style.Wrap(true), style.Gap(5)).Children(func() {
 		for i, f := range files {
-			ui.Row().Style(style.Align(style.Center), style.Gap(4), style.PaddingLeft(6), style.Radius(theme.RadiusSM), style.Background(p.FillTertiary)).Children(func() {
-				ui.Icon(icons.File).Style(square(12), style.TextColor(p.TextSecondary))
-				ui.Text(f.Name).Style(oneLine, style.MaxWidth(140), style.FontSize(theme.FontXS), style.TextColor(p.TextPrimary))
-				uikit.ActionIcon(icons.Close, p, uikit.ActionIconProps{Title: "Remove " + f.Name, Tooltip: "Remove " + f.Name, BoxSize: 22, GlyphSize: 11}).Key(fmt.Sprintf("%s-remove-%d", key, i)).OnClick(func() { v.s.ClearItemFiles(key, files[i:i+1]) })
+			ui.Row().Style(style.MaxWidth(style.Percent(100)), style.Align(style.Center), style.Gap(4), style.PaddingLeft(6), style.Radius(theme.RadiusSM), style.Background(p.FillTertiary)).Children(func() {
+				ui.Icon(icons.File).Style(square(12), style.NoShrink(true), style.TextColor(p.TextSecondary))
+				ui.Text(f.Name).Style(oneLine, style.MinWidth(0), style.Shrink(1), style.MaxWidth(140), style.FontSize(theme.FontXS), style.TextColor(p.TextPrimary))
+				uikit.ActionIcon(icons.Close, p, uikit.ActionIconProps{Title: "Remove " + f.Name, Tooltip: "Remove " + f.Name, BoxSize: 22, GlyphSize: 11}).Key(fmt.Sprintf("%s-remove-%d", key, i)).OnClick(func() {
+					v.s.ClearItemFiles(key, files[i:i+1])
+					focusEditor()
+				})
 			})
 		}
 	})

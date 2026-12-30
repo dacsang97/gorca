@@ -20,8 +20,9 @@ import (
 const attachmentLimit = 20
 
 func (v *view) renderComposer() {
-	ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Padding(4, 16, 14, 16), style.Justify(style.Center),
-		style.When(func() bool { return v.post == nil && v.bot.Get() != "" }, style.Padding(4, 20, 16, 20))).Children(func() {
+	window := v.c.Size()
+	ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Padding(8, 16, 16, 16), style.Justify(style.Center),
+		style.When(func() bool { return window.Get().Width < 640 }, style.PaddingX(12))).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.MaxWidth(contentWidth), style.Gap(8)).Children(func() {
 			v.renderComposerState()
 			v.renderWaiting()
@@ -255,13 +256,12 @@ func (v *view) renderComposerCard() (bar ui.Reader[ui.Size]) {
 	p := v.p
 	// The card's edge stays as it is with the focus in it: the caret says
 	// where the keys go.
-	ui.Column().Style(style.Width(style.Fill), style.Padding(10, 12, 8, 12), style.Gap(6), style.Radius(theme.RadiusXL), style.Background(p.ChatComposer), style.BorderWidth(1), style.BorderColor(p.ChatComposerBorder), p.Elevate(theme.ElevationCard),
-		style.When(func() bool { return v.post == nil && v.bot.Get() != "" }, style.Padding(10, 6, 6, 8), style.Gap(16), style.Background(p.ChatCanvas.Mix(p.TextPrimary, .105)), style.BorderColor(p.TextPrimary.Alpha(.14)))).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Padding(6), style.Radius(theme.RadiusXL), style.Background(p.ChatComposer), style.BorderWidth(1), style.BorderColor(p.ChatComposerBorder), p.Elevate(theme.ElevationCard)).Children(func() {
 		v.renderReplyStrip()
 		v.renderAttachments()
 		v.renderMessageField()
 
-		actions := ui.Row().Style(style.Width(style.Fill), style.Gap(4), style.Align(style.Center))
+		actions := ui.Row().Style(style.Width(style.Fill), style.PaddingTop(2), style.Gap(4), style.Align(style.Center))
 		// The bar's width is the pane's to give, whatever it holds; before
 		// its first layout it is taken to have room.
 		size := actions.Size()
@@ -305,10 +305,27 @@ func (v *view) renderMessageField() {
 		return s.agentLabel(s.f.agentID)
 	})
 	var picker *uikit.MentionPicker
-	minLines := 2
-	if v.post == nil && ui.Untrack(v.bot.Get) != "" {
-		minLines = 5
-	}
+	pane := v.root.Size()
+	window := v.c.Size()
+	withFiles := follow(s, func() bool { return len(s.attachments) > 0 })
+	// Measure the pane, not the transcript: growing the field must not shrink its own limit.
+	type bounds struct{ low, high float32 }
+	height := ui.NewMemo(func() bounds {
+		h := pane.Get().Height
+		if h == 0 {
+			h = window.Get().Height
+		}
+		chrome := float32(100)
+		low := float32(48)
+		if withFiles.Get() {
+			chrome += 70
+		} else if !rx.On(cb.LegacySidebar) {
+			low = min(64, max(48, .6*h-chrome))
+		}
+		// Eight to twenty lines plus vertical padding, yielding sooner in short splits.
+		high := min(408, max(168, .5*h-100), max(48, .6*h-chrome))
+		return bounds{low, high}
+	})
 	field := ui.TextAreaBufferBase(s.composer).Placeholder(func() string {
 		bot := v.bot.Get()
 		switch {
@@ -324,21 +341,28 @@ func (v *view) renderMessageField() {
 		}
 		return "Ask " + name.Get() + " anything"
 	}).
-		Lines(minLines, 10).
-		OnTextKey(func(k ui.TextKey) bool {
-			if picker != nil && picker.Key(k.Key, k.Mods) {
-				return true
-			}
-			s.picks.Key(k.Key, k.Mods)
-			// Shift+Enter breaks the line; plain Enter sends.
-			if k.Key != ui.KeyEnter || k.Mods != 0 {
-				return false
-			}
-			if s.submit(k.Text(), cb) {
-				k.SetText("")
-			}
+		Lines(1, 20)
+	field.OnTextKey(func(k ui.TextKey) bool {
+		if picker != nil && picker.Key(k.Key, k.Mods) {
 			return true
-		}).
+		}
+		s.picks.Key(k.Key, k.Mods)
+		if k.Key == ui.KeyEscape && k.Mods == 0 && s.reply != nil {
+			s.reply = nil
+			s.Rev.Touch()
+			return true
+		}
+		if uikit.InsertAltNewline(field, k) {
+			return true
+		}
+		if k.Key != ui.KeyEnter || (k.Mods != 0 && k.Mods != ui.Cmd) {
+			return false
+		}
+		if s.submit(k.Text(), cb) {
+			k.SetText("")
+		}
+		return true
+	}).
 		OnPaste(func(text string) bool { return text == "" && s.f.takesFiles && v.pasteFiles() }).
 		OnChange(func() {
 			if s.f.notice != "" {
@@ -346,7 +370,9 @@ func (v *view) renderMessageField() {
 			}
 		})
 	field.Label("Message").
-		Style(style.Width(style.Fill), style.Padding(2, 6, 2, 6), style.FontSize(theme.FontMD), style.LineHeight(1.45), style.TextColor(p.TextPrimary), style.PlaceholderColor(p.TextPlaceholder)).
+		Style(style.Width(style.Fill), style.Padding(4, 8), style.FontSize(theme.FontBase), style.FixedLineHeight(20),
+			style.MinHeight(func() float32 { return height.Get().low }), style.MaxHeight(func() float32 { return height.Get().high }),
+			style.TextColor(p.TextPrimary), style.PlaceholderColor(p.TextPlaceholder)).
 		FocusRing(false).Disabled(rx.Not(v.canSend.Get))
 	if cb.Mentions != nil {
 		picker = v.mentionPicker(field)

@@ -75,8 +75,9 @@ type unconfirmedDraft struct {
 	// it held besides the message.
 	full, rest string
 	restPicks  []uikit.MentionPick
-	// files of the total attachments, at the front, are the message's.
-	files, total int
+	// The first files belong to the message unless the user changed the list.
+	files        int
+	filesChanged bool
 }
 
 // sendUnconfirmed is the notice over a message put back unconfirmed.
@@ -753,7 +754,7 @@ func (s *SessionState) sync(offline bool) {
 	if p := s.pending; p != nil && landed {
 		// Only the composer the message was put back into is taken back:
 		// one edited since belongs to the user.
-		if s.composer.String() == p.full && len(s.attachments) == p.total {
+		if !p.filesChanged && s.composer.String() == p.full {
 			if p.reply != nil && s.reply == p.reply {
 				s.reply = nil
 			}
@@ -798,7 +799,7 @@ func (s *SessionState) putBack(restore *draft) {
 	if restore.unconfirmed {
 		s.pending = &unconfirmedDraft{
 			reply: restore.reply, id: restore.id, full: text, rest: rest, restPicks: restPicks,
-			files: len(restore.attachments), total: len(s.attachments),
+			files: len(restore.attachments),
 		}
 	}
 }

@@ -254,7 +254,10 @@ func (a *App) renderThreadLauncher(l *threadLauncher, p theme.Palette) {
 		if ev.Key != ui.KeyEscape || ev.Mods != 0 {
 			return false
 		}
-		if linking.Peek() && !terminal() && !bot() {
+		if picker.typed.Peek() {
+			// The # list leaves focus in the editor, so Escape reaches the page first.
+			picker.typed.Set(false)
+		} else if linking.Peek() && !terminal() && !bot() {
 			picker.unlink()
 		} else if file.Peek() {
 			file.Set(false)
@@ -310,19 +313,27 @@ func (a *App) renderThreadLauncher(l *threadLauncher, p theme.Palette) {
 					}
 					renderRecentThreadProjects(choices.Get, workspace, busy, p, actions)
 				})
-				picker.anchor = ui.Column().Style(s.Width(s.Fill), s.Background(p.BgSurface), s.BorderWidth(1), s.BorderColor(p.InputBorder), s.Radius(12), s.Padding(6), s.Gap(6), s.MarginBottom(8))
+				picker.anchor = ui.Column().Style(s.Width(s.Fill), s.Background(p.BgSurface), s.BorderWidth(1), s.BorderColor(p.InputBorder), s.Radius(12), s.Padding(6), s.MarginBottom(8))
 				picker.anchor.Children(func() {
 					ui.Show(terminal, func() {
-						ui.Row().Style(s.Width(s.Fill), s.Padding(4, 8), s.Align(s.Center)).Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Padding(4, 8, 8, 8), s.Align(s.Center)).Children(func() {
 							ui.Text("$").Style(s.FontSize(theme.FontSM), s.TextColor(p.TextPrimary))
 							cmd := uikit.Input(command, p, uikit.InputProps{Label: "Command to run", Placeholder: "Command to run (optional)", Variant: uikit.FieldBorderless, Grow: true, AutoFocus: true, Size: theme.SizeSM, Disabled: busy})
-							cmd.OnSubmit(submit)
+							cmd.OnKey(func(k ui.KeyEvent) bool {
+								if k.Key != ui.KeyEnter || k.Mods&ui.Shift != 0 || cmd.Composing() {
+									return false
+								}
+								if !k.Repeat {
+									submit()
+								}
+								return true
+							})
 							focusComposer = func() { cmd.Focus() }
 						})
 					})
 					ui.Show(rx.Not(terminal), func() {
 						ui.Show(func() bool { return linking.Get() && !bot() }, func() {
-							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.MarginBottom(6)).Children(func() {
 								ui.DynamicOn(picker.linked.Get, func(item threadSourceRow) {
 									if item.token == "" {
 										uikit.Input(source, p, uikit.InputProps{Label: "Source", Placeholder: "Issue, PR or branch", Variant: uikit.FieldBorderless, Grow: true, AutoFocus: true, Disabled: busy})
@@ -334,7 +345,11 @@ func (a *App) renderThreadLauncher(l *threadLauncher, p theme.Palette) {
 								uikit.ActionIcon(icons.Close, p, uikit.ActionIconProps{Title: "Remove source", Disabled: busy}).OnClick(picker.unlink)
 							})
 						})
-						field := uikit.TextAreaBuffer(&l.prompt, p, uikit.TextAreaProps{Label: "Message", Placeholder: "Describe a task", Height: 56, Variant: uikit.FieldBorderless, Disabled: busy})
+						field := ui.TextAreaBufferBase(&l.prompt).Placeholder("Describe a task").Lines(1, 10)
+						field.Label("Message").AutoFocus().FocusRing(false).Disabled(busy).Style(
+							s.Width(s.Fill), s.MinHeight(64), s.Padding(4, 8), s.FontSize(theme.FontMD), s.LineHeight(20/theme.FontMD),
+							s.TextColor(p.TextPrimary), s.PlaceholderColor(p.TextMuted),
+						)
 						picker.field = field
 						focusComposer = func() { field.Focus() }
 						picker.renderTyped(p, bot, busy)
@@ -342,19 +357,25 @@ func (a *App) renderThreadLauncher(l *threadLauncher, p theme.Palette) {
 							if picker.typed.Peek() && picker.key != nil && picker.key(k) {
 								return true
 							}
-							if k.Key == ui.KeyEnter && k.Mods == 0 {
+							if uikit.InsertAltNewline(field, k) {
+								return true
+							}
+							if k.Key == ui.KeyEnter && (k.Mods == 0 || k.Mods == ui.Cmd) {
 								submit()
 								return true
 							}
 							return false
-						}).AutoFocus().Style(s.Padding(6, 8))
+						}).OnKey(func(k ui.KeyEvent) bool {
+							// Holding Enter to choose a source must not also send it.
+							return k.Repeat && k.Key == ui.KeyEnter && (k.Mods == 0 || k.Mods == ui.Cmd)
+						})
 					})
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.When(rx.Not(terminal), s.PaddingTop(2))).Children(func() {
 						ui.Show(func() bool { return workspace.Get() != "" && !bot() && !terminal() && !linking.Get() }, func() {
 							picker.renderAdd(p, busy)
 						})
 						ui.Box().Style(s.Grow(1))
-						uikit.Select(contact, contacts, p, uikit.SelectProps[threadContact]{Label: "Agent or bot", Size: theme.SizeSM, Disabled: busy, Text: func() string {
+						uikit.Select(contact, contacts, p, uikit.SelectProps[threadContact]{Label: "Agent or bot", Size: theme.SizeSM, Block: true, Disabled: busy, Text: func() string {
 							for _, o := range contacts() {
 								if o.Value == contact.Get() {
 									return o.Label
@@ -364,8 +385,10 @@ func (a *App) renderThreadLauncher(l *threadLauncher, p theme.Palette) {
 						}, OnChange: func(threadContact) {
 							picker.reset()
 							file.Set(false)
-						}}).Style(s.MaxWidth(s.Percent(65)), s.BorderWidth(0), s.Background(s.Transparent))
-						uikit.Button("", p, uikit.ButtonProps{Icon: icons.ArrowUp, Label: "Send", Tooltip: "Send", Variant: uikit.BtnPrimary, Disabled: blocked, Loading: busy}).Style(s.Radius(20)).OnClick(submit)
+							focusComposer()
+						}}).Style(s.Width(s.Auto), s.MaxWidth(s.Percent(65)), s.Shrink(1), s.BorderWidth(0), s.Background(s.Transparent))
+						uikit.Button("", p, uikit.ButtonProps{Size: theme.SizeForm, Icon: icons.ArrowUp, Label: "Send", Tooltip: "Send", Variant: uikit.BtnPrimary, Disabled: blocked, Loading: busy}).
+							Style(s.Radius(theme.RadiusPill), s.NoShrink(true), s.When(rx.Not(terminal), s.MarginLeft(4))).OnClick(submit)
 					})
 				})
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
