@@ -19,9 +19,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Both guest toolkits run this iDroid. It is the merge of tiann/iDroid#5363, which lets a guest look
-  # up a process by name (kern.proc.pid); no iDroid release has it yet.
-  IDROID_COMMIT: c2d736b7f81a0e3733384ff11d42b9d424bc6261
+  # Both guest toolkits run this iDroid. It is the merge of tiann/iDroid#5544, which lets a guest bind
+  # Unix sockets with long paths. tiann/iDroid#5363 (kern.proc.pid by name) is in it too.
+  IDROID_COMMIT: 04c92f9e0513bcb05c3620bcc31aba823d99deb6
   XCODE_ARCHIVE_SHA256: c04a30720cd197c880d288b67346fccc023b634e8106d0053c4f115c22db745d
   XCODE_EXTRAS_SHA256: d3fcf4389ee0edd6821f0884a521d584800cf27ec87fbd7c8c39c7f52e9a3576
 
