@@ -7,6 +7,27 @@ import (
 	"github.com/dacsang97/gorca/internal/state"
 )
 
+func TestThreadWakeLocalClock(t *testing.T) {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spring := time.Date(2026, time.March, 8, 0, 0, 0, 0, loc)
+	for _, clock := range []string{"02:30", "00:00", "24:01", "9:30", "23:60"} {
+		if !threadWakeTime(spring, clock, spring).IsZero() {
+			t.Fatalf("accepted invalid or past time %s", clock)
+		}
+	}
+	fall := time.Date(2026, time.November, 1, 0, 0, 0, 0, loc)
+	if got := threadWakeTime(fall, "01:30", fall.Add(105*time.Minute)); !got.Equal(fall.Add(150 * time.Minute)) {
+		t.Fatalf("missed repeated hour: %v", got)
+	}
+	monday := threadMorning(spring, true)
+	if monday.Weekday() != time.Monday || monday.Hour() != 9 || monday != threadMorning(spring, false) || threadMorning(monday, true) != monday.AddDate(0, 0, 7) {
+		t.Fatalf("wrong local Monday: %v", monday)
+	}
+}
+
 func TestThreadChoiceIdentityAndRestore(t *testing.T) {
 	var s State
 	now := time.Unix(123456, 0)

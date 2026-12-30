@@ -14,6 +14,91 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestThreadUnifiedSwitchAndCustomWake(t *testing.T) {
+	s := NewState()
+	rows := []Thread{
+		{ThreadHome: true, Agent: state.AgentItem{Name: "Design review", SessionID: "a", Provider: "codex", Urgency: state.UrgencyDone}},
+		{ThreadHome: true, Agent: state.AgentItem{Name: "Audio prototype", SessionID: "b", Provider: "omp", Urgency: state.UrgencyWorking}},
+		{Agent: state.AgentItem{Name: "Release checklist", SessionID: "c", WorktreeID: "wt", Provider: "omp", Urgency: state.UrgencyBlocked}, WorkspaceName: "Website"},
+	}
+	var opened string
+	tt := newTester(t, func() {
+		ui.Current().SetTheme(theme.Dark.UITheme())
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.Dark.BgBase)).Children(func() {
+			ui.Column().Style(style.Width(320), style.Height(style.Fill)).Children(func() {
+				Render(s, nil, withSnap(state.Snapshot{}, Callbacks{Palette: theme.Dark,
+					LoadThreads:    func([]MachineCatalog) ([]Thread, bool) { return rows, false },
+					OnOpenThread:   func(r Thread) { opened = r.Agent.SessionID },
+					OnLaunchThread: func(machine, wt string) { opened = "launch:" + machine + ":" + wt },
+				}))
+			})
+		})
+	}, 800, 680)
+	tt.Frame()
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	capture := func(name string) {
+		if dir := os.Getenv("GORCA_RENDER_SNAPSHOT_DIR"); dir != "" {
+			f, err := os.Create(filepath.Join(dir, name+".png"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			if err := png.Encode(f, tt.Image()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	click("Show Threads")
+	if !s.ThreadsView || !tt.HasText("Release checklist") || tt.HasText("Open Project Folder…") {
+		t.Fatal(tt.Texts())
+	}
+	click("New thread")
+	if opened != "launch::" {
+		t.Fatal(opened)
+	}
+	click("Thread display")
+	click("Group threads by Agent status")
+	tt.Advance(time.Second)
+	tt.Frame()
+	capture("unified")
+	if _, ok := tt.Find("Mark as done: Audio prototype"); ok {
+		t.Fatal("running agent can be archived")
+	}
+	if _, ok := tt.Find("Mark as done: Release checklist"); ok {
+		t.Fatal("a pending question can be archived")
+	}
+	click("Snooze: Design review")
+	for _, label := range []string{"15 minutes", "1 hour", "3 hours", "Tomorrow"} {
+		if !tt.HasText(label) {
+			t.Fatalf("missing %s: %v", label, tt.Texts())
+		}
+	}
+	click("Custom…")
+	tt.Advance(time.Second)
+	tt.Frame()
+	capture("custom-wake")
+	click("Snooze")
+	if !tt.HasText("Snoozed") || tt.HasText("Open thread: Design review") {
+		t.Fatal(tt.Texts())
+	}
+	click("Expand Snoozed threads")
+	click("Wake thread: Design review")
+	click("Open thread: Design review")
+	if opened != "a" {
+		t.Fatalf("woke wrong conversation: %s", opened)
+	}
+	click("Show Workspaces")
+	if s.ThreadsView || !tt.HasText("Design review") || !tt.HasText("Audio prototype") {
+		t.Fatal(tt.Texts())
+	}
+}
+
 func TestThreadHomeMachinePickerAndPreview(t *testing.T) {
 	s := NewState()
 	var launches []string
@@ -72,9 +157,10 @@ func TestThreadHomeMachinePickerAndPreview(t *testing.T) {
 
 func TestThreadsTimelineAndOwnerChoices(t *testing.T) {
 	s := NewState()
+	s.LegacySidebar = true
 	at := time.Now().Add(-5 * time.Minute)
 	working := Thread{
-		Agent:         state.AgentItem{Name: "Live request", MachineID: "local", WorktreeID: "docs", SessionID: "shared", Urgency: state.UrgencyWorking},
+		Agent:         state.AgentItem{Name: "Live request", MachineID: "local", WorktreeID: "docs", SessionID: "shared", Urgency: state.UrgencyDone},
 		WorkspaceName: "Documentation", Latest: at,
 	}
 	blocked := Thread{
@@ -175,7 +261,7 @@ func TestThreadsTimelineAndOwnerChoices(t *testing.T) {
 	if opened != (ThreadKey{}) {
 		t.Fatalf("close must not open the thread: %+v", opened)
 	}
-	if err := tester.Click("Move to Done: Live request"); err != nil {
+	if err := tester.Click("Mark as done: Live request"); err != nil {
 		t.Fatal(err)
 	}
 	tester.Frame()
@@ -196,7 +282,7 @@ func TestThreadsTimelineAndOwnerChoices(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := tester.Click("Reopen thread: Live request"); err != nil {
+	if err := tester.Click("Mark as not done: Live request"); err != nil {
 		t.Fatal(err)
 	}
 	tester.Frame()
@@ -213,7 +299,7 @@ func TestThreadsTimelineAndOwnerChoices(t *testing.T) {
 		t.Fatal(err)
 	}
 	tester.Frame()
-	if err := tester.ChooseMenuItem("Snooze · 1 hour"); err != nil {
+	if err := tester.ChooseMenuItem("Snooze", "1 hour"); err != nil {
 		t.Fatal(err, tester.Menu())
 	}
 	tester.Frame()

@@ -52,13 +52,14 @@ type HelperStatus struct {
 type State struct {
 	Rev rx.Rev
 
-	ActiveTab    Tab
-	ThemeMode    theme.Mode
-	FontSize     int
-	ShowAppRail  bool
-	SSHTargets   []orcarpc.SSHTarget
-	WSLDistros   []orcarpc.WSLDistro
-	SavedRemotes []orcarpc.SavedRemoteSummary
+	ActiveTab     Tab
+	ThemeMode     theme.Mode
+	FontSize      int
+	ShowAppRail   bool
+	LegacySidebar bool
+	SSHTargets    []orcarpc.SSHTarget
+	WSLDistros    []orcarpc.WSLDistro
+	SavedRemotes  []orcarpc.SavedRemoteSummary
 	// MachineNames holds the labels the user gave saved machines in GOrca,
 	// by machine ID.
 	MachineNames   map[string]string
@@ -215,6 +216,7 @@ type Callbacks struct {
 	OnChangeTheme       func(mode theme.Mode)
 	OnChangeFontSize    func(size int)
 	OnChangeShowAppRail func(show bool)
+	OnUnifiedSidebar    func(enabled bool)
 	OnAddSSH            func(target orcarpc.SSHTarget)
 	OnUpdateSSH         func(target orcarpc.SSHTarget)
 	OnConnectSSH        func(id string)

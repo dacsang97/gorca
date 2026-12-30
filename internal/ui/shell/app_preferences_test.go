@@ -44,6 +44,43 @@ func TestAppPreferencesStayWithThisApp(t *testing.T) {
 	}
 }
 
+func TestExperimentalUnifiedSidebar(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "gorca-preferences.json")
+	for _, label := range []string{"On", "Off"} {
+		app := NewApp(state.NewStore(nil), nil, "")
+		app.PreferencesPath = path
+		app.LoadAppPreferences()
+		if app.Sidebar.LegacySidebar != (label == "Off") {
+			t.Fatalf("expected unified sidebar %s at launch", label)
+		}
+		defer app.StopSettingsWatch()
+		tester := newAppTester(app, app.View, 1080, 800)
+		tester.Frame()
+		app.openSettings()
+		tester.Frame()
+		if err := tester.Click("Experimental"); err != nil {
+			t.Fatal(err, tester.Texts())
+		}
+		tester.Frame()
+		if !tester.HasText("Unified sidebar") {
+			t.Fatal(tester.Texts())
+		}
+		if err := tester.Click(label); err != nil {
+			t.Fatal(err, tester.Texts())
+		}
+		tester.Frame()
+		if app.Sidebar.LegacySidebar != (label == "On") {
+			t.Fatalf("sidebar did not switch from %s during the session", label)
+		}
+	}
+	next := NewApp(state.NewStore(nil), nil, "")
+	next.PreferencesPath = path
+	next.LoadAppPreferences()
+	if next.Sidebar.LegacySidebar {
+		t.Fatal("re-enabled unified sidebar did not survive relaunch")
+	}
+}
+
 func TestThreadPreferencesSurviveRelaunch(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "gorca-preferences.json")
 	app := NewApp(state.NewStore(nil), nil, "")

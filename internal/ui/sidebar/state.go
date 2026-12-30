@@ -20,12 +20,14 @@ type State struct {
 	Activity      bool
 	activityQuery string
 	// threadFolds are the status sections of Threads toggled from their default.
-	threadFolds map[threadGroup]bool
+	threadFolds    map[threadGroup]bool
+	threadSections map[string]bool
 
 	optionsOpen, statusOpen   *ui.Signal[bool]
 	threadDisplayOpen         *ui.Signal[bool]
 	deleteThreadOpen          *ui.Signal[bool]
 	deleteThreadTarget        Thread
+	threadSnooze              threadSnoozeForm
 	threadPickerOpen          *ui.Signal[bool]
 	threadPickerQuery         *ui.Signal[string]
 	optionsPage, projectQuery *ui.Signal[string]
@@ -88,6 +90,7 @@ func NewState() *State {
 		focusWanted:       ui.NewSignal(0),
 		removeOpen:        ui.NewSignal(false),
 		deleteThreadOpen:  ui.NewSignal(false),
+		threadSnooze:      newThreadSnoozeForm(),
 		renameName:        ui.NewSignal(""),
 		renameOpen:        ui.NewSignal(false),
 		machineRename:     uikit.NewMachineRename(),

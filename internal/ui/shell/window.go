@@ -33,7 +33,7 @@ func (a *App) View() {
 	ui.Show(func() bool { a.rev.Track(); return a.migrationRequired() }, func() { a.renderMigrationSetup(p) }, func() {
 		inSettings := func() bool { return a.section() == apprail.SectionSettings }
 		// The shortcuts of the workspace must not act on tabs a page or a dialog covers.
-		ui.Show(func() bool { a.Bots.Rev.Track(); return !inSettings() && a.Bots.NewBot == nil }, a.workspaceShortcuts)
+		ui.Show(func() bool { a.Bots.Rev.Track(); return !inSettings() && a.section() != threadLauncherSection && a.Bots.NewBot == nil }, a.workspaceShortcuts)
 		a.renderBackgroundBrowsers()
 		ui.Row().Group().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.BgChrome)).ObserveInput(func(ev ui.InputEvent) {
 			// ObserveInput follows the hit, not the captured grip. Clear on
@@ -171,12 +171,25 @@ func (a *App) renderMain(p theme.Palette) {
 					return !a.sidebarCollapsed() && !a.Sidebar.Activity
 				}
 				bots.Render(a.Bots, cb)
-			}, func() { a.renderWorkspaceArea(p) })
+			}, func() {
+				ui.DynamicOn(func() *threadLauncher {
+					if a.section() == threadLauncherSection {
+						return a.threads.launcher
+					}
+					return nil
+				}, func(launcher *threadLauncher) {
+					if launcher != nil {
+						a.renderThreadLauncher(launcher, p)
+					} else {
+						a.renderWorkspaceArea(p)
+					}
+				})
+			})
 		},
 	).Collapsed(a.sidebarCollapsed)
 	split.OnChange(a.onDividerMove)
 	ui.Effect(func() {
-		panel := a.rightPanelOpen()
+		panel := a.section() != threadLauncherSection && a.rightPanelOpen()
 		if inBots() {
 			a.Bots.Rev.Track()
 			panel = a.Bots.HasDetail() && !a.Bots.Panel.Hidden

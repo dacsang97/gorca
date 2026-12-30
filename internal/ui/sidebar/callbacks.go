@@ -53,9 +53,13 @@ type Callbacks struct {
 	// LoadThreads returns the threads known now and whether more are loading.
 	// The sidebar calls it after each change while Projects shows, never from a
 	// binding, so it may start a load.
-	LoadThreads func([]MachineCatalog) ([]Thread, bool)
+	LoadThreads      func([]MachineCatalog) ([]Thread, bool)
+	ThreadTabs       func(machineID, workspaceID string) []ThreadTab
+	OnOpenThreadTab  func(ThreadTab)
+	OnCloseThreadTab func(ThreadTab)
 	// OnStartThread starts a chat in a workspace of a machine and opens it. An empty workspace is
-	// the machine's Home, and an empty machine the active one. StartingThread reports one on its way.
+	// the machine's Home, and an empty machine is local.
+	OnLaunchThread func(machineID, worktreeID string)
 	OnStartThread  func(machineID, worktreeID string)
 	StartingThread func() bool
 

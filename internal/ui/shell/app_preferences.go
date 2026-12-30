@@ -64,6 +64,7 @@ func (a *App) LoadAppPreferences() {
 	}
 	if prefs.Sidebar != nil && a.Sidebar != nil {
 		a.Sidebar.Preferences = *prefs.Sidebar
+		a.settings.LegacySidebar = prefs.Sidebar.LegacySidebar
 		if a.Bots != nil {
 			a.Bots.Folded = prefs.Sidebar.BotsFolded
 		}

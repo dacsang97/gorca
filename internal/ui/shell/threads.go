@@ -21,6 +21,7 @@ type threadState struct {
 	pending map[sidebar.ThreadKey]bool
 	// Only read and advanced on the desktop UI thread.
 	openSequence uint64
+	launcher     *threadLauncher
 	// starting is set while a new thread is being created.
 	starting atomic.Bool
 }
@@ -512,38 +513,44 @@ func (a *App) removeThreadAgent(ag state.AgentItem) {
 	}
 }
 
-func createThread(ctx context.Context, host *orcarpc.Client, wtID string) (orcarpc.AgentHistoryThread, error) {
+func threadAgents(ctx context.Context, host *orcarpc.Client) ([]orcarpc.RegisteredAgent, string, error) {
 	agents, err := host.AgentSessionAgents(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	agents = slices.DeleteFunc(agents, func(candidate orcarpc.RegisteredAgent) bool {
+		return !candidate.Runnable() || candidate.Key() == ""
+	})
+	if len(agents) == 0 {
+		return nil, "", errors.New("no chat agent is installed on this host")
+	}
+	preferred := agents[0].Key()
+	if len(agents) > 1 {
+		settings, _ := host.AgentPermissions(ctx)
+		if slices.ContainsFunc(agents, func(candidate orcarpc.RegisteredAgent) bool { return candidate.Key() == settings.DefaultAgent }) {
+			preferred = settings.DefaultAgent
+		}
+	}
+	return agents, preferred, nil
+}
+
+func createThread(ctx context.Context, host *orcarpc.Client, wtID string) (orcarpc.AgentHistoryThread, error) {
+	_, agent, err := threadAgents(ctx, host)
 	if err != nil {
 		return orcarpc.AgentHistoryThread{}, err
 	}
-	var preferred, agent string
-	if len(agents) > 1 {
-		settings, _ := host.AgentPermissions(ctx)
-		preferred = settings.DefaultAgent
-	}
-	for _, candidate := range agents {
-		if !candidate.Runnable() || candidate.Key() == "" {
-			continue
-		}
-		if candidate.Key() == preferred || preferred == "" {
-			agent = candidate.Key()
-			break
-		}
-		if agent == "" {
-			agent = candidate.Key()
-		}
-	}
-	if agent == "" {
-		return orcarpc.AgentHistoryThread{}, errors.New("no chat agent is installed on this host")
-	}
+	return createThreadWithPrompt(ctx, host, wtID, agent, "")
+}
+
+func createThreadWithPrompt(ctx context.Context, host *orcarpc.Client, wtID, agent, prompt string) (orcarpc.AgentHistoryThread, error) {
 	if wtID == "" {
+		var err error
 		wtID, err = host.ThreadHome(ctx)
 		if err != nil {
 			return orcarpc.AgentHistoryThread{}, err
 		}
 	}
-	res, err := host.AgentSessionCreate(ctx, orcarpc.AgentSessionCreateParams{WorktreeID: wtID, Agent: agent})
+	res, err := host.AgentSessionCreate(ctx, orcarpc.AgentSessionCreateParams{WorktreeID: wtID, Agent: agent, FirstMessage: prompt})
 	if err != nil {
 		return orcarpc.AgentHistoryThread{}, err
 	}
@@ -555,6 +562,10 @@ func createThread(ctx context.Context, host *orcarpc.Client, wtID string) (orcar
 // The picker resolves the active host before dispatch. An empty machine ID
 // means local, including when opening its Home from another machine.
 func (a *App) startThread(machineID, wtID string) {
+	a.startThreadChat(machineID, wtID, "", "")
+}
+
+func (a *App) startThreadChat(machineID, wtID, agent, prompt string) {
 	if !a.threads.starting.CompareAndSwap(false, true) {
 		return
 	}
@@ -566,7 +577,11 @@ func (a *App) startThread(machineID, wtID string) {
 		var chat orcarpc.AgentHistoryThread
 		err := a.withMachineClient(ctx, machineID, func(ctx context.Context, host *orcarpc.Client) error {
 			var err error
-			chat, err = createThread(ctx, host, wtID)
+			if agent == "" {
+				chat, err = createThread(ctx, host, wtID)
+			} else {
+				chat, err = createThreadWithPrompt(ctx, host, wtID, agent, prompt)
+			}
 			return err
 		})
 		if err == nil {

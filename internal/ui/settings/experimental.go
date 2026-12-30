@@ -9,6 +9,18 @@ import (
 
 func (v *view) experimentalPage() {
 	s, p := v.s, v.p
+	uikit.SectionGroup("Navigation", "", p, func() {
+		uikit.SettingRow("Unified sidebar", "Threads and workspaces share one sidebar list, and New opens a start page instead of the create dialog. Replaces the Threads section. Thread history stays on this computer.", nil, p, func() {
+			unified, changed := choice(v, func() bool { return !s.LegacySidebar }, func(on bool) {
+				s.LegacySidebar = !on
+				if v.cb.OnUnifiedSidebar != nil {
+					v.cb.OnUnifiedSidebar(on)
+				}
+			})
+			uikit.Switch(unified, p, uikit.SwitchProps{Label: "Unified sidebar", ShowState: true, OnChange: changed})
+		})
+	})
+
 	supported := orcad.ProgramResumeSupported()
 	profile := ui.NewMemo(func() string { return v.rt.Get().UserDataDir })
 	// The setting is a file: it is read as the page opens and after a change.
