@@ -26,19 +26,18 @@ type projectMembersDialog struct {
 	url     *ui.Signal[string]
 	initGit *ui.Signal[bool]
 
-	mode      string // Fixed, as the parent and the client are
-	rev       rx.Rev // Of the fields below
-	busy      bool
-	loading   bool
-	errText   string
-	parent    state.Project
-	repos     []orcarpc.RepoInfo
-	members   []state.Project
-	selected  map[string]bool
-	detached  map[string]bool
-	canBrowse bool
-	client    *orcarpc.Client
-	scanID    int
+	mode     string // Fixed, as the parent and the client are
+	rev      rx.Rev // Of the fields below
+	busy     bool
+	loading  bool
+	errText  string
+	parent   state.Project
+	repos    []orcarpc.RepoInfo
+	members  []state.Project
+	selected map[string]bool
+	detached map[string]bool
+	client   *orcarpc.Client
+	scanID   int
 }
 
 func newProjectMembersDialog(mode string, parent state.Project) *projectMembersDialog {
@@ -58,7 +57,6 @@ func newProjectMembersDialog(mode string, parent state.Project) *projectMembersD
 
 func (a *App) newProjectMembersDialog(client *orcarpc.Client, project state.Project, mode string) *projectMembersDialog {
 	d := newProjectMembersDialog(mode, project)
-	d.canBrowse = client.Local != nil && a.BrowseFolder != nil
 	d.client = client
 	return d
 }
@@ -125,26 +123,22 @@ func (a *App) currentProjectDialog(d *projectMembersDialog) bool {
 }
 
 func (a *App) browseProjectMember(d *projectMembersDialog) {
-	if !d.canBrowse || d.busy {
+	if d.busy {
 		return
 	}
-	browse := a.BrowseFolder
-	go func() {
-		path, err := browse()
-		a.postUI(func() {
-			if !a.currentProjectDialog(d) || d.busy {
-				return
-			}
-			if err != nil {
-				d.errText = err.Error()
-			} else if path != "" {
-				d.path.Set(path)
-				d.errText = ""
-			}
-			d.rev.Touch()
-			a.InvalidateViews()
-		})
-	}()
+	start := strings.TrimSpace(d.path.Peek())
+	if start == "" {
+		start = d.parent.Path
+	}
+	a.chooseHostFolder(a.currentActiveMachineID(), start, func(path string) {
+		if !a.currentProjectDialog(d) || d.busy {
+			return
+		}
+		d.path.Set(path)
+		d.errText = ""
+		d.rev.Touch()
+		a.InvalidateViews()
+	})
 }
 
 func (a *App) scanProjectMembers(d *projectMembersDialog) {

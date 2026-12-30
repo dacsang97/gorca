@@ -2,7 +2,6 @@ package shell
 
 import (
 	"context"
-	"errors"
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
@@ -141,7 +140,7 @@ func (a *App) sidebarCallbacks(p theme.Palette) sidebar.Callbacks {
 		},
 		OnOpenMachineProject: func(id string, project state.Project) {
 			a.SetActiveSection(apprail.SectionWorkspaces)
-			a.openMachineProject(id, project)
+			a.openWorkspaceForm(id, project)
 		},
 		OnRenameMachine: a.renameMachine,
 		OnConnectMachine: func(id string) {
@@ -149,13 +148,12 @@ func (a *App) sidebarCallbacks(p theme.Palette) sidebar.Callbacks {
 				a.OnActivateMachine(MachineActivation{MachineID: id})
 			}
 		},
-		OnCreateSpace: func(repoID, name, baseBranch string, gitWorktree bool, finish func(error) bool) {
-			if cl := a.Client(); cl != nil {
-				go a.createSpace(cl, repoID, name, baseBranch, gitWorktree, finish)
-			} else {
-				finish(errors.New("Connect to a machine before creating a workspace."))
-			}
-		},
+		OnCreateSpace:        func(ask sidebar.NewSpace, finish func(error) bool) { go a.createSpace(ask, finish) },
+		OnNewSpaceTarget:     func(id string, project state.Project) { go a.loadNewSpaceChoices(id, project) },
+		Hosts:                a.projectHosts,
+		OnConnectHost:        a.connectProjectHost,
+		OnAddProject:         a.openAddProject,
+		OnSetProjectLocation: a.setProjectLocation,
 		OnArchiveWorktree: func(wtID string) {
 			go func() {
 				if c := a.Client(); c != nil {

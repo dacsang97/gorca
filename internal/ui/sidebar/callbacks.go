@@ -3,6 +3,7 @@ package sidebar
 import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/hostpicker"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 )
 
@@ -55,10 +56,11 @@ type Callbacks struct {
 	OnStartThread  func(machineID, worktreeID string)
 	StartingThread func() bool
 
-	OnOpenPalette     func()
-	OnBrowseProject   func()
-	OnSelectWorktree  func(worktreeID string)
-	OnCreateSpace     func(repoID, name, baseBranch string, gitWorktree bool, finish func(error) bool)
+	OnOpenPalette    func()
+	OnBrowseProject  func()
+	OnSelectWorktree func(worktreeID string)
+	// OnCreateSpace makes a workspace on any machine. finish reports whether the form still waited.
+	OnCreateSpace     func(ask NewSpace, finish func(error) bool)
 	OnArchiveWorktree func(worktreeID string)
 	OnUpdateWorkspace func(machineID, worktreeID, field string, value any)
 	// OnRemoveWorktree, OnRemoveProject and OnSetProjectColor act on the
@@ -90,7 +92,18 @@ type Callbacks struct {
 	OnOpenResourceSurface func(ResourceSurface)
 
 	OnSelectMachineSpace func(machineID string, space state.Worktree)
+	// OnOpenMachineProject opens the workspace form on a project of any machine.
 	OnOpenMachineProject func(machineID string, project state.Project)
+	// OnNewSpaceTarget tells that the form moved to another project or machine, to load its
+	// branches and agents.
+	OnNewSpaceTarget func(machineID string, project state.Project)
+	// Hosts lists the computers a workspace can be on, with the ones to connect to first.
+	Hosts         func() []hostpicker.Host
+	OnConnectHost func(hostpicker.Host)
+	// OnAddProject and OnSetProjectLocation ask for a folder, of any machine or of one, and
+	// give placed the project it became.
+	OnAddProject         func(machineID string, placed func(machineID string, project state.Project))
+	OnSetProjectLocation func(machineID, project string, placed func(machineID string, project state.Project))
 	// OnProjectAction dispatches operations on a project or workspace group:
 	// add, create, clone, scan, manage, rename, or detach.
 	OnProjectAction func(machineID string, project state.Project, action string)

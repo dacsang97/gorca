@@ -13,8 +13,8 @@ import (
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/apprail"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/updater"
+	"github.com/egoist/mygo/ui"
 )
 
 func (a *App) dispatchCommand(id string, snap state.Snapshot) {
@@ -74,8 +74,9 @@ func (a *App) triggerBrowseProjectFolder() {
 		return
 	}
 	cl := a.Client()
-	if a.BrowseFolder == nil || (cl != nil && cl.Local == nil) {
-		a.AddPathModalOpen.Set(true)
+	// The system's own chooser only knows this computer.
+	if a.BrowseFolder == nil || (cl != nil && cl.Local == nil) || len(ui.Untrack(a.projectHosts)) > 1 {
+		a.openAddProject(a.currentActiveMachineID(), nil)
 		return
 	}
 	go func() {
@@ -119,19 +120,24 @@ func (a *App) addProjectFolder(dirPath string) {
 		if a.Client() != cl {
 			return
 		}
-		snap := a.Store.Drain()
-		a.Sidebar.RevealWorkspacePath(a.currentActiveMachineID(), snap.Projects, repo.ID)
-		a.activateWorktreeInfo(projectCheckout(wts, repo.ID, dirPath))
-		a.Layout.Lock()
-		a.Layout.RightPanelVisible = true
-		a.Layout.Unlock()
-		a.RightTab = RightTabFiles
-		a.PostToast("Opened project: " + repo.Label())
-		if repo.Kind == "folder" {
-			a.openProjectMembers(sidebarProject(*repo), "initial")
-		}
-		go a.RefreshInitialData(context.Background())
+		a.showAddedProject(*repo, projectCheckout(wts, repo.ID, dirPath))
 	})
+}
+
+// showAddedProject opens checkout, the folder of a project just added on the active machine.
+func (a *App) showAddedProject(repo orcarpc.RepoInfo, checkout state.Worktree) {
+	snap := a.Store.Drain()
+	a.Sidebar.RevealWorkspacePath(a.currentActiveMachineID(), snap.Projects, repo.ID)
+	a.activateWorktreeInfo(checkout)
+	a.Layout.Lock()
+	a.Layout.RightPanelVisible = true
+	a.Layout.Unlock()
+	a.RightTab = RightTabFiles
+	a.PostToast("Opened project: " + repo.Label())
+	if repo.Kind == "folder" {
+		a.openProjectMembers(sidebarProject(repo), "initial")
+	}
+	go a.RefreshInitialData(context.Background())
 }
 
 func projectCheckout(rows []state.Worktree, repoID, path string) state.Worktree {
@@ -611,30 +617,6 @@ func (a *App) hydrateWorktreeTerminals(ctx context.Context, cl *orcarpc.Client, 
 	}
 	a.persistLayoutAsync()
 	a.InvalidateViews()
-}
-
-func (a *App) createSpace(cl *orcarpc.Client, repoID, name, baseBranch string, gitWorktree bool, finish func(error) bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
-	defer cancel()
-	wt, err := cl.WorkspaceCreate(ctx, repoID, name, baseBranch, gitWorktree)
-	mygo.RunOnMain(func() {
-		current := finish(err)
-		a.InvalidateViews()
-		if err != nil {
-			return
-		}
-		if a.Client() != cl {
-			a.requestMachineCatalogRefresh()
-			return
-		}
-		if current && wt != nil && wt.ID != "" {
-			a.Sidebar.RevealCreatedWorkspace(a.currentActiveMachineID(), wt.RepoID)
-			a.Sidebar.RevealWorkspacePath(a.currentActiveMachineID(), a.Store.Snapshot().Projects, wt.RepoID)
-			a.activateWorktreeInfo(sidebarSpace(*wt, ""))
-		}
-		a.Store.Drain()
-		go a.RefreshInitialData(context.Background())
-	})
 }
 
 func (a *App) splitFocusedPane(axis splittree.Axis, wtID string) {

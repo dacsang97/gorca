@@ -18,7 +18,6 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/gitpane"
 	"github.com/dacsang97/gorca/internal/ui/sidebar"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
-	"github.com/egoist/mygo"
 )
 
 func sidebarProject(r orcarpc.RepoInfo) state.Project {
@@ -217,12 +216,17 @@ func (a *App) WatchMachineCatalogs(ctx context.Context) {
 	}
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
+	hostsRead := false
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		case <-a.machineRefresh:
+		}
+		if !hostsRead && a.Client() != nil {
+			hostsRead = true
+			a.watchProjectHosts() // Adding a project offers the SSH hosts too.
 		}
 		a.refreshMachineCatalogs(ctx)
 		go a.discoverProjectRepos(ctx)
@@ -479,7 +483,6 @@ func stampAgentTreeTitles(roots []*state.AgentItem, titles map[string]string) {
 type MachineActivation struct {
 	MachineID string
 	SpaceID   string
-	Project   *state.Project
 	Agent     *state.AgentItem
 	After     func()
 }
@@ -602,8 +605,8 @@ func (a *App) SetMachineClient(c *orcarpc.Client, request MachineActivation, tar
 		a.setGitWorktree("")
 		a.Sidebar.CloseNewSpace()
 		a.projectDialog = nil
-		a.AddPathModalOpen.Set(false)
-		a.AddPathInput.Set("")
+		a.addProject.close()
+		a.hostBrowser.Close()
 		a.Store.Enqueue(state.Event{Kind: state.EventProjectsReplaced, Projects: seed.Projects})
 		a.Store.Enqueue(state.Event{Kind: state.EventWorktreesReplaced, Worktrees: seed.Spaces})
 		// After the cached spaces, which would otherwise make their first one
@@ -621,9 +624,6 @@ func (a *App) SetMachineClient(c *orcarpc.Client, request MachineActivation, tar
 		a.activateWorktreeTarget(sidebarSpace(*target, ""), request.Agent, true)
 	} else if request.Agent != nil {
 		a.openAgentContent(request.Agent)
-	}
-	if request.Project != nil {
-		a.openWorkspaceForm(*request.Project)
 	}
 	a.Store.Drain()
 	if request.After != nil {
@@ -647,46 +647,6 @@ func (a *App) selectMachineSpace(id string, space state.Worktree) {
 		a.activateWorktreeInfo(space)
 	} else if a.OnActivateMachine != nil {
 		a.OnActivateMachine(MachineActivation{MachineID: id, SpaceID: space.ID})
-	}
-}
-
-func (a *App) openMachineProject(id string, project state.Project) {
-	a.mu.RLock()
-	active := id == a.activeMachineID && a.client != nil
-	a.mu.RUnlock()
-	if active {
-		a.cancelMachineSwitch()
-		a.openWorkspaceForm(project)
-	} else if a.OnActivateMachine != nil {
-		a.OnActivateMachine(MachineActivation{MachineID: id, Project: &project})
-	}
-}
-
-func (a *App) openWorkspaceForm(project state.Project) {
-	a.Sidebar.OpenNewSpace(project)
-	cl := a.Client()
-	if project.Kind != "git" || cl == nil {
-		return
-	}
-	for _, wt := range a.Store.Snapshot().Worktrees {
-		if wt.RepoID != project.ID || !wt.IsMain {
-			continue
-		}
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			branches, err := cl.GitLocalBranches(ctx, wt.ID)
-			if err != nil {
-				return
-			}
-			mygo.RunOnMain(func() {
-				if a.Client() == cl {
-					a.Sidebar.SetBaseBranches(project.ID, branches)
-					a.InvalidateViews()
-				}
-			})
-		}()
-		break
 	}
 }
 

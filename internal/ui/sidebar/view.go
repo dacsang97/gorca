@@ -30,9 +30,9 @@ type view struct {
 
 func never[T any](_, _ T) bool { return false }
 
-// newView makes the memos the sidebar's parts share. asMachine shows a window
+// newDialogView is a view that only reads the catalog. asMachine shows a window
 // without machines as one machine.
-func newView(st *State, cb Callbacks, asMachine bool) *view {
+func newDialogView(st *State, cb Callbacks, asMachine bool) *view {
 	v := &view{s: st, cb: cb, p: cb.Palette}
 	v.data = ui.NewMemoFunc(func() catalog {
 		st.Rev.Track()
@@ -43,6 +43,12 @@ func newView(st *State, cb Callbacks, asMachine bool) *view {
 		}
 		return d
 	}, never)
+	return v
+}
+
+// newView makes the memos the sidebar's parts share.
+func newView(st *State, cb Callbacks, asMachine bool) *view {
+	v := newDialogView(st, cb, asMachine)
 	ui.WatchFunc(func() []string {
 		d := v.data.Get()
 		machines := d.machines
