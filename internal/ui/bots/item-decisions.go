@@ -29,6 +29,8 @@ type decisionScope struct {
 	event int64
 }
 type heldDecision struct {
+	checked uint16
+	extra   string
 	words   string
 	files   []ItemAttachment
 	skipped bool
@@ -59,11 +61,31 @@ func (v *view) openDecision(it Item) int {
 	return -1
 }
 
-func (v *view) holdDecision(it Item, index int, answer heldDecision) {
-	scope := v.decisionScope(it)
-	if index < 0 || index >= len(it.Questions) || v.s.Busy[scope.key] {
-		return
+func (v *view) choiceDraft(it Item, index int) heldDecision {
+	if index < 0 {
+		return heldDecision{}
 	}
+	key := v.otherAnswerKey(it, index)
+	d := &v.s.Panel
+	extra := strings.TrimSpace(d.otherDrafts[key])
+	mask := d.checkedDrafts[key]
+	if mask == 0 {
+		return heldDecision{words: extra, extra: extra}
+	}
+	var parts []string
+	for _, opt := range orderedQuestionOptions(it.Questions[index]) {
+		if mask&(1<<opt.origIdx) != 0 {
+			parts = append(parts, opt.label)
+		}
+	}
+	if extra != "" {
+		parts = append(parts, extra)
+	}
+	return heldDecision{words: strings.Join(parts, ", "), checked: mask, extra: extra}
+}
+
+func (v *view) saveDecision(it Item, index int, answer heldDecision) {
+	scope := v.decisionScope(it)
 	if v.s.decisions == nil {
 		v.s.decisions = make(map[decisionScope]map[int]heldDecision)
 	}
@@ -71,7 +93,18 @@ func (v *view) holdDecision(it Item, index int, answer heldDecision) {
 		v.s.decisions[scope] = make(map[int]heldDecision)
 	}
 	v.s.decisions[scope][it.questionSlot(index)] = answer
+	key := v.otherAnswerKey(it, index)
+	delete(v.s.Panel.otherDrafts, key)
+	delete(v.s.Panel.checkedDrafts, key)
 	delete(v.s.Panel.hideReplyMark, it.Number)
+}
+
+func (v *view) holdDecision(it Item, index int, answer heldDecision) {
+	scope := v.decisionScope(it)
+	if index < 0 || index >= len(it.Questions) || v.s.Busy[scope.key] {
+		return
+	}
+	v.saveDecision(it, index, answer)
 	if !answer.skipped && v.openDecision(it) < 0 {
 		v.sendDecisions(it)
 	}
@@ -81,6 +114,11 @@ func (v *view) sendDecisions(it Item) {
 	scope := v.decisionScope(it)
 	if v.s.Busy[scope.key] {
 		return
+	}
+	if i := v.openDecision(it); i >= 0 {
+		if draft := v.choiceDraft(it, i); draft.words != "" {
+			v.saveDecision(it, i, draft)
+		}
 	}
 	held := v.s.decisions[scope]
 	var lines []string
@@ -171,9 +209,14 @@ func (v *view) decisionSummary(item func() Item) {
 						v.s.ActionError = "Finish the current reply before changing this answer"
 						return
 					}
+					it := item()
+					if i := v.openDecision(it); i >= 0 {
+						if draft := v.choiceDraft(it, i); draft.words != "" {
+							v.saveDecision(it, i, draft)
+						}
+					}
 					delete(held, l.slot)
 					if !h.skipped {
-						it := item()
 						for i, q := range it.Questions {
 							if it.questionSlot(i) != l.slot {
 								continue
@@ -183,6 +226,13 @@ func (v *view) decisionSummary(item func() Item) {
 								v.s.addItemFiles(scope.itemFileScope, h.files)
 							} else {
 								seed := h.words
+								if h.checked != 0 {
+									if v.s.Panel.checkedDrafts == nil {
+										v.s.Panel.checkedDrafts = map[string]uint16{}
+									}
+									v.s.Panel.checkedDrafts[v.otherAnswerKey(it, i)] = h.checked
+									seed = h.extra
+								}
 								for _, opt := range orderedQuestionOptions(q) {
 									if h.words == opt.label {
 										seed = ""
@@ -220,14 +270,16 @@ func (v *view) decisionFooter(item func() Item) {
 				}
 				return fmt.Sprintf("%d / %d answered · %d skipped", answered, len(it.Questions), skipped)
 			})).Style(grow, v.small(p.TextMuted))
-			ui.Show(v.read(func() bool { return v.openDecision(item()) >= 0 }), func() {
-				uikit.Button("Skip", p, uikit.ButtonProps{Size: theme.SizeSM, Variant: uikit.BtnGhost, Disabled: busy}).Style(style.TextColor(p.TextSecondary)).OnClick(func() {
-					v.change(func() { it := item(); v.holdDecision(it, v.openDecision(it), heldDecision{skipped: true}) })
-				})
-			})
 			uikit.Button("Send", p, uikit.ButtonProps{Size: theme.SizeSM, Disabled: v.read(func() bool {
 				if busy() {
 					return true
+				}
+				it := item()
+				if i := v.openDecision(it); i >= 0 {
+					key := v.otherAnswerKey(it, i)
+					if v.s.Panel.checkedDrafts[key] != 0 || strings.TrimSpace(v.s.Panel.otherDrafts[key]) != "" {
+						return false
+					}
 				}
 				for _, h := range v.s.decisions[v.decisionScope(item())] {
 					if !h.skipped {
@@ -235,7 +287,7 @@ func (v *view) decisionFooter(item func() Item) {
 					}
 				}
 				return true
-			})}).OnClick(func() { v.sendDecisions(ui.Untrack(item)) })
+			})}).OnClick(func() { v.change(func() { v.sendDecisions(ui.Untrack(item)) }) })
 		})
 	})
 }

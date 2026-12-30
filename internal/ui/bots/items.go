@@ -276,13 +276,19 @@ func (v *view) questionsWithOtherFocus(item func() Item, number int, focusOther 
 				busy = v.busy(commentKey)
 			}
 			ordered := orderedQuestionOptions(q.Question)
-			var checked *ui.Signal[uint16]
+			checked := v.read(func() uint16 { return d.checkedDrafts[otherKey] })
+			toggle := func(index int) {
+				if d.checkedDrafts == nil {
+					d.checkedDrafts = map[string]uint16{}
+				}
+				d.checkedDrafts[otherKey] ^= 1 << index
+				v.s.Rev.Touch()
+			}
 			if q.Multi {
-				checked = ui.NewSignal(uint16(0))
 				if q.index == 0 || v.cb.OnDecisionReply != nil {
 					v.toggleAnswer = func(index int) {
 						if !ui.Untrack(busy) {
-							checked.Set(checked.Peek() ^ (1 << index))
+							toggle(index)
 						}
 					}
 					ui.OnCleanup(func() { v.toggleAnswer = nil })
@@ -290,7 +296,7 @@ func (v *view) questionsWithOtherFocus(item func() Item, number int, focusOther 
 			}
 			pick := func(opt orderedQuickReply) {
 				if q.Multi {
-					checked.Set(checked.Peek() ^ (1 << opt.origIdx))
+					toggle(opt.origIdx)
 					return
 				}
 				v.change(func() { v.submitQuestionAnswer(ui.Untrack(item), q.index, opt.label, key) })
@@ -304,7 +310,16 @@ func (v *view) questionsWithOtherFocus(item func() Item, number int, focusOther 
 			}
 
 			ui.Column().Style(fill, style.Gap(10)).Children(func() {
-				v.itemText(orcarpc.PlainBotMentions(q.Text)).Style(semibold, style.TextColor(p.TextPrimary))
+				ui.Row().Style(fill, style.Align(style.Start), style.Gap(8)).Children(func() {
+					ui.Column().Style(grow).Children(func() {
+						v.itemText(orcarpc.PlainBotMentions(q.Text)).Style(semibold, style.TextColor(p.TextPrimary))
+					})
+					if len(current.Questions) > 1 && v.cb.OnDecisionReply != nil {
+						uikit.Button("Skip", p, uikit.ButtonProps{Size: theme.SizeSM, Variant: uikit.BtnGhost, Disabled: busy}).Style(style.TextColor(p.TextSecondary)).OnClick(func() {
+							v.change(func() { v.holdDecision(ui.Untrack(item), q.index, heldDecision{skipped: true}) })
+						})
+					}
+				})
 
 				ui.Column().Style(
 					fill,
@@ -370,7 +385,7 @@ func (v *view) questionsWithOtherFocus(item func() Item, number int, focusOther 
 								renderItemKeycap(keyNum, p)
 								if q.Multi {
 									ui.Row().Style(square(16), centered, style.Radius(4), style.BorderWidth(1), style.BorderColor(p.BorderStrong)).Children(func() {
-										ui.Show(func() bool { return checked.Get()&(1<<optCopy.origIdx) != 0 }, func() {
+										ui.Show(func() bool { return checked()&(1<<optCopy.origIdx) != 0 }, func() {
 											ui.Icon(icons.Check).Style(square(13), style.TextColor(p.TextPrimary))
 										})
 									})
@@ -408,22 +423,7 @@ func (v *view) questionsWithOtherFocus(item func() Item, number int, focusOther 
 							d.otherDrafts[otherKey] = val
 						}
 					}
-					answerText := func() string {
-						extra := strings.TrimSpace(otherGetter())
-						if !q.Multi {
-							return extra
-						}
-						var parts []string
-						for _, opt := range ordered {
-							if checked.Peek()&(1<<opt.origIdx) != 0 {
-								parts = append(parts, opt.label)
-							}
-						}
-						if extra != "" {
-							parts = append(parts, extra)
-						}
-						return strings.Join(parts, ", ")
-					}
+					answerText := func() string { return v.choiceDraft(current, q.index).words }
 					submitOther := func() {
 						if ui.Untrack(busy) {
 							return
@@ -431,7 +431,12 @@ func (v *view) questionsWithOtherFocus(item func() Item, number int, focusOther 
 						words := answerText()
 						if words != "" {
 							v.change(func() {
+								if len(current.Questions) > 1 && v.cb.OnDecisionReply != nil {
+									v.holdDecision(ui.Untrack(item), q.index, v.choiceDraft(current, q.index))
+									return
+								}
 								otherSetter("")
+								delete(d.checkedDrafts, otherKey)
 								v.submitQuestionAnswer(ui.Untrack(item), q.index, words, key)
 							})
 						} else if !q.Multi && recommendedOpt != "" {
@@ -466,7 +471,7 @@ func (v *view) questionsWithOtherFocus(item func() Item, number int, focusOther 
 							}
 							words := answerText()
 							if q.Multi {
-								checked.Set(0)
+								delete(d.checkedDrafts, otherKey)
 							}
 							v.change(func() {
 								otherSetter("")
@@ -480,8 +485,11 @@ func (v *view) questionsWithOtherFocus(item func() Item, number int, focusOther 
 						}
 						hasOtherText := v.read(func() bool { return strings.TrimSpace(otherGetter()) != "" })
 						if q.Multi {
+							if len(current.Questions) > 1 && v.cb.OnDecisionReply != nil && len(v.s.decisions[v.decisionScope(current)]) == len(current.Questions)-1 {
+								return
+							}
 							uikit.Button(choose(len(current.Questions) > 1, "Next", "Send"), p, uikit.ButtonProps{Size: theme.SizeSM, Disabled: func() bool {
-								return busy() || (checked.Get() == 0 && !hasOtherText())
+								return busy() || (checked() == 0 && !hasOtherText())
 							}}).OnClick(submitOther)
 							return
 						}

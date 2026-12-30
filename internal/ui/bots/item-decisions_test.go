@@ -1,9 +1,42 @@
 package bots
 
 import (
-	"github.com/egoist/mygo/ui"
 	"testing"
+
+	"github.com/egoist/mygo/ui"
 )
+
+func TestItemSendIncludesVisibleChoices(t *testing.T) {
+	var replies []ItemReply
+	cb := Callbacks{}
+	cb.OnDecisionReply = func(_ Bot, _ Item, _ string, reply ItemReply, _ func()) { replies = append(replies, reply) }
+	s, tt, click := rightPanelTester(t, Bot{ID: "r", Name: "Research"}, 405, cb)
+	s.Details["r"] = &Detail{Items: []Item{{Number: 239, Title: "Review samples", QuestionEvent: 40, Status: "needs_you", Questions: []Question{
+		{Text: "Which samples?", Multi: true, Options: []string{"Ambient | Loop for ten minutes", "Focus"}},
+		{Text: "When?", Slot: 1, Options: []string{"Today", "Later"}},
+	}}}}
+	s.Rev.Touch()
+	settle(tt)
+	click("Review samples")
+	click("Ambient")
+	click("Other answer")
+	tt.Type("Birds")
+	settle(tt)
+	click("Next")
+	click("Other answer 2")
+	tt.Type("Tomorrow")
+	settle(tt)
+	click("Change")
+	if len(replies) != 0 || !tt.HasText("When? → Tomorrow") || tt.HasText("Next") {
+		t.Fatal(tt.Texts())
+	}
+	click("Focus")
+	click("Send")
+	if len(replies) != 1 || replies[0].Text != "Which samples? → Ambient, Focus, Birds\nWhen? → Tomorrow" {
+		t.Fatalf("lost in-progress changes: %+v", replies)
+	}
+	checkReactive(t, tt)
+}
 
 func TestItemDecisionSteps(t *testing.T) {
 	b := Bot{ID: "research", Name: "Research", MachineID: "local"}

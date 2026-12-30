@@ -1,7 +1,6 @@
 package chatpane
 
 import (
-	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -11,6 +10,12 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
+
+// A paired host can use the opposite path separator from the renderer.
+func botDiffPath(path string) (name, dir string) {
+	at := strings.LastIndexAny(path, `/\`) + 1
+	return path[at:], path[:at]
+}
 
 // fileDiff is one file's change, ready to draw.
 type fileDiff struct {
@@ -82,8 +87,8 @@ func (v *view) renderFileDiff(key string, file func() *fileDiff, openByDefault b
 							ui.Text(path).Style(style.Font("monospace"), style.FontSize(theme.FontSM), style.TextColor(p.TextSecondary), style.SingleLine(true), style.Grow(1), style.MinWidth(0)).TruncateStart()
 							return
 						}
-						ui.Text(func() string { return filepath.Base(path()) }).Style(style.FontSize(theme.FontSM), style.TextColor(p.TextPrimary), style.SingleLine(true), style.MinWidth(0), style.Ellipsis("…")).Tooltip(path)
-						ui.Text(func() string { dir, _ := filepath.Split(path()); return dir }).Style(style.FontSize(theme.FontSM), style.TextColor(p.TextMuted), style.SingleLine(true), style.MinWidth(0), style.Grow(1), style.Ellipsis("…"))
+						ui.Text(func() string { name, _ := botDiffPath(path()); return name }).Style(style.FontSize(theme.FontSM), style.TextColor(p.TextPrimary), style.SingleLine(true), style.MinWidth(0), style.Ellipsis("…")).Tooltip(path)
+						ui.Text(func() string { _, dir := botDiffPath(path()); return dir }).Style(style.FontSize(theme.FontSM), style.TextColor(p.TextMuted), style.SingleLine(true), style.MinWidth(0), style.Grow(1), style.Ellipsis("…"))
 					})
 					diffStat(func() []*fileDiff { return []*fileDiff{file()} }, p)
 					chevron(open, p)

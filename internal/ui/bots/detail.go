@@ -36,6 +36,7 @@ type DetailPanel struct {
 	descOpen               map[int]bool
 	commentOpen            map[int64]bool
 	otherDrafts            map[string]string
+	checkedDrafts          map[string]uint16
 	hideReplyMark          map[int]bool
 	strip                  *tabstrip.State
 	open, files            []string

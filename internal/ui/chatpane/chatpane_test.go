@@ -611,6 +611,15 @@ func TestToolSummaries(t *testing.T) {
 	}
 }
 
+func TestBotDiffPathAcrossHosts(t *testing.T) {
+	for _, dir := range []string{`C:\Users\demo\`, `/home/demo/`, `\\server\share\`, ""} {
+		name, folder := botDiffPath(dir + "item-239-reply.md")
+		if name != "item-239-reply.md" || folder != dir {
+			t.Fatalf("file label: %q in %q", name, folder)
+		}
+	}
+}
+
 func TestEditWithoutADiffRowDerivesItsDiff(t *testing.T) {
 	for _, tc := range []struct {
 		name, input    string
