@@ -43,6 +43,7 @@ type ItemEvent struct {
 		Until    int64      `json:"until"`
 		Asks     []Question `json:"asks"`
 		Files    []string   `json:"files"`
+		Images   []string   `json:"images"`
 		Answer   *struct {
 			Ask    int    `json:"ask"`
 			Option string `json:"option"`
@@ -127,6 +128,9 @@ func (v *view) itemText[S ui.StringValue](text S) ui.Element {
 //  2. Auto-following scrollable body (Markdown description, close note, 2-col metadata grid, Activity timeline with inline Needs-you quick replies, folded answered asks, clamped older comments, and floating Jump-to-latest pill)
 //  3. Bottom-docked composer with reply context, @mention picker and item stepper
 func (v *view) itemPage(number int) {
+	// Keep keyboard handoff local to this page, including retained question rows.
+	page := *v
+	v = &page
 	p, d := v.p, &v.s.Panel
 	last := Item{Number: number}
 	item := rx.DeriveDeep(func() Item {
@@ -234,6 +238,12 @@ func (v *view) itemPage(number int) {
 			}
 			ordered := orderedQuestionOptions(cur.Questions[0])
 			if slot < len(ordered) {
+				if cur.Questions[0].Multi {
+					if v.toggleAnswer != nil {
+						v.toggleAnswer(ordered[slot].origIdx)
+					}
+					return
+				}
 				busyKey := fmt.Sprintf("answer-%s-%d-0", v.botID, number)
 				v.change(func() {
 					v.submitQuestionAnswer(cur, 0, ordered[slot].label, busyKey)
@@ -860,6 +870,7 @@ type timelineEntry struct {
 	foldedAnswer   string
 	replyQuote     string
 	files          []string
+	images         []string
 	footnote       string
 	lineText       string
 	eventKind      string
@@ -1126,6 +1137,7 @@ func (v *view) buildSingleTimelineEntry(it Item, index int, e ItemEvent, isLiveA
 			foldedAnswer:   orcarpc.PlainItemLinks(pairedAnswer),
 			replyQuote:     replyQuote,
 			files:          slices.Clone(e.Body.Files),
+			images:         slices.Clone(e.Body.Images),
 			footnote:       footnote,
 			eventKind:      e.Kind,
 		}
@@ -1420,6 +1432,7 @@ func (v *view) renderTimelineCommentCard(item func() Item, number int, e timelin
 						v.itemText(e.bodyMD)
 					}
 					v.renderTimelineCommentFiles(e.files)
+					v.itemPictures(e.images)
 				})
 			})
 			return
@@ -1455,6 +1468,7 @@ func (v *view) renderTimelineCommentCard(item func() Item, number int, e timelin
 		}
 
 		v.renderTimelineCommentFiles(e.files)
+		v.itemPictures(e.images)
 
 		if e.isLiveAsk {
 			v.questionsWithOtherFocus(item, number, focusOther)
@@ -1524,7 +1538,9 @@ func (v *view) itemCommentDock(item func() Item, number int, closePicker *func()
 	key := fmt.Sprintf("item-%s-%d", v.botID, number)
 	draft := v.read(func() string { return s.Drafts[key] })
 	busy := v.busy(key)
-	unready := func() bool { return busy() || strings.TrimSpace(draft()) == "" }
+	scope := func() itemFileScope { return itemFileScope{machine: v.bot().MachineID, key: key} }
+	files := v.read(func() *itemFileDraft { return s.itemFiles[scope()] })
+	unready := func() bool { return busy() || (files() == nil && strings.TrimSpace(draft()) == "") }
 	reply := func() {
 		if !unready() {
 			text := draft()
@@ -1532,7 +1548,9 @@ func (v *view) itemCommentDock(item func() Item, number int, closePicker *func()
 				picks.Sync(text, -1)
 				text = uikit.LinkMentions(text, picks.List())
 			}
-			if v.cb.OnItemChange != nil {
+			if attached := files(); attached != nil {
+				v.cb.OnItemFiles(v.bot(), item(), key, text, attached.files)
+			} else if v.cb.OnItemChange != nil {
 				v.cb.OnItemChange(v.bot(), item(), key, text)
 			}
 			if onRevealLatest != nil {
@@ -1563,7 +1581,8 @@ func (v *view) itemCommentDock(item func() Item, number int, closePicker *func()
 		return "Add a comment…"
 	})
 
-	ui.Column().Style(fill, style.Padding(8, 16, 12, 16), style.NoShrink(true)).Children(func() {
+	dock := ui.Column().Style(fill, style.Padding(8, 16, 12, 16), style.NoShrink(true))
+	dock.Children(func() {
 		ui.Column().Style(
 			fill,
 			style.Padding(10, 11),
@@ -1614,9 +1633,32 @@ func (v *view) itemCommentDock(item func() Item, number int, closePicker *func()
 				})
 			})
 
-			v.itemReplyWithOpts(key, draft, placeholder, uikit.FieldBorderless, func() { v.change(reply) }, closePicker)
+			if v.cb.OnItemFiles != nil {
+				ui.DynamicOn(files, func(d *itemFileDraft) {
+					if d != nil {
+						v.itemFileChips(key, d.files)
+					}
+				})
+			}
+			field := v.itemReplyWithOpts(key, draft, placeholder, uikit.FieldBorderless, func() { v.change(reply) }, closePicker)
+			if v.cb.OnItemFiles != nil {
+				v.itemFileTransfers(dock, field, scope)
+			}
 
 			ui.Row().Style(fill, style.Gap(6), style.Align(style.Center)).Children(func() {
+				if v.cb.PickItemFiles != nil && v.cb.OnItemFiles != nil {
+					uikit.ActionIcon(icons.Plus, p, uikit.ActionIconProps{
+						Title: "Attach files", Tooltip: "Attach files", BoxSize: 26, GlyphSize: 16,
+						Disabled: func() bool { return files().full() },
+					}).Key(key + "-attach").OnClick(func() {
+						target := scope()
+						v.cb.PickItemFiles(v.bot(), func(picked []ItemAttachment) {
+							if b := s.byID(v.botID); b != nil && b.MachineID == target.machine {
+								s.addItemFiles(target, picked)
+							}
+						})
+					})
+				}
 				v.itemStepper(number, step)
 				ui.Show(func() bool {
 					st := item().Status

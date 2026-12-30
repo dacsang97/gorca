@@ -155,20 +155,24 @@ type LocalState struct {
 	// outlive a visit to another bot; opening a chat again brings its tab back.
 	closedTabs map[string]bool
 	Drafts     map[string]string
+	itemFiles  map[itemFileScope]*itemFileDraft
 	// picks are the bots picked in a draft, by its key.
 	picks map[string]*uikit.MentionPicks
 }
 type LocalActions struct {
-	OnSchedule     func(Bot, string, string, string)
-	OnAutomation   func(Automation, string)
-	OnToolSignIn   func(Bot, Tool, string)
-	LoadTool       func(Bot, *ToolEditor)
-	SaveTool       func(Bot, *ToolEditor)
-	OnItemChange   func(Bot, Item, string, string)
-	OnItemStatus   func(Bot, Item, string, string)
-	OnItemSnooze   func(Bot, Item, int64)
-	OnItemReassign func(Bot, Item, string)
-	OnItemOpened   func(Bot, Item)
+	OnSchedule      func(Bot, string, string, string)
+	OnAutomation    func(Automation, string)
+	OnToolSignIn    func(Bot, Tool, string)
+	LoadTool        func(Bot, *ToolEditor)
+	SaveTool        func(Bot, *ToolEditor)
+	OnItemChange    func(Bot, Item, string, string)
+	ReadItemPicture func(machineID, path string) ([]byte, error)
+	PickItemFiles   func(Bot, func([]ItemAttachment))
+	OnItemFiles     func(Bot, Item, string, string, []ItemAttachment)
+	OnItemStatus    func(Bot, Item, string, string)
+	OnItemSnooze    func(Bot, Item, int64)
+	OnItemReassign  func(Bot, Item, string)
+	OnItemOpened    func(Bot, Item)
 
 	OnLook         func(b Bot, avatar, color, outfit string)
 	GenerateAvatar func(context.Context, string, string, func([]byte, error))

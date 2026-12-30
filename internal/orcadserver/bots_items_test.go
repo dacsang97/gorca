@@ -56,6 +56,20 @@ func (e *mailEnv) mailTurnsAbout(sid string, number int) int {
 	return n
 }
 
+func TestBotItemMultiChoiceHints(t *testing.T) {
+	e := newMailEnv(t)
+	e.mustCall(t, "bots.items.add", map[string]any{"title": "Choose takes", "callerToolToken": "tt_alpha"})
+	p := map[string]any{"id": "1", "ask": "Keep which takes?", "multi": true, "callerToolToken": "tt_alpha"}
+	e.wantErr(t, "bots.items.set", p, "invalid_argument")
+	p["option"] = []string{"A | one", "A | two"}
+	e.wantErr(t, "bots.items.set", p, "invalid_argument")
+	p["option"] = []string{"A | one", "B", "C", "D", "E", "F", "G", "H"}
+	q := itemOf(e.mustCall(t, "bots.items.set", p))["questions"].([]any)[0].(map[string]any)
+	if q["multi"] != true || q["options"].([]any)[0] != "A | one" {
+		t.Fatalf("ask lost its selection mode or hint: %v", q)
+	}
+}
+
 func TestBotItemLifecycleAndOwnerAnswer(t *testing.T) {
 	e := newMailEnv(t)
 	add := e.mustCall(t, "bots.items.add", map[string]any{"title": "Fix flaky login test", "doneMeans": "CI green 3 runs", "link": []any{"https://example.com/run/1"}, "callerToolToken": "tt_alpha"})

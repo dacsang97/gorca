@@ -267,7 +267,7 @@ func (m *agentSessionManager) deliverBotMailTurn(ctx context.Context, sid string
 	// A turn has one final answer. Never forward it to unrelated requesters, or
 	// mix a worker's result with a question that arrived while the chat was busy.
 	for i, msg := range msgs {
-		if msg.Type == "question" || msg.Type == "handoff" || msg.Type == "worker_done" || msg.Type == "escalation" {
+		if len(msg.ItemAttachments) > 0 || msg.Type == "question" || msg.Type == "handoff" || msg.Type == "worker_done" || msg.Type == "escalation" {
 			msgs = msgs[:max(i, 1)]
 			break
 		}
@@ -296,8 +296,10 @@ func (m *agentSessionManager) deliverBotMailTurn(ctx context.Context, sid string
 		return "queued", nil, nil
 	}
 	ids := make([]string, len(fresh))
+	var paths []string
 	for i, msg := range fresh {
 		ids[i] = msg.ID
+		paths = append(paths, msg.ItemAttachments...)
 	}
 	var src *orcarpc.ChatMessageSource
 	var senderNames map[string]string
@@ -334,7 +336,7 @@ func (m *agentSessionManager) deliverBotMailTurn(ctx context.Context, sid string
 	rememberBotMailLocked(rec.Bot, ids)
 	if rec.Status == "running" || rec.AwaitingTurnEnd {
 		rec.QueuedMessages = append(rec.QueuedMessages, queuedUserMessage{
-			MessageID: "mail_" + ids[0], Text: text, State: "waiting", Unattended: true, MailIDs: ids, MailExempt: exempt, From: src,
+			MessageID: "mail_" + ids[0], Text: text, Paths: paths, State: "waiting", Unattended: true, MailIDs: ids, MailExempt: exempt, From: src,
 		})
 		rec.Sequence++
 		if err := m.saveSessionLocked(rec); err != nil {
@@ -359,7 +361,7 @@ func (m *agentSessionManager) deliverBotMailTurn(ctx context.Context, sid string
 	}
 	m.mu.Unlock()
 
-	body, _ := json.Marshal(text)
+	body := turnBody(text, paths)
 	turnCtx := withBotTurnMailSource(withBotTurnMail(withBotTurnUnattended(ctx), ids), src)
 	if exempt {
 		turnCtx = withBotTurnMailExempt(turnCtx)

@@ -18,7 +18,7 @@ func TestEveryBotsMethodTheDesktopCallsHasARealHandler(t *testing.T) {
 		"bots.chats.seen", "bots.chats.unseen", "bots.chatTree", "bots.connectors", "bots.activity", "bots.avatar.read",
 		"bots.avatar.upload", "bots.groups.create", "bots.groups.list", "bots.groups.newThread", "bots.groups.read",
 		"bots.groups.send", "bots.groups.stop", "bots.groups.update", "bots.home.restore", "bots.import.orca",
-		"bots.import.sources", "bots.items.owner.comment", "bots.items.owner.list", "bots.items.owner.show",
+		"bots.import.sources", "bots.items.owner.comment", "bots.items.owner.commentWithAttachments", "bots.items.owner.list", "bots.items.owner.show",
 		"bots.items.owner.status", "bots.kickoff.retry", "bots.lookAround.lookNow", "bots.lookAround.set",
 		"bots.items.owner.mark", "bots.takeOver", "bots.sendRunAgain", "bots.offer.answer",
 		"bots.offer.reserve", "bots.offer.create", "bots.offer.settle", "bots.offer.lookup", "bots.offer.reservation", "bots.offer.abandon",

@@ -181,7 +181,7 @@ func TestItemDetailInlineNeedsYouQuickRepliesFoldingAndAutoScroll(t *testing.T) 
 			QuestionEvent: 25,
 			Questions: []Question{{
 				Text:        "Anh cho dùng AI tạo ảnh để vẽ ý tưởng phòng không?",
-				Options:     []string{"Chỉ dùng Gemini", "Cho dùng OpenAI có sẵn", "Không dùng AI tạo ảnh"},
+				Options:     []string{"Chỉ dùng Gemini", "Cho dùng OpenAI có sẵn | Không mua thêm gói mới", "Không dùng AI tạo ảnh"},
 				Recommended: 2,
 			}},
 		}},
@@ -263,7 +263,7 @@ func TestItemDetailInlineNeedsYouQuickRepliesFoldingAndAutoScroll(t *testing.T) 
 	if recAt.Y >= firstOrigAt.Y {
 		t.Fatalf("recommended option (Y=%v) should render above non-recommended option (Y=%v)", recAt.Y, firstOrigAt.Y)
 	}
-	for _, want := range []string{"Needs you", "Suggested", "Replying to:", "Em cần anh quyết một việc trước khi vẽ concept."} {
+	for _, want := range []string{"Needs you", "Suggested", "Không mua thêm gói mới", "Replying to:", "Em cần anh quyết một việc trước khi vẽ concept."} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing %q in inline ask / composer view: %v", want, tt.Texts())
 		}
@@ -274,6 +274,18 @@ func TestItemDetailInlineNeedsYouQuickRepliesFoldingAndAutoScroll(t *testing.T) 
 	settle(tt)
 	if len(answers) != 1 || answers[0] != "Cho dùng OpenAI có sẵn" {
 		t.Fatalf("pressing 1 did not pick recommended option #1: got %v", answers)
+	}
+
+	click("Reply to item")
+	tt.Type("Draft")
+	click("Other answer")
+	tt.Type("thêm")
+	tt.Key(ui.Shift, ui.KeyEnter)
+	settle(tt)
+	tt.Type("files")
+	settle(tt)
+	if got := s.Drafts["item-b1-4"]; got != "Draft thêm files" || len(answers) != 1 {
+		t.Fatalf("Shift+Enter should move words and focus to the composer: %q, answers %v", got, answers)
 	}
 
 	// 3. Typing a custom answer into inline "Other…" and pressing Enter submits it via OnAnswer.

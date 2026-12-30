@@ -39,7 +39,7 @@ const (
 	itemTitleMax     = 200
 	itemTextMax      = 64 << 10
 	itemAsksMax      = 5
-	itemOptionsMax   = 6
+	itemOptionsMax   = 8
 	itemListDefault  = 50
 	itemListMax      = 200
 	itemCheckBackAge = 3 * 24 * time.Hour
@@ -88,6 +88,7 @@ type itemAsk struct {
 	Text        string   `json:"text"`
 	Options     []string `json:"options,omitempty"`
 	Recommended int      `json:"recommended,omitempty"` // 1-based option, 0 for none
+	Multi       bool     `json:"multi,omitempty"`
 }
 
 type itemEventRow struct {
@@ -671,6 +672,7 @@ type itemParams struct {
 	Ask             any    `json:"ask"`
 	Option          any    `json:"option"`
 	Recommended     any    `json:"recommended"`
+	Multi           bool   `json:"multi"`
 	File            any    `json:"file"`
 	Link            any    `json:"link"`
 	Ref             any    `json:"ref"`
@@ -1000,6 +1002,12 @@ func (s *runtimeServer) itemsSet(ctx context.Context, raw json.RawMessage) (any,
 	if err != nil {
 		return nil, err
 	}
+	if p.Multi {
+		if len(asks) != 1 || len(asks[0].Options) == 0 {
+			return nil, botErr("invalid_argument", "--multi requires an --ask with options")
+		}
+		asks[0].Multi = true
+	}
 	if len(asks) > 0 && status == "" {
 		status = "needs_you"
 	}
@@ -1125,14 +1133,22 @@ func parseItemAsks(asks, options, recommended []string) ([]itemAsk, error) {
 	out := make([]itemAsk, 0, len(asks))
 	for _, a := range asks {
 		a = strings.TrimSpace(a)
-		if strings.ContainsAny(a, "\r\n") || len([]rune(a)) > 140 {
-			return nil, botErr("invalid_argument", "--ask is one line under 140 characters")
+		if strings.ContainsAny(a, "\r\n") || len([]rune(a)) > 500 {
+			return nil, botErr("invalid_argument", "--ask is one line of at most 500 characters")
 		}
 		out = append(out, itemAsk{Text: a})
 	}
-	for _, o := range options {
-		if strings.ContainsAny(o, "\r\n") || len([]rune(o)) > 120 {
-			return nil, botErr("invalid_argument", "--option is one line under 120 characters")
+	for i, o := range options {
+		label, detail, _ := strings.Cut(o, "|")
+		label, detail = strings.TrimSpace(label), strings.TrimSpace(detail)
+		if strings.ContainsAny(o, "\r\n") || label == "" || len([]rune(label)) > 150 || len([]rune(detail)) > 500 {
+			return nil, botErr("invalid_argument", "--option requires a label up to 150 characters and an optional | hint up to 500 characters")
+		}
+		for _, previous := range options[:i] {
+			other, _, _ := strings.Cut(previous, "|")
+			if strings.TrimSpace(other) == label {
+				return nil, botErr("invalid_argument", "Each option needs a distinct label")
+			}
 		}
 	}
 	out[0].Options = options
@@ -1361,24 +1377,26 @@ func (s *runtimeServer) itemsLink(ctx context.Context, raw json.RawMessage) (any
 // ---------- the owner's methods ----------
 
 type ownerItemParams struct {
-	BotID        string   `json:"botId"`
-	Item         any      `json:"item"`
-	Items        []any    `json:"items"`
-	ID           string   `json:"id"`
-	Status       string   `json:"status"`
-	All          bool     `json:"all"`
-	ClosedOnly   bool     `json:"closedOnly"`
-	NeedsYouOnly bool     `json:"needsYouOnly"`
-	ClosedCursor string   `json:"closedCursor"`
-	After        any      `json:"after"`
-	Before       any      `json:"before"`
-	Newest       bool     `json:"newest"`
-	ChatID       string   `json:"chatId"`
-	ChatIDs      []string `json:"chatIds"`
-	Text         string   `json:"text"`
-	Note         string   `json:"note"`
-	Reason       string   `json:"reason"`
-	Answer       *struct {
+	Images        []string `json:"images"`
+	RequireImages bool     `json:"requireImages"`
+	BotID         string   `json:"botId"`
+	Item          any      `json:"item"`
+	Items         []any    `json:"items"`
+	ID            string   `json:"id"`
+	Status        string   `json:"status"`
+	All           bool     `json:"all"`
+	ClosedOnly    bool     `json:"closedOnly"`
+	NeedsYouOnly  bool     `json:"needsYouOnly"`
+	ClosedCursor  string   `json:"closedCursor"`
+	After         any      `json:"after"`
+	Before        any      `json:"before"`
+	Newest        bool     `json:"newest"`
+	ChatID        string   `json:"chatId"`
+	ChatIDs       []string `json:"chatIds"`
+	Text          string   `json:"text"`
+	Note          string   `json:"note"`
+	Reason        string   `json:"reason"`
+	Answer        *struct {
 		Ask    int    `json:"ask"`
 		Option string `json:"option"`
 	} `json:"answer"`
@@ -1421,7 +1439,9 @@ func (s *runtimeServer) parseOwnerItemRequest(ctx context.Context, raw json.RawM
 		return ownerItemParams{}, "", err
 	}
 	var p ownerItemParams
-	_ = json.Unmarshal(raw, &p)
+	if len(raw) > 0 && json.Unmarshal(raw, &p) != nil {
+		return p, "", botErr("invalid_argument", "Invalid owner item parameters")
+	}
 	return p, via, nil
 }
 
@@ -1544,16 +1564,26 @@ func (s *runtimeServer) ownerItemsShow(ctx context.Context, raw json.RawMessage)
 
 // ownerItemsComment: the owner's comment or answer. It owes the bot item mail, and an item that
 // asked or waited moves back to working.
-func (s *runtimeServer) ownerItemsComment(ctx context.Context, raw json.RawMessage) (any, error) {
+func (s *runtimeServer) ownerItemsComment(ctx context.Context, raw json.RawMessage, requireAttachments bool) (any, error) {
 	p, via, err := s.parseOwnerItemRequest(ctx, raw)
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(p.Text) == "" && p.Answer == nil {
+	if len(p.Images) == 0 && (requireAttachments || p.RequireImages) {
+		return nil, botErr("invalid_argument", "Missing reply attachments")
+	}
+	if strings.TrimSpace(p.Text) == "" && p.Answer == nil && len(p.Images) == 0 {
 		return nil, botErr("invalid_argument", "A comment or an answer is required")
 	}
 	if err := checkItemText("text", p.Text, itemTextMax); err != nil {
 		return nil, err
+	}
+	var restore func()
+	if len(p.Images) > 0 {
+		restore, err = s.claimItemUploads(ctx, p.BotID, p.Images)
+		if err != nil {
+			return nil, err
+		}
 	}
 	var uid, ownerBotID string
 	err = s.itemTx(ctx, func(tx *sql.Tx) error {
@@ -1562,6 +1592,9 @@ func (s *runtimeServer) ownerItemsComment(ctx context.Context, raw json.RawMessa
 			return err
 		}
 		uid, ownerBotID = it.UID, it.OwnerBotID
+		if len(p.Images) > 0 && ownerBotID != p.BotID {
+			return botErr("forbidden", "The item belongs to another bot")
+		}
 		if want, ok := intValue64(p.ExpectedVersion); ok && want != it.Version {
 			return botErr("item_version_changed", fmt.Sprintf("Item %d changed; read it again", it.Number))
 		}
@@ -1575,6 +1608,9 @@ func (s *runtimeServer) ownerItemsComment(ctx context.Context, raw json.RawMessa
 			}
 		}
 		body := map[string]any{"text": p.Text}
+		if len(p.Images) > 0 {
+			body["images"] = p.Images
+		}
 		if p.Answer != nil {
 			body["answer"] = map[string]any{"ask": p.Answer.Ask, "option": p.Answer.Option}
 		}
@@ -1591,13 +1627,20 @@ func (s *runtimeServer) ownerItemsComment(ctx context.Context, raw json.RawMessa
 		return err
 	})
 	if err != nil {
+		if restore != nil {
+			restore()
+		}
 		return nil, err
 	}
 	if ownerBotID != "" {
 		go s.resumeBotPRWatches(context.Background(), ownerBotID)
 	}
 	s.deliverOwedItemMail(ctx)
-	return s.itemShowView(ctx, uid, false, 0)
+	out, err := s.itemShowView(ctx, uid, false, 0)
+	if err == nil && len(p.Images) > 0 {
+		out.(map[string]any)["acceptedImages"] = len(p.Images)
+	}
+	return out, err
 }
 
 func (s *runtimeServer) ownerItemsStatus(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -1811,8 +1854,8 @@ func (s *runtimeServer) dispatchBotItems(ctx context.Context, method string, raw
 		out, err = s.ownerItemsList(ctx, raw)
 	case "bots.items.owner.show":
 		out, err = s.ownerItemsShow(ctx, raw)
-	case "bots.items.owner.comment":
-		out, err = s.ownerItemsComment(ctx, raw)
+	case "bots.items.owner.comment", "bots.items.owner.commentWithAttachments":
+		out, err = s.ownerItemsComment(ctx, raw, method == "bots.items.owner.commentWithAttachments")
 	case "bots.items.owner.status":
 		out, err = s.ownerItemsStatus(ctx, raw)
 	case "bots.items.owner.snooze":
@@ -1831,7 +1874,7 @@ func (s *runtimeServer) dispatchBotItems(ctx context.Context, method string, raw
 	}
 	switch method {
 	case "bots.items.add", "bots.items.set", "bots.items.comment", "bots.items.done", "bots.items.cancel", "bots.items.link",
-		"bots.items.owner.comment", "bots.items.owner.status", "bots.items.owner.snooze", "bots.items.owner.reassign":
+		"bots.items.owner.comment", "bots.items.owner.commentWithAttachments", "bots.items.owner.status", "bots.items.owner.snooze", "bots.items.owner.reassign":
 		s.emitClientEvent(map[string]string{"type": "botsChanged"})
 	}
 	return out, nil, true
@@ -1842,7 +1885,7 @@ var botItemMethods = func() map[string]bool {
 	m := map[string]bool{}
 	for _, k := range []string{
 		"add", "list", "show", "set", "comment", "done", "cancel", "link",
-		"owner.list", "owner.show", "owner.comment", "owner.status", "owner.snooze", "owner.opened", "owner.mark", "owner.reassign",
+		"owner.list", "owner.show", "owner.comment", "owner.commentWithAttachments", "owner.status", "owner.snooze", "owner.opened", "owner.mark", "owner.reassign",
 	} {
 		m["bots.items."+k] = true
 	}

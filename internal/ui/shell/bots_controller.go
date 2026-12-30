@@ -989,40 +989,44 @@ func (a *App) botsDoWith(machineID, what, bot, busyKey string, timeout time.Dura
 	go func() {
 		var out map[string]any
 		err := a.botsCallFor(machineID, timeout, method, params, &out)
-		a.postUI(func() {
-			if busyKey != "" {
-				delete(a.Bots.Busy, busyKey)
-			}
-			if err != nil {
-				a.Bots.ActionError = err.Error()
-				var target *bots.Bot
-				if bot != "" {
-					target = a.botByID(bot)
-				}
-				if target == nil && machineID != "" {
-					target = &bots.Bot{MachineID: machineID, MachineName: a.botMachineName(machineID)}
-				}
-				notice := bots.FormatActionProblem(target, what, err.Error())
-				if notice.OwnerLocked {
-					a.markMachineOwnerAppLocked(machineID)
-				}
-				text := notice.Toast
-				if failed != nil {
-					if own := failed(err); own != "" {
-						text = own
-					}
-				}
-				a.Bots.Rev.Touch()
-				a.PostToast(text)
-			} else if after != nil {
-				after(out)
-			}
-			a.InvalidateViews()
-		})
-		if err == nil {
-			a.refreshBots(false, bot)
-		}
+		a.finishBotAction(machineID, what, bot, busyKey, out, err, after, failed)
 	}()
+}
+
+func (a *App) finishBotAction(machineID, what, bot, busyKey string, out map[string]any, err error, after func(map[string]any), failed func(error) string) {
+	a.postUI(func() {
+		if busyKey != "" {
+			delete(a.Bots.Busy, busyKey)
+		}
+		if err != nil {
+			a.Bots.ActionError = err.Error()
+			var target *bots.Bot
+			if bot != "" {
+				target = a.botByID(bot)
+			}
+			if target == nil && machineID != "" {
+				target = &bots.Bot{MachineID: machineID, MachineName: a.botMachineName(machineID)}
+			}
+			notice := bots.FormatActionProblem(target, what, err.Error())
+			if notice.OwnerLocked {
+				a.markMachineOwnerAppLocked(machineID)
+			}
+			text := notice.Toast
+			if failed != nil {
+				if own := failed(err); own != "" {
+					text = own
+				}
+			}
+			a.Bots.Rev.Touch()
+			a.PostToast(text)
+		} else if after != nil {
+			after(out)
+		}
+		a.InvalidateViews()
+	})
+	if err == nil {
+		a.refreshBots(false, bot)
+	}
 }
 
 func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {

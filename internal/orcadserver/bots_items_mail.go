@@ -81,12 +81,12 @@ func (s *runtimeServer) deliverOwedItemMail(ctx context.Context) {
 		if h.messageLocked(id) != nil {
 			continue
 		}
-		subject, body := itemMailText(e)
+		subject, body, attachments := itemMailText(e)
 		var actor itemActor
 		_ = json.Unmarshal([]byte(e.Actor), &actor)
 		h.state.Messages = append(h.state.Messages, &orchMessage{
 			ID: id, From: itemMailSender(e.Actor), To: sessionMailbox(e.ChatID), Type: "item",
-			Subject: subject, Body: body, BotID: e.BotID, ItemNumber: e.Number,
+			Subject: subject, Body: body, BotID: e.BotID, ItemNumber: e.Number, ItemAttachments: attachments,
 			// Verified only for Orca's own notes and an owner on a paired device.
 			SenderVerified: actor.Kind == "orca" || actor.Via == "app", CreatedAt: time.Now().UnixMilli(),
 		})
@@ -125,11 +125,12 @@ func itemMailSender(actor string) string {
 }
 
 // itemMailText says what changed on the item, for the bot that owns it.
-func itemMailText(e owedItemEvent) (string, string) {
+func itemMailText(e owedItemEvent) (string, string, []string) {
 	var b struct {
-		Text   string `json:"text"`
-		From   string `json:"from"`
-		To     string `json:"to"`
+		Images []string `json:"images"`
+		Text   string   `json:"text"`
+		From   string   `json:"from"`
+		To     string   `json:"to"`
 		Answer *struct {
 			Ask    int    `json:"ask"`
 			Option string `json:"option"`
@@ -155,6 +156,9 @@ func itemMailText(e owedItemEvent) (string, string) {
 		if strings.TrimSpace(b.Text) != "" {
 			parts = append(parts, who+" commented:\n"+b.Text)
 		}
+		if len(b.Images) != 0 {
+			parts = append(parts, fmt.Sprintf("%s attached %d file(s).", who, len(b.Images)))
+		}
 		if b.StatusTo != "" {
 			parts = append(parts, "The item is back to "+b.StatusTo+".")
 		}
@@ -165,7 +169,7 @@ func itemMailText(e owedItemEvent) (string, string) {
 	default:
 		parts = append(parts, "The item changed ("+e.Kind+").")
 	}
-	return subject, strings.Join(parts, "\n\n")
+	return subject, strings.Join(parts, "\n\n"), b.Images
 }
 
 // ---------- check-backs ----------

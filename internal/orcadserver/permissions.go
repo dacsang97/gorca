@@ -34,14 +34,15 @@ var runtimePairedStandardPerms = map[methodPermission]bool{
 
 // extensionPermissionTable covers Gorca-specific RPC methods.
 var extensionPermissionTable = map[string]methodPermission{
-	"webhooks.cloudTargets": permHostAdmin,
-	"webhooks.cloudDeliver": permHostAdmin,
-	"bots.templates.list":   permWorkspace,
-	"bots.asks":             permWorkspace,
-	"bots.set":              permWorkspace,
-	"bots.memory.save":      permWorkspace,
-	"rpc.readStagedReply":   permPublic,
-	"files.renameNoClobber": permWorkspace,
+	"webhooks.cloudTargets":                   permHostAdmin,
+	"webhooks.cloudDeliver":                   permHostAdmin,
+	"bots.templates.list":                     permWorkspace,
+	"bots.items.owner.commentWithAttachments": permWorkspace,
+	"bots.asks":                               permWorkspace,
+	"bots.set":                                permWorkspace,
+	"bots.memory.save":                        permWorkspace,
+	"rpc.readStagedReply":                     permPublic,
+	"files.renameNoClobber":                   permWorkspace,
 
 	// The Discord bot token is given by the owner's desktop only: the other bots.discord.* methods
 	// are in the pinned catalog as accounts-admin.
@@ -92,7 +93,7 @@ func permissionForMethod(method string) methodPermission {
 
 func isMobileAllowedMethod(method string) bool {
 	switch method {
-	case "agentSession.subscribeAvailability", "rpc.readStagedReply", "ui.setWorkspaceNotificationMuted", "bots.items.owner.mark":
+	case "agentSession.subscribeAvailability", "rpc.readStagedReply", "ui.setWorkspaceNotificationMuted", "bots.items.owner.mark", "bots.items.owner.commentWithAttachments":
 		return true
 	}
 	if meta, ok := rpcMetadata(method); ok {

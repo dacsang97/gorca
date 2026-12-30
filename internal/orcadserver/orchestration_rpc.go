@@ -91,19 +91,20 @@ type orchApproval struct {
 }
 
 type orchMessage struct {
-	ID            string `json:"id"`
-	RunID         string `json:"runId,omitempty"`
-	From          string `json:"from,omitempty"`
-	To            string `json:"to"`
-	Type          string `json:"type,omitempty"`
-	Subject       string `json:"subject,omitempty"`
-	Body          string `json:"body"`
-	ReplyTo       string `json:"replyTo,omitempty"`
-	TaskID        string `json:"taskId,omitempty"`
-	DispatchID    string `json:"dispatchId,omitempty"`
-	Outcome       string `json:"outcome,omitempty"`
-	ReportPath    string `json:"reportPath,omitempty"`
-	FilesModified any    `json:"filesModified,omitempty"`
+	ItemAttachments []string `json:"itemAttachments,omitempty"`
+	ID              string   `json:"id"`
+	RunID           string   `json:"runId,omitempty"`
+	From            string   `json:"from,omitempty"`
+	To              string   `json:"to"`
+	Type            string   `json:"type,omitempty"`
+	Subject         string   `json:"subject,omitempty"`
+	Body            string   `json:"body"`
+	ReplyTo         string   `json:"replyTo,omitempty"`
+	TaskID          string   `json:"taskId,omitempty"`
+	DispatchID      string   `json:"dispatchId,omitempty"`
+	Outcome         string   `json:"outcome,omitempty"`
+	ReportPath      string   `json:"reportPath,omitempty"`
+	FilesModified   any      `json:"filesModified,omitempty"`
 	// StopReason identifies the worker issue reported by an escalation.
 	StopReason string `json:"stopReason,omitempty"`
 	Read       bool   `json:"read,omitempty"`

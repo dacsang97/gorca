@@ -17,6 +17,11 @@ import (
 // uploadImage puts a file in the chat attachment store as a client does.
 func (e *mailEnv) uploadImage(t *testing.T, name, content string) string {
 	t.Helper()
+	return e.uploadForSession(t, "", name, content)
+}
+
+func (e *mailEnv) uploadForSession(t *testing.T, sid, name, content string) string {
+	t.Helper()
 	call := func(method string, params map[string]any) map[string]any {
 		raw, _ := jsonMarshal(params)
 		out, rpcErr, _ := e.m.dispatchAttachments(nil, localrpc.Request{Method: "agentSessionAttachment." + method, Params: raw})
@@ -25,7 +30,7 @@ func (e *mailEnv) uploadImage(t *testing.T, name, content string) string {
 		}
 		return out.(map[string]any)
 	}
-	id := call("uploadStart", map[string]any{"name": name, "byteLength": len(content)})["uploadId"]
+	id := call("uploadStart", map[string]any{"sessionId": sid, "name": name, "byteLength": len(content)})["uploadId"]
 	call("uploadAppend", map[string]any{"uploadId": id, "offset": 0, "contentBase64": base64.StdEncoding.EncodeToString([]byte(content))})
 	return call("uploadCommit", map[string]any{"uploadId": id})["path"].(string)
 }

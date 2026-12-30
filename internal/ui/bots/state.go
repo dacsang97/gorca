@@ -202,6 +202,7 @@ type Question struct {
 	Text        string   `json:"text"`
 	Options     []string `json:"options"`
 	Recommended int      `json:"recommended"`
+	Multi       bool     `json:"multi"`
 }
 
 type ItemLink struct {

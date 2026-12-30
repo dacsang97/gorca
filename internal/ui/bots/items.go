@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
@@ -150,6 +151,7 @@ func (v *view) itemCard(item func() Item) {
 type orderedQuickReply struct {
 	origIdx     int
 	label       string
+	detail      string
 	recommended bool
 }
 
@@ -159,16 +161,21 @@ func orderedQuestionOptions(q Question) []orderedQuickReply {
 	if len(q.Options) == 0 {
 		return nil
 	}
-	out := make([]orderedQuickReply, 0, len(q.Options))
+	out := make([]orderedQuickReply, len(q.Options))
 	for i, opt := range q.Options {
-		if q.Recommended == i+1 {
-			out = append(out, orderedQuickReply{origIdx: i, label: opt, recommended: true})
+		pos := i
+		if q.Recommended > 0 && q.Recommended <= len(q.Options) {
+			if i+1 == q.Recommended {
+				pos = 0
+			} else if i+1 < q.Recommended {
+				pos++
+			}
 		}
-	}
-	for i, opt := range q.Options {
-		if q.Recommended != i+1 {
-			out = append(out, orderedQuickReply{origIdx: i, label: opt, recommended: false})
+		label, detail, ok := strings.Cut(opt, "|")
+		if !ok {
+			label, detail, _ = strings.Cut(opt, "\n")
 		}
+		out[pos] = orderedQuickReply{origIdx: i, label: strings.TrimSpace(label), detail: strings.TrimSpace(detail), recommended: q.Recommended == i+1}
 	}
 	return out
 }
@@ -252,6 +259,25 @@ func (v *view) questionsWithOtherFocus(item func() Item, number int, focusOther 
 			commentKey := fmt.Sprintf("item-%s-%d", v.botID, number)
 			busy := v.busy(key)
 			ordered := orderedQuestionOptions(q.Question)
+			var checked *ui.Signal[uint16]
+			if q.Multi {
+				checked = ui.NewSignal(uint16(0))
+				if q.index == 0 {
+					v.toggleAnswer = func(index int) {
+						if !ui.Untrack(busy) {
+							checked.Set(checked.Peek() ^ (1 << index))
+						}
+					}
+					ui.OnCleanup(func() { v.toggleAnswer = nil })
+				}
+			}
+			pick := func(opt orderedQuickReply) {
+				if q.Multi {
+					checked.Set(checked.Peek() ^ (1 << opt.origIdx))
+					return
+				}
+				v.change(func() { v.submitQuestionAnswer(ui.Untrack(item), q.index, opt.label, key) })
+			}
 			var recommendedOpt string
 			for _, opt := range ordered {
 				if opt.recommended {
@@ -309,17 +335,9 @@ func (v *view) questionsWithOtherFocus(item func() Item, number int, focusOther 
 							)
 						}
 
-						rowBtn.OnClick(func() {
-							v.change(func() {
-								v.submitQuestionAnswer(ui.Untrack(item), q.index, optCopy.label, key)
-							})
-						})
+						rowBtn.OnClick(func() { pick(optCopy) })
 						rowBtn.ContextMenu(func(m *ui.Menu) {
-							m.Item("Select option").OnClick(func() {
-								v.change(func() {
-									v.submitQuestionAnswer(ui.Untrack(item), q.index, optCopy.label, key)
-								})
-							})
+							m.Item("Select option").OnClick(func() { pick(optCopy) })
 							m.Item("Edit in comment box").OnClick(func() {
 								v.change(func() {
 									v.s.Drafts[commentKey] = plainLabel
@@ -333,11 +351,17 @@ func (v *view) questionsWithOtherFocus(item func() Item, number int, focusOther 
 						rowBtn.Children(func() {
 							ui.Row().Style(fill, style.Gap(8), style.Align(style.Start)).Children(func() {
 								renderItemKeycap(keyNum, p)
+								if q.Multi {
+									ui.Row().Style(square(16), centered, style.Radius(4), style.BorderWidth(1), style.BorderColor(p.BorderStrong)).Children(func() {
+										ui.Show(func() bool { return checked.Get()&(1<<optCopy.origIdx) != 0 }, func() {
+											ui.Icon(icons.Check).Style(square(13), style.TextColor(p.TextPrimary))
+										})
+									})
+								}
 								ui.Column().Style(grow, style.Gap(2)).Children(func() {
-									title, detail, _ := strings.Cut(strings.TrimSpace(plainLabel), "\n")
-									ui.Text(strings.TrimSpace(title)).Style(fill, style.FontSize(theme.FontBase), style.TextColor(p.TextPrimary))
-									if detail = strings.TrimSpace(detail); detail != "" {
-										ui.Text(detail).Style(fill, style.FontSize(theme.FontSM), style.TextColor(p.TextSecondary))
+									ui.Text(plainLabel).Style(fill, style.FontSize(theme.FontBase), style.TextColor(p.TextPrimary))
+									if optCopy.detail != "" {
+										ui.Text(orcarpc.PlainItemLinks(orcarpc.PlainBotMentions(optCopy.detail))).Style(fill, style.FontSize(theme.FontSM), style.TextColor(p.TextSecondary))
 									}
 									if optCopy.recommended {
 										ui.Row().Style(style.Gap(3), style.Align(style.Center)).Children(func() {
@@ -367,17 +391,33 @@ func (v *view) questionsWithOtherFocus(item func() Item, number int, focusOther 
 							d.otherDrafts[otherKey] = val
 						}
 					}
+					answerText := func() string {
+						extra := strings.TrimSpace(otherGetter())
+						if !q.Multi {
+							return extra
+						}
+						var parts []string
+						for _, opt := range ordered {
+							if checked.Peek()&(1<<opt.origIdx) != 0 {
+								parts = append(parts, opt.label)
+							}
+						}
+						if extra != "" {
+							parts = append(parts, extra)
+						}
+						return strings.Join(parts, ", ")
+					}
 					submitOther := func() {
 						if ui.Untrack(busy) {
 							return
 						}
-						words := strings.TrimSpace(otherGetter())
+						words := answerText()
 						if words != "" {
 							v.change(func() {
 								otherSetter("")
 								v.submitQuestionAnswer(ui.Untrack(item), q.index, words, key)
 							})
-						} else if recommendedOpt != "" {
+						} else if !q.Multi && recommendedOpt != "" {
 							v.change(func() {
 								v.submitQuestionAnswer(ui.Untrack(item), q.index, recommendedOpt, key)
 							})
@@ -403,10 +443,31 @@ func (v *view) questionsWithOtherFocus(item func() Item, number int, focusOther 
 							Grow:        true,
 						})
 						otherField.OnSubmit(submitOther).Key(otherKey)
+						otherField.OnTextKey(func(k ui.TextKey) bool {
+							if k.Key != ui.KeyEnter || k.Mods&(ui.Shift|ui.Alt) == 0 || otherField.Composing() || v.answerInBox == nil {
+								return false
+							}
+							words := answerText()
+							if q.Multi {
+								checked.Set(0)
+							}
+							v.change(func() {
+								otherSetter("")
+								delete(d.hideReplyMark, number)
+								v.answerInBox(words)
+							})
+							return true
+						})
 						if q.index == 0 && focusOther != nil {
 							*focusOther = func() { otherField.Focus() }
 						}
 						hasOtherText := v.read(func() bool { return strings.TrimSpace(otherGetter()) != "" })
+						if q.Multi {
+							uikit.Button("Send", p, uikit.ButtonProps{Size: theme.SizeSM, Disabled: func() bool {
+								return busy() || (checked.Get() == 0 && !hasOtherText())
+							}}).OnClick(submitOther)
+							return
+						}
 						ui.Show(hasOtherText, func() {
 							ui.ButtonBase().Key(otherKey + "-send").Label("Send other answer").Tooltip("Send answer (Enter)").
 								Disabled(busy).
@@ -427,7 +488,7 @@ func (v *view) itemReply(key string, draft func() string, post func()) {
 	v.itemReplyWithOpts(key, draft, nil, uikit.FieldOutlined, post, nil)
 }
 
-func (v *view) itemReplyWithOpts(key string, draft func() string, placeholder func() string, variant uikit.FieldVariant, post func(), closeFn *func()) {
+func (v *view) itemReplyWithOpts(key string, draft func() string, placeholder func() string, variant uikit.FieldVariant, post func(), closeFn *func()) *ui.TextInputElement {
 	s, p := v.s, v.p
 	value, changed := control(v, draft, func(text string) { s.Drafts[key] = text })
 	picks := s.picks[key]
@@ -478,6 +539,19 @@ func (v *view) itemReplyWithOpts(key string, draft func() string, placeholder fu
 	})
 	if closeFn != nil {
 		*closeFn = picker.Close
+		v.answerInBox = func(words string) {
+			field.Focus()
+			current := value.Peek()
+			end := utf8.RuneCountInString(current)
+			field.SetTextSelection(end, end)
+			if words != "" {
+				if last, _ := utf8.DecodeLastRuneInString(current); current != "" && !unicode.IsSpace(last) {
+					words = " " + words
+				}
+				field.ReplaceText(end, end, words+" ")
+				changed(value.Peek())
+			}
+		}
 	}
 	field.OnChange(func() { changed(value.Peek()) })
 	// Before the input takes a key, so that Enter picks rather than posts.
@@ -519,4 +593,5 @@ func (v *view) itemReplyWithOpts(key string, draft func() string, placeholder fu
 		return picks.Hint(value.Peek(), offered())
 	})
 	ui.Show(func() bool { return hint.Get() != "" }, func() { ui.Text(hint.Get).Style(v.small(p.TextMuted)) })
+	return field
 }

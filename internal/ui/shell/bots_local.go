@@ -31,7 +31,10 @@ func (a *App) localBotActions() bots.LocalActions {
 		a.botsDoFor(b.MachineID, "Saving picture", b.ID, "", botsCallTimeout, "bots.avatar.upload", map[string]any{"botId": b.ID, "png": base64.StdEncoding.EncodeToString(data), "expectedAvatarRevision": b.AvatarRevision}, nil)
 	}
 	return bots.LocalActions{
-		UploadAvatar: upload,
+		UploadAvatar:    upload,
+		PickItemFiles:   a.pickItemFiles,
+		ReadItemPicture: a.readChatPicture,
+		OnItemFiles:     a.sendItemFiles,
 		GenerateAvatar: func(ctx context.Context, id, description string, finish func([]byte, error)) {
 			go func() {
 				data, err := botavatar.Generate(ctx, id, description)

@@ -16,11 +16,13 @@ import (
 // view is one mount of a part of the Bots area: the model it follows, what it
 // asks of the app, and the bot it is about, if any.
 type view struct {
-	s     *State
-	p     theme.Palette
-	cb    Callbacks
-	botID string
-	bot   func() Bot
+	s            *State
+	p            theme.Palette
+	cb           Callbacks
+	botID        string
+	bot          func() Bot
+	answerInBox  func(string)
+	toggleAnswer func(int)
 }
 
 func newView(s *State, cb Callbacks) *view { return &view{s: s, p: cb.Palette, cb: cb} }

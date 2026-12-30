@@ -97,6 +97,31 @@ func TestRightPanelHomeListsChatsWaitingForTheOwner(t *testing.T) {
 	}
 }
 
+func TestItemMultiPicksSendOnlyLabels(t *testing.T) {
+	var replies []string
+	s, tt, click := rightPanelTester(t, Bot{ID: "research", Name: "Research"}, 405, Callbacks{OnAnswer: func(_ Bot, _ Item, _ int, option, _ string) { replies = append(replies, option) }})
+	s.Details["research"] = &Detail{Items: []Item{{
+		Number: 239, Title: "Review demo", Status: "needs_you",
+		Questions: []Question{{Text: "What should we test?", Multi: true, Options: []string{"Ambient | Loop for ten minutes", "Focus | Compare against the sample", "Sleep"}}},
+	}}}
+	s.Rev.Touch()
+	settle(tt)
+	click("Review demo")
+	tt.Key(0, ui.Key2)
+	settle(tt)
+	click("Ambient")
+	if len(replies) != 0 {
+		t.Fatalf("picked before Send: %v", replies)
+	}
+	click("Other answer")
+	tt.Type("Wind")
+	settle(tt)
+	click("Send")
+	if len(replies) != 1 || replies[0] != "Ambient, Focus, Wind" {
+		t.Fatalf("reply: %v", replies)
+	}
+}
+
 // Long answers wrap inside the item's card, recommended or not; a short one keeps its size.
 func TestItemPageWrapsLongAnswers(t *testing.T) {
 	const width = 360
