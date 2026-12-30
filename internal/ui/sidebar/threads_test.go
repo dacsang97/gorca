@@ -53,7 +53,7 @@ func TestThreadUnifiedSwitchAndCustomWake(t *testing.T) {
 	s := NewState()
 	const title = "Fix the failing totals in the checkout summary"
 	rows := []Thread{
-		{ThreadHome: true, Agent: state.AgentItem{Name: title, SessionID: "a", Provider: "codex", Urgency: state.UrgencyDone}},
+		{ThreadHome: true, HostTabID: "tab-a", Agent: state.AgentItem{Name: title, SessionID: "a", Provider: "codex", Urgency: state.UrgencyDone}},
 		{ThreadHome: true, Agent: state.AgentItem{Name: "Audio prototype", SessionID: "b", Provider: "omp", Urgency: state.UrgencyWorking}},
 		{Agent: state.AgentItem{Name: "Release checklist", SessionID: "c", WorktreeID: "wt", Provider: "omp", Urgency: state.UrgencyBlocked}, WorkspaceName: "Website"},
 	}
@@ -103,11 +103,22 @@ func TestThreadUnifiedSwitchAndCustomWake(t *testing.T) {
 	tt.Advance(time.Second)
 	tt.Frame()
 	capture("unified")
-	if _, ok := tt.Find("Mark as done: Audio prototype"); ok {
-		t.Fatal("running agent can be archived")
+	for _, row := range rows[1:] {
+		click("Mark as done: " + row.Agent.Name)
+		if s.ThreadChoiceFor(row, time.Now()).Done || opened != "launch::" {
+			t.Fatal("disabled action archived or opened a busy thread")
+		}
 	}
-	if _, ok := tt.Find("Mark as done: Release checklist"); ok {
-		t.Fatal("a pending question can be archived")
+	if err := tt.RightClick("Open thread: " + title); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.ChooseMenuItem("Copy ID"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if got := tt.Clipboard(); got != "orcaTabId: tab-a\ntabKind: chat\norcaSessionId: a" {
+		t.Fatalf("wrong thread reference: %q", got)
 	}
 	click("Snooze: " + title)
 	for _, label := range []string{"15 minutes", "1 hour", "3 hours", "Tomorrow"} {

@@ -75,18 +75,29 @@ func (l *threadList) capSections(m *threadsModel) {
 	}
 }
 
-func (l *threadList) detailedThread(now func() threadView) {
+func (l *threadList) detailedThread(now func() threadView, held func() bool) {
 	p := l.p
 	ui.Column().Style(fillWidth, style.Gap(3)).Children(func() {
 		ui.Show(func() bool { return now().projectName != "" }, func() {
-			ui.Row().Style(fillWidth, style.Gap(6), style.Align(style.Center)).Children(func() {
+			ui.Row().Style(fillWidth, style.Gap(6), style.Align(style.Center), style.PaddingRight(46)).Children(func() {
 				ui.Icon(icons.Folder).Style(size(13, 13), style.TextColor(p.TextMuted))
 				ui.Text(func() string { return now().projectName }).Style(grow, oneLine, style.FontSize(theme.FontXS), style.TextColor(p.TextMuted))
 			})
 		})
 		ui.Row().Style(fillWidth, style.Gap(6), style.Align(style.Start)).Children(func() {
 			ui.Text(func() string { return now().title }).Style(grow, style.FontSize(theme.FontBase), style.LineHeight(1.5), style.MaxLines(2), style.Ellipsis("…"), style.TextColor(p.TextPrimary), style.When(func() bool { return now().closed || now().done }, style.TextColor(p.TextSecondary)))
-			ui.Row().Style(style.NoShrink(true), style.Height(18), style.Align(style.Center), style.GroupHover(style.Opacity(0))).Children(func() {
+			ui.Row().Style(style.NoShrink(true), style.Height(18), style.Align(style.Center), style.Justify(style.End),
+				style.Dynamic(func() style.Attr {
+					t := now()
+					if t.pending || t.projectName != "" {
+						return style.MinWidth(0)
+					}
+					if t.done || t.snoozed {
+						return style.MinWidth(22)
+					}
+					return style.MinWidth(46)
+				}),
+				style.When(func() bool { return !now().pending }, style.GroupHover(style.Opacity(0))), style.When(held, style.Opacity(0))).Children(func() {
 				ui.DynamicOn(func() string {
 					t := now()
 					if t.mark && !t.snoozed && !t.done {

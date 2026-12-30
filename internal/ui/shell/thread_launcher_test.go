@@ -118,12 +118,15 @@ func TestThreadLauncherQuickActions(t *testing.T) {
 		{"Open terminal", "session.tabs.createTerminal"},
 		{"Command", "session.tabs.createTerminal"},
 		{"Branch", "worktree.create"},
+		{"Place", "agentSession.create"},
+		{"PlaceNew", "worktree.create"},
 		{"SourceBranch", "worktree.create"},
 		{"SourcePR", "agentSession.create"},
 		{"SourceIssues", "agentSession.create"},
 		{"TypedIssue", "agentSession.create"},
 		{"DeletedIssue", "agentSession.create"},
 		{"Open browser", "session.tabs.createBrowser"},
+		{"ProjectBrowser", "session.tabs.createBrowser"},
 		{"New file", "session.tabs.openFile"},
 		{"Bot", "agentSession.send"},
 	} {
@@ -134,7 +137,7 @@ func TestThreadLauncherQuickActions(t *testing.T) {
 			app.machineOrder = []string{"studio"}
 			app.machineCatalogs = map[string]sidebar.MachineCatalog{"studio": {Name: "Studio"}}
 			switch tc.label {
-			case "Branch", "SourceBranch", "SourcePR", "SourceIssues", "TypedIssue", "DeletedIssue":
+			case "Branch", "SourceBranch", "SourcePR", "SourceIssues", "TypedIssue", "DeletedIssue", "Place", "PlaceNew", "ProjectBrowser":
 				app.Sidebar.NewChatsStartIn = "last"
 				if tc.label == "Branch" {
 					app.Sidebar.NewChatsStartIn = "new"
@@ -142,8 +145,8 @@ func TestThreadLauncherQuickActions(t *testing.T) {
 				app.machineCatalogs["studio"] = sidebar.MachineCatalog{
 					Name: "Studio", Projects: []state.Project{{ID: "repo", Kind: "git"}},
 					Spaces: []state.Worktree{
-						{ID: "main", RepoID: "repo", RepoName: "Tools", Name: "Main", LastActivityAt: 5},
-						{ID: "other", RepoID: "repo", RepoName: "Tools", Name: "Other"},
+						{ID: "main", RepoID: "repo", RepoName: "Tools", Name: "Main", LastActivityAt: 5, IsMain: true},
+						{ID: "other", RepoID: "repo", RepoName: "Tools", Name: "Other", Branch: "refs/heads/fix-checkout"},
 					},
 				}
 			}
@@ -258,6 +261,20 @@ func TestThreadLauncherQuickActions(t *testing.T) {
 				}
 			}
 			switch tc.label {
+			case "Place", "PlaceNew":
+				click("Tools")
+				click("Choose workspace")
+				capture("places")
+				if tc.label == "Place" {
+					tt.Type("fix-checkout")
+					tt.Frame()
+					capture("place-search")
+					tt.Key(0, ui.KeyEnter)
+					tt.Frame()
+				} else {
+					click("New workspace")
+				}
+				click("Send")
 			case "SourceIssues":
 				click("Tools")
 				click("From an issue, PR or branch")
@@ -372,6 +389,11 @@ func TestThreadLauncherQuickActions(t *testing.T) {
 				click("Message")
 				tt.Type("Review the diff")
 				click("Send")
+			case "ProjectBrowser":
+				click("Tools")
+				click("Message")
+				tt.Type("Review dispatch")
+				click("Open browser")
 			case "New file":
 				click(tc.label)
 				click("File name")
@@ -424,11 +446,29 @@ func TestThreadLauncherQuickActions(t *testing.T) {
 							}
 							return
 						}
+						if tc.label == "Place" {
+							if params.Worktree != "id:other" {
+								t.Fatalf("search sent chat to wrong workspace: %s", req.Params)
+							}
+							return
+						}
+						if tc.label == "PlaceNew" {
+							if params.Repo != "id:repo" || params.BaseBranch != "" {
+								t.Fatalf("wrong placement: %s", req.Params)
+							}
+							return
+						}
 						if tc.label == "Branch" || tc.label == "SourceBranch" {
 							if params.Repo != "id:repo" || params.BaseBranch != "release" {
 								t.Fatalf("wrong branch: %s", req.Params)
 							}
 							return
+						}
+						if tc.label == "ProjectBrowser" {
+							app.showThreadLauncher("studio", "")
+							if app.threads.launcher.workspace != "main" || app.threads.launcher.prompt.String() != "Review dispatch" {
+								t.Fatal("quick tab lost the project draft")
+							}
 						}
 						if tc.label == "Command" && (params.Command != "echo hello" || !params.Activate || !params.Select) {
 							t.Fatalf("wrong terminal command: %s", req.Params)
@@ -545,9 +585,7 @@ func TestThreadLauncherCenterAndClose(t *testing.T) {
 	if !found || title.Y < 190 || title.Y > 280 {
 		t.Fatal(tt.Texts())
 	}
-	if err := tt.Click("Close new thread"); err != nil {
-		t.Fatal(err)
-	}
+	tt.Key(ui.Cmd, ui.KeyW)
 	tt.Frame()
 	if tt.HasText("What should we work on?") {
 		t.Fatal("launcher did not close")

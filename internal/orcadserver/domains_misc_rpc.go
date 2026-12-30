@@ -2890,34 +2890,51 @@ func readCachedMobileWebBrotliAsset(root *os.Root, buildID, assetPath string, wa
 
 // ---------- Remaining AgentSession, AIVault & Orchestration Sub-methods ----------
 
-type homeThreadDelete struct {
+type threadDeleteTarget struct {
 	SessionID, Worktree, TabID string
 	Closed                     bool
 }
 
-func (s *runtimeServer) deleteHomeThread(ctx context.Context, target homeThreadDelete) *orcarpc.RPCError {
+func (s *runtimeServer) deleteThread(ctx context.Context, target threadDeleteTarget, homeOnly bool) *orcarpc.RPCError {
 	m, store := s.agentSessions, s.catalog.currentStore()
 	fid, folder := strings.CutPrefix(target.Worktree, "folder:")
-	if m == nil || store == nil || !folder || fid == "" || !isValidSafeIdentifier(target.SessionID) {
+	if m == nil || store == nil || homeOnly && !folder || fid == "" || !isValidSafeIdentifier(target.SessionID) {
 		return rpcError("invalid_argument", "Invalid thread identity")
 	}
-	if refusal := s.catalog.refuseDirectBotHomeRemoval(ctx, fid); refusal != nil {
-		return refusal
+	if folder {
+		if refusal := s.catalog.refuseDirectBotHomeRemoval(ctx, fid); refusal != nil {
+			return refusal
+		}
+	}
+	if !homeOnly {
+		wt, err := s.catalog.resolveWorktree(ctx, target.Worktree)
+		if err != nil {
+			return err
+		}
+		if wt.ID != target.Worktree || wt.ArchivedFlag() {
+			return rpcError("invalid_argument", "Workspace unavailable")
+		}
 	}
 
 	s.tabLifecycleMu.Lock()
 	defer s.tabLifecycleMu.Unlock()
 	profileID := store.ActiveProfileID()
-	home := filepath.Join(store.Root(), "profiles", profileID, "threads", "home")
-	found := false
-	for _, fw := range store.Workspace().FolderWorkspaces {
-		if fw.ID == fid {
-			found = fw.ProjectGroupID == "" && !fw.IsArchived && workspace.PathsEqual(fw.FolderPath, home)
-			break
-		}
+	if profileID == "" || store != s.catalog.currentStore() || ctx.Err() != nil {
+		return rpcError("invalid_argument", "The active profile changed")
 	}
-	if !found || profileID == "" || store != s.catalog.currentStore() {
-		return rpcError("invalid_argument", "Only threads in this profile's Home can be deleted here")
+	if folder {
+		home := filepath.Join(store.Root(), "profiles", profileID, "threads", "home")
+		found := false
+		for _, fw := range store.Workspace().FolderWorkspaces {
+			if fw.ID == fid {
+				isHome := fw.ProjectGroupID == "" && workspace.PathsEqual(fw.FolderPath, home)
+				found = !fw.IsArchived && homeOnly == isHome
+				break
+			}
+		}
+		if !found {
+			return rpcError("invalid_argument", "The thread is not in the expected workspace")
+		}
 	}
 	m.mu.Lock()
 	rec := m.sessions[target.SessionID]
@@ -2945,10 +2962,11 @@ func (s *runtimeServer) deleteHomeThread(ctx context.Context, target homeThreadD
 
 func (s *runtimeServer) dispatchAgentSessionRemaining(ctx context.Context, principal *paired.Principal, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
 	var p struct {
-		HomeThread *homeThreadDelete `json:"homeThread"`
-		SessionID  string            `json:"sessionId"`
-		Worktree   string            `json:"worktree"`
-		Agent      string            `json:"agent"`
+		HomeThread    *threadDeleteTarget `json:"homeThread"`
+		ProjectThread *threadDeleteTarget `json:"projectThread"`
+		SessionID     string              `json:"sessionId"`
+		Worktree      string              `json:"worktree"`
+		Agent         string              `json:"agent"`
 	}
 	_ = json.Unmarshal(req.Params, &p)
 
@@ -2979,12 +2997,16 @@ func (s *runtimeServer) dispatchAgentSessionRemaining(ctx context.Context, princ
 		}
 		return nil, rpcError("runtime_error", "Agent sessions unavailable"), true
 	case "agentSession.close", "agentSession.delete":
-		if req.Method == "agentSession.delete" && p.HomeThread != nil {
-			if refusal := s.deleteHomeThread(ctx, *p.HomeThread); refusal != nil {
+		if req.Method == "agentSession.delete" && (p.HomeThread != nil || p.ProjectThread != nil) {
+			target := p.HomeThread
+			if target == nil {
+				target = p.ProjectThread
+			}
+			if refusal := s.deleteThread(ctx, *target, p.HomeThread != nil); refusal != nil {
 				return nil, refusal, true
 			}
-			s.broadcastSessionTabsUpdated(p.HomeThread.Worktree)
-			return map[string]any{"ok": true, "deletedSessionId": p.HomeThread.SessionID}, nil, true
+			s.broadcastSessionTabsUpdated(target.Worktree)
+			return map[string]any{"ok": true, "deletedSessionId": target.SessionID}, nil, true
 		}
 		if p.SessionID != "" && !isValidSafeIdentifier(p.SessionID) {
 			return nil, rpcError("invalid_argument", "Invalid sessionId"), true

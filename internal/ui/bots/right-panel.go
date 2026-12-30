@@ -139,10 +139,17 @@ func formatSnoozeShort(untilMS int64) string {
 	if t.Year() == now.Year() && t.YearDay() == now.YearDay() {
 		return t.Format("15:04")
 	}
+	if t.Sub(now) >= 6*24*time.Hour {
+		return t.Format("Jan 2, 15:04")
+	}
 	return t.Format("Mon 15:04")
 }
 
 func (v *view) setItemStatus(it Item, status, note string) {
+	if status == "waiting" && note == "" && v.waitOn != nil {
+		v.waitOn(it)
+		return
+	}
 	b := v.bot()
 	if v.cb.OnItemStatus != nil {
 		v.cb.OnItemStatus(b, it, status, note)
@@ -163,6 +170,9 @@ func (v *view) openItemDetail(it Item) {
 	d := &v.s.Panel
 	d.activity, d.item = nil, it.Number
 	d.walk = v.detail().newWalk(it, strings.TrimSpace(d.itemSearch))
+	if it.Status != "needs_you" || len(it.Questions) == 0 {
+		d.walk.focus = "editor"
+	}
 }
 
 func (d *DetailPanel) CloseItem(number int) {
@@ -332,10 +342,16 @@ func (v *view) panelTab(tab int, label string, icon *ui.SVG, wide func() bool) {
 	})
 }
 
+func (d *DetailPanel) backFromItem() {
+	number, walk := d.item, d.walk
+	d.home()
+	d.returnItem, d.returnWalk = number, walk
+}
+
 func (d *DetailPanel) home() {
 	d.prefs.generator.stop()
 	d.settings, d.item, d.automation, d.suggestion, d.itemBot, d.linked = false, 0, "", "", "", nil
-	d.walk = nil
+	d.walk, d.returnWalk, d.returnItem = nil, nil, 0
 }
 
 // panelBack heads a page of the panel, which Escape leaves too.
@@ -349,15 +365,52 @@ func (v *view) panelBack(title string) {
 }
 
 func (v *view) panelHome() {
+	page := *v
+	v = &page
+	v.waitingDialog()
 	p, d := v.p, &v.s.Panel
+	rows := &itemRowFocus{groups: make(map[string]func() []Item), rows: make(map[int]ui.Element)}
+	v.rowFocus = rows
+	returning := d.returnItem != 0
+	if returning {
+		number, walk := d.returnItem, d.returnWalk
+		d.returnItem, d.returnWalk = 0, nil
+		ui.Current().After(0, func() {
+			returning = false
+			rows.restore(number, walk)
+		})
+	}
 	ui.Row().Style(fill, style.Padding(12, 10, 10, 14), style.Gap(10), style.Align(style.Center), style.NoShrink(true)).Children(v.panelHeader)
 	searchOpen := v.read(func() bool { return d.itemSearchOpen || strings.TrimSpace(d.itemSearch) != "" })
 	ui.Show(searchOpen, func() {
 		ui.Row().Style(fill, style.Padding(0, 12, 8, 12), style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-			v.input(func() string { return d.itemSearch }, func(q string) { d.itemSearch = q }, uikit.InputProps{
+			field := v.input(func() string { return d.itemSearch }, func(q string) { d.itemSearch = q }, uikit.InputProps{
 				Label:       "Search items",
 				Placeholder: "Filter items by title or #number…",
 				Size:        theme.SizeSM,
+				AutoFocus:   !returning,
+			})
+			field.OnTextKey(func(k ui.TextKey) bool {
+				if k.Mods != 0 || field.Composing() {
+					return false
+				}
+				if k.Key == ui.KeyEscape {
+					v.change(func() { d.itemSearch, d.itemSearchOpen = "", false })
+					return true
+				}
+				if strings.TrimSpace(d.itemSearch) == "" {
+					return false
+				}
+				switch k.Key {
+				case ui.KeyDown:
+					return rows.focus(rows.edge(0, 1))
+				case ui.KeyEnter:
+					if it := findItem(v.detail(), rows.edge(0, 1)); it != nil {
+						v.change(func() { v.openItemDetail(*it) })
+					}
+					return true
+				}
+				return false
 			}).Key("bot-item-search-input").Style(grow)
 			ui.Show(v.read(func() bool { return d.itemSearch != "" || d.itemSearchOpen }), func() {
 				uikit.ActionIcon(icons.Close, p, uikit.ActionIconProps{BoxSize: 24, GlyphSize: 13, Title: "Clear item search"}).
@@ -685,6 +738,8 @@ func (v *view) panelItemGroup(groupID string, ago clock, numWidth func() float32
 		}
 		return list[:capRows]
 	})
+	v.rowFocus.groups[groupID] = shownRows.Get
+	ui.OnCleanup(func() { delete(v.rowFocus.groups, groupID) })
 	ui.ForStore(shownRows, func(it Item) int { return it.Number }, func(it *ui.Store[Item]) {
 		v.panelItemRow(it, groupID, ago, numWidth)
 	})
@@ -766,7 +821,7 @@ func (v *view) panelItemRow(store *ui.Store[Item], groupID string, ago clock, nu
 			{"done", "Mark done"},
 			{"canceled", "Cancel item"},
 		} {
-			if cur.Status == target.st {
+			if cur.Status == target.st && target.st != "waiting" {
 				continue
 			}
 			st := target.st
@@ -794,6 +849,23 @@ func (v *view) panelItemRow(store *ui.Store[Item], groupID string, ago clock, nu
 		mainBtn := ui.ButtonBase().Key("open-item-"+strconv.Itoa(number)).Label(title).
 			Style(grow, style.Cursor(style.CursorPointer)).
 			OnClick(func() { v.change(openDetail) })
+		v.rowFocus.rows[number] = mainBtn
+		ui.OnCleanup(func() {
+			if v.rowFocus.rows[number] == mainBtn {
+				delete(v.rowFocus.rows, number)
+			}
+		})
+		mainBtn.OnKey(func(ev ui.KeyEvent) bool {
+			if ev.Mods != 0 {
+				return false
+			}
+			d := &v.s.Panel
+			if ev.Key == ui.KeyEscape && (d.itemSearchOpen || d.itemSearch != "") {
+				v.change(func() { d.itemSearch, d.itemSearchOpen = "", false })
+				return true
+			}
+			return v.rowFocus.move(groupID, number, ev.Key, strings.TrimSpace(d.itemSearch) != "")
+		})
 		mainBtn.Children(func() {
 			ui.Row().Style(fill, style.Gap(6), style.Align(style.Start)).Children(func() {
 				ui.Row().Style(style.PaddingTop(3), style.NoShrink(true)).Children(func() {

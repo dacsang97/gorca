@@ -29,6 +29,7 @@ func TestDeleteHomeThreadGuardsSessionAndOpening(t *testing.T) {
 		{SessionID: "history", WorktreeID: home, TabClosed: true},
 		{SessionID: "bot", WorktreeID: home, Bot: &botSessionState{Home: true}},
 		{SessionID: "other", WorktreeID: other},
+		{SessionID: "project", WorktreeID: other, TabID: "agent-session:project:current"},
 	} {
 		rec.Schema = sessionSchema
 		rec.Agent = "codex"
@@ -51,9 +52,20 @@ func TestDeleteHomeThreadGuardsSessionAndOpening(t *testing.T) {
 			t.Fatalf("delete %+v: %v", tc, err)
 		}
 	}
+	for _, tc := range []struct {
+		sid, wt, tab string
+		allow        bool
+	}{
+		{"bot", home, "", false}, {"other", home, "", false}, {"project", other, "agent-session:project:old", false}, {"project", other, "agent-session:project:current", true},
+	} {
+		_, err := s.dispatchLocal(t.Context(), localrpc.Request{Method: "agentSession.delete", Params: mustJSON(map[string]any{"projectThread": map[string]string{"sessionId": tc.sid, "worktree": tc.wt, "tabId": tc.tab}})})
+		if (err == nil) != tc.allow || (m.sessions[tc.sid] == nil) != tc.allow {
+			t.Fatalf("project delete %+v: %v", tc, err)
+		}
+	}
 	reloaded := newAgentSessionManager(s)
 	defer reloaded.Close()
-	if reloaded.sessions["live"] != nil || reloaded.sessions["history"] != nil || reloaded.sessions["other"] == nil || reloaded.sessions["bot"] == nil {
+	if reloaded.sessions["project"] != nil || reloaded.sessions["live"] != nil || reloaded.sessions["history"] != nil || reloaded.sessions["other"] == nil || reloaded.sessions["bot"] == nil {
 		t.Fatal("wrong conversations survived restart")
 	}
 	if again := folder(map[string]string{"projectGroupId": threadHomeRequest}); again != home {

@@ -636,7 +636,7 @@ func (l *threadList) threadView(ref threadRef) threadView {
 	if !row.Latest.IsZero() {
 		t.since = row.Latest.UnixNano()
 	}
-	t.deletable = row.ThreadHome && !row.Pending && a.SessionID != "" && a.TerminalHandle == "" && l.cb.OnDeleteThread != nil
+	t.deletable = (row.ThreadHome || !l.s.LegacySidebar && a.WorktreeID != "") && !row.Pending && a.SessionID != "" && a.TerminalHandle == "" && l.cb.OnDeleteThread != nil
 	if row.Closed {
 		if !row.Done {
 			t.verb = "Reopen thread"
@@ -678,7 +678,25 @@ func (v *view) renderDeleteThreadDialog() {
 	})
 }
 
-func (l *threadList) threadPreview(anchor ui.Element, now *ui.Memo[threadView]) {
+func threadTabReference(row Thread) string {
+	if row.Closed || row.Pending || row.Agent.ParentID != "" {
+		return ""
+	}
+	id := cmp.Or(row.HostTabID, row.Agent.ChatTabID)
+	if id == "" {
+		return ""
+	}
+	if row.Agent.TerminalHandle != "" {
+		parent, _, _ := strings.Cut(id, "::")
+		return "orcaTabId: " + parent + "\ntabKind: terminal"
+	}
+	if row.Agent.SessionID == "" {
+		return ""
+	}
+	return "orcaTabId: " + id + "\ntabKind: chat\norcaSessionId: " + row.Agent.SessionID
+}
+
+func (l *threadList) threadPreview(anchor ui.Element, ref threadRef, now *ui.Memo[threadView], held func() bool) {
 	ctx, p := ui.Current(), l.p
 	open := ui.NewSignal(false)
 	cancel := func() {}
@@ -686,8 +704,8 @@ func (l *threadList) threadPreview(anchor ui.Element, now *ui.Memo[threadView]) 
 	ui.OnCleanup(func() { cancel() })
 	anchor.OnPressInside(hide).OnHover(func(over bool) {
 		hide()
-		if over {
-			cancel = ctx.After(300*time.Millisecond, func() { open.Set(true) })
+		if over && !held() {
+			cancel = ctx.After(300*time.Millisecond, func() { open.Set(!held()) })
 		}
 	})
 	ui.PopoverBase(anchor, open, func(panel ui.Element) {
@@ -706,8 +724,14 @@ func (l *threadList) threadPreview(anchor ui.Element, now *ui.Memo[threadView]) 
 			ui.Text(func() string {
 				t := now.Get()
 				switch {
+				case t.done:
+					return "Done"
+				case t.snoozed:
+					return "Snoozed"
 				case t.closed:
 					return "Closed"
+				case t.failed:
+					return "Failed"
 				case t.urgency == state.UrgencyDone && t.unread:
 					return "Agent finished · Unread"
 				case t.urgency == state.UrgencyDone:
@@ -717,6 +741,21 @@ func (l *threadList) threadPreview(anchor ui.Element, now *ui.Memo[threadView]) 
 				}
 			}).Style(style.FontSize(theme.FontSM), style.TextColor(p.TextMuted))
 		})
+		if !l.s.LegacySidebar {
+			ui.DynamicOn(func() string {
+				a := l.model.Get().rows[ref].Agent
+				if a.TerminalHandle != "" && l.cb.TerminalSummary != nil {
+					if reply := cleanAgentTitle(l.cb.TerminalSummary(a.MachineID, a.TerminalHandle)); reply != "" {
+						return reply
+					}
+				}
+				return cleanAgentTitle(a.Summary)
+			}, func(summary string) {
+				if summary != "" && summary != now.Peek().title {
+					ui.Text(summary).Style(fillWidth, style.FontSize(theme.FontSM), style.TextColor(p.TextSecondary), style.MaxLines(5), style.Ellipsis("…"))
+				}
+			})
+		}
 	}, ui.Placement{Side: ui.SideRight, Offset: 14})
 }
 
@@ -744,13 +783,14 @@ func (l *threadList) threadRow(ref threadRef) {
 		}
 		return "Mark as done"
 	}
-	choose := func(until time.Time) {
+	open := ui.NewSignal(false)
+	choose := func(until time.Time, wake bool) {
 		act(func(row Thread) {
 			if row.Pending {
 				return
 			}
 			if until.IsZero() {
-				done := !row.Done && row.SnoozedUntil == 0
+				done := !row.Done && !wake
 				if done && row.urgency() >= state.UrgencyWorking {
 					return
 				}
@@ -762,7 +802,8 @@ func (l *threadList) threadRow(ref threadRef) {
 			saveOptions(cb)
 		})
 	}
-	toggle := func() { choose(time.Time{}) }
+	toggle := func() { choose(time.Time{}, now.Peek().snoozed) }
+	snooze := func(until time.Time) { choose(until, false) }
 	custom := func() { act(l.s.threadSnooze.show) }
 	closeTab := func() {
 		act(func(row Thread) {
@@ -819,15 +860,29 @@ func (l *threadList) threadRow(ref threadRef) {
 					}
 					m.Item(label).OnClick(func() { act(func(row Thread) { cb.OnSetAgentUnread(&row.Agent, !t.unread) }) })
 				}
-				busy := !t.snoozed && !t.done && t.urgency >= state.UrgencyWorking
-				done := m.Item(ui.Untrack(action)).Disabled(busy).OnClick(toggle)
+				busy := !t.done && t.urgency >= state.UrgencyWorking
+				label, run := ui.Untrack(action), toggle
+				if t.snoozed && !l.s.LegacySidebar {
+					label, run = "Mark as done", func() { choose(time.Time{}, false) }
+				} else if t.snoozed {
+					busy = false
+				}
+				done := m.Item(label).Disabled(busy).OnClick(run)
 				if busy && !l.s.LegacySidebar {
 					done.Subtitle("Running")
 				}
-				if !t.done && !t.snoozed {
+				if t.snoozed && !l.s.LegacySidebar {
+					m.Item("Wake thread").OnClick(toggle)
+				} else if !t.done && !t.snoozed {
 					m.Submenu("Snooze", func(menu *ui.Menu) {
-						threadSnoozeMenu(func(label string, run func()) { menu.Item(label).OnClick(run) }, choose, custom)
+						threadSnoozeMenu(func(label string, run func()) { menu.Item(label).OnClick(run) }, snooze, custom)
 					})
+				}
+				if !l.s.LegacySidebar {
+					if reference := threadTabReference(l.model.Peek().rows[ref]); reference != "" {
+						m.Separator()
+						m.Item("Copy ID").OnClick(func() { ui.Current().WriteClipboard(reference) })
+					}
 				}
 				if t.closable {
 					m.Item("Close tab").OnClick(closeTab)
@@ -839,7 +894,7 @@ func (l *threadList) threadRow(ref threadRef) {
 			}).
 			OnClick(func() { act(cb.OnOpenThread) }).Children(func() {
 			if !l.s.LegacySidebar {
-				l.detailedThread(now.Get)
+				l.detailedThread(now.Get, open.Get)
 				return
 			}
 			ui.Column().Style(fillWidth, style.Gap(1)).Children(func() {
@@ -890,33 +945,39 @@ func (l *threadList) threadRow(ref threadRef) {
 				})
 			})
 		})
-		l.threadPreview(card, now)
+		l.threadPreview(card, ref, now, open.Peek)
 		ui.Show(func() bool { t := now.Get(); return !l.s.LegacySidebar && !t.pending && !t.snoozed && !t.done }, func() {
-			open := ui.NewSignal(false)
+			ui.OnCleanup(func() { open.Set(false) })
 			menu := ui.MenuBase(open)
 			menu.Trigger.Label(func() string { return "Snooze: " + title() }).Tooltip("Snooze").
 				Style(size(22, 22), centered, pointer, style.Position(style.Absolute), style.Top(3), style.Right(33),
-					style.When(func() bool { return now.Get().urgency >= state.UrgencyWorking }, style.Right(9)),
 					style.Radius(theme.RadiusSM), hoverFill(p.BgHover), style.Opacity(0), style.GroupHover(style.Opacity(1)), style.Focused(style.Opacity(1)), style.When(open.Get, style.Opacity(1))).
 				Children(func() { ui.Icon(icons.Clock).Style(size(14, 14), style.TextColor(p.TextSecondary)) })
 			menu.Popup(func(panel ui.Element) {
 				uikit.StyleMenuPopup(panel, 190, p)
 				threadSnoozeMenu(func(label string, run func()) {
 					uikit.MenuRow(menu, icons.Clock, label, "", false, nil, p).OnClick(func() { open.Set(false); run() })
-				}, choose, custom)
+				}, snooze, custom)
 			})
 		})
 		ui.Show(func() bool {
 			t := now.Get()
-			return !t.pending && (t.done || t.snoozed || t.urgency < state.UrgencyWorking)
+			return !t.pending && (!l.s.LegacySidebar || t.done || t.snoozed || t.urgency < state.UrgencyWorking)
 		}, func() {
 			ui.DynamicOn(action, func(label string) {
 				icon := icons.Check
 				if label != "Mark as done" {
 					icon = icons.RotateCcw
 				}
-				uikit.ActionIcon(icon, p, uikit.ActionIconProps{TitleFunc: func() string { return label + ": " + title() }, Tooltip: label, BoxSize: 22, GlyphSize: 14}).
-					Style(style.Position(style.Absolute), style.Right(9), style.When(func() bool { return l.s.LegacySidebar && now.Get().closable }, style.Right(33)), style.Top(3), style.Opacity(0), style.GroupHover(style.Opacity(1)), style.Focused(style.Opacity(1))).
+				busy := func() bool { return label == "Mark as done" && now.Get().urgency >= state.UrgencyWorking }
+				uikit.ActionIcon(icon, p, uikit.ActionIconProps{TitleFunc: func() string { return label + ": " + title() }, TooltipRight: true, Disabled: busy, BoxSize: 22, GlyphSize: 14}).
+					Tooltip(func() string {
+						if busy() {
+							return "This thread is running. Stop it or answer it first."
+						}
+						return label
+					}).
+					Style(style.Position(style.Absolute), style.Right(9), style.When(func() bool { return l.s.LegacySidebar && now.Get().closable }, style.Right(33)), style.Top(3), style.Opacity(0), style.GroupHover(style.Opacity(1)), style.Focused(style.Opacity(1)), style.When(open.Get, style.Opacity(1))).
 					OnClick(toggle)
 			})
 		})

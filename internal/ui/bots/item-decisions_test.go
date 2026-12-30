@@ -1,6 +1,7 @@
 package bots
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -27,7 +28,7 @@ func TestItemSendIncludesVisibleChoices(t *testing.T) {
 	tt.Type("Tomorrow")
 	settle(tt)
 	click("Change")
-	if len(replies) != 0 || !tt.HasText("When? → Tomorrow") || tt.HasText("Next") {
+	if len(replies) != 0 || !tt.HasText("When? → Tomorrow") || slices.Contains(tt.Texts(), "Next") {
 		t.Fatal(tt.Texts())
 	}
 	click("Focus")

@@ -26,8 +26,12 @@ import (
 const threadLauncherSection = "new-thread"
 
 type threadLauncher struct {
-	machine, workspace string
-	prompt             ui.TextBuffer
+	machine, workspace   string
+	prompt               ui.TextBuffer
+	parked               bool
+	repo, branch, source string
+	linked               threadSourceRow
+	agent                string
 }
 
 type threadContact struct {
@@ -38,7 +42,11 @@ type threadContact struct {
 func (a *App) showThreadLauncher(machineID, worktreeID string) {
 	a.cancelMachineSwitch()
 	a.threads.openSequence++
-	a.threads.launcher = &threadLauncher{machine: machineID, workspace: worktreeID}
+	if previous := a.threads.launcher; previous != nil && previous.parked && previous.machine == machineID && (worktreeID == "" || previous.workspace == worktreeID) {
+		previous.parked = false
+	} else {
+		a.threads.launcher = &threadLauncher{machine: machineID, workspace: worktreeID}
+	}
 	a.SetActiveSection(threadLauncherSection)
 }
 
@@ -52,6 +60,9 @@ func (a *App) threadHosts() []sidebar.MachineCatalog {
 
 type threadProjectChoices struct {
 	all, recent []uikit.Option[string]
+	repo        string
+	git         bool
+	places      []threadPlace
 }
 
 func threadProjects(host sidebar.MachineCatalog, homes map[string]bool, selected string) threadProjectChoices {
@@ -65,6 +76,13 @@ func threadProjects(host sidebar.MachineCatalog, homes map[string]bool, selected
 	slices.SortStableFunc(spaces, func(x, y state.Worktree) int { return cmp.Compare(y.LastActivityAt, x.LastActivityAt) })
 	options := threadProjectChoices{all: make([]uikit.Option[string], 1, len(spaces)+1)}
 	options.all[0].Label = "Chat · No project"
+	for _, w := range spaces {
+		if w.ID == selected && w.RepoID != "" {
+			options.repo = w.RepoID
+			options.git = slices.ContainsFunc(host.Projects, func(project state.Project) bool { return project.ID == w.RepoID && project.Kind == "git" })
+			break
+		}
+	}
 	byRepo := make(map[string]int)
 	for _, w := range spaces {
 		label := firstNonEmptyString(w.Name, w.RepoName, w.Path, w.ID)
@@ -73,6 +91,9 @@ func threadProjects(host sidebar.MachineCatalog, homes map[string]bool, selected
 		}
 		options.all = append(options.all, uikit.Option[string]{Value: w.ID, Label: label})
 		if w.RepoID != "" {
+			if w.RepoID == options.repo {
+				options.places = append(options.places, placeForThread(w, options.git))
+			}
 			if at, ok := byRepo[w.RepoID]; ok {
 				if w.ID == selected {
 					options.recent[at].Value = selected
@@ -114,6 +135,9 @@ func (a *App) renderThreadLauncher(l *threadLauncher, p theme.Palette) {
 				}
 				agents.Set(list)
 				if contact.Peek() == (threadContact{}) {
+					if slices.ContainsFunc(list, func(ag orcarpc.RegisteredAgent) bool { return ag.Key() == l.agent }) {
+						preferred = l.agent
+					}
 					contact.Set(threadContact{agent: preferred})
 				}
 			})
@@ -156,13 +180,13 @@ func (a *App) renderThreadLauncher(l *threadLauncher, p theme.Palette) {
 	}
 	command := ui.NewSignal("")
 	terminal := func() bool { return contact.Get().terminal }
-	source := ui.NewSignal("")
-	linking := ui.NewSignal(false)
-	newRepoID := ui.NewSignal("")
-	baseBranch := ui.NewSignal("")
+	source := ui.NewSignal(l.source)
+	linking := ui.NewSignal(l.source != "")
+	newRepoID := ui.NewSignal(l.repo)
+	baseBranch := ui.NewSignal(l.branch)
 	picker := &threadSourcePicker{
 		app: a, machine: machine, workspace: workspace, prompt: &l.prompt,
-		source: source, linking: linking, repo: newRepoID, branch: baseBranch, linked: ui.NewSignal(threadSourceRow{}),
+		source: source, linking: linking, repo: newRepoID, branch: baseBranch, linked: ui.NewSignal(l.linked),
 		add: ui.NewSignal(false), typed: ui.NewSignal(false), dismissed: -1,
 	}
 	pick := func(id string) {
@@ -193,12 +217,16 @@ func (a *App) renderThreadLauncher(l *threadLauncher, p theme.Palette) {
 		return busy() || !slices.ContainsFunc(projects(), func(o uikit.Option[string]) bool { return o.Value == id })
 	}
 	blocked := func() bool { return busy() || !bot() && (!terminal() && contact.Get().agent == "" || unavailable()) }
+	saveDraft := func() {
+		l.repo, l.branch, l.source, l.linked, l.agent = newRepoID.Peek(), baseBranch.Peek(), source.Peek(), picker.linked.Peek(), contact.Peek().agent
+	}
 	submit := func() {
 		if blocked() {
 			return
 		}
 		to := contact.Peek()
 		if to.terminal {
+			saveDraft()
 			a.startThreadTool(machine.Peek(), workspace.Peek(), "Open terminal", strings.TrimSpace(command.Peek()))
 			return
 		}
@@ -212,7 +240,15 @@ func (a *App) renderThreadLauncher(l *threadLauncher, p theme.Palette) {
 			a.startBranchThreadChat(machine.Peek(), workspace.Peek(), to.agent, prompt, newRepoID.Peek(), baseBranch.Peek())
 		}
 	}
-	quick := func(kind string) { a.startThreadTool(machine.Peek(), workspace.Peek(), kind, "") }
+	quick := func(kind, name string) {
+		if busy() {
+			return
+		}
+		saveDraft()
+		// Quick tabs use the project's host, never its checkout or pending branch.
+		a.startThreadTool(machine.Peek(), "", kind, name)
+	}
+	ui.Shortcut(ui.Cmd, ui.KeyW, closePage)
 	win := ui.Current().Size()
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.BgPanel)).OnKey(func(ev ui.KeyEvent) bool {
 		if ev.Key != ui.KeyEscape || ev.Mods != 0 {
@@ -324,6 +360,9 @@ func (a *App) renderThreadLauncher(l *threadLauncher, p theme.Palette) {
 						}}).Style(s.BorderWidth(0), s.Background(s.Transparent))
 					})
 					ui.Show(rx.Not(bot), func() {
+						ui.Show(func() bool { c := choices.Get(); return !terminal() && (c.git || len(c.places) > 1) }, func() {
+							picker.placement(choices.Get, pick, busy, p)
+						})
 						ui.Box().Style(s.Grow(1))
 						for _, item := range []struct {
 							label string
@@ -333,7 +372,7 @@ func (a *App) renderThreadLauncher(l *threadLauncher, p theme.Palette) {
 								if item.icon == icons.FilePlus {
 									file.Set(!file.Peek())
 								} else {
-									quick(item.label)
+									quick(item.label, "")
 								}
 							})
 						}
@@ -357,7 +396,7 @@ func (a *App) renderThreadLauncher(l *threadLauncher, p theme.Palette) {
 						}
 						create := func() {
 							if !invalid() {
-								a.startThreadTool(machine.Peek(), workspace.Peek(), "New file", strings.TrimSpace(name.Peek()))
+								quick("New file", strings.TrimSpace(name.Peek()))
 							}
 						}
 						uikit.Input(name, p, uikit.InputProps{Label: "File name", Placeholder: "File name", AutoFocus: true, Grow: true, Disabled: busy}).OnSubmit(create)
@@ -598,6 +637,9 @@ func (a *App) startThreadTool(machine, workspace, tool, name string) {
 			}
 			if !current() {
 				return
+			}
+			if l := a.threads.launcher; l != nil && l.machine == machine && l.prompt.Len() > 0 {
+				l.parked = true
 			}
 			open := func() {
 				a.SetActiveSection(apprail.SectionWorkspaces)

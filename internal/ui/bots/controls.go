@@ -23,6 +23,9 @@ type view struct {
 	bot          func() Bot
 	answerInBox  func(string)
 	toggleAnswer func(int)
+	itemTextKey  func(ui.TextKey) bool
+	waitOn       func(Item)
+	rowFocus     *itemRowFocus
 }
 
 func newView(s *State, cb Callbacks) *view { return &view{s: s, p: cb.Palette, cb: cb} }

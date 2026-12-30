@@ -11,7 +11,7 @@ import (
 
 func (a *App) deleteThread(row sidebar.Thread) {
 	ag, key := row.Agent, row.Key()
-	if !row.ThreadHome || row.Pending || ag.SessionID == "" || ag.TerminalHandle != "" || a.botHomeIDs()[sidebar.BotHomeKey(ag.MachineID, ag.WorktreeID)] || !a.threadPending(key, true) {
+	if ag.WorktreeID == "" || row.Pending || ag.SessionID == "" || ag.TerminalHandle != "" || a.botHomeIDs()[sidebar.BotHomeKey(ag.MachineID, ag.WorktreeID)] || !a.threadPending(key, true) {
 		return
 	}
 	a.InvalidateViews()
@@ -20,6 +20,9 @@ func (a *App) deleteThread(row sidebar.Thread) {
 		ctx, cancel := context.WithTimeout(context.Background(), machineActionTimeout)
 		defer cancel()
 		err := a.withMachineClient(ctx, ag.MachineID, func(ctx context.Context, host *orcarpc.Client) error {
+			if !row.ThreadHome {
+				return host.DeleteProjectThread(ctx, ag.WorktreeID, ag.SessionID, row.HostTabID, row.Closed)
+			}
 			return host.DeleteHomeThread(ctx, ag.WorktreeID, ag.SessionID, row.HostTabID, row.Closed)
 		})
 		if err != nil {

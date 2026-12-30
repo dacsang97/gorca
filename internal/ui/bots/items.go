@@ -497,6 +497,9 @@ func (v *view) questionsWithOtherFocus(item func() Item, number int, focusOther 
 							}
 						}
 						otherField.OnTextKey(func(k ui.TextKey) bool {
+							if !otherField.Composing() && v.itemTextKey != nil && v.itemTextKey(k) {
+								return true
+							}
 							if navigate != nil && navigate(k) {
 								return true
 							}
@@ -658,6 +661,9 @@ func (v *view) itemReplyWithOpts(key string, draft func() string, placeholder fu
 	// Before the input takes a key, so that Enter picks rather than posts.
 	field.OnTextKey(func(k ui.TextKey) bool {
 		if picker.Key(k.Key, k.Mods) {
+			return true
+		}
+		if !field.Composing() && v.itemTextKey != nil && v.itemTextKey(k) {
 			return true
 		}
 		picks.Key(k.Key, k.Mods)

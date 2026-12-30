@@ -1,12 +1,14 @@
 package bots
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
@@ -139,6 +141,7 @@ func (v *view) itemPage(number int) {
 	page := *v
 	v = &page
 	p, d := v.p, &v.s.Panel
+	v.waitingDialog()
 	last := Item{Number: number}
 	item := rx.DeriveDeep(func() Item {
 		if it := v.s.itemNumbered(v.botID, number); it != nil {
@@ -171,9 +174,17 @@ func (v *view) itemPage(number int) {
 		}
 		it := ui.Untrack(item)
 		a := &itemActivity{number: it.Number, version: it.Version, loading: true}
+		if prior := d.activity; prior != nil && prior.number == it.Number {
+			a.events, a.err = prior.events, prior.err
+		}
 		v.change(func() { d.activity = a })
 		v.cb.LoadItemEvents(ui.Untrack(v.bot), it, func(events []ItemEvent, more bool, err error) {
-			v.change(func() { a.loading, a.events, a.more, a.err = false, events, more, err })
+			v.change(func() {
+				a.loading, a.err = false, err
+				if err == nil {
+					a.events, a.more = events, more
+				}
+			})
 		})
 	}
 	if v.cb.LoadItemEvents != nil {
@@ -222,21 +233,44 @@ func (v *view) itemPage(number int) {
 	stepItem := func(delta int) {
 		v.change(func() { v.stepItem(number, delta) })
 	}
+	v.itemTextKey = func(k ui.TextKey) bool {
+		if k.Mods == 0 && k.Key == ui.KeyEscape {
+			v.change(d.backFromItem)
+			return true
+		}
+		if ui.Cmd == ui.Super && k.Mods == ui.Cmd && k.Key == ui.KeyBracketLeft ||
+			ui.Cmd != ui.Super && k.Mods == ui.Alt && k.Key == ui.KeyLeft {
+			v.change(d.backFromItem)
+			return true
+		}
+		if k.Mods != ui.Cmd|ui.Alt || k.Key != ui.KeyUp && k.Key != ui.KeyDown {
+			return false
+		}
+		stepItem(choose(k.Key == ui.KeyDown, 1, -1))
+		if d.item != number && d.walk != nil {
+			d.walk.focus = "editor"
+		}
+		return true
+	}
 
 	// Keyboard shortcuts matching Orca's BotItemPane & BotItemQuickReplyRows:
 	// Esc / Cmd+[ returns to Bot Home; Alt+Cmd+Up/Down steps items; 1..9 picks quick replies or focuses Other…
-	ui.Shortcut(0, ui.KeyEscape, func() { v.change(d.home) })
+	ui.Shortcut(0, ui.KeyEscape, func() { v.change(d.backFromItem) })
 	if ui.Cmd == ui.Super {
-		ui.Shortcut(ui.Cmd, ui.KeyBracketLeft, func() { v.change(d.home) })
+		ui.Shortcut(ui.Cmd, ui.KeyBracketLeft, func() { v.change(d.backFromItem) })
 	} else {
-		ui.Shortcut(ui.Alt, ui.KeyLeft, func() { v.change(d.home) })
+		ui.Shortcut(ui.Alt, ui.KeyLeft, func() { v.change(d.backFromItem) })
 	}
 	ui.Shortcut(ui.Cmd|ui.Alt, ui.KeyUp, func() { stepItem(-1) })
 	ui.Shortcut(ui.Cmd|ui.Alt, ui.KeyDown, func() { stepItem(1) })
+	readFailed := v.read(func() bool { return d.activity != nil && d.activity.number == number && d.activity.err != nil })
 	digitKeys := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9}
 	for idx, dk := range digitKeys {
 		slot := idx
 		ui.Shortcut(0, dk, func() {
+			if readFailed() {
+				return
+			}
 			cur := ui.Untrack(item)
 			if cur.Status != "needs_you" || len(cur.Questions) == 0 {
 				return
@@ -281,55 +315,91 @@ func (v *view) itemPage(number int) {
 			details := ui.NewSignal(false)
 			compact := func() bool { return item().Status == "needs_you" && len(item().Questions) > 0 }
 			v.itemNavBar(number, loadEvents, compact, details)
-			v.itemStickyHeader(item, number)
-			theme.HDivider(p.BorderSubtle)
-
-			ui.Column().Style(fill, style.Grow(1), style.MinHeight(0), style.Position(style.Relative)).Children(func() {
-				ui.ScrollView().Key("detail-item").
-					TrackScroll(scroll).
-					Style(fill, style.Grow(1), style.MinHeight(0)).
-					Children(func() {
-						ui.Column().Style(fill, style.Padding(4, 16, 16, 16), style.Gap(8)).Children(func() {
-							v.itemDescriptionBlock(item, number, func() { following.Set(false) })
-							v.itemStatusCallout(item, v.cb.LoadItemEvents != nil)
-							ui.Show(func() bool { return !compact() || details.Get() }, func() { v.itemMetadataGrid(item) })
-							if v.cb.LoadItemEvents != nil {
-								v.itemActivitySection(item, number, &focusOtherInput)
-							} else {
-								v.itemStandaloneQuestionCard(item, number, &focusOtherInput)
-							}
-						})
-					})
-
-				// Floating Jump-to-latest pill when scrolled up (Orca's NativeChatJumpToLatest).
-				ui.Row().Style(
-					style.Position(style.Absolute),
-					style.Right(0),
-					style.Bottom(10),
-					style.Left(0),
-					style.Justify(style.Center),
-				).PassThrough(true).Children(func() {
-					ui.Show(farFromLatest, func() {
-						uikit.ActionIcon(icons.ArrowDown, p, uikit.ActionIconProps{
-							Variant:   uikit.IconOutlined,
-							BoxSize:   28,
-							GlyphSize: 14,
-							Title:     "Jump to latest",
-							Tooltip:   "Jump to latest",
-						}).Key("item-jump-latest").
-							Style(style.Radius(theme.RadiusPill), style.Background(p.BgElevated), p.Elevate(theme.ElevationTooltip)).
-							OnClick(jumpToLatest)
-					})
+			ui.Show(func() bool {
+				pages := v.detail().closedPages
+				return pages != nil && pages.failed && pages.walk != nil && pages.walk == d.walk
+			}, func() {
+				ui.Row().Style(fill, style.Padding(0, 16), style.Align(style.Center)).Children(func() {
+					ui.Text("Could not load closed items.").Style(grow, v.small(p.TextSecondary))
+					v.action("retry-item-step", "Retry", nil, func() { v.stepItem(number, 1) })
 				})
 			})
+			ui.Show(readFailed, func() {
+				ui.ScrollView().Style(fill, grow, style.MinHeight(0)).Children(func() {
+					ui.Column().Style(fill, style.Padding(16), style.Gap(10)).Children(func() {
+						ui.Text(func() string { return item().Title }).Style(fill, semibold, style.TextColor(p.TextPrimary))
+						ui.Text(v.read(func() string {
+							if d.activity == nil || d.activity.err == nil {
+								return ""
+							}
+							var failure *orcarpc.RPCError
+							if errors.As(d.activity.err, &failure) && failure.Code == "not_found" {
+								return "This item was deleted."
+							}
+							return "Showing the last read item. Changes are unavailable. " + d.activity.err.Error()
+						})).Style(fill, v.small(p.TextMuted))
+						v.itemText(func() string { return item().Description })
+						for _, event := range d.activity.events {
+							if text := event.text(); text != "" {
+								v.itemText(text)
+							}
+						}
+						uikit.Button("Retry", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Disabled: v.read(func() bool { return d.activity != nil && d.activity.loading })}).OnClick(loadEvents)
+					})
+				})
+				ui.Row().Style(fill, style.Padding(8, 16)).Children(func() { v.itemStepper(number, stepItem) })
+			}, func() {
+				ui.OnCleanup(func() { closeMentionPicker = nil; focusOtherInput = nil; v.answerInBox = nil })
+				v.itemStickyHeader(item, number)
+				theme.HDivider(p.BorderSubtle)
 
-			v.itemCommentDock(item, number, &closeMentionPicker, jumpToLatest, stepItem)
+				ui.Column().Style(fill, style.Grow(1), style.MinHeight(0), style.Position(style.Relative)).Children(func() {
+					ui.ScrollView().Key("detail-item").
+						TrackScroll(scroll).
+						Style(fill, style.Grow(1), style.MinHeight(0)).
+						Children(func() {
+							ui.Column().Style(fill, style.Padding(4, 16, 16, 16), style.Gap(8)).Children(func() {
+								v.itemDescriptionBlock(item, number, func() { following.Set(false) })
+								v.itemStatusCallout(item, v.cb.LoadItemEvents != nil)
+								ui.Show(func() bool { return !compact() || details.Get() }, func() { v.itemMetadataGrid(item) })
+								if v.cb.LoadItemEvents != nil {
+									v.itemActivitySection(item, number, &focusOtherInput)
+								} else {
+									v.itemStandaloneQuestionCard(item, number, &focusOtherInput)
+								}
+							})
+						})
+
+					// Floating Jump-to-latest pill when scrolled up (Orca's NativeChatJumpToLatest).
+					ui.Row().Style(
+						style.Position(style.Absolute),
+						style.Right(0),
+						style.Bottom(10),
+						style.Left(0),
+						style.Justify(style.Center),
+					).PassThrough(true).Children(func() {
+						ui.Show(farFromLatest, func() {
+							uikit.ActionIcon(icons.ArrowDown, p, uikit.ActionIconProps{
+								Variant:   uikit.IconOutlined,
+								BoxSize:   28,
+								GlyphSize: 14,
+								Title:     "Jump to latest",
+								Tooltip:   "Jump to latest",
+							}).Key("item-jump-latest").
+								Style(style.Radius(theme.RadiusPill), style.Background(p.BgElevated), p.Elevate(theme.ElevationTooltip)).
+								OnClick(jumpToLatest)
+						})
+					})
+				})
+
+				v.itemCommentDock(item, number, &closeMentionPicker, jumpToLatest, stepItem)
+			})
 		})
 }
 
 func (v *view) itemNavBar(number int, reload func(), compact func() bool, details *ui.Signal[bool]) {
 	p, d := v.p, &v.s.Panel
-	home := d.home
+	home := d.backFromItem
 
 	over := ui.NewSignal(false)
 	ui.Row().Style(fill, style.Padding(6, 12, 4, 10), style.Gap(4), style.Align(style.Center), style.NoShrink(true)).OnHover(over.Set).Children(func() {
@@ -350,6 +420,50 @@ func (v *view) itemNavBar(number int, reload func(), compact func() bool, detail
 				v.panelIcon("Refresh item activity", icons.Refresh, reload)
 			})
 		}
+	})
+}
+
+func (v *view) waitingDialog() {
+	open := ui.NewSignal(false)
+	note := ui.NewSignal("")
+	attempted := ui.NewSignal(false)
+	var target Item
+	v.waitOn = func(it Item) {
+		target = it
+		note.Set(choose(it.Status == "waiting", it.WaitingOn, ""))
+		attempted.Set(false)
+		open.Set(true)
+	}
+	problem := func() string {
+		if attempted.Get() && strings.TrimSpace(note.Get()) == "" {
+			return "Enter what this item is waiting on."
+		}
+		units := 0
+		for _, r := range note.Get() {
+			units += utf16.RuneLen(r)
+			if units > 200 {
+				return "Use at most 200 characters."
+			}
+		}
+		return ""
+	}
+	invalid := func() bool { return problem() != "" }
+	submit := func() {
+		attempted.Set(true)
+		if invalid() {
+			return
+		}
+		open.Set(false)
+		v.change(func() { v.setItemStatus(target, "waiting", strings.TrimSpace(note.Peek())) })
+	}
+	uikit.Modal(open, v.p, uikit.ModalProps{
+		Title: "What is this item waiting on?", Width: 420, OkText: "Set Waiting", OnOk: submit,
+		SubtitleFunc: func() string { return fmt.Sprintf("#%d %s", target.Number, target.Title) },
+	}, func() {
+		uikit.Input(note, v.p, uikit.InputProps{
+			Label: "Waiting on", Placeholder: "Waiting on", AutoFocus: true, Invalid: invalid,
+		}).OnSubmit(submit)
+		ui.Show(invalid, func() { ui.Text(problem).Style(v.small(v.p.Danger)) })
 	})
 }
 
@@ -393,9 +507,9 @@ func (v *view) itemStickyHeader(item func() Item, number int) {
 				uikit.StyleMenuPopup(panel, 200, p)
 				cur := ui.Untrack(item)
 				for _, opt := range []struct{ st, label string }{
+					{"planned", "Planned"},
 					{"working", "Working"},
 					{"waiting", "Waiting"},
-					{"planned", "Planned"},
 					{"needs_you", "Needs you"},
 					{"done", "Done"},
 					{"canceled", "Canceled"},
@@ -403,11 +517,10 @@ func (v *view) itemStickyHeader(item func() Item, number int) {
 					st := opt.st
 					active := cur.Status == st
 					trail := choose(active, "Current", "")
-					uikit.MenuRow(menu, icons.Check, opt.label, trail, false, nil, p).OnClick(func() {
+					disabled := func() bool { return active && st != "waiting" }
+					uikit.MenuRow(menu, choose(active, icons.Check, nil), opt.label, trail, false, disabled, p).OnClick(func() {
 						statusMenuOpen.Set(false)
-						if !active {
-							v.change(func() { v.setItemStatus(ui.Untrack(item), st, "") })
-						}
+						v.change(func() { v.setItemStatus(ui.Untrack(item), st, "") })
 					})
 				}
 				if cur.Status != "done" && cur.Status != "canceled" {
@@ -431,18 +544,27 @@ func (v *view) itemStickyHeader(item func() Item, number int) {
 			ui.Show(func() bool { return item().Stale }, func() {
 				uikit.Tag("Stale", p, uikit.TagProps{Tone: uikit.ToneWarning})
 			})
-			ui.Show(func() bool { return itemIsSnoozed(item(), time.Now().UnixMilli()) }, func() {
-				uikit.Tag(func() string {
-					if u := item().SnoozedUntil; u != nil {
-						return "Snoozed until " + formatSnoozeShort(*u)
-					}
-					return "Snoozed"
-				}, p, uikit.TagProps{Tone: uikit.ToneNeutral})
-			})
 			ui.Show(func() bool { return item().CreatedAt > 0 }, func() {
 				ui.Text(func() string { ago.track(); return formatEventTimestamp(item().CreatedAt) }).
 					Style(style.FontSize(theme.FontXS), style.FontFeatures("tnum"), style.TextColor(p.TextMuted), style.NoShrink(true)).
 					Tooltip(func() string { return time.UnixMilli(item().CreatedAt).Format("Monday, 2 January 2006, 15:04") })
+			})
+		})
+
+		ui.Show(func() bool {
+			ago.track()
+			return itemIsSnoozed(item(), time.Now().UnixMilli())
+		}, func() {
+			ui.Row().Style(fill, style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.Icon(icons.Clock).Style(square(12), style.TextColor(p.TextMuted))
+				ui.Text(func() string {
+					ago.track()
+					if until := item().SnoozedUntil; until != nil {
+						return "Snoozed until " + formatSnoozeShort(*until)
+					}
+					return ""
+				}).Style(grow, oneLine, v.small(p.TextMuted))
+				v.action("item-unsnooze", "Unsnooze", nil, func() { v.setItemSnooze(item(), 0) })
 			})
 		})
 
@@ -853,18 +975,7 @@ func (v *view) itemActivitySection(item func() Item, number int, focusOther *fun
 			})
 			v.itemStandaloneQuestionCard(item, number, focusOther)
 		}, func() {
-			problem := func() string {
-				if err := activity().err; err != nil {
-					return err.Error()
-				}
-				return ""
-			}
-			ui.Show(func() bool { return problem() != "" }, func() {
-				v.panelNote(problem)
-				v.itemStandaloneQuestionCard(item, number, focusOther)
-			}, func() {
-				v.itemTimeline(item, number, activity, focusOther)
-			})
+			v.itemTimeline(item, number, activity, focusOther)
 		})
 	})
 }
@@ -1537,21 +1648,78 @@ func (v *view) itemStepper(number int, step func(int)) {
 	})
 	ui.Show(func() bool {
 		pos := position.Get()
-		return pos[0] > 0 && pos[1] > 1
+		return pos[0] > 0
 	}, func() {
-		ui.Row().Style(grow, style.Gap(2), style.Align(style.Center), style.Justify(style.End)).Children(func() {
-			ui.Text(func() string {
-				pos := position.Get()
-				return fmt.Sprintf("%d / %d", pos[0], pos[1])
-			}).Style(oneLine, style.MinWidth(0), style.Shrink(1), style.FontSize(theme.FontXS), style.FontFeatures("tnum"), style.TextColor(v.p.TextSecondary))
-			uikit.ActionIcon(icons.ChevronUp, v.p, uikit.ActionIconProps{
-				BoxSize: 26, GlyphSize: 14, Title: "Previous item",
-				Disabled: func() bool { return position.Get()[0] <= 1 },
-			}).Key("item-prev").OnClick(func() { step(-1) })
-			uikit.ActionIcon(icons.ChevronDown, v.p, uikit.ActionIconProps{
-				BoxSize: 26, GlyphSize: 14, Title: "Next item",
-				Disabled: func() bool { pos := position.Get(); return pos[0] >= pos[1] },
-			}).Key("item-next").OnClick(func() { step(1) })
+		row := ui.Row().Style(grow, style.MinWidth(0), style.Gap(2), style.Align(style.Center), style.Justify(style.End))
+		size := row.Size()
+		w := v.s.Panel.walk
+		pending := func() bool { return v.walkPending(w) }
+		slow := ui.NewSignal(false)
+		ctx := ui.Current()
+		var cancel func()
+		ui.Watch(pending, func(loading, _ bool) {
+			if loading {
+				cancel = ctx.After(400*time.Millisecond, func() { slow.Set(true) })
+			} else if cancel != nil {
+				cancel()
+				cancel = nil
+				slow.Set(false)
+			}
+		})
+		ui.OnCleanup(func() {
+			if cancel != nil {
+				cancel()
+			}
+		})
+		counter := func() string {
+			pos := position.Get()
+			return fmt.Sprintf("%d / %d", pos[0], pos[1])
+		}
+		fits := func() bool { return size.Get().Width >= 74+float32(len(counter()))*7 }
+		row.Children(func() {
+			ui.Show(fits, func() {
+				ui.Show(slow.Get, func() {
+					uikit.Spinner(14, v.p.TextMuted)
+				}, func() {
+					ui.Text(counter).Style(oneLine, style.FontSize(theme.FontXS), style.FontFeatures("tnum"), style.TextColor(v.p.TextSecondary))
+				})
+			})
+			arrow := func(delta int, icon *ui.SVG, key, title, symbol string) {
+				disabled := func() bool {
+					pos := position.Get()
+					return pending() || pos[0]+delta < 1 || pos[0]+delta > pos[1]
+				}
+				button := uikit.ActionIcon(icon, v.p, uikit.ActionIconProps{
+					BoxSize: 28, GlyphSize: 16, Title: title, Disabled: disabled,
+				}).Key(key).Tooltip(func() string {
+					label := title
+					if !fits() {
+						pos := position.Get()
+						label += fmt.Sprintf(" · %d of %d", pos[0], pos[1])
+					}
+					return label + choose(ui.Cmd == ui.Super, "  ⌥⌘", "  Ctrl+Alt+") + symbol
+				}).OnClick(func() {
+					step(delta)
+					if v.s.Panel.item != number {
+						w.focus = key
+					}
+				})
+				if w.focus == key {
+					w.focus = ""
+					if !ui.Untrack(disabled) {
+						ui.Current().After(0, func() { button.Focus() })
+					}
+				}
+			}
+			arrow(-1, icons.ChevronUp, "item-prev", "Previous item", "↑")
+			ui.Show(func() bool { return slow.Get() && !fits() }, func() {
+				ui.Row().Label("Loading next item").Style(square(28), centered).Children(func() { uikit.Spinner(16, v.p.TextMuted) })
+			}, func() {
+				arrow(1, icons.ChevronDown, "item-next", "Next item", "↓")
+			})
+			ui.Show(func() bool { return size.Get().Width > 90 }, func() {
+				ui.Box().Style(style.MarginLeft(6), style.Width(1), style.Height(16), style.Background(v.p.BorderSubtle))
+			})
 		})
 	}, func() {
 		ui.Box().Style(grow)
@@ -1559,7 +1727,6 @@ func (v *view) itemStepper(number int, step func(int)) {
 }
 
 func (v *view) itemCommentDock(item func() Item, number int, closePicker *func(), onRevealLatest func(), step func(int)) {
-	v.closedPageStatus()
 	s, d, p := v.s, &v.s.Panel, v.p
 	key := fmt.Sprintf("item-%s-%d", v.botID, number)
 	draft := v.read(func() string { return s.Drafts[key] })
@@ -1682,6 +1849,10 @@ func (v *view) itemCommentDock(item func() Item, number int, closePicker *func()
 				})
 			}
 			field := v.itemReplyWithOpts(key, draft, placeholder, uikit.FieldBorderless, func() { v.change(reply) }, closePicker)
+			if d.walk != nil && d.walk.focus == "editor" {
+				d.walk.focus = ""
+				ui.Current().After(0, func() { v.answerInBox("") })
+			}
 			if v.cb.OnItemFiles != nil {
 				v.itemFileTransfers(dock, field, scope)
 			}

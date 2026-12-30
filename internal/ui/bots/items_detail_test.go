@@ -1,12 +1,14 @@
 package bots
 
 import (
+	"errors"
 	"image/png"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
 )
@@ -222,6 +224,154 @@ func TestItemWalkClosedPageDoesNotReopenAfterBack(t *testing.T) {
 	click("Next item")
 	if s.Panel.item != 3 || !tt.HasText("2 / 2") {
 		t.Fatalf("wrong closed item: %v", tt.Texts())
+	}
+}
+
+func TestItemReadFailurePreservesDraftAndPreventsStaleReply(t *testing.T) {
+	b := Bot{ID: "research", Name: "Research"}
+	var finish func([]ItemEvent, bool, error)
+	s, tt, click := rightPanelTester(t, b, 400, Callbacks{LoadItemEvents: func(_ Bot, _ Item, done func([]ItemEvent, bool, error)) { finish = done }})
+	s.Details[b.ID].Items = []Item{{BotID: b.ID, Number: 42, Status: "working", Title: "Release review", Description: "Check totals"}}
+	s.Rev.Touch()
+	settle(tt)
+	click("Release review")
+	finish(nil, false, nil)
+	settle(tt)
+	click("Reply to item")
+	tt.Type("unsent")
+	click("Refresh item activity")
+	finish(nil, false, errors.New("host disconnected"))
+	settle(tt)
+	if tt.HasText("Reply to item") || !tt.HasText("Check totals") || !tt.HasText("host disconnected") {
+		t.Fatal(tt.Texts())
+	}
+	click("Retry")
+	finish(nil, false, nil)
+	settle(tt)
+	if !tt.HasText("unsent") {
+		t.Fatal("lost draft", tt.Texts())
+	}
+	click("Refresh item activity")
+	finish(nil, false, &orcarpc.RPCError{Code: "not_found"})
+	settle(tt)
+	if !tt.HasText("This item was deleted.") || tt.HasText("Reply to item") {
+		t.Fatal(tt.Texts())
+	}
+}
+
+func TestItemWalkPendingRetryAndEditorFocus(t *testing.T) {
+	b := Bot{ID: "scout", Name: "Scout"}
+	var finish func([]Item, string, error)
+	s, tt, click := rightPanelTester(t, b, 400, Callbacks{LoadClosedItems: func(_ Bot, _ string, done func([]Item, string, error)) {
+		finish = done
+	}})
+	d := s.Details[b.ID]
+	d.Items = []Item{
+		{Number: 5, UID: "five", BotID: b.ID, Title: "Review notes", Status: "done"},
+		{Number: 4, UID: "four", BotID: b.ID, Title: "Older notes", Status: "done"},
+	}
+	d.ClosedTotal, d.ClosedCursor = 4, "4"
+	s.Rev.Touch()
+	settle(tt)
+	click("Closed")
+	click("Review notes")
+	tt.Type("draft")
+	tt.Key(ui.Cmd|ui.Alt, ui.KeyDown)
+	settle(tt)
+	if s.Panel.item != 4 || !tt.Focused("Reply to item") || s.Drafts["item-scout-5"] != "draft" {
+		t.Fatalf("editor step lost draft or focus: %v %v", s.Drafts, tt.Texts())
+	}
+	click("Next item")
+	tt.Key(ui.Cmd|ui.Alt, ui.KeyUp)
+	settle(tt)
+	if finish == nil || s.Panel.item != 4 {
+		t.Fatal("pending page did not lock the walk")
+	}
+	finish(nil, "", errors.New("offline"))
+	settle(tt)
+	click("Retry")
+	finish([]Item{
+		{Number: 1, UID: "one", BotID: b.ID, Title: "First in page", Status: "done"},
+		{Number: 3, UID: "three", BotID: b.ID, Title: "Second in page", Status: "done"},
+	}, "", nil)
+	settle(tt)
+	if s.Panel.item != 1 || !tt.HasText("3 / 4") {
+		t.Fatalf("retry did not preserve page order: %v", tt.Texts())
+	}
+}
+
+func TestItemHeaderWaitingAndUnsnooze(t *testing.T) {
+	b := Bot{ID: "scout", Name: "Scout"}
+	var status, note string
+	var woke bool
+	s, tt, click := rightPanelTester(t, b, 400, Callbacks{
+		OnItemStatus: func(_ Bot, _ Item, st, text string) { status, note = st, text },
+		OnItemSnooze: func(_ Bot, _ Item, until int64) { woke = until == 0 },
+	})
+	until := time.Now().Add(time.Hour).UnixMilli()
+	s.Details[b.ID].Items = []Item{{Number: 5, UID: "five", BotID: b.ID, Title: "Review notes", Status: "working", SnoozedUntil: &until}}
+	s.Rev.Touch()
+	settle(tt)
+	click("Snoozed")
+	click("Review notes")
+	click("Unsnooze")
+	click("Status: Working")
+	click("Waiting")
+	click("Set Waiting")
+	if !woke || status != "" || !tt.HasText("Enter what this item is waiting on.") {
+		t.Fatalf("invalid wait or unsnooze: %v", tt.Texts())
+	}
+	click("Waiting on")
+	tt.Type("  CI  ")
+	tt.Key(0, ui.KeyEnter)
+	settle(tt)
+	if status != "waiting" || note != "CI" {
+		t.Fatalf("wait note = %q %q", status, note)
+	}
+}
+
+func TestItemWalkSearchKeysAndBack(t *testing.T) {
+	b := Bot{ID: "scout", Name: "Scout"}
+	s, tt, click := rightPanelTester(t, b, 400, Callbacks{})
+	s.Details[b.ID].Items = []Item{
+		{Number: 3, BotID: b.ID, Title: "Review UI", Status: "working"},
+		{Number: 2, BotID: b.ID, Title: "Review code", Status: "waiting"},
+		{Number: 1, BotID: b.ID, Title: "Other", Status: "waiting"},
+	}
+	s.Rev.Touch()
+	settle(tt)
+	click("Search items")
+	tt.Type("Review")
+	settle(tt)
+	tt.Key(0, ui.KeyDown)
+	settle(tt)
+	if !tt.Focused("Review UI") {
+		t.Fatalf("search did not enter results: %v", tt.Texts())
+	}
+	tt.Key(0, ui.KeyDown)
+	settle(tt)
+	if !tt.Focused("Review code") {
+		t.Fatalf("search did not cross sections: %v", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEnter)
+	settle(tt)
+	if s.Panel.item != 2 || !tt.HasText("1 / 1") {
+		t.Fatalf("wrong search result: %v", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	settle(tt)
+	if !tt.Focused("Review code") {
+		t.Fatalf("back lost row focus: %v", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	settle(tt)
+	click("Search items")
+	tt.Type("Review")
+	settle(tt)
+	tt.Key(0, ui.KeyEnter)
+	settle(tt)
+	if s.Panel.item != 3 {
+		t.Fatalf("Enter did not open first match: %v", tt.Texts())
 	}
 }
 

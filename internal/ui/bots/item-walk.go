@@ -8,10 +8,76 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// Only mounted rows participate; folded sections and clipped tails are skipped.
+type itemRowFocus struct {
+	groups map[string]func() []Item
+	rows   map[int]ui.Element
+}
+
+var itemGroupOrder = [...]string{"needs_you", "working", "waiting", "planned", "snoozed", "stale", "closed"}
+
+func (f *itemRowFocus) edge(start, dir int) int {
+	for i := start; i >= 0 && i < len(itemGroupOrder); i += dir {
+		if get := f.groups[itemGroupOrder[i]]; get != nil {
+			if rows := get(); len(rows) > 0 {
+				return rows[choose(dir > 0, 0, len(rows)-1)].Number
+			}
+		}
+	}
+	return 0
+}
+
+func (f *itemRowFocus) focus(number int) bool {
+	if row, ok := f.rows[number]; ok {
+		row.Focus()
+		return true
+	}
+	return false
+}
+
+func (f *itemRowFocus) restore(number int, walk *itemWalk) {
+	if f.focus(number) {
+		return
+	}
+	if at := walk.position(number)[0]; at > 0 {
+		for _, n := range walk.numbers[at:] {
+			if f.focus(n) {
+				return
+			}
+		}
+		for i := at - 2; i >= 0; i-- {
+			if f.focus(walk.numbers[i]) {
+				return
+			}
+		}
+	}
+	f.focus(f.edge(len(itemGroupOrder)-1, -1))
+}
+
+func (f *itemRowFocus) move(group string, number int, key ui.Key, search bool) bool {
+	if key != ui.KeyHome && key != ui.KeyEnd && key != ui.KeyUp && key != ui.KeyDown {
+		return false
+	}
+	rows := f.groups[group]()
+	switch key {
+	case ui.KeyHome:
+		return f.focus(rows[0].Number)
+	case ui.KeyEnd:
+		return f.focus(rows[len(rows)-1].Number)
+	}
+	dir := choose(key == ui.KeyDown, 1, -1)
+	at := slices.IndexFunc(rows, func(it Item) bool { return it.Number == number }) + dir
+	if at >= 0 && at < len(rows) {
+		return f.focus(rows[at].Number)
+	}
+	return search && f.focus(f.edge(slices.Index(itemGroupOrder[:], group)+dir, dir))
+}
+
 // The list may reorder or change status while the owner is answering.
 type itemWalk struct {
 	numbers []int
 	total   int
+	focus   string
 }
 
 func (d *Detail) orderedItems(group, query string, now int64) []Item {
@@ -66,18 +132,27 @@ func (v *view) stepItem(number, delta int) {
 	w := d.walk
 	pos := w.position(number)
 	at := pos[0] - 1 + delta
-	if pos[0] == 0 || at < 0 || at >= pos[1] {
+	if pos[0] == 0 || at < 0 || at >= pos[1] || v.walkPending(w) {
 		return
 	}
 	if at == len(w.numbers) {
 		v.moreClosed(w)
 		return
 	}
+	if p := v.detail().closedPages; p != nil && p.walk == w {
+		p.failed = false
+	}
 	d.item, d.activity = w.numbers[at], nil
+}
+
+func (v *view) walkPending(w *itemWalk) bool {
+	p := v.detail().closedPages
+	return p != nil && p.walk == w && p.loading
 }
 
 type closedPages struct {
 	loading, failed bool
+	walk            *itemWalk
 }
 
 // Keep loaded history across an ordinary poll, without duplicating reopened items.
@@ -135,7 +210,7 @@ func (v *view) moreClosed(w *itemWalk) {
 	if p.loading {
 		return
 	}
-	p.loading, p.failed = true, false
+	p.loading, p.failed, p.walk = true, false, w
 	from := v.s.Panel.item
 	v.cb.LoadClosedItems(b, d.ClosedCursor, func(rows []Item, cursor string, err error) {
 		data := v.s.Detail(b.ID)
@@ -153,9 +228,9 @@ func (v *view) moreClosed(w *itemWalk) {
 				data.Items = append(data.Items, it)
 			}
 		}
-		loaded := data.orderedItems("closed", "", 0)
+		loaded := lenClosed(data.Items)
 		if cursor == "" {
-			data.ClosedTotal = len(loaded)
+			data.ClosedTotal = loaded
 		}
 		panel := &v.s.Panel
 		if panel.walk != w || panel.item != from || (panel.owner != "" && panel.owner != b.ID && panel.itemBot != b.ID) {
@@ -164,23 +239,22 @@ func (v *view) moreClosed(w *itemWalk) {
 		if panel.groupRows == nil {
 			panel.groupRows = map[string]int{}
 		}
-		panel.groupRows["closed"] = len(loaded)
+		panel.groupRows["closed"] = loaded
 		if w == nil {
 			return
 		}
-		candidates := make(map[int]bool, len(rows))
-		for _, it := range rows {
-			candidates[it.Number] = true
-		}
+		// Extend in host page order, not the live list's order after a poll.
+		known := make(map[int]bool, len(w.numbers))
 		for _, number := range w.numbers {
-			delete(candidates, number)
+			known[number] = true
 		}
-		for _, it := range loaded {
+		for _, it := range rows {
 			if len(w.numbers) >= w.total {
 				break
 			}
-			if candidates[it.Number] {
+			if !known[it.Number] && it.BotID == b.ID && classifyPanelItem(it, 0) == "closed" {
 				w.numbers = append(w.numbers, it.Number)
+				known[it.Number] = true
 			}
 		}
 		if cursor == "" {
