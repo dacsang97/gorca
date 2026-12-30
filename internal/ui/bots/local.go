@@ -128,6 +128,7 @@ type (
 type LocalState struct {
 	view                 sidebarView
 	order                []string // the owner's own order of rows, by key
+	pins                 []string // pinned bot IDs in pin order
 	folders              []BotFolder
 	FolderEdit           *FolderDraft // the folder dialog that shows
 	Bundle               *BundleDraft // the export or import dialog that shows

@@ -116,7 +116,7 @@ func TestBotOptionsAndActivity(t *testing.T) {
 		t.Fatal(got)
 	}
 	choose("Recent")
-	if got := s.sidebarEntries(cb, false); got[0].bot.ID != "a" || got[1].bot.ID != "b" {
+	if got := s.sidebarEntries(cb, false); got[0].bot.ID != "c" || got[1].bot.ID != "a" || got[2].bot.ID != "b" {
 		t.Fatal(got)
 	}
 	choose("Hide sleeping bots")
@@ -130,7 +130,7 @@ func TestBotOptionsAndActivity(t *testing.T) {
 		t.Fatal(got)
 	}
 	choose("Reset bot options")
-	if got := s.sidebarEntries(cb, false); len(got) != 4 || got[0].bot.ID != "a" || got[3].bot.ID != "z" || s.view.order != "" || s.Details["b"].Chats[0].Status != "" {
+	if got := s.sidebarEntries(cb, false); !slices.Equal(ids(got), []string{"c", "b", "a", "z"}) || s.view.order != "" || s.Details["b"].Chats[0].Status != "" {
 		t.Fatal(got)
 	}
 	checkReactive(t, tt)

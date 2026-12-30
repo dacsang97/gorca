@@ -15,16 +15,15 @@ import (
 
 // botRow is what the list shows of a bot and its chats.
 type botRow struct {
-	id, name, line, host string
-	face                 face
-	at                   int64
-	waiting              int // on the owner
-	standing             standing
-	current              bool
-	foldable, expanded   bool
-	searching            bool
-	showOlder            bool
-	chats, older         []chatRow
+	botPreview
+	line, host         string
+	at                 int64
+	standing           standing
+	current            bool
+	foldable, expanded bool
+	searching          bool
+	showOlder          bool
+	chats, older       []chatRow
 }
 
 // chatRow is what a list shows of a chat.
@@ -63,14 +62,8 @@ func (v *view) botRows(active bool) []botRow {
 				host = "Remote"
 			}
 		}
-		asking := 0
-		for _, ch := range chats {
-			if !ch.Closed && ch.NeedsReply {
-				asking++
-			}
-		}
 		row := botRow{
-			id: b.ID, name: b.Name, host: host, face: faceOf(b), waiting: s.NeedsYou(b.ID) + s.PendingTools(b.ID) + asking,
+			botPreview: entry.preview(), host: host,
 			current:   active && s.Page == "" && s.GroupID == "" && b.ID == s.SelectedID,
 			foldable:  b.foldable(),
 			searching: query != "", showOlder: s.ShowOlder[b.ID],
@@ -100,7 +93,8 @@ func (v *view) botRow(row func() botRow, ago clock, at func() arrangement) {
 	name := func() string { return row().name }
 	card := v.sidebarCard(sidebarCard{
 		key: "bot-card-" + id, buttonKey: "bot-row-" + id, name: name,
-		host: func() string { return row().host }, line: func() string { return row().line }, at: func() int64 { return row().at },
+		pinned: func() bool { return row().pinned },
+		host:   func() string { return row().host }, line: func() string { return row().line }, at: func() int64 { return row().at },
 		current: func() bool { return row().current }, standing: func() standing { return row().standing },
 		asks: func() string { return "Needs you" }, waiting: func() int { return row().waiting },
 		picture: func() {
@@ -110,7 +104,9 @@ func (v *view) botRow(row func() botRow, ago clock, at func() arrangement) {
 		controlled: func() bool { return row().foldable && !row().searching },
 		controls:   func() []ui.Element { return v.botRowControls(row) },
 	}, ago)
+	v.previewCard(card, id, func() botPreview { return row().botPreview }, func() bool { return row().foldable && !row().expanded }, ui.Placement{Side: ui.SideRight, Offset: 4})
 	v.movable(card, id, at, func(m *ui.Menu) {
+		v.pinMenu(m, id)
 		// A bot waiting to be imported or without a home has no files to export.
 		if b := v.s.byID(id); v.cb.OnExport == nil || b == nil || !b.foldable() {
 			return

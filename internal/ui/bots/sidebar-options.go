@@ -38,8 +38,8 @@ func (v *view) options() {
 		}
 		ui.Text("Sort by").Style(style.Padding(theme.Space2), style.FontSize(theme.FontXS), style.TextColor(p.TextMuted))
 		save := func() { v.s.saveLayout(v.cb) }
-		for _, order := range []string{"", "Agent Activity", "Recent", sortCustom} {
-			option(choose(order == "", "Name", order), o.order == order, func() { o.order = order; save() })
+		for _, order := range []string{"", "Name", "Agent Activity", "Recent", sortCustom} {
+			option(choose(order == "", "Priority", order), o.order == order, func() { o.order = order; save() })
 		}
 		theme.HDivider(p.BorderSubtle)
 		option("Hide paused bots", o.hidePaused, func() { o.hidePaused = !o.hidePaused; save() })
@@ -57,10 +57,11 @@ func (v *view) options() {
 }
 
 type sidebarEntry struct {
-	bot                Bot
-	chats              []Chat
-	attention, running bool
-	recent             int64
+	bot                        Bot
+	chats                      []Chat
+	attention, unread, running bool
+	waiting, pin               int
+	recent                     int64
 }
 
 func (s *State) sidebarEntries(cb Callbacks, active bool) []sidebarEntry {
@@ -72,12 +73,19 @@ func (s *State) sidebarEntries(cb Callbacks, active bool) []sidebarEntry {
 			continue
 		}
 		d := s.Detail(b.ID)
-		entry := sidebarEntry{bot: b, chats: liveChats(d.Chats, cb), attention: s.NeedsYou(b.ID)+s.PendingTools(b.ID) > 0}
+		entry := sidebarEntry{bot: b, chats: liveChats(d.Chats, cb), waiting: s.NeedsYou(b.ID) + s.PendingTools(b.ID), pin: slices.Index(s.pins, b.ID)}
+		for _, it := range d.Items {
+			entry.unread = entry.unread || itemIsUnseen(it)
+			entry.running = entry.running || it.Status == "working" || it.Status == "doing" || it.Status == "in-progress"
+		}
 		for _, ch := range entry.chats {
 			if ch.Closed {
 				continue
 			}
-			entry.attention = entry.attention || ch.NeedsReply || ch.Unseen
+			if ch.NeedsReply {
+				entry.waiting++
+			}
+			entry.unread = entry.unread || ch.Unseen
 			entry.recent = max(entry.recent, ch.UpdatedAt)
 			entry.running = entry.running || ch.Status == "running"
 		}
@@ -89,42 +97,63 @@ func (s *State) sidebarEntries(cb Callbacks, active bool) []sidebarEntry {
 				entry.attention = true
 			}
 		}
-		if !current && v.hideSleeping && !entry.attention && !entry.running {
+		entry.attention = entry.attention || entry.waiting > 0
+		if !current && v.hideSleeping && !entry.attention && !entry.unread && !entry.running {
 			continue
 		}
 		entries = append(entries, entry)
 	}
-	if v.order == sortCustom {
-		s.sortCustomEntries(entries)
-	} else if v.order != "" {
-		slices.SortStableFunc(entries, func(a, b sidebarEntry) int {
-			if v.order == "Agent Activity" {
-				if a.attention != b.attention {
-					if a.attention {
-						return -1
-					}
-					return 1
-				}
-				if a.running != b.running {
-					if a.running {
-						return -1
-					}
-					return 1
-				}
+	// Needs and pins lead every sort. Explicit sorts order the remaining
+	// rows; the compact face strip always prioritizes unread and working bots.
+	smart := s.Folded || v.order == "" || v.order == "Agent Activity"
+	slices.SortStableFunc(entries, func(a, b sidebarEntry) int {
+		if diff := a.priority(smart) - b.priority(smart); diff != 0 {
+			return diff
+		}
+		if a.pin != b.pin {
+			if a.pin < 0 {
+				return 1
 			}
+			if b.pin < 0 {
+				return -1
+			}
+			return a.pin - b.pin
+		}
+		switch v.order {
+		case sortCustom:
+			return s.orderIndex(a.bot.ID) - s.orderIndex(b.bot.ID)
+		case "Agent Activity", "Recent":
 			return cmp.Compare(b.recent, a.recent)
-		})
-	}
+		}
+		return 0
+	})
 	return entries
 }
 
-// sortCustomEntries puts bots in the owner's own order; bots it does not list follow, by name.
-func (s *State) sortCustomEntries(entries []sidebarEntry) {
-	place := func(e sidebarEntry) int {
-		if i := slices.Index(s.order, e.bot.ID); i >= 0 {
-			return i
-		}
-		return len(s.order)
+func (e sidebarEntry) priority(smart bool) int {
+	switch {
+	case e.attention:
+		return 0
+	case e.pin >= 0:
+		return 1
+	case smart && e.unread:
+		return 2
+	case smart && e.running:
+		return 3
 	}
-	slices.SortStableFunc(entries, func(a, b sidebarEntry) int { return place(a) - place(b) })
+	return 4
+}
+
+func (v *view) pinMenu(m *ui.Menu, id string) {
+	s := v.s
+	m.Item(choose(slices.Contains(s.pins, id), "Unpin bot", "Pin bot")).OnClick(func() {
+		v.change(func() {
+			if i := slices.Index(s.pins, id); i >= 0 {
+				s.pins = slices.Delete(s.pins, i, i+1)
+			} else {
+				s.pins = append(s.pins, id)
+			}
+			s.saveLayout(v.cb)
+		})
+	})
 }

@@ -1,0 +1,105 @@
+package bots
+
+import (
+	"image/png"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+func TestSidebarPinOrder(t *testing.T) {
+	var saved []SidebarLayout
+	s, tt, _ := layoutSidebar(t, &saved)
+	menu := func(name, action string) {
+		t.Helper()
+		if err := tt.RightClick(name); err != nil {
+			t.Fatal(err, tt.Texts())
+		}
+		tt.Frame()
+		if err := tt.ChooseMenuItem(action); err != nil {
+			t.Fatal(err, tt.Menu())
+		}
+		settle(tt)
+	}
+	menu("Gamma", "Pin bot")
+	menu("Beta", "Pin bot")
+	if got := ids(s.sidebarEntries(Callbacks{}, false)); !slices.Equal(got, []string{"c", "b", "a"}) {
+		t.Fatal(got)
+	}
+	menu("Beta", "Move up")
+	layout := saved[len(saved)-1]
+	menu("Beta", "Unpin bot")
+	if got := saved[len(saved)-1].Pins; !slices.Equal(got, []string{"c"}) {
+		t.Fatal(got)
+	}
+	restored := NewState()
+	restored.ApplySidebarLayout(ParseSidebarLayout(layout))
+	restored.SetBots([]Bot{{ID: "a", Name: "Alpha"}, {ID: "b", Name: "Beta"}, {ID: "c", Name: "Gamma"}, {ID: "d", Name: "Delta"}, {ID: "e", Name: "Echo"}, {ID: "f", Name: "Foxtrot"}})
+	restored.Details["d"] = &Detail{Chats: []Chat{{Status: "running"}}}
+	restored.Details["e"] = &Detail{Chats: []Chat{{Unseen: true}}}
+	restored.Details["f"] = &Detail{Items: []Item{{Status: "needs_you"}}}
+	for _, folded := range []bool{false, true} {
+		restored.Folded = folded
+		if got := ids(restored.sidebarEntries(Callbacks{}, false)); !slices.Equal(got, []string{"f", "b", "c", "e", "d", "a"}) {
+			t.Fatal(folded, got)
+		}
+	}
+}
+
+func TestSidebarHoverNeedsYou(t *testing.T) {
+	for _, mode := range []string{"row", "face"} {
+		t.Run(mode, func(t *testing.T) {
+			s := NewState()
+			s.SetBots([]Bot{{ID: "a", Name: "Atlas", Avatar: "mascot:E1"}, {ID: "b", Name: "Scout", Avatar: "mascot:A1"}})
+			s.Details["b"] = &Detail{Chats: []Chat{{ID: "chat", Title: "Release checklist", NeedsReply: true, Ask: ChatAsk{Text: "Ship today?"}}}, Items: []Item{{Number: 1, Title: "Review notes", Status: "needs_you"}, {Number: 2, Title: "Background work", Status: "working"}}}
+			s.Folded = mode == "face"
+			s.Collapsed = map[string]bool{"a": true, "b": true}
+			s.Panel.own(choose(s.Folded, "b", "a"))
+			s.Panel.Hidden, s.Panel.tab, s.Panel.itemSearch = true, panelChats, "old search"
+			s.Panel.folded = map[string]bool{"Needs you": true}
+			active := false
+			cb := Callbacks{Palette: theme.Dark, OnSelect: func(id string) { s.SelectedID = id }, OnOpen: func() { active = true }}
+			tt := ui.NewTester(func() {
+				v := newView(s, cb)
+				ui.Row().Style(fill, style.Height(style.Fill), style.Background(theme.Dark.BgPanel)).Children(func() {
+					ui.Column().Style(style.Width(278), style.Height(style.Fill), style.Background(theme.Dark.BgSidebar)).Children(func() { RenderSidebar(s, cb, v.read(func() bool { return active })) })
+					ui.Column().Style(grow, style.Height(style.Fill)).Children(func() {
+						ui.Show(v.read(func() bool { return active && !s.Panel.Hidden }), func() { v.aboutID(s.SelectedID).rightPanel() })
+					})
+				})
+			}, 640, 360)
+			settle(tt)
+			if err := tt.Hover(choose(s.Folded, "Scout · Needs you", "Scout")); err != nil {
+				t.Fatal(err, tt.Texts())
+			}
+			settle(tt)
+			if active || !tt.HasText("2 pending") || !tt.HasText("Needs you") || !tt.HasText("Scout") {
+				t.Fatal(tt.Texts())
+			}
+			if err := tt.Hover("View"); err != nil {
+				t.Fatal(err, tt.Texts())
+			}
+			settle(tt)
+			if dir := os.Getenv("GORCA_RENDER_SNAPSHOT_DIR"); dir != "" {
+				f, err := os.Create(filepath.Join(dir, "bot-hover-"+mode+".png"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer f.Close()
+				if err := png.Encode(f, tt.Image()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			clicker(t, tt)("View")
+			if s.SelectedID != "b" || s.Folded != (mode == "face") || !s.Collapsed["b"] || !s.Collapsed["a"] || !tt.HasText("Ship today?") || tt.HasText("Background work") || tt.HasText("View") || !s.Panel.needsOnly {
+				t.Fatal(tt.Texts())
+			}
+			checkReactive(t, tt)
+		})
+	}
+}

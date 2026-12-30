@@ -269,6 +269,12 @@ func (s *State) moveRow(key string, at arrangement, to func(from int, keys []str
 	if target < 0 || target >= len(keys) || target == from {
 		return false
 	}
+	pin, other := slices.Index(s.pins, key), slices.Index(s.pins, keys[target])
+	if pin >= 0 && other >= 0 {
+		s.pins = slices.Delete(s.pins, pin, pin+1)
+		s.pins = slices.Insert(s.pins, other, key)
+		return true
+	}
 	among := isFolderKey(key) && isFolderKey(keys[target])
 	next := slices.Insert(slices.Delete(slices.Clone(keys), from, from+1), target, key)
 	if among && s.view.order != sortCustom {

@@ -31,6 +31,7 @@ type sidebarCard struct {
 	name, host, line func() string
 	at               func() int64
 	current          func() bool
+	pinned           func() bool
 	standing         func() standing
 	asks             func() string // the tooltip of what waits for the owner
 	waiting          func() int    // how many things wait for the owner; nil shows the mark alone
@@ -71,6 +72,9 @@ func (v *view) sidebarCard(c sidebarCard, ago clock) ui.Element {
 					c.picture()
 					ui.Column().Style(grow).Children(func() {
 						ui.Row().Style(fill, style.Height(20), style.Align(style.Center), style.Gap(6)).Children(func() {
+							if c.pinned != nil {
+								ui.Show(c.pinned, func() { ui.Icon(icons.Pin).Style(square(12), style.TextColor(p.TextMuted)) })
+							}
 							ui.Text(c.name).Style(grow, oneLine, style.FontSize(theme.FontBase), medium, style.TextColor(p.TextPrimary))
 							timeSpot(func() {
 								ui.Show(func() bool { return mark() != botIdle }, func() { v.standingMark(mark, c.asks) }, func() { v.age(ago, c.at) })
