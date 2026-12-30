@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -294,6 +295,10 @@ func (c catalog) dispatchFileSearchPaths(ctx context.Context, req localrpc.Reque
 	defer root.Close()
 
 	needle := fuzzyPathQuery(p.Query)
+	var literalPath string
+	if query := strings.TrimSpace(p.Query); strings.Contains(query, "/") {
+		literalPath = strings.TrimPrefix(query, "./")
+	}
 	type matchRow struct {
 		RelativePath string `json:"relativePath"`
 	}
@@ -332,7 +337,10 @@ func (c catalog) dispatchFileSearchPaths(ctx context.Context, req localrpc.Reque
 			}
 			continue
 		}
-		if sc, ok := fuzzyScorePath(relPath, needle); ok {
+		if relPath == literalPath {
+			// Preserve the requested spelling before fuzzy matching folds case and Unicode.
+			scored = append(scored, scoredMatch{rel: relPath, score: math.Inf(1)})
+		} else if sc, ok := fuzzyScorePath(relPath, needle); ok {
 			scored = append(scored, scoredMatch{rel: relPath, score: sc})
 		}
 	}
