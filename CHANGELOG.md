@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.39.0](https://github.com/dacsang97/gorca/compare/v0.38.0...v0.39.0) (2026-12-30)
+
+
+### Features
+
+* **desktop:** triage folded bots and restore closed workspace tabs ([#429](https://github.com/dacsang97/gorca/issues/429)) ([96be514](https://github.com/dacsang97/gorca/commit/96be51466448c0527cdbcc9ef473f7cc5c73f13e))
+
+
+### Performance Improvements
+
+* **desktop:** upgrade MyGo to beta.19 and reduce reactive UI work ([#427](https://github.com/dacsang97/gorca/issues/427)) ([055e03f](https://github.com/dacsang97/gorca/commit/055e03fc6a1b19f744764f8cc5812a8c0bba7b8a))
+
 ## [0.38.0](https://github.com/dacsang97/gorca/compare/v0.37.0...v0.38.0) (2026-12-30)
 
 
