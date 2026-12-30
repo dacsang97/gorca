@@ -1168,7 +1168,11 @@ func (s *runtimeServer) itemsSet(ctx context.Context, raw json.RawMessage) (any,
 			s.agentSessions.emitStructuredAgentNotification(wtID, sid, "waiting")
 		}
 	}
-	return s.itemShowView(ctx, uid, false, 0)
+	result, err := s.itemShowView(ctx, uid, false, 0)
+	if row, ok := result.(map[string]any); ok && err == nil && status == "needs_you" && len(asks) > 0 {
+		s.addBotWorkTip(ctx, sid, "questions", row)
+	}
+	return result, err
 }
 
 // parseItemAsks: one --ask with its --option choices (and --recommended n), or several --ask

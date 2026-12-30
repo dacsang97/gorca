@@ -269,8 +269,10 @@ type Callbacks struct {
 	OnConfigureDeveloper      func(orcarpc.DeveloperPatch)
 	// OnSetBots turns bots on or off on a machine, and OnSetBotCleanup the deletion of its bots'
 	// finished workspaces. "" is this computer.
-	OnSetBots       func(machineID string, on bool)
-	OnSetBotCleanup func(machineID string, on bool)
+	OnSetBots         func(machineID string, on bool)
+	OnSetBotCleanup   func(machineID string, on bool)
+	OnSetBotWorkers   func(machineID string, on bool)
+	OnSetBotQuestions func(machineID string, on bool)
 	// OnAskBotAgentSwitch sets whether switching a bot's agent is confirmed.
 	OnAskBotAgentSwitch func(ask bool)
 	// OnOpenBot opens a bot's settings, on its Connectors page when connectors is set.

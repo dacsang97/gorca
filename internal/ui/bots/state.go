@@ -72,37 +72,39 @@ func (l BotLaunch) ToParams() any {
 }
 
 type Bot struct {
-	AvatarRevision                       int
-	Avatar, AvatarColor, AvatarOutfit    string
-	Status, Specialty                    string
-	ID                                   string
-	Name                                 string
-	Agent                                string
-	Launch                               BotLaunch
-	ChatSessionID                        string
-	PermissionMode                       string // "" when inheriting Settings -> Agents (Default)
-	PermissionRevision                   int64  // orcad's count of agent and mode changes
-	Paused                               bool
-	FirstRun                             bool
-	Notifications                        map[string]bool
-	TidyUpOn                             bool
-	TidyEvery, TidyAt, Folder, LookFocus string
-	WeekdaysOnly                         bool
-	LookAroundOn                         bool
-	LookAroundAt                         string
-	LookUnavailable                      bool          // the bot's agent cannot look around
-	LookWhy                              string        // why it cannot
-	LookNeedsTurningOn                   bool          // saved as on elsewhere: its owner turns it on here
-	ItemsStale                           string        // days a planned item may sit untouched: "3", "7" (default), "14", "30" or "never"
-	Activity                             *ItemActivity // nil when the host does not supply an Activity snapshot
-	WorkspaceID                          string        // the bot home's folder workspace, as orcad names workspaces ("folder:<id>")
-	ProjectID                            string        // the registered project the bot is bound to, "" for none
-	ProjectGrantCount                    int           // how many of that project's secrets the owner granted the bot
-	Members                              []Member
-	MachineID                            string // "" for this computer; remote machine ID for paired hosts
-	MachineName                          string
-	IsDesktop                            *bool
-	IsOwnerApp                           *bool // whether this caller can perform owner-app actions (permissions, tools, webhooks)
+	AvatarRevision                        int
+	Avatar, AvatarColor, AvatarOutfit     string
+	Status, Specialty                     string
+	ID                                    string
+	Name                                  string
+	Agent                                 string
+	Launch                                BotLaunch
+	ChatSessionID                         string
+	PermissionMode                        string // "" when inheriting Settings -> Agents (Default)
+	PermissionRevision                    int64  // orcad's count of agent and mode changes
+	CodeWork, Questions                   string // empty when following this bot's host
+	EffectiveCodeWork, EffectiveQuestions string // empty on hosts without work controls
+	Paused                                bool
+	FirstRun                              bool
+	Notifications                         map[string]bool
+	TidyUpOn                              bool
+	TidyEvery, TidyAt, Folder, LookFocus  string
+	WeekdaysOnly                          bool
+	LookAroundOn                          bool
+	LookAroundAt                          string
+	LookUnavailable                       bool          // the bot's agent cannot look around
+	LookWhy                               string        // why it cannot
+	LookNeedsTurningOn                    bool          // saved as on elsewhere: its owner turns it on here
+	ItemsStale                            string        // days a planned item may sit untouched: "3", "7" (default), "14", "30" or "never"
+	Activity                              *ItemActivity // nil when the host does not supply an Activity snapshot
+	WorkspaceID                           string        // the bot home's folder workspace, as orcad names workspaces ("folder:<id>")
+	ProjectID                             string        // the registered project the bot is bound to, "" for none
+	ProjectGrantCount                     int           // how many of that project's secrets the owner granted the bot
+	Members                               []Member
+	MachineID                             string // "" for this computer; remote machine ID for paired hosts
+	MachineName                           string
+	IsDesktop                             *bool
+	IsOwnerApp                            *bool // whether this caller can perform owner-app actions (permissions, tools, webhooks)
 }
 
 // Member is a person (or, from Discord, a role) allowed to ask the bot.
@@ -112,6 +114,8 @@ type Member struct{ ID, Name, Source string }
 func BotFromRecord(r map[string]any) Bot {
 	str := func(k string) string { v, _ := r[k].(string); return v }
 	b := Bot{Avatar: str("avatar"), AvatarColor: str("avatarColor"), AvatarOutfit: str("avatarOutfit"), Status: str("status"), Specialty: str("specialty"), ID: str("id"), Name: str("name"), Agent: str("agent"), ChatSessionID: str("chatSessionId"), PermissionMode: str("permissionMode")}
+	b.CodeWork, b.Questions = str("codeWork"), str("questions")
+	b.EffectiveCodeWork, b.EffectiveQuestions = str("effectiveCodeWork"), str("effectiveQuestions")
 	if rev, ok := r["permissionRevision"].(float64); ok {
 		b.PermissionRevision = int64(rev)
 	}

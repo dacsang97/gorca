@@ -313,6 +313,7 @@ func (a *App) renderOverlays(p theme.Palette) {
 	a.hostBrowser.Render(p)
 	a.renderMigrationModal(p)
 	a.renderUpdateNotices(p)
+	a.renderBotWorkNotice(p)
 	a.renderTerminalRename(p)
 	a.renderSSHPrompt(p)
 	a.renderPeekOverlay(p)

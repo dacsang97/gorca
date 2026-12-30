@@ -36,6 +36,14 @@ func (a *App) localBotActions() bots.LocalActions {
 		ReadItemPicture: a.readChatPicture,
 		OnItemFiles:     a.sendItemFiles,
 		OnDecisionReply: a.sendItemReply,
+		OnBotWork: func(b bots.Bot, topic, value string) {
+			if s.Busy[b.ID] {
+				return
+			}
+			s.Busy[b.ID] = true
+			s.Rev.Touch()
+			a.botsDoFor(b.MachineID, "Saving bot work preferences", b.ID, b.ID, botsCallTimeout, "bots.update", map[string]any{"botId": b.ID, "updates": map[string]any{topic: value}}, nil)
+		},
 		GenerateAvatar: func(ctx context.Context, id, description string, finish func([]byte, error)) {
 			go func() {
 				data, err := botavatar.Generate(ctx, id, description)

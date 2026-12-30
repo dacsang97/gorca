@@ -79,6 +79,18 @@ func (v *view) settingsRoot() {
 			},
 		)
 	})
+	if cb.OnBotWork != nil {
+		ui.Show(func() bool {
+			b := v.bot()
+			return b.EffectiveCodeWork != "" && b.EffectiveQuestions != ""
+		}, func() {
+			v.inset("How this bot works", func() {
+				v.workRow("Use worker agents", "codeWork", "workers", "self", func(b Bot) (string, string) { return b.CodeWork, b.EffectiveCodeWork })
+				theme.HDivider(p.BorderSubtle)
+				v.workRow("Track tasks and questions", "questions", "needs-you", "chat", func(b Bot) (string, string) { return b.Questions, b.EffectiveQuestions })
+			})
+		})
+	}
 	v.inset("Schedule", v.scheduleRows)
 	v.inset("Items", func() {
 		v.prefRow(pref{icon: icons.Clock, title: "Stale after", control: func() {
@@ -171,6 +183,33 @@ func (v *view) scheduleRows() {
 		}})
 	}
 	v.divided(look, upkeep)
+}
+
+func (v *view) workRow(title, topic, on, off string, choice func(Bot) (raw, effective string)) {
+	p := v.p
+	busy := v.busy(v.botID)
+	save := func(value string) {
+		if !busy() {
+			v.cb.OnBotWork(v.bot(), topic, value)
+		}
+	}
+	ui.Row().Style(fill, style.Align(style.Center), style.Padding(6, 10, 6, 12), style.Gap(6)).Children(func() {
+		ui.Column().Style(grow, style.Gap(2)).Children(func() {
+			ui.Text(title).Style(style.FontSize(theme.FontBase), medium, style.TextColor(p.TextPrimary))
+			ui.Show(func() bool { raw, _ := choice(v.bot()); return raw != "" }, func() {
+				ui.ButtonBase().Key("reset-"+topic).Label(title+": Reset to default").Disabled(busy).
+					Style(style.Direction(style.Horizontal), style.Justify(style.Start), style.Cursor(style.CursorPointer), v.hoverFill()).
+					OnClick(func() { save("default") }).Children(func() {
+					ui.Text("Reset to host default").Style(v.small(p.Accent))
+				})
+			}, func() {
+				ui.Text("Follows host default").Style(v.small(p.TextMuted))
+			})
+		})
+		v.toggle(func() bool { _, effective := choice(v.bot()); return effective == on },
+			func(enabled bool) { save(choose(enabled, on, off)) },
+			uikit.SwitchProps{Label: title, Size: theme.SizeSM, Disabled: busy}).Key("toggle-" + topic)
+	})
 }
 
 func (v *view) lookSwitch() func() {

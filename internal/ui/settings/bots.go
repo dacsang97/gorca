@@ -21,8 +21,9 @@ type BotsMachine struct {
 	Failed  bool
 	Enabled bool
 	// Cleanup is whether finished bot workspaces are deleted there; nil when its runtime cannot.
-	Cleanup *bool
-	Bots    []BotSummary
+	Cleanup             *bool
+	CodeWork, Questions string
+	Bots                []BotSummary
 	// Connectors is nil until they were read.
 	Connectors []BotConnector
 }
@@ -37,8 +38,10 @@ type BotConnector struct {
 
 // What BotsBusy names a machine's switches.
 const (
-	BotsEnabledSwitch = "enabled"
-	BotsCleanupSwitch = "cleanup"
+	BotsEnabledSwitch   = "enabled"
+	BotsCleanupSwitch   = "cleanup"
+	BotsCodeWorkSwitch  = "botCodeWork"
+	BotsQuestionsSwitch = "botQuestions"
 )
 
 // BotsBusyKey names a machine's switch in State.BotsBusy.
@@ -73,6 +76,7 @@ func (v *view) botsPage() {
 		reached := pick(func(m BotsMachine) bool { return !m.Failed })
 		enabled := pick(func(m BotsMachine) bool { return !m.Failed && m.Enabled })
 		cleaned := pick(func(m BotsMachine) bool { return !m.Failed && m.Cleanup != nil })
+		work := pick(func(m BotsMachine) bool { return !m.Failed && m.Enabled && m.CodeWork != "" && m.Questions != "" })
 		failed := pick(func(m BotsMachine) bool { return m.Failed })
 
 		uikit.SectionGroup("", "", p, func() {
@@ -102,6 +106,19 @@ func (v *view) botsPage() {
 						}
 					})
 					uikit.Switch(on, p, uikit.SwitchProps{Label: "Ask before switching a bot’s agent", OnChange: changed})
+				})
+			})
+		})
+		ui.Show(func() bool { return len(work.Get()) > 0 }, func() {
+			uikit.SectionGroup("How bots work", "Each bot can override these defaults in its own settings.", p, func() {
+				eachRow(work, machineKey, p.Border, false, func(m func() BotsMachine) {
+					v.botSwitch(m, BotsCodeWorkSwitch, "Use worker agents", func(string) string {
+						return "Delegate code work to workers. Turn off to let bots do the work themselves."
+					}, func() bool { return m().CodeWork == "workers" }, cb.OnSetBotWorkers)
+					theme.HDivider(p.Border)
+					v.botSwitch(m, BotsQuestionsSwitch, "Track tasks and questions", func(string) string {
+						return "Keep tasks and questions in Needs you. Turn off to get replies directly in chat."
+					}, func() bool { return m().Questions == "needs-you" }, cb.OnSetBotQuestions)
 				})
 			})
 		})

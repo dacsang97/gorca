@@ -205,6 +205,12 @@ func (a *App) openURLInBrowserTab(worktreeID, rawURL string) {
 // OpenAgentURL does, file paths and file:// URLs resolved by the chat's host,
 // and in a bot's or a group's chat item:<number> on machineID, the chat's own.
 func (a *App) openChatLink(machineID, worktreeID, link string) {
+	if isBotWorkLink(link) {
+		if b := a.botOfWorkspace(machineID, worktreeID); b != nil {
+			a.openBotSettings(machineID, b.ID, false)
+		}
+		return
+	}
 	if strings.HasPrefix(strings.TrimSpace(link), "#") {
 		return
 	}

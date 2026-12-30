@@ -44,6 +44,7 @@ const (
 )
 
 type botsMeta struct {
+	workIntro   botWorkNotice
 	files       botFilesPanel
 	focusNewBot string
 	roomSeq     uint64
@@ -545,6 +546,7 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 	}
 
 	type machineBotsResult struct {
+		intro       *botWorkIntro
 		target      botMachineTarget
 		botsEnabled bool
 		isDesktop   bool
@@ -566,10 +568,11 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 			var res machineBotsResult
 			res.target = tgt
 			var list struct {
-				Bots        []map[string]any `json:"bots"`
-				BotsEnabled bool             `json:"botsEnabled"`
-				IsDesktop   *bool            `json:"isDesktop"`
-				IsOwnerApp  *bool            `json:"isOwnerApp"`
+				Bots         []map[string]any `json:"bots"`
+				BotsEnabled  bool             `json:"botsEnabled"`
+				BotWorkIntro *botWorkIntro    `json:"botWorkIntro"`
+				IsDesktop    *bool            `json:"isDesktop"`
+				IsOwnerApp   *bool            `json:"isOwnerApp"`
 			}
 			if err := a.botsCallFor(tgt.id, botsCallTimeout, "bots.list", map[string]any{"includeItemActivity": true}, &list); err != nil {
 				res.err = err
@@ -577,6 +580,9 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 				return
 			}
 			res.botsEnabled = list.BotsEnabled
+			if list.IsOwnerApp == nil || *list.IsOwnerApp {
+				res.intro = list.BotWorkIntro
+			}
 			res.isDesktop = list.IsDesktop == nil || *list.IsDesktop
 			if tgt.id == "" && (pages || a.botsMeta.machineName.Load() == nil) {
 				var status orcarpc.StatusResult
@@ -654,6 +660,7 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		sidebarBots []bots.Bot
 		read        = map[string]bool{} // the machines that answered this time
 		answers     = map[string]botsAnswer{}
+		intros      = map[string]botWorkIntro{}
 	)
 	for _, res := range results {
 		if res.err != nil {
@@ -674,6 +681,9 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		}
 		succeeded++
 		read[res.target.id], answers[res.target.id] = true, botsListed
+		if res.intro != nil && res.botsEnabled {
+			intros[res.target.id] = *res.intro
+		}
 		if res.botsEnabled || len(res.bots) > 0 {
 			anyEnabled = true
 		}
@@ -779,6 +789,7 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		if a.Bots.Apply(r) && r.LayoutRead {
 			a.botsMeta.layoutRead.Store(true)
 		}
+		a.mergeBotWorkIntros(intros)
 		a.syncItemActivity(read, seq)
 		a.pollLookRuns()
 		a.InvalidateViews()

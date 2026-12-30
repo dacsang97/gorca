@@ -161,6 +161,7 @@ type LocalState struct {
 	picks map[string]*uikit.MentionPicks
 }
 type LocalActions struct {
+	OnBotWork       func(b Bot, topic, choice string)
 	OnSchedule      func(Bot, string, string, string)
 	OnAutomation    func(Automation, string)
 	OnToolSignIn    func(Bot, Tool, string)

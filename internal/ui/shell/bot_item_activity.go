@@ -61,7 +61,7 @@ func (a *App) hasUnreadBotItems() bool {
 	a.Bots.Rev.Track()
 	now := time.Now().UnixMilli()
 	for _, b := range a.Bots.Bots {
-		if b.Activity == nil {
+		if b.Activity == nil || (a.botsMeta.answers != nil && a.botsMeta.answers[b.MachineID] != botsListed) {
 			continue
 		}
 		for _, it := range b.Activity.Items {

@@ -113,8 +113,23 @@ func (s *runtimeServer) botsSet(ctx context.Context, raw json.RawMessage) (any, 
 		Model           string `json:"model"`
 		Effort          string `json:"effort"`
 		Paused          *bool  `json:"paused"`
+		AllBots         bool   `json:"allBots"`
 	}
-	_ = json.Unmarshal(raw, &p)
+	if json.Unmarshal(raw, &p) != nil {
+		return nil, botErr("invalid_argument", "Invalid bot set parameters")
+	}
+	work := fields["codeWork"] != nil || fields["questions"] != nil
+	if work || p.AllBots {
+		if !work || fields["agent"] != nil || fields["model"] != nil || fields["effort"] != nil || fields["name"] != nil || fields["paused"] != nil || fields["permissionMode"] != nil {
+			return nil, botErr("invalid_argument", "Set --code-work and --questions separately from bot setup")
+		}
+		if p.AllBots {
+			if fields["bot"] != nil || fields["botId"] != nil || fields["id"] != nil {
+				return nil, botErr("invalid_argument", "--all-bots takes no bot selector")
+			}
+			return s.setBotWorkDefaults(ctx, raw, fields)
+		}
+	}
 	targetID := ""
 	if want := firstNonempty(strings.TrimSpace(p.BotID), strings.TrimSpace(p.ID), strings.TrimSpace(p.Bot)); want != "" {
 		b, err := s.botByParams(ctx, mustJSON(map[string]string{"bot": want}))
@@ -131,6 +146,13 @@ func (s *runtimeServer) botsSet(ctx context.Context, raw json.RawMessage) (any, 
 		return nil, botErr("invalid_argument", "Name a bot with --bot <name>, or run this from a bot's chat")
 	}
 	updates := map[string]any{}
+	if work {
+		for _, key := range []string{"codeWork", "questions"} {
+			if fields[key] != nil {
+				updates[key] = fields[key]
+			}
+		}
+	}
 	setupEdit := map[string]any{}
 	if _, ok := fields["agent"]; ok {
 		setupEdit["agent"] = strings.TrimSpace(p.Agent)
@@ -172,7 +194,7 @@ func (s *runtimeServer) botsSet(ctx context.Context, raw json.RawMessage) (any, 
 		"botId":   targetID,
 		"updates": updates,
 	}
-	for _, callerKey := range []string{"callerToolToken", "callerInAgentSession", "callerTerminal", "callerTerminalToken"} {
+	for _, callerKey := range []string{"callerToolToken", "callerInAgentSession", "callerTerminal", "callerTerminalToken", "botToken"} {
 		if rawVal, ok := fields[callerKey]; ok {
 			updatePayload[callerKey] = rawVal
 		}

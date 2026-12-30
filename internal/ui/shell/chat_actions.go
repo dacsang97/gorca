@@ -138,7 +138,7 @@ func (a *App) ensureChatSessionOn(machineID string, tab splittree.Tab, fence int
 		id, wtID := tab.SessionID, tab.WorktreeID
 		sess.MDOpts.OnLink = func(link string) bool {
 			machineID, from := a.chatMachineID(id), wtID
-			if _, item := orcarpc.ItemLinkNumber(link); !item {
+			if _, item := orcarpc.ItemLinkNumber(link); !item && !isBotWorkLink(link) {
 				from = a.chatWorkspace(machineID, id, wtID)
 			}
 			a.openChatLink(machineID, from, link)

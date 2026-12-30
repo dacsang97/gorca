@@ -597,19 +597,28 @@ func (s *runtimeServer) botsList(ctx context.Context, enabled bool, raw json.Raw
 	isDesktop := s.isDesktopPeer(ctx)
 	isOwnerApp := s.isBotPermissionPersonCaller(ctx)
 	cleanup := s.botWorkspaceCleanupOn(ctx)
-	if !enabled {
-		return map[string]any{"bots": []any{}, "roster": []any{}, "botsEnabled": false, "workspaceCleanup": cleanup, "hideBotCreatedWorkspaces": true, "hasDesktop": s.hasDesktop(), "isDesktop": isDesktop, "isOwnerApp": isOwnerApp}, nil, true
+	var bots []botRecord
+	if enabled {
+		var err error
+		bots, err = s.normalizedBots(ctx)
+		if err != nil {
+			return nil, botsRPCError(err), true
+		}
 	}
-	bots, err := s.normalizedBots(ctx)
-	if err != nil {
-		return nil, botsRPCError(err), true
+	work := s.readBotWorkSettings(ctx)
+	code, questions := work.choices(nil)
+	out := make([]any, len(bots))
+	result := map[string]any{"bots": out, "roster": out, "botsEnabled": enabled, "workspaceCleanup": cleanup, "hideBotCreatedWorkspaces": true, "hasDesktop": s.hasDesktop(), "isDesktop": isDesktop, "isOwnerApp": isOwnerApp,
+		"botCodeWork": code, "botQuestions": questions, "botWorkIntro": s.botWorkIntro(ctx, work, bots)}
+	if !enabled {
+		return result, nil, true
 	}
 	root, _ := s.botsRoot()
 	ws := s.catalog.currentStore().Workspace()
 	folders := foldersOfWorkspace(ws)
-	out := make([]any, len(bots))
 	for i, b := range bots {
 		b = cloneBot(b)
+		b["effectiveCodeWork"], b["effectiveQuestions"] = work.choices(b)
 		if st := botHomeStatus(folders, b, root); st != "" {
 			b["status"] = st
 		}
@@ -627,7 +636,7 @@ func (s *runtimeServer) botsList(ctx context.Context, enabled bool, raw json.Raw
 	if err := s.projectBotItemActivity(ctx, out, raw); err != nil {
 		return nil, botsRPCError(err), true
 	}
-	return map[string]any{"bots": out, "roster": out, "botsEnabled": true, "workspaceCleanup": cleanup, "hideBotCreatedWorkspaces": true, "hasDesktop": s.hasDesktop(), "isDesktop": isDesktop, "isOwnerApp": isOwnerApp}, nil, true
+	return result, nil, true
 }
 
 func (s *runtimeServer) botsRoster(ctx context.Context, enabled bool) (any, *orcarpc.RPCError, bool) {
@@ -993,6 +1002,7 @@ var botUpdatableFields = map[string]bool{
 
 // Changes to identity, access and trusted skill sources require the owner.
 var botOwnerOnlyFields = map[string]bool{
+	"codeWork": true, "questions": true,
 	"members": true, "githubOutsiders": true, "tidyUp": true, "lookAround": true,
 	"skillProjectReview": true, "skillProjectUnlink": true, "projectId": true, "projectSecretGrants": true,
 	"cancelledWait": true, "avatar": true, "avatarColor": true, "avatarOutfit": true,
@@ -1029,12 +1039,28 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	for _, k := range keys {
-		if botOwnerOnlyFields[k] {
-			if _, err := s.itemOwnerCall(ctx, raw); err != nil {
-				return nil, err
+	if p.Updates["codeWork"] != nil || p.Updates["questions"] != nil {
+		if caller.CallerToolToken != "" {
+			_, sid := s.botOfCallerToken(caller.CallerToolToken)
+			if !s.activeBotOwnerTurn(sid, id, caller.CallerToolToken) {
+				return nil, botErr("forbidden", "Change how you work only while answering your owner")
 			}
-			break
+			for _, key := range keys {
+				if key != "codeWork" && key != "questions" {
+					return nil, botErr("invalid_argument", "Change work preferences separately")
+				}
+			}
+		} else if err := s.botWorkOwnerCall(ctx, raw); err != nil {
+			return nil, err
+		}
+	} else {
+		for _, k := range keys {
+			if botOwnerOnlyFields[k] {
+				if _, err := s.itemOwnerCall(ctx, raw); err != nil {
+					return nil, err
+				}
+				break
+			}
 		}
 	}
 	var agentRaw, modeRaw any
@@ -1140,6 +1166,12 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 			continue
 		case "permissionMode":
 			continue // set with the agent below
+		case "codeWork", "questions":
+			if v == "default" {
+				v = nil
+			} else if !validBotWorkChoice(k, v) {
+				return nil, botErr("invalid_argument", "Invalid value for "+k)
+			}
 		case "projectId":
 			// The bound project is a registered local project; changing it clears the secret
 			// grants unless this same update sets them (Orca's normalizeBotProjectUpdate).

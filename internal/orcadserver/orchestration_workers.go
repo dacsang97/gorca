@@ -497,6 +497,7 @@ func (s *runtimeServer) startWorker(ctx context.Context, p workerStartParams) (a
 	}
 	workStarted = true
 	s.markBotWorkRunning(ctx, dispatchID, taskID)
+	s.addBotWorkTip(ctx, callerSession, "codeWork", receipt)
 	if itemBot != "" {
 		if err := s.linkWorkerToItem(ctx, itemBot, callerSession, strings.TrimSpace(p.Item), dispatchID); err != nil {
 			receipt["itemWarning"] = "The worker started, but linking it to the item failed: " + err.Error()

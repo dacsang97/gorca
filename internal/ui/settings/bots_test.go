@@ -40,6 +40,32 @@ func botsTester(t *testing.T, s *State, cb Callbacks) (*ui.Tester, func(string))
 	}
 }
 
+func TestBotWorkDefaultsByMachine(t *testing.T) {
+	s := NewState()
+	s.Bots = botsFixture()
+	m := &s.Bots.Machines[1]
+	m.Enabled, m.CodeWork, m.Questions = true, "workers", "chat"
+	var changed []string
+	tt, click := botsTester(t, s, Callbacks{
+		OnSetBotWorkers: func(id string, on bool) {
+			if !on {
+				changed = append(changed, id+":self")
+			}
+		},
+		OnSetBotQuestions: func(id string, on bool) {
+			if on {
+				changed = append(changed, id+":needs-you")
+			}
+		},
+	})
+	saveSettingsSnapshot(t, "work-defaults", tt)
+	click("Use worker agents on Studio")
+	click("Track tasks and questions on Studio")
+	if !slices.Equal(changed, []string{"studio:self", "studio:needs-you"}) || slices.Contains(tt.Texts(), "Use worker agents") {
+		t.Fatal(changed, tt.Texts())
+	}
+}
+
 func TestBotsPageSwitchesAskForWhatTheyName(t *testing.T) {
 	s := NewState()
 	s.Bots = botsFixture()

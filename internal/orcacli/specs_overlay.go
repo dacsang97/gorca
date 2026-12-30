@@ -52,6 +52,10 @@ var effectiveCommandSpecs = sync.OnceValue(func() []CommandSpec {
 		out[i] = cp
 	}
 	for _, delta := range referenceSpecDelta {
+		if slices.Equal(delta.Path, []string{"bot", "set"}) {
+			delta.AllowedFlags = appendUniqueSortedStrings(delta.AllowedFlags, "all-bots", "code-work", "questions")
+			delta.BooleanFlags = appendUniqueStrings(delta.BooleanFlags, "all-bots")
+		}
 		i := slices.IndexFunc(out, func(s CommandSpec) bool { return slices.Equal(s.Path, delta.Path) })
 		if i < 0 {
 			out = append(out, delta)
