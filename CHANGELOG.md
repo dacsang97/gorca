@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.39.1](https://github.com/dacsang97/gorca/compare/v0.39.0...v0.39.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **chat:** fit the composer to the pane and preserve edited drafts ([#432](https://github.com/dacsang97/gorca/issues/432)) ([1588eb8](https://github.com/dacsang97/gorca/commit/1588eb810076f45b402fdd546b015b5eef30b76f))
+
 ## [0.39.0](https://github.com/dacsang97/gorca/compare/v0.38.0...v0.39.0) (2026-12-30)
 
 
