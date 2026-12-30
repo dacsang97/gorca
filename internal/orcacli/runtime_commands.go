@@ -58,6 +58,11 @@ func runtimeCommand(ctx context.Context, tr *cliTransport, key, method string, p
 		return focusWindow(ctx, tr, p)
 	case "window list":
 		return tr.callFn(ctx, method, nil)
+	case "pair", "pair devices", "pair revoke":
+		if tr.isRemote {
+			return nil, tr.runtimeID, newCLIError("forbidden", "Run `"+InvokedCLICommandName()+" "+key+"` in a shell on the selected server to manage pairing there.", nil)
+		}
+		return tr.callFn(ctx, method, params)
 	case "pair mobile":
 		if tr.isRemote {
 			return invalid("Pair a mobile device from the local desktop.")

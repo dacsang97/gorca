@@ -12,6 +12,37 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
+func TestPairingOwnerCommands(t *testing.T) {
+	for _, tc := range []struct {
+		key, method string
+		ownerOnly   bool
+	}{
+		{"pair", "pairing.createOffer", true},
+		{"pair devices", "pairing.listDevices", true},
+		{"pair revoke", "pairing.revokeDevice", true},
+		{"pair endpoints", "pairing.getEndpoints", false},
+	} {
+		for _, remote := range []bool{false, true} {
+			called := false
+			tr := &cliTransport{isRemote: remote, callFn: func(_ context.Context, method string, _ any) (json.RawMessage, string, *CLIError) {
+				called = true
+				if method != tc.method {
+					t.Fatalf("%s called %s, want %s", tc.key, method, tc.method)
+				}
+				return nil, "", nil
+			}}
+			_, _, err := runtimeCommand(context.Background(), tr, tc.key, tc.method, nil, "", nil)
+			if remote && tc.ownerOnly {
+				if called || err == nil || err.Code != "forbidden" || !strings.Contains(err.Message, "in a shell on the selected server") {
+					t.Fatalf("%s on remote: called=%v, error=%v", tc.key, called, err)
+				}
+			} else if !called || err != nil {
+				t.Fatalf("%s (remote=%v): called=%v, error=%v", tc.key, remote, called, err)
+			}
+		}
+	}
+}
+
 func TestRootHelpExitStatus(t *testing.T) {
 	var help bytes.Buffer
 	if code := PrintHelp(&help, effectiveCommandSpecs(), nil); code != 0 {
