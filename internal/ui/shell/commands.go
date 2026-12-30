@@ -31,6 +31,13 @@ func buildCommandPaletteItems(snap state.Snapshot) []command.Item {
 			Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyT},
 		},
 		{
+			ID:       "tab.reopen",
+			Title:    "Reopen Closed Tab",
+			Detail:   "Reopen the last closed tab or thread in its original workspace",
+			Keywords: "undo close restore thread chat editor browser terminal",
+			Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyT},
+		},
+		{
 			ID:       "chat.new",
 			Title:    "New Structured Agent Chat",
 			Detail:   "Open Claude / Codex / ACP native chat pane",

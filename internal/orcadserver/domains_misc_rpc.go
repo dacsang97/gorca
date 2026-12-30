@@ -2890,11 +2890,65 @@ func readCachedMobileWebBrotliAsset(root *os.Root, buildID, assetPath string, wa
 
 // ---------- Remaining AgentSession, AIVault & Orchestration Sub-methods ----------
 
+type homeThreadDelete struct {
+	SessionID, Worktree, TabID string
+	Closed                     bool
+}
+
+func (s *runtimeServer) deleteHomeThread(ctx context.Context, target homeThreadDelete) *orcarpc.RPCError {
+	m, store := s.agentSessions, s.catalog.currentStore()
+	fid, folder := strings.CutPrefix(target.Worktree, "folder:")
+	if m == nil || store == nil || !folder || fid == "" || !isValidSafeIdentifier(target.SessionID) {
+		return rpcError("invalid_argument", "Invalid thread identity")
+	}
+	if refusal := s.catalog.refuseDirectBotHomeRemoval(ctx, fid); refusal != nil {
+		return refusal
+	}
+
+	s.tabLifecycleMu.Lock()
+	defer s.tabLifecycleMu.Unlock()
+	profileID := store.ActiveProfileID()
+	home := filepath.Join(store.Root(), "profiles", profileID, "threads", "home")
+	found := false
+	for _, fw := range store.Workspace().FolderWorkspaces {
+		if fw.ID == fid {
+			found = fw.ProjectGroupID == "" && !fw.IsArchived && workspace.PathsEqual(fw.FolderPath, home)
+			break
+		}
+	}
+	if !found || profileID == "" || store != s.catalog.currentStore() {
+		return rpcError("invalid_argument", "Only threads in this profile's Home can be deleted here")
+	}
+	m.mu.Lock()
+	rec := m.sessions[target.SessionID]
+	valid := rec != nil && rec.Bot == nil && rec.threadWorkspaceID() == target.Worktree &&
+		rec.TabClosed == target.Closed && (target.TabID == "" || rec.tabID() == target.TabID)
+	var tabID string
+	if valid {
+		tabID = rec.tabID()
+	}
+	m.mu.Unlock()
+	if !valid {
+		return rpcError("stale_tab", "The thread changed. Try again.")
+	}
+
+	// Remove only this chat's saved tab, never a workspace or a terminal.
+	if err := persistClosedSessionTabs(ctx, store, target.Worktree, map[string]bool{target.SessionID: true, tabID: true}, nil); err != nil {
+		return rpcError("runtime_error", err.Error())
+	}
+	m.closeOrDeleteSession(ctx, target.SessionID, true)
+	if _, err := os.Stat(filepath.Join(m.dir, target.SessionID+".json")); !errors.Is(err, os.ErrNotExist) {
+		return rpcError("runtime_error", "Could not remove the saved conversation")
+	}
+	return nil
+}
+
 func (s *runtimeServer) dispatchAgentSessionRemaining(ctx context.Context, principal *paired.Principal, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
 	var p struct {
-		SessionID string `json:"sessionId"`
-		Worktree  string `json:"worktree"`
-		Agent     string `json:"agent"`
+		HomeThread *homeThreadDelete `json:"homeThread"`
+		SessionID  string            `json:"sessionId"`
+		Worktree   string            `json:"worktree"`
+		Agent      string            `json:"agent"`
 	}
 	_ = json.Unmarshal(req.Params, &p)
 
@@ -2925,6 +2979,13 @@ func (s *runtimeServer) dispatchAgentSessionRemaining(ctx context.Context, princ
 		}
 		return nil, rpcError("runtime_error", "Agent sessions unavailable"), true
 	case "agentSession.close", "agentSession.delete":
+		if req.Method == "agentSession.delete" && p.HomeThread != nil {
+			if refusal := s.deleteHomeThread(ctx, *p.HomeThread); refusal != nil {
+				return nil, refusal, true
+			}
+			s.broadcastSessionTabsUpdated(p.HomeThread.Worktree)
+			return map[string]any{"ok": true, "deletedSessionId": p.HomeThread.SessionID}, nil, true
+		}
 		if p.SessionID != "" && !isValidSafeIdentifier(p.SessionID) {
 			return nil, rpcError("invalid_argument", "Invalid sessionId"), true
 		}

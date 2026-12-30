@@ -18,12 +18,22 @@ import (
 )
 
 func (a *App) closeRemoteTabsAsync(removed ...splittree.Tab) {
+	a.closeRemoteTabs(nil, removed)
+}
+
+func (a *App) closeRemoteTabs(done chan struct{}, removed []splittree.Tab) {
 	cl := a.Client()
 	if cl == nil {
+		if done != nil {
+			close(done)
+		}
 		return
 	}
 	activeWorktreeID := a.Store.Snapshot().ActiveWorktreeID
 	go func() {
+		if done != nil {
+			defer close(done)
+		}
 		for _, tab := range removed {
 			wtID := tab.WorktreeID
 			if wtID == "" {
@@ -56,8 +66,13 @@ func (a *App) closeActiveTab() {
 	// including panes hidden by zoom. Inactive entries are separate tabs.
 	panes := a.Layout.AllPanes()
 	removed := make([]splittree.Tab, 0, len(panes))
+	focus := firstNonEmptyString(a.Layout.ZoomedPaneID, a.Layout.FocusedPaneID)
+	focusedIndex := -1
 	for _, pane := range panes {
 		if tab, ok := a.Layout.CloseTab(pane.PaneID, pane.ActiveTab); ok {
+			if pane.PaneID == focus {
+				focusedIndex = len(removed)
+			}
 			removed = append(removed, tab)
 		}
 	}
@@ -65,18 +80,21 @@ func (a *App) closeActiveTab() {
 	if len(removed) == 0 {
 		return
 	}
-	for _, tab := range removed {
-		a.releaseTabContent(tab)
+	// The first undo of a shared header restores the pane the user was viewing.
+	if focusedIndex >= 0 && focusedIndex < len(removed)-1 {
+		focused := removed[focusedIndex]
+		copy(removed[focusedIndex:], removed[focusedIndex+1:])
+		removed[len(removed)-1] = focused
 	}
-	a.closeRemoteTabsAsync(removed...)
-	a.persistLayoutAsync()
+	a.finishTabClose(removed...)
 }
 
 func (a *App) closePaneTab(paneID string, index int) {
-	if removed, ok := a.Layout.CloseTab(paneID, index); ok {
-		a.releaseTabContent(removed)
-		a.closeRemoteTabsAsync(removed)
-		a.persistLayoutAsync()
+	a.Layout.Lock()
+	removed, ok := a.Layout.CloseTab(paneID, index)
+	a.Layout.Unlock()
+	if ok {
+		a.finishTabClose(removed)
 	}
 }
 
@@ -96,15 +114,21 @@ func (a *App) closeAgent(ag *state.AgentItem) {
 	if chatTabID == "" {
 		chatTabID = ag.SessionID
 	}
+	tab := closedAgentTab(*ag)
 	go a.changeMachineCatalog(machineID, "Could not close agent", func(ctx context.Context, c *orcarpc.Client) error {
+		var err error
 		switch {
 		case wtID == "" && handle != "":
-			return c.TerminalClose(ctx, handle)
+			err = c.TerminalClose(ctx, handle)
 		case handle != "":
-			return c.SessionTabsClosePane(ctx, wtID, "", "", handle)
+			err = c.SessionTabsClosePane(ctx, wtID, "", "", handle)
 		default:
-			return c.SessionTabsClosePane(ctx, wtID, chatTabID, "", "")
+			err = c.SessionTabsClosePane(ctx, wtID, chatTabID, "", "")
 		}
+		if err == nil {
+			a.rememberClosedTab(tab)
+		}
+		return err
 	})
 }
 
@@ -135,9 +159,7 @@ func (a *App) closeAgentTab(handle, sessionID, chatTabID string) bool {
 	if removed.Kind == splittree.TabChat && removed.RemoteTabID == "" {
 		removed.RemoteTabID = chatTabID
 	}
-	a.releaseTabContent(removed)
-	a.closeRemoteTabsAsync(removed)
-	a.persistLayoutAsync()
+	a.finishTabClose(removed)
 	return true
 }
 

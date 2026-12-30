@@ -24,6 +24,8 @@ type State struct {
 
 	optionsOpen, statusOpen   *ui.Signal[bool]
 	threadDisplayOpen         *ui.Signal[bool]
+	deleteThreadOpen          *ui.Signal[bool]
+	deleteThreadTarget        Thread
 	threadPickerOpen          *ui.Signal[bool]
 	threadPickerQuery         *ui.Signal[string]
 	optionsPage, projectQuery *ui.Signal[string]
@@ -85,6 +87,7 @@ func NewState() *State {
 		filterCursor:      ui.NewSignal(0),
 		focusWanted:       ui.NewSignal(0),
 		removeOpen:        ui.NewSignal(false),
+		deleteThreadOpen:  ui.NewSignal(false),
 		renameName:        ui.NewSignal(""),
 		renameOpen:        ui.NewSignal(false),
 		machineRename:     uikit.NewMachineRename(),

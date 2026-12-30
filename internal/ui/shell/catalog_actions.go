@@ -23,6 +23,8 @@ func (a *App) dispatchCommand(id string, snap state.Snapshot) {
 		a.triggerBrowseProjectFolder()
 	case id == "term.new":
 		a.createTerminalTabAsync(a.Layout.FocusedPaneID, snap.ActiveWorktreeID)
+	case id == "tab.reopen":
+		a.reopenClosedTab()
 	case id == "chat.new":
 		a.createChatTabAsync(a.Layout.FocusedPaneID, snap.ActiveWorktreeID)
 	case id == "pane.split.right":

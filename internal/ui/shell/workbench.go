@@ -106,6 +106,7 @@ func (a *App) renderWorkbench(p theme.Palette) {
 				a.Layout.ToggleZoom(paneID)
 				a.layoutChanged()
 			},
+			OnDividerMove:  a.onDividerMove,
 			OnCloseTab:     a.closePaneTab,
 			ContinueInChat: a.continueInChatOffer(agent),
 			OnDropTab: func(drag splittree.TabDrag, dstPaneID string) {
@@ -138,7 +139,7 @@ func (a *App) renderPaneContent(pane splittree.Pane, key paneContentKey, p theme
 			})
 		})
 	case contentTerminal:
-		a.renderTerminalTab(pane, tab, p)
+		a.terminalViewport(func() { a.renderTerminalTab(pane, tab, p) })
 	case contentStoppedTerminal:
 		a.renderStoppedTerminal(tab, p)
 	case contentChat:
@@ -203,6 +204,28 @@ func (a *App) renderStoppedTerminal(tab splittree.Tab, p theme.Palette) {
 			})
 		})
 	})
+}
+
+// Hold the view's last measured box, not the asynchronous Conn.Resize
+// requests: MyGo then measures only the final grid and viewport ownership
+// stays with the usual connection path. GroupPressed follows the split grip's
+// capture even on cancellation or release outside the window.
+func (a *App) terminalViewport(render func()) {
+	moved := a.dividerMoved
+	if moved == nil {
+		render()
+		return
+	}
+	box := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill))
+	box.Style(s.Dynamic(func() s.Attr {
+		if moved.Get() {
+			r := box.LayoutBounds()
+			if r.W > 0 && r.H > 0 {
+				return s.GroupPressed(s.Width(r.W), s.Height(r.H), s.NoShrink(true))
+			}
+		}
+		return s.GroupPressed()
+	})).Children(render)
 }
 
 func (a *App) renderTerminalTab(pane splittree.Pane, tab splittree.Tab, p theme.Palette) {

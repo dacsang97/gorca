@@ -86,6 +86,7 @@ type Callbacks struct {
 	OnCloseAgent          func(agent *state.AgentItem) // closes the agent's own tab on its machine
 	OnOpenThread          func(Thread)
 	OnCloseThread         func(Thread)
+	OnDeleteThread        func(Thread)
 	OnToggleCollapse      func()
 	OnSplitChanged        func()
 	OnOpenPairing         func()

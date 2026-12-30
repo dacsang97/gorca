@@ -261,6 +261,7 @@ func putThread(rows map[sidebar.ThreadKey]sidebar.Thread, m sidebar.MachineCatal
 	wt := m.Spaces[i]
 	ag.MachineID, ag.WorktreeID = m.ID, wt.ID
 	row := sidebar.Thread{Agent: ag, WorkspaceName: wt.Name, MachineName: m.Name, Closed: closed, HostTabID: hostTabID}
+	row.ThreadHome = ag.SessionID != "" && ag.TerminalHandle == "" && isThreadHome(wt)
 	row.Latest = ag.StateSince
 	if row.Latest.IsZero() {
 		row.Latest = ag.UpdatedAt
@@ -450,6 +451,7 @@ func (a *App) closeThread(row sidebar.Thread) {
 		} else {
 			if retired {
 				a.threadTabRetired(row)
+				defer close(a.rememberClosedThread(row))
 			}
 			a.mu.RLock()
 			cl := a.client
@@ -485,6 +487,10 @@ func (a *App) threadTabRetired(row sidebar.Thread) {
 	a.rememberThreadChat(ag.MachineID, orcarpc.AgentHistoryThread{
 		SessionID: ag.SessionID, WorktreeID: ag.WorktreeID, Title: ag.Name, Agent: ag.Provider, UpdatedAt: row.Latest,
 	})
+	a.removeThreadAgent(ag)
+}
+
+func (a *App) removeThreadAgent(ag state.AgentItem) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if machine, ok := a.machineCatalogs[ag.MachineID]; ok {

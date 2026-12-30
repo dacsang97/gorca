@@ -28,6 +28,7 @@ type Thread struct {
 	HostTabID                  string
 	Latest                     time.Time
 	Closed, Pending            bool
+	ThreadHome                 bool
 }
 
 func (t Thread) Key() ThreadKey {
@@ -467,6 +468,7 @@ type threadView struct {
 	urgency                                  state.Urgency
 	badge                                    avatarKey
 	active, pending, closed, closable        bool
+	deletable                                bool
 	hasBadge, icon, time, mark               bool
 }
 
@@ -509,6 +511,7 @@ func (l *threadList) threadView(ref threadRef) threadView {
 	if !row.Latest.IsZero() {
 		t.since = row.Latest.UnixNano()
 	}
+	t.deletable = row.ThreadHome && !row.Pending && a.SessionID != "" && a.TerminalHandle == "" && l.cb.OnDeleteThread != nil
 	if row.Closed {
 		t.verb = "Reopen thread"
 		return t
@@ -522,6 +525,29 @@ func (l *threadList) threadView(ref threadRef) threadView {
 		t.closable = !row.Pending && a.SessionID != "" && l.cb.OnCloseThread != nil
 	}
 	return t
+}
+
+func (v *view) renderDeleteThreadDialog() {
+	st, p := v.s, v.p
+	uikit.Modal(st.deleteThreadOpen, p, uikit.ModalProps{
+		Title: "Delete thread?", Width: 420, OkText: "Delete thread", DangerOk: true,
+		SubtitleFunc: track(v, func() string {
+			return cmp.Or(theme.CleanDisplayText(st.deleteThreadTarget.Agent.Name), "New conversation")
+		}),
+		OnOk: func() {
+			if !st.deleteThreadOpen.Peek() {
+				return
+			}
+			row := st.deleteThreadTarget
+			st.deleteThreadOpen.Set(false)
+			if v.cb.OnDeleteThread != nil {
+				v.cb.OnDeleteThread(row)
+			}
+		},
+	}, func() {
+		ui.Text("This stops any running agent and permanently deletes this conversation and its history. Workspace files are kept.").
+			Style(style.FontSize(theme.FontSM+0.5), style.TextColor(p.TextSecondary))
+	})
 }
 
 // threadRow lays a thread out as Orca's card does: the title with its time and status, and under
@@ -574,7 +600,7 @@ func (l *threadList) threadRow(ref threadRef) {
 						ui.Text(title).Style(grow, style.FontSize(theme.FontSM), oneLine,
 							style.TextColor(p.TextPrimary), style.When(quiet, style.TextColor(p.TextSecondary)), style.When(active, weight(theme.WeightMedium)))
 						// The time and the status give their place to the close button under the pointer.
-						yields := style.When(func() bool { return now.Get().closable }, style.GroupHover(style.Opacity(0)))
+						yields := style.When(func() bool { t := now.Get(); return t.closable || t.deletable }, style.GroupHover(style.Opacity(0)))
 						ui.Show(func() bool { return now.Get().time }, func() {
 							ui.Row().Style(style.NoShrink(true), yields).Children(func() { ageLabel(func() int64 { return now.Get().since }, p) })
 						})
@@ -592,6 +618,18 @@ func (l *threadList) threadRow(ref threadRef) {
 					})
 				})
 			})
+		})
+		ui.Show(func() bool { return now.Get().deletable }, func() {
+			uikit.ActionIcon(icons.Trash, p, uikit.ActionIconProps{TitleFunc: func() string { return "Delete thread: " + title() }, Tooltip: "Delete thread", BoxSize: 22, GlyphSize: 12}).
+				Style(style.Position(style.Absolute), style.Right(9), style.When(func() bool { return now.Get().closable }, style.Right(33)),
+					style.Top(3), style.Opacity(0), style.GroupHover(style.Opacity(1)), style.Focused(style.Opacity(1))).
+				OnClick(func() {
+					act(func(row Thread) {
+						l.s.deleteThreadTarget = row
+						l.s.Rev.Touch()
+						l.s.deleteThreadOpen.Set(true)
+					})
+				})
 		})
 		// The close button lies over the end of the title's line, and shows with the pointer or the focus.
 		ui.Show(func() bool { return now.Get().closable }, func() {

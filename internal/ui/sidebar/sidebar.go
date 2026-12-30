@@ -37,6 +37,7 @@ func RenderDialogs(s *State, cb Callbacks) {
 	v := newDialogView(s, cb, true)
 	v.renderNewSpaceDialog()
 	v.renderRemoveDialog()
+	v.renderDeleteThreadDialog()
 	v.renderRenameDialog()
 	if cb.RenderHandToBot != nil {
 		cb.RenderHandToBot()

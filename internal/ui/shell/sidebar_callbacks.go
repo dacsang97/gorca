@@ -219,6 +219,7 @@ func (a *App) sidebarCallbacks(p theme.Palette) sidebar.Callbacks {
 		StartingThread:       func() bool { a.rev.Track(); return a.threads.starting.Load() },
 		OnOpenThread:         a.openThread,
 		OnCloseThread:        a.closeThread,
+		OnDeleteThread:       a.deleteThread,
 		ActiveTerminalHandle: func() string { a.rev.Track(); handle, _ := a.activeTabIdentity(); return handle },
 		ActiveSessionID:      func() string { a.rev.Track(); _, session := a.activeTabIdentity(); return session },
 		OnToggleCollapse: func() {
