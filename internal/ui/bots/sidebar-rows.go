@@ -68,8 +68,12 @@ func (v *view) botRows(active bool) []botRow {
 			foldable:  b.foldable(),
 			searching: query != "", showOlder: s.ShowOlder[b.ID],
 		}
-		row.line, row.at, row.standing = botActivity(b, chats)
 		row.expanded = row.foldable && (row.searching || !s.Collapsed[b.ID])
+		if row.expanded {
+			row.line, row.at, row.standing = botActivity(b, chats)
+		} else {
+			row.line, row.at, row.standing = s.sidebarActivity(entry)
+		}
 		if row.expanded {
 			for _, ch := range homeFirst(chats) {
 				if !ch.listed() || !match && !chatMatches(b, ch, query) {
@@ -88,6 +92,51 @@ func (v *view) botRows(active bool) []botRow {
 	return rows
 }
 
+// Keep the timestamp paired with the prompt, task or conversation shown on the second line.
+func (s *State) sidebarActivity(entry sidebarEntry) (string, int64, standing) {
+	b := entry.bot
+	line, at, state := botActivity(b, entry.chats)
+	if !b.foldable() || b.Paused {
+		return line, at, state
+	}
+	if state == botAsking {
+		for _, ch := range entry.chats {
+			if !ch.Closed && ch.NeedsReply && (ch.Ask.Approval || strings.TrimSpace(ch.Ask.Text) != "") {
+				return ch.Ask.line(), ch.UpdatedAt, botAsking
+			}
+		}
+	}
+	if entry.waiting > 0 {
+		var title string
+		var latest int64
+		for _, it := range s.Detail(b.ID).Items {
+			if it.Status != "needs_you" {
+				continue
+			}
+			updated := max(it.LastActivityAt, it.UpdatedAt)
+			if text := strings.TrimSpace(it.Title); text != "" && (title == "" || updated > latest) {
+				title, latest = text, updated
+			}
+		}
+		if title != "" {
+			return firstAnswerLine(title), latest, botAsking
+		}
+	}
+	if state == botWorking {
+		for _, ch := range entry.chats {
+			if !ch.Closed && ch.Status == "running" && ch.UpdatedAt == at && ch.GroupID == "" {
+				if ask := firstAnswerLine(strings.TrimSpace(ch.LastAsk)); ask != "" {
+					return ask, at, state
+				}
+				if !ch.Home && ch.Title != "" && ch.Title != "New chat" && ch.Title != b.Name {
+					return ch.Title, at, state
+				}
+			}
+		}
+	}
+	return line, at, state
+}
+
 func (v *view) botRow(row func() botRow, ago clock, at func() arrangement) {
 	id := ui.Untrack(row).id
 	name := func() string { return row().name }
@@ -98,7 +147,7 @@ func (v *view) botRow(row func() botRow, ago clock, at func() arrangement) {
 		current: func() bool { return row().current }, standing: func() standing { return row().standing },
 		asks: func() string { return "Needs you" }, waiting: func() int { return row().waiting },
 		picture: func() {
-			v.botFace(func() face { return row().face }, sidebarPicture).Style(style.Radius(theme.RadiusSM), style.NoShrink(true))
+			v.botFace(func() face { return row().face }, sidebarPicture).Style(style.Radius(theme.RadiusMD), style.Overflow(style.Clip), style.NoShrink(true))
 		},
 		open:       func() { v.openBot(id) },
 		controlled: func() bool { return row().foldable && !row().searching },

@@ -274,6 +274,13 @@ func (v *view) askingChats() []Chat {
 	return chats
 }
 
+func (v *view) revealAsk(ch Chat) {
+	v.openChat(v.botID, ch.ID, ch.Home)
+	if v.cb.OnRevealAsk != nil {
+		v.cb.OnRevealAsk(v.bot(), ch)
+	}
+}
+
 // panelAsks lists the chats that wait for the owner; each opens at what it asks.
 func (v *view) panelAsks() {
 	asks := rx.DeriveDeep(v.askingChats)
@@ -289,11 +296,7 @@ func (v *view) panelAsks() {
 			return chatLabel(v.bot(), ch.Get())
 		}
 		v.panelRow("ask-"+ch.Peek().ID, title, func() string { return ch.Get().Ask.line() }, choose(ch.Peek().Ask.Approval, icons.Shield, icons.ChatQuestion), func() {
-			at := ch.Peek()
-			v.openChat(v.botID, at.ID, at.Home)
-			if v.cb.OnRevealAsk != nil {
-				v.cb.OnRevealAsk(v.bot(), at)
-			}
+			v.revealAsk(ch.Peek())
 		})
 	})
 }

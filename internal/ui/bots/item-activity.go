@@ -124,9 +124,9 @@ func (v *view) itemText[S ui.StringValue](text S) ui.Element {
 }
 
 // itemPage renders one item in Orca's 3-zone detail layout:
-//  1. Top navigation bar (← Item #number, 1/N ↑↓ stepper, Refresh) + frozen sticky header (title, status/snooze pill, link chips)
+//  1. Top navigation bar (← Item #number, Refresh) + sticky header (title, status/snooze, link chips)
 //  2. Auto-following scrollable body (Markdown description, close note, 2-col metadata grid, Activity timeline with inline Needs-you quick replies, folded answered asks, clamped older comments, and floating Jump-to-latest pill)
-//  3. Bottom-docked chat-style comment composer with "Replying to: <question>" context pill and @mention picker
+//  3. Bottom-docked composer with reply context, @mention picker and item stepper
 func (v *view) itemPage(number int) {
 	p, d := v.p, &v.s.Panel
 	last := Item{Number: number}
@@ -269,7 +269,7 @@ func (v *view) itemPage(number int) {
 					TrackScroll(scroll).
 					Style(fill, style.Grow(1), style.MinHeight(0)).
 					Children(func() {
-						ui.Column().Style(fill, style.Padding(12, 12, 22, 12), style.Gap(12)).Children(func() {
+						ui.Column().Style(fill, style.Padding(12, 16, 26, 16), style.Gap(12)).Children(func() {
 							v.itemDescriptionBlock(item, number, func() { following.Set(false) })
 							v.itemStatusCallout(item, v.cb.LoadItemEvents != nil)
 							v.itemMetadataGrid(item)
@@ -303,7 +303,7 @@ func (v *view) itemPage(number int) {
 				})
 			})
 
-			v.itemCommentDock(item, number, &closeMentionPicker, jumpToLatest)
+			v.itemCommentDock(item, number, &closeMentionPicker, jumpToLatest, stepItem)
 		})
 }
 
@@ -311,72 +311,13 @@ func (v *view) itemNavBar(number int, reload func()) {
 	p, d := v.p, &v.s.Panel
 	home := d.home
 
-	navInfo := rx.DeriveDeep(func() [3]int {
-		items := v.detail().Items
-		idx := slices.IndexFunc(items, func(it Item) bool { return it.Number == number })
-		prev, next := 0, 0
-		if idx > 0 {
-			prev = items[idx-1].Number
+	ui.Row().Style(fill, style.Padding(6, 12, 4, 10), style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		back, title := "Back to bot home", fmt.Sprintf("Item #%d", number)
+		if v.s.GroupID != "" && d.member == "" {
+			back, title = "Back to group", ui.Untrack(v.bot).Name+" · "+title
 		}
-		if idx >= 0 && idx+1 < len(items) {
-			next = items[idx+1].Number
-		}
-		return [3]int{idx + 1, len(items), prev*1_000_000 + next}
-	})
-
-	ui.Row().Style(fill, style.Padding(6, 10, 4, 8), style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-		ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
-			back, title := "Back to bot home", fmt.Sprintf("Item #%d", number)
-			if v.s.GroupID != "" && d.member == "" {
-				back, title = "Back to group", ui.Untrack(v.bot).Name+" · "+title
-			}
-			v.panelIcon(back, icons.ArrowLeft, home)
-			ui.Text(title).Style(style.FontSize(theme.FontBase), semibold, style.FontFeatures("tnum"), style.TextColor(p.TextPrimary))
-		})
-
-		ui.Box().Style(style.Grow(1))
-
-		ui.Show(func() bool { return navInfo.Get()[1] > 1 && navInfo.Get()[0] > 0 }, func() {
-			ui.Row().Style(style.Gap(2), style.Align(style.Center)).Children(func() {
-				ui.Text(func() string {
-					info := navInfo.Get()
-					return fmt.Sprintf("%d / %d", info[0], info[1])
-				}).Style(style.FontSize(theme.FontXS), style.FontFeatures("tnum"), style.TextColor(p.TextMuted), style.PaddingRight(2))
-
-				prevNum := func() int {
-					items := v.detail().Items
-					idx := slices.IndexFunc(items, func(it Item) bool { return it.Number == number })
-					if idx > 0 {
-						return items[idx-1].Number
-					}
-					return 0
-				}
-				nextNum := func() int {
-					items := v.detail().Items
-					idx := slices.IndexFunc(items, func(it Item) bool { return it.Number == number })
-					if idx >= 0 && idx+1 < len(items) {
-						return items[idx+1].Number
-					}
-					return 0
-				}
-				uikit.ActionIcon(icons.ChevronUp, p, uikit.ActionIconProps{
-					BoxSize: 22, GlyphSize: 13, Title: "Previous item",
-					Disabled: v.read(func() bool { return prevNum() == 0 }),
-				}).Key("item-prev").OnClick(func() {
-					if target := prevNum(); target != 0 {
-						v.change(func() { d.activity, d.item = nil, target })
-					}
-				})
-				uikit.ActionIcon(icons.ChevronDown, p, uikit.ActionIconProps{
-					BoxSize: 22, GlyphSize: 13, Title: "Next item",
-					Disabled: v.read(func() bool { return nextNum() == 0 }),
-				}).Key("item-next").OnClick(func() {
-					if target := nextNum(); target != 0 {
-						v.change(func() { d.activity, d.item = nil, target })
-					}
-				})
-			})
-		})
+		v.panelIcon(back, icons.ArrowLeft, home)
+		ui.Text(title).Style(grow, oneLine, style.FontSize(theme.FontSM), medium, style.FontFeatures("tnum"), style.TextColor(p.TextSecondary)).Tooltip(title)
 
 		if v.cb.LoadItemEvents != nil {
 			loading := v.read(func() bool { return d.activity != nil && d.activity.loading })
@@ -392,7 +333,7 @@ func (v *view) itemStickyHeader(item func() Item, number int) {
 	ago := newClock()
 	statusMenuOpen := ui.NewSignal(false)
 
-	ui.Column().Style(fill, style.Padding(2, 14, 10, 14), style.Gap(8), style.NoShrink(true)).Children(func() {
+	ui.Column().Style(fill, style.Padding(2, 16, 8, 16), style.Gap(5), style.NoShrink(true)).Children(func() {
 		ui.Text(func() string { return orcarpc.PlainBotMentions(item().Title) }).
 			Style(fill, style.FontSize(15), semibold, style.TextColor(p.TextPrimary)).Selectable()
 
@@ -402,11 +343,8 @@ func (v *view) itemStickyHeader(item func() Item, number int) {
 				Label(func() string { return "Status: " + itemStatusLabel(item().Status) }).
 				Style(
 					style.Height(24),
-					style.Padding(0, 8),
-					style.Radius(12),
-					style.Background(p.FillTertiary),
-					style.BorderWidth(1),
-					style.BorderColor(p.BorderSubtle),
+					style.Padding(0, 4),
+					style.Radius(theme.RadiusSM),
 					style.Cursor(style.CursorPointer),
 					style.Hover(style.Background(p.FillSecondary)),
 					style.When(statusMenuOpen.Get, style.Background(p.FillSecondary)),
@@ -471,7 +409,6 @@ func (v *view) itemStickyHeader(item func() Item, number int) {
 					return "Snoozed"
 				}, p, uikit.TagProps{Tone: uikit.ToneNeutral})
 			})
-			ui.Box().Style(style.Grow(1))
 			v.age(ago, func() int64 { return itemActivityAt(item()) })
 		})
 
@@ -847,16 +784,16 @@ func (v *view) itemStandaloneQuestionCard(item func() Item, number int, focusOth
 	ui.Show(hasQuestions, func() {
 		ui.Column().Style(
 			fill,
-			style.Padding(11, 12),
+			style.Padding(13, 14),
 			style.Gap(8),
-			style.Radius(theme.RadiusMD),
+			style.Radius(12),
 			style.Background(p.BgSurface),
 			style.BorderWidth(1),
 			style.BorderColor(p.BorderSubtle),
 		).Children(func() {
 			ui.Row().Style(fill, style.Gap(6), style.Align(style.Center)).Children(func() {
-				v.renderTimelineActorAvatar("bot", v.botID, 18)
-				ui.Text(func() string { return v.bot().Name }).Style(style.FontSize(theme.FontXS), semibold, style.TextColor(p.TextPrimary), oneLine)
+				v.renderTimelineActorAvatar("bot", v.botID, 20)
+				ui.Text(func() string { return v.bot().Name }).Style(style.FontSize(theme.FontSM), semibold, style.TextColor(p.TextPrimary), oneLine, style.MinWidth(0), style.Shrink(1))
 				v.renderNeedsYouTag()
 			})
 			v.questionsWithOtherFocus(item, number, focusOther)
@@ -1288,7 +1225,7 @@ func (v *view) itemTimeline(item func() Item, number int, activity func() itemAc
 	ui.Show(rx.Not(hasAnyTimelineContent), func() {
 		ui.Text("No comments yet.").Style(v.small(p.TextMuted))
 	}, func() {
-		ui.Column().Style(fill, style.Gap(8)).Children(func() {
+		ui.Column().Style(fill, style.Gap(12)).Children(func() {
 			ui.For(entries, func(e timelineEntry) int64 { return e.key }, func(e timelineEntry) {
 				if e.isCard {
 					v.renderTimelineCommentCard(item, number, e, focusOther)
@@ -1431,22 +1368,22 @@ func (v *view) renderTimelineCommentCard(item func() Item, number int, e timelin
 
 	ui.Column().Style(
 		fill,
-		style.Padding(10, 11),
-		style.Gap(6),
-		style.Radius(theme.RadiusMD),
+		style.Padding(13, 14),
+		style.Gap(7),
+		style.Radius(12),
 		style.Background(cardBg),
 		style.BorderWidth(1),
 		style.BorderColor(p.BorderSubtle),
 	).Children(func() {
 		ui.Row().Style(fill, style.Gap(6), style.Align(style.Center)).Children(func() {
-			v.renderTimelineActorAvatar(e.actorKind, e.actorBotID, 18)
-			ui.Text(e.actorName).Style(style.FontSize(theme.FontXS), semibold, style.TextColor(p.TextPrimary), oneLine)
+			v.renderTimelineActorAvatar(e.actorKind, e.actorBotID, 20)
+			ui.Text(e.actorName).Style(style.FontSize(theme.FontSM), semibold, style.TextColor(p.TextPrimary), oneLine, style.MinWidth(0), style.Shrink(1)).Tooltip(e.actorName)
 			if e.isLiveAsk {
 				v.renderNeedsYouTag()
 			}
 			ui.Box().Style(style.Grow(1))
 			if e.timeLabel != "" {
-				ui.Text(e.timeLabel).Style(style.FontSize(10), style.FontFeatures("tnum"), style.TextColor(p.TextMuted), style.NoShrink(true))
+				ui.Text(e.timeLabel).Style(style.FontSize(theme.FontXS), style.FontFeatures("tnum"), style.TextColor(p.TextMuted), style.NoShrink(true))
 			}
 		})
 
@@ -1551,7 +1488,36 @@ func (v *view) renderTimelineEventRow(e timelineEntry) {
 	})
 }
 
-func (v *view) itemCommentDock(item func() Item, number int, closePicker *func(), onRevealLatest func()) {
+func (v *view) itemStepper(number int, step func(int)) {
+	position := rx.DeriveDeep(func() [2]int {
+		items := v.detail().Items
+		idx := slices.IndexFunc(items, func(it Item) bool { return it.Number == number })
+		return [2]int{idx + 1, len(items)}
+	})
+	ui.Show(func() bool {
+		pos := position.Get()
+		return pos[0] > 0 && pos[1] > 1
+	}, func() {
+		ui.Row().Style(grow, style.Gap(2), style.Align(style.Center), style.Justify(style.End)).Children(func() {
+			ui.Text(func() string {
+				pos := position.Get()
+				return fmt.Sprintf("%d / %d", pos[0], pos[1])
+			}).Style(oneLine, style.MinWidth(0), style.Shrink(1), style.FontSize(theme.FontXS), style.FontFeatures("tnum"), style.TextColor(v.p.TextSecondary))
+			uikit.ActionIcon(icons.ChevronUp, v.p, uikit.ActionIconProps{
+				BoxSize: 26, GlyphSize: 14, Title: "Previous item",
+				Disabled: func() bool { return position.Get()[0] <= 1 },
+			}).Key("item-prev").OnClick(func() { step(-1) })
+			uikit.ActionIcon(icons.ChevronDown, v.p, uikit.ActionIconProps{
+				BoxSize: 26, GlyphSize: 14, Title: "Next item",
+				Disabled: func() bool { pos := position.Get(); return pos[0] >= pos[1] },
+			}).Key("item-next").OnClick(func() { step(1) })
+		})
+	}, func() {
+		ui.Text("@ to mention").Style(grow, oneLine, style.FontSize(theme.FontXS), style.TextColor(v.p.TextMuted))
+	})
+}
+
+func (v *view) itemCommentDock(item func() Item, number int, closePicker *func(), onRevealLatest func(), step func(int)) {
 	s, d, p := v.s, &v.s.Panel, v.p
 	key := fmt.Sprintf("item-%s-%d", v.botID, number)
 	draft := v.read(func() string { return s.Drafts[key] })
@@ -1595,12 +1561,12 @@ func (v *view) itemCommentDock(item func() Item, number int, closePicker *func()
 		return "Add a comment…"
 	})
 
-	ui.Column().Style(fill, style.Padding(6, 10, 10, 10), style.NoShrink(true), style.Background(p.BgSidebar)).Children(func() {
+	ui.Column().Style(fill, style.Padding(8, 16, 12, 16), style.NoShrink(true)).Children(func() {
 		ui.Column().Style(
 			fill,
-			style.Padding(7, 9),
-			style.Gap(5),
-			style.Radius(11),
+			style.Padding(10, 11),
+			style.Gap(7),
+			style.Radius(14),
 			style.Background(p.ChatComposer),
 			style.BorderWidth(1),
 			style.BorderColor(p.ChatComposerBorder),
@@ -1608,9 +1574,9 @@ func (v *view) itemCommentDock(item func() Item, number int, closePicker *func()
 			// Orca's BotItemReplyingTo mark: names the waiting question, clicks to reveal it, × dismisses.
 			ui.Show(func() bool { return replyingQuestion() != "" }, func() {
 				ui.Row().Style(
-					style.MaxWidth(style.Fill),
-					style.Height(22),
-					style.Padding(0, 4, 0, 7),
+					fill,
+					style.Height(23),
+					style.Padding(0, 2, 0, 9),
 					style.Gap(4),
 					style.Align(style.Center),
 					style.Radius(theme.RadiusSM),
@@ -1633,7 +1599,7 @@ func (v *view) itemCommentDock(item func() Item, number int, closePicker *func()
 							})
 						})
 					ui.ButtonBase().Key("item-replying-to-hide").Label("Hide replying to").Tooltip("Hide").
-						Style(square(16), centered, style.Radius(theme.RadiusXS), style.Cursor(style.CursorPointer), v.hoverFill()).
+						Style(square(20), centered, style.Radius(theme.RadiusXS), style.Cursor(style.CursorPointer), v.hoverFill()).
 						OnClick(func() {
 							v.change(func() {
 								if d.hideReplyMark == nil {
@@ -1649,25 +1615,24 @@ func (v *view) itemCommentDock(item func() Item, number int, closePicker *func()
 			v.itemReplyWithOpts(key, draft, placeholder, uikit.FieldBorderless, func() { v.change(reply) }, closePicker)
 
 			ui.Row().Style(fill, style.Gap(6), style.Align(style.Center)).Children(func() {
-				ui.Text("@ to mention").Style(style.FontSize(10), style.TextColor(p.TextMuted))
-				ui.Box().Style(style.Grow(1))
+				v.itemStepper(number, step)
 				ui.Show(func() bool {
 					st := item().Status
 					return st != "done" && st != "canceled" && st != "cancelled"
 				}, func() {
 					uikit.Button("Mark done", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, Icon: icons.Check, Disabled: busy}).
-						Key(key + "-done").OnClick(func() {
+						Key(key + "-done").Style(style.TextColor(p.TextPrimary)).OnClick(func() {
 						v.change(func() { v.setItemStatus(item(), "done", "") })
 					})
 				})
 				uikit.ActionIcon(icons.ArrowUp, p, uikit.ActionIconProps{
 					Variant:   uikit.IconFilled,
-					BoxSize:   26,
-					GlyphSize: 14,
+					BoxSize:   30,
+					GlyphSize: 16,
 					Title:     "Reply",
 					Tooltip:   "Send comment (Enter)",
 					Disabled:  unready,
-				}).Key(key + "-comment").OnClick(func() { v.change(reply) })
+				}).Key(key + "-comment").Style(style.Radius(theme.RadiusPill)).OnClick(func() { v.change(reply) })
 			})
 		})
 	})

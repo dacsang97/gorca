@@ -196,11 +196,11 @@ func renderItemKeycap(label string, p theme.Palette) ui.Element {
 		style.NoShrink(true),
 		centered,
 		style.Radius(4),
-		style.Background(p.BgElevated),
+		style.Background(p.BgSurface),
 		style.BorderWidth(1),
-		style.BorderColor(p.Border),
+		style.BorderColor(p.BorderSubtle),
 	).Children(func() {
-		ui.Text(label).Style(style.FontSize(10), semibold, style.FontFeatures("tnum"), style.TextColor(p.TextSecondary), style.SingleLine(true))
+		ui.Text(label).Style(style.FontSize(11), medium, style.FontFeatures("tnum"), style.TextColor(p.TextSecondary), style.SingleLine(true))
 	})
 }
 
@@ -260,15 +260,15 @@ func (v *view) questionsWithOtherFocus(item func() Item, number int, focusOther 
 				}
 			}
 
-			ui.Column().Style(fill, style.Gap(6)).Children(func() {
-				v.itemText(orcarpc.PlainBotMentions(q.Text)).Style(semibold)
+			ui.Column().Style(fill, style.Gap(10)).Children(func() {
+				v.itemText(orcarpc.PlainBotMentions(q.Text)).Style(semibold, style.TextColor(p.TextPrimary))
 
 				ui.Column().Style(
 					fill,
-					style.Padding(6),
-					style.Gap(3),
+					style.Padding(7),
+					style.Gap(2),
 					style.Radius(10),
-					style.Background(p.FillQuaternary),
+					style.Background(p.FillTertiary),
 					style.BorderWidth(1),
 					style.BorderColor(p.BorderSubtle),
 				).Children(func() {
@@ -283,8 +283,8 @@ func (v *view) questionsWithOtherFocus(item func() Item, number int, focusOther 
 							Disabled(busy).
 							Style(
 								fill,
-								style.MinHeight(34),
-								style.Padding(7, 8),
+								style.MinHeight(38),
+								style.Padding(8, 9),
 								style.Radius(theme.RadiusSM),
 								style.Justify(style.Start),
 								style.Cursor(style.CursorPointer),
@@ -333,13 +333,19 @@ func (v *view) questionsWithOtherFocus(item func() Item, number int, focusOther 
 						rowBtn.Children(func() {
 							ui.Row().Style(fill, style.Gap(8), style.Align(style.Start)).Children(func() {
 								renderItemKeycap(keyNum, p)
-								ui.Text(plainLabel).Style(grow, style.FontSize(theme.FontBase), style.TextColor(p.TextPrimary))
-								if optCopy.recommended {
-									ui.Row().Style(style.Height(18), style.Gap(3), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-										ui.Icon(svgStarFilled).Style(square(11), style.TextColor(p.Accent))
-										ui.Text("Suggested").Style(style.FontSize(10), medium, style.TextColor(p.Accent), style.SingleLine(true))
-									})
-								}
+								ui.Column().Style(grow, style.Gap(2)).Children(func() {
+									title, detail, _ := strings.Cut(strings.TrimSpace(plainLabel), "\n")
+									ui.Text(strings.TrimSpace(title)).Style(fill, style.FontSize(theme.FontBase), style.TextColor(p.TextPrimary))
+									if detail = strings.TrimSpace(detail); detail != "" {
+										ui.Text(detail).Style(fill, style.FontSize(theme.FontSM), style.TextColor(p.TextSecondary))
+									}
+									if optCopy.recommended {
+										ui.Row().Style(style.Gap(3), style.Align(style.Center)).Children(func() {
+											ui.Icon(svgStarFilled).Style(square(11), style.TextColor(p.Accent))
+											ui.Text("Suggested").Style(style.FontSize(theme.FontXS), medium, style.TextColor(p.Accent))
+										})
+									}
+								})
 							})
 						})
 					}
@@ -380,8 +386,8 @@ func (v *view) questionsWithOtherFocus(item func() Item, number int, focusOther 
 
 					ui.Row().Style(
 						fill,
-						style.MinHeight(34),
-						style.Padding(3, 8),
+						style.MinHeight(36),
+						style.Padding(3, 10),
 						style.Gap(8),
 						style.Align(style.Center),
 						style.Radius(theme.RadiusSM),

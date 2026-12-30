@@ -52,7 +52,7 @@ func TestSidebarPinOrder(t *testing.T) {
 }
 
 func TestSidebarHoverNeedsYou(t *testing.T) {
-	for _, mode := range []string{"row", "face"} {
+	for _, mode := range []string{"row", "face", "item", "chat"} {
 		t.Run(mode, func(t *testing.T) {
 			s := NewState()
 			s.SetBots([]Bot{{ID: "a", Name: "Atlas", Avatar: "mascot:E1"}, {ID: "b", Name: "Scout", Avatar: "mascot:A1"}})
@@ -80,6 +80,30 @@ func TestSidebarHoverNeedsYou(t *testing.T) {
 			settle(tt)
 			if active || !tt.HasText("2 pending") || !tt.HasText("Needs you") || !tt.HasText("Scout") {
 				t.Fatal(tt.Texts())
+			}
+			if mode == "item" || mode == "chat" {
+				s.Details["b"].Items[0].Title = "Updated notes"
+				s.Rev.Touch()
+				settle(tt)
+				if !tt.HasText("#1 Updated notes") || !tt.HasText("Ship today?") || tt.HasText("Background work") {
+					t.Fatal(tt.Texts())
+				}
+				if mode == "item" {
+					clicker(t, tt)("#1 Updated notes")
+					if s.Panel.item != 1 || s.Panel.Hidden {
+						t.Fatal(tt.Texts())
+					}
+				} else {
+					clicker(t, tt)("Release checklist")
+					if s.ChatID != "chat" {
+						t.Fatal(tt.Texts())
+					}
+				}
+				if !active || s.SelectedID != "b" || !s.Collapsed["b"] {
+					t.Fatal(tt.Texts())
+				}
+				checkReactive(t, tt)
+				return
 			}
 			if err := tt.Hover("View"); err != nil {
 				t.Fatal(err, tt.Texts())
