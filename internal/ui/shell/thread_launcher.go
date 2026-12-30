@@ -288,15 +288,36 @@ func (a *App) renderThreadLauncher(l *threadLauncher, p theme.Palette) {
 					}
 					return "What should we work on?"
 				}).Style(s.Width(s.Fill), s.TextAlign(s.Center), s.Balance(true), s.FontSize(24), s.When(func() bool { return win.Get().Width >= 768 }, s.FontSize(28)), s.TextColor(p.TextPrimary), s.FontWeight(s.Weight(theme.WeightSemibold)), s.MarginBottom(32))
+				var focusComposer func()
 				ui.Show(rx.Not(bot), func() {
-					renderRecentThreadProjects(choices.Get, workspace, busy, p, pickRecent, pick, func() { a.openAddProject(machine.Peek(), nil) })
+					focusAfter := func(selectID func(string)) func(string) {
+						return func(id string) {
+							selectID(id)
+							focusComposer()
+						}
+					}
+					actions := threadProjectActions{
+						pick: focusAfter(pickRecent), explicit: focusAfter(pick),
+						add: func() { a.openAddProject(machine.Peek(), nil) },
+						manage: func() {
+							saveDraft()
+							a.Sidebar.ThreadsView, a.Sidebar.ProjectsFolded = false, false
+							a.Sidebar.SetActivity(false)
+							a.Sidebar.Rev.Touch()
+							closePage()
+							a.setSidebarCollapsed(false)
+						},
+					}
+					renderRecentThreadProjects(choices.Get, workspace, busy, p, actions)
 				})
 				picker.anchor = ui.Column().Style(s.Width(s.Fill), s.Background(p.BgSurface), s.BorderWidth(1), s.BorderColor(p.InputBorder), s.Radius(12), s.Padding(6), s.Gap(6), s.MarginBottom(8))
 				picker.anchor.Children(func() {
 					ui.Show(terminal, func() {
 						ui.Row().Style(s.Width(s.Fill), s.Padding(4, 8), s.Align(s.Center)).Children(func() {
 							ui.Text("$").Style(s.FontSize(theme.FontSM), s.TextColor(p.TextPrimary))
-							uikit.Input(command, p, uikit.InputProps{Label: "Command to run", Placeholder: "Command to run (optional)", Variant: uikit.FieldBorderless, Grow: true, AutoFocus: true, Size: theme.SizeSM, Disabled: busy}).OnSubmit(submit)
+							cmd := uikit.Input(command, p, uikit.InputProps{Label: "Command to run", Placeholder: "Command to run (optional)", Variant: uikit.FieldBorderless, Grow: true, AutoFocus: true, Size: theme.SizeSM, Disabled: busy})
+							cmd.OnSubmit(submit)
+							focusComposer = func() { cmd.Focus() }
 						})
 					})
 					ui.Show(rx.Not(terminal), func() {
@@ -315,6 +336,7 @@ func (a *App) renderThreadLauncher(l *threadLauncher, p theme.Palette) {
 						})
 						field := uikit.TextAreaBuffer(&l.prompt, p, uikit.TextAreaProps{Label: "Message", Placeholder: "Describe a task", Height: 56, Variant: uikit.FieldBorderless, Disabled: busy})
 						picker.field = field
+						focusComposer = func() { field.Focus() }
 						picker.renderTyped(p, bot, busy)
 						field.OnChange(picker.edited).OnTextKey(func(k ui.TextKey) bool {
 							if picker.typed.Peek() && picker.key != nil && picker.key(k) {
@@ -411,7 +433,8 @@ func (a *App) renderThreadLauncher(l *threadLauncher, p theme.Palette) {
 	})
 }
 
-func renderRecentThreadProjects(choices func() threadProjectChoices, workspace *ui.Signal[string], busy func() bool, p theme.Palette, pick, explicit func(string), add func()) {
+func renderRecentThreadProjects(choices func() threadProjectChoices, workspace *ui.Signal[string], busy func() bool, p theme.Palette, actions threadProjectActions) {
+	pick := actions.pick
 	projects := func() []uikit.Option[string] { return choices().all }
 	row := ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(6), s.MarginBottom(8))
 	width := row.Size()
@@ -438,11 +461,12 @@ func renderRecentThreadProjects(choices func() threadProjectChoices, workspace *
 			ui.Box().Style(s.Width(1), s.Height(16), s.Background(p.BorderSubtle))
 		})
 		capacity := func() int { return max(1, (int(width.Get().Width)-reserved)/slot) }
-		renderThreadProjectSlots(choices, workspace, capacity, busy, p, pick, explicit, add, mod, chat, stacked)
+		renderThreadProjectSlots(choices, workspace, capacity, busy, p, actions, mod, chat, stacked)
 	})
 }
 
-func renderThreadProjectSlots(choices func() threadProjectChoices, workspace *ui.Signal[string], capacity func() int, busy func() bool, p theme.Palette, pick, explicit func(string), add func(), mod ui.Modifiers, chat ui.Element, stacked func() bool) {
+func renderThreadProjectSlots(choices func() threadProjectChoices, workspace *ui.Signal[string], capacity func() int, busy func() bool, p theme.Palette, actions threadProjectActions, mod ui.Modifiers, chat ui.Element, stacked func() bool) {
+	pick := actions.pick
 	projects := func() []uikit.Option[string] { return choices().all }
 	ui.Row().Style(s.MinWidth(0), s.MaxWidth(s.Percent(100)), s.Gap(6), s.Align(s.Center)).Children(func() {
 		keys := [...]ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5}
@@ -541,15 +565,31 @@ func renderThreadProjectSlots(choices func() threadProjectChoices, workspace *ui
 			})
 		})
 		ui.Show(func() bool { return len(projects()) > 1 }, func() {
-			more = uikit.Select(workspace, projects, p, uikit.SelectProps[string]{Label: "Recent projects", Size: theme.SizeSM, Disabled: busy, OnChange: explicit, Text: func() string {
+			label := func() string {
 				if hidden := len(choices().recent) - min(capacity(), len(keys)); hidden > 0 {
 					return "+" + strconv.Itoa(hidden) + " more"
 				}
 				return "More"
-			}}).Style(s.BorderWidth(0), s.Background(s.Transparent)).OnKey(navigate)
+			}
+			open := ui.NewSignal(false)
+			show := func() {
+				if !busy() {
+					open.Set(true)
+				}
+			}
+			more = uikit.Button(label, p, uikit.ButtonProps{Label: "Recent projects", TrailingIcon: icons.ChevronDown, Variant: uikit.BtnGhost, Size: theme.SizeSM, Disabled: busy}).
+				OnClick(show).OnKey(func(ev ui.KeyEvent) bool {
+				if ev.Key == ui.KeyDown && ev.Mods == 0 {
+					show()
+					return true
+				}
+				return navigate(ev)
+			})
+			ui.Shortcut(mod, ui.KeyN, show)
+			threadProjectMenu(more, open, choices, workspace, busy, p, actions)
 		})
 		ui.Show(func() bool { return len(projects()) <= 1 }, func() {
-			more = uikit.Button("Add project", p, uikit.ButtonProps{Icon: icons.Plus, Variant: uikit.BtnGhost, Size: theme.SizeSM, Disabled: busy}).OnClick(add).OnKey(navigate)
+			more = uikit.Button("Add project", p, uikit.ButtonProps{Icon: icons.Plus, Variant: uikit.BtnGhost, Size: theme.SizeSM, Disabled: busy}).OnClick(actions.add).OnKey(navigate)
 		})
 	})
 }

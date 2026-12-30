@@ -563,6 +563,47 @@ func TestThreadLauncherCompactProject(t *testing.T) {
 	if app.threads.launcher.workspace != "" {
 		t.Fatal("chat shortcut left a project selected")
 	}
+	tt.Key(mod, ui.KeyN)
+	tt.Frame()
+	if !tt.Focused("Search projects") {
+		t.Fatal("search did not open", tt.Texts())
+	}
+	tt.Type("frontend customer")
+	tt.Advance(time.Second)
+	tt.Frame()
+	snapshot(t, tt, "launcher-project-search")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if app.threads.launcher.workspace != "three" || !tt.Focused("Message") {
+		t.Fatal("search did not restore composer", app.threads.launcher.workspace, tt.Texts())
+	}
+	if err := tt.Click("Recent projects"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Type("unmatched")
+	tt.Frame()
+	if !tt.HasText("No matching projects") || !tt.HasText("Add project") || !tt.HasText("Manage projects") {
+		t.Fatal(tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if app.threads.launcher.workspace != "three" || tt.Focused("Search projects") {
+		t.Fatal("escape changed the project")
+	}
+	if err := tt.Focus("Recent projects"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(0, ui.KeyDown)
+	tt.Advance(time.Second)
+	tt.Frame()
+	snapshot(t, tt, "launcher-project-list")
+	tt.Key(0, ui.KeyDown)
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if app.threads.launcher.workspace != "one" {
+		t.Fatal("arrow navigation did not follow the visible project order")
+	}
 }
 
 func TestThreadLauncherCenterAndClose(t *testing.T) {
