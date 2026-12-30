@@ -90,6 +90,8 @@ func (v *view) threadSnoozeDialog() {
 	}
 	uikit.Modal(f.open, p, uikit.ModalProps{Width: 320, NoFooter: true, OnClose: func() { f.row = Thread{} }}, func() {
 		ctx := ui.Current()
+		window := ctx.Size()
+		compact := func() bool { return window.Get().Height <= 460 }
 		now := ui.NewSignal(time.Now())
 		var cancel func()
 		var tick func()
