@@ -200,6 +200,23 @@ func TestSendWithoutAnAnswerIsPutBackUnconfirmedUntilTheChatShowsIt(t *testing.T
 		}
 	})
 
+	t.Run("replacing a file before late confirmation keeps the new draft", func(t *testing.T) {
+		s := idleChat(t)
+		s.sync(false)
+		s.attach(PendingAttachment{Name: "original.txt"})
+		var id string
+		s.submit("ship it", Callbacks{OnSend: func(_, messageID, _ string, _ []PendingAttachment) { id = messageID }})
+		s.SendReplied(context.DeadlineExceeded)
+		s.sync(false)
+		s.removeAttachment(0)
+		s.attach(PendingAttachment{Name: "replacement.txt"})
+		landsAsRow(s, id)
+		s.sync(false)
+		if len(s.attachments) != 1 || s.attachments[0].Name != "replacement.txt" || s.composer.String() != "ship it" || s.f.notice == sendUnconfirmed {
+			t.Fatalf("draft after confirmation: %q, files %v, notice %q", s.composer.String(), s.attachments, s.f.notice)
+		}
+	})
+
 	t.Run("only the message leaves a composer that held more", func(t *testing.T) {
 		s, tester, id := sendFromComposer(t, "ship it")
 		tester.Type("and tag it")

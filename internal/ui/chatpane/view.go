@@ -25,6 +25,8 @@ type Callbacks struct {
 	Palette             theme.Palette
 	// Offline says the desktop has no connection to the chat's host.
 	Offline func() bool
+	// LegacySidebar selects the shorter resting height of the classic chat dock.
+	LegacySidebar func() bool
 	// Context is what the line under the composer's options shows.
 	Context func() Context
 
@@ -203,8 +205,7 @@ func textOf(fn func() string) string {
 	return fn()
 }
 
-// contentWidth bounds the column of the timeline and the composer, so
-// prose stays readable in a wide pane.
+// Keep transcript wrapping independent of the composer's comfortable width.
 const contentWidth = 820
 
 // Render makes the chat pane of s: the timeline over the composer. It runs

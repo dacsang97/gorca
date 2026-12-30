@@ -615,15 +615,15 @@ func (v *view) itemReplyWithOpts(key string, draft func() string, placeholder fu
 		return v.cb.Mentions(v.botID)
 	}
 	var picker *uikit.MentionPicker
-	field := ui.TextAreaBase(value).Lines(1, 8).Placeholder("Add a comment…")
-	win := ui.Current().Size()
-	field.Label("Reply to item").Style(fill, style.MinWidth(0), style.Padding(6, 8),
-		style.FontSize(theme.FontBase), style.TextColor(p.TextPrimary), style.PlaceholderColor(p.TextMuted),
-		style.MaxHeight(func() float32 { return max(32, win.Get().Height/4) }))
+	field := ui.TextAreaBase(value).Placeholder("Add a comment…")
+	field.Label("Reply to item").Style(fill, style.MinWidth(0),
+		style.FontSize(theme.FontBase), style.TextColor(p.TextPrimary), style.PlaceholderColor(p.TextMuted))
 	if variant == uikit.FieldBorderless {
 		field.FocusRing(false)
 	} else {
-		field.Style(style.Background(p.BgInput), style.BorderWidth(1), style.BorderColor(p.Border), style.Radius(theme.RadiusMD))
+		win := ui.Current().Size()
+		field.Lines(1, 8).Style(style.Padding(6, 8), style.MaxHeight(func() float32 { return max(32, win.Get().Height/4) }),
+			style.Background(p.BgInput), style.BorderWidth(1), style.BorderColor(p.Border), style.Radius(theme.RadiusMD))
 	}
 	if placeholder != nil {
 		field.Placeholder(placeholder)
@@ -676,6 +676,9 @@ func (v *view) itemReplyWithOpts(key string, draft func() string, placeholder fu
 			return true
 		}
 		if k.Mods == 0 && k.Key == ui.KeyEscape && (strings.TrimSpace(value.Peek()) != "" || s.itemFiles[itemFileScope{machine: v.bot().MachineID, key: key}] != nil) {
+			return true
+		}
+		if uikit.InsertAltNewline(field, k) {
 			return true
 		}
 		if k.Mods == 0 && k.Key == ui.KeyEnter {
