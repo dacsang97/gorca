@@ -207,7 +207,7 @@ func (a *App) openURLInBrowserTab(worktreeID, rawURL string) {
 func (a *App) openChatLink(machineID, worktreeID, link string) {
 	if isBotWorkLink(link) {
 		if b := a.botOfWorkspace(machineID, worktreeID); b != nil {
-			a.openBotSettings(machineID, b.ID, false)
+			a.openWorkChoice(*b, link)
 		}
 		return
 	}

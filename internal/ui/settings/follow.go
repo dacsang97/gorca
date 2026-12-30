@@ -94,8 +94,9 @@ func eachRow[T any](items *ui.Memo[[]T], key func(T) string, divider style.Color
 
 // settingRow is uikit.SettingRow with a title it follows and a detail that
 // takes no room while it is "".
-func settingRow(p theme.Palette, title, detail func() string, control func()) {
-	ui.Row().Style(style.Width(style.Fill), style.MinHeight(52), style.Padding(12, 16), style.Gap(12), style.Align(style.Center)).Children(func() {
+func settingRow(p theme.Palette, title, detail func() string, control func()) ui.Element {
+	row := ui.Row().Style(style.Width(style.Fill), style.MinHeight(52), style.Padding(12, 16), style.Gap(12), style.Align(style.Center))
+	row.Children(func() {
 		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
 			ui.Text(title).Style(style.FontSize(theme.FontMD), style.TextColor(p.TextPrimary))
 			ui.Show(func() bool { return detail() != "" }, func() {
@@ -106,6 +107,7 @@ func settingRow(p theme.Palette, title, detail func() string, control func()) {
 			ui.Row().Style(style.NoShrink(true), style.Gap(8), style.Align(style.Center)).Children(control)
 		}
 	})
+	return row
 }
 
 // optionalRow is a divider and a row naming a value, while there is one.

@@ -47,6 +47,29 @@ func isBotWorkLink(link string) bool {
 	return link == "bot-settings:code-work" || link == "bot-settings:questions"
 }
 
+func (a *App) openWorkChoice(b bots.Bot, link string) {
+	if !a.Bots.CanChangeBotPermissions(b) {
+		return
+	}
+	topic, key, own := "codeWork", settings.BotsCodeWorkSwitch, b.CodeWork
+	if link == "bot-settings:questions" {
+		topic, key, own = "questions", settings.BotsQuestionsSwitch, b.Questions
+	}
+	if own == "" && a.Bots.IsDesktop {
+		a.openWorkDefaults(b.MachineID, key)
+		return
+	}
+	a.selectBot(b.ID)
+	a.Bots.ShowSettings(b, topic)
+	a.SetActiveSection(apprail.SectionBots)
+}
+
+func (a *App) openWorkDefaults(machine, key string) {
+	a.settings.BotWorkTarget = settings.BotsBusyKey(machine, key)
+	a.settings.ActiveTab = settings.TabBots
+	a.openSettings()
+}
+
 type botWorkNotice struct {
 	hosts  map[string]botWorkIntro
 	seen   botWorkIntro
@@ -117,7 +140,15 @@ func (a *App) renderBotWorkNotice(p theme.Palette) {
 		}
 		return false
 	}, func() {
-		open := func() { a.settings.ActiveTab = settings.TabBots; a.openSettings(); a.dismissBotWorkNotice() }
+		open := func() {
+			for _, b := range a.Bots.Bots {
+				if a.botsMeta.workIntro.hosts[b.MachineID].card {
+					a.openWorkDefaults(b.MachineID, "both")
+					a.dismissBotWorkNotice()
+					return
+				}
+			}
+		}
 		ui.Overlay(func() {
 			ui.Column().Key("bot-work-intro").Style(s.Attach(s.AnchorBottomRight, s.AnchorBottomRight), s.Right(16), s.Bottom(16), s.Width(344), s.Background(p.BgElevated), s.Radius(theme.RadiusXL), s.BorderWidth(1), s.BorderColor(p.Border), s.Overflow(s.Clip), p.Elevate(theme.ElevationOverlay)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Background(p.Accent.Alpha(.13)), s.Padding(16, 20, 0, 20)).Children(func() {

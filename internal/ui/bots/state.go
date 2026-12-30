@@ -116,6 +116,15 @@ func BotFromRecord(r map[string]any) Bot {
 	b := Bot{Avatar: str("avatar"), AvatarColor: str("avatarColor"), AvatarOutfit: str("avatarOutfit"), Status: str("status"), Specialty: str("specialty"), ID: str("id"), Name: str("name"), Agent: str("agent"), ChatSessionID: str("chatSessionId"), PermissionMode: str("permissionMode")}
 	b.CodeWork, b.Questions = str("codeWork"), str("questions")
 	b.EffectiveCodeWork, b.EffectiveQuestions = str("effectiveCodeWork"), str("effectiveQuestions")
+	if defaults, ok := r["workChoiceDefaults"].(map[string]any); ok {
+		b.EffectiveCodeWork, b.EffectiveQuestions = b.CodeWork, b.Questions
+		if b.CodeWork == "" {
+			b.EffectiveCodeWork, _ = defaults["codeWork"].(string)
+		}
+		if b.Questions == "" {
+			b.EffectiveQuestions, _ = defaults["questions"].(string)
+		}
+	}
 	if rev, ok := r["permissionRevision"].(float64); ok {
 		b.PermissionRevision = int64(rev)
 	}

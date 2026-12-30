@@ -236,6 +236,15 @@ func TestDiscordMessagesReachTheBotOnlyFromPeopleOnItsList(t *testing.T) {
 	}
 }
 
+func TestDiscordReplyKeepsSettingsLabelsBeforeSplitting(t *testing.T) {
+	prefix := strings.Repeat("x", 1898)
+	other := " [help](https://example.com) [item](item:7) [other](bot-settings:other) [](bot-settings:questions)"
+	text := prefix + "[Go](bot-settings:code-work)[Track questions](bot-settings:questions)" + other
+	if got := strings.Join(splitDiscordText(text), ""); got != prefix+"GoTrack questions"+other {
+		t.Fatalf("unexpected Discord reply: %q", strings.TrimPrefix(got, prefix))
+	}
+}
+
 func TestDiscordAskedAndReplyLength(t *testing.T) {
 	in := func(guild string, mention, reply bool) discordMessage {
 		m := discordMessage{GuildID: guild}

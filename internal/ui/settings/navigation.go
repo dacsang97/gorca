@@ -21,6 +21,7 @@ const (
 // ResetNavigation dismisses transient confirmations when the page is left.
 // Keep the selected category and drafts for the next visit.
 func (s *State) ResetNavigation() {
+	s.BotWorkTarget = ""
 	s.search.Set("")
 	s.ConfirmForcePID.Set(0)
 	s.ConfirmTailnetSignOut.Set(false)

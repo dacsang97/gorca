@@ -33,6 +33,14 @@ func TestBotWorkIntroCard(t *testing.T) {
 	if tester.HasText("New in Bots") {
 		t.Fatal("card repeated after another host explained questions")
 	}
+	defer app.StopSettingsWatch()
+	app.openChatLink("", "folder:ws1", "bot-settings:questions")
+	if app.currentSection() != apprail.SectionSettings || app.settings.ActiveTab != settings.TabBots || app.settings.BotWorkTarget != settings.BotsBusyKey("", settings.BotsQuestionsSwitch) {
+		t.Fatal("inherited question did not open the host default")
+	}
+	app.backFromSettings()
+	b := app.botOfWorkspace("", "folder:ws1")
+	b.CodeWork, b.Questions = "self", "needs-you"
 	for _, link := range []string{"bot-settings:code-work", "bot-settings:questions"} {
 		app.openChatLink("", "folder:ws1", link)
 		if app.Bots.SelectedID != "b1" || app.Bots.Panel.Hidden {

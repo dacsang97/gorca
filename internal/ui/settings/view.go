@@ -115,7 +115,8 @@ type State struct {
 	Bots       *BotsStatus
 	BotsFailed bool
 	// BotsBusy holds the switches being saved, by machine ID and setting.
-	BotsBusy map[string]bool
+	BotsBusy      map[string]bool
+	BotWorkTarget string
 	// AskBotAgentSwitch: moving a bot with a chat to another agent is confirmed first.
 	AskBotAgentSwitch bool
 	botsFolded        map[string]*ui.Signal[bool]

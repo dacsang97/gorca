@@ -12,11 +12,11 @@ import (
 )
 
 func TestBotWorkSettings(t *testing.T) {
-	b := BotFromRecord(map[string]any{"id": "scout", "name": "Scout", "agent": "codex", "effectiveCodeWork": "self", "questions": "needs-you", "effectiveQuestions": "needs-you"})
+	b := BotFromRecord(map[string]any{"id": "scout", "name": "Scout", "agent": "codex", "workChoiceDefaults": map[string]any{"codeWork": "self", "questions": "chat"}, "questions": "needs-you"})
 	b.MachineID, b.MachineName = "host", "Studio"
 	s := NewState()
 	s.SetBots([]Bot{b})
-	s.Panel.openPreferences(b, "")
+	s.Panel.openPreferences(b, "questions")
 	var got string
 	cb := Callbacks{Palette: theme.Dark, LocalActions: LocalActions{OnBotWork: func(bot Bot, topic, value string) {
 		got = bot.MachineID + "/" + bot.ID + "/" + topic + "/" + value
@@ -24,7 +24,7 @@ func TestBotWorkSettings(t *testing.T) {
 	tt := mountBot(t, s, cb, b.ID, func(v *view) {
 		ui.Column().Style(fill, style.Height(style.Fill), style.Background(v.p.BgPanel)).Children(v.settings)
 	}, 340, 760)
-	if !tt.HasText("Follows host default") || !tt.HasText("Reset to host default") {
+	if !tt.HasText("Default") || !tt.HasText("Only for Scout") || !tt.HasText("Reset to default") {
 		t.Fatal(tt.Texts())
 	}
 	if dir := os.Getenv("GORCA_RENDER_SNAPSHOT_DIR"); dir != "" {
@@ -46,7 +46,13 @@ func TestBotWorkSettings(t *testing.T) {
 			t.Fatalf("%s: got %q, wanted %q", label, got, want)
 		}
 	}
+	s.Busy[WorkSaveKey(b, "questions")] = true
+	s.Rev.Touch()
+	settle(tt)
 	check("Use worker agents", "codeWork/workers")
+	delete(s.Busy, WorkSaveKey(b, "questions"))
+	s.Rev.Touch()
+	settle(tt)
 	check("Track tasks and questions", "questions/chat")
 	check("Track tasks and questions: Reset to default", "questions/default")
 	b = BotFromRecord(map[string]any{"id": "scout", "name": "Scout", "agent": "codex", "codeWork": "workers", "effectiveCodeWork": "workers", "effectiveQuestions": "chat"})

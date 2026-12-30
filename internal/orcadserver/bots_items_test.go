@@ -263,11 +263,11 @@ func TestMailWithItemGoesToItsChatAndStatusStaysOnTheItem(t *testing.T) {
 	e.mustCall(t, "bots.items.add", map[string]any{"title": "Beta's job", "callerToolToken": "tt_side"})
 	// A status about the item is recorded on it; no turn.
 	out, rpcErr := e.sendMail(t, map[string]any{"to": "bot:Beta", "item": "1", "type": "status", "subject": "Progress", "body": "half done", "callerToolToken": "tt_alpha"})
-	if rpcErr != nil || out["recorded"] != true || len(e.sendsTo(side)) != 0 {
+	if rpcErr != nil || out["recorded"].(map[string]any)["bot"] != "Beta" || len(e.sendsTo(side)) != 0 {
 		t.Fatalf("status with --item: %v %+v", out, rpcErr)
 	}
 	evs := e.itemEvents(t, "1")
-	if last := evs[len(evs)-1]; last.Kind != "commented" || last.Actor.Kind != "agent" || !strings.Contains(string(last.Body), "half done") {
+	if last := evs[len(evs)-1]; last.Kind != "commented" || last.Actor.Why != "bot-status" || !strings.Contains(string(last.Body), "half done") {
 		t.Fatalf("recorded status: %+v", last)
 	}
 	// A question about it goes to the chat that owns the item.

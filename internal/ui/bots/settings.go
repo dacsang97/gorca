@@ -13,6 +13,7 @@ import (
 type botPreferences struct {
 	generator             avatarDraft
 	page, focus, at, name string
+	workTarget            string
 	renaming, remove      bool
 	agentSearch           string
 	confirmAgent          string
@@ -41,6 +42,9 @@ func (d *DetailPanel) openPreferences(b Bot, page string) {
 	d.settings = true
 	old := d.prefs
 	d.prefs = botPreferences{page: page, focus: b.LookFocus, at: b.TidyAt, scan: old.scan, skills: old.skills, topics: old.topics}
+	if page == "codeWork" || page == "questions" {
+		d.prefs.page, d.prefs.workTarget = "", page
+	}
 	if page != "Connectors" {
 		d.prefs.connectors = old.connectors // the Connectors page itself always reads them afresh
 	}

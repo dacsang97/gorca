@@ -678,7 +678,7 @@ func (s *runtimeServer) peerMailDeliver(ctx context.Context, key string, raw jso
 	msg := &orchMessage{
 		ID: in.MessageID, From: address, To: p.To, Type: typ, Subject: in.Subject, Body: strings.TrimSpace(in.Body),
 		ReplyTo: in.ReplyTo, CreatedAt: now, BotID: p.BotID, ItemNumber: p.ItemNumber,
-		SenderVerified: true, SenderTrusted: true, Read: p.ItemRecorded, Woken: p.ItemRecorded,
+		SenderVerified: true, SenderTrusted: true,
 	}
 	name, machine := firstNonempty(s.peerPartyName(ctx, p.To, p.BotID), p.To), s.machineLabel(ctx)
 	h.mu.Lock()
@@ -702,9 +702,6 @@ func (s *runtimeServer) peerMailDeliver(ctx context.Context, key string, raw jso
 	}
 	unlock()
 	receipt := map[string]any{"message": map[string]any{"id": msg.ID, "to": msg.To}}
-	if p.ItemRecorded {
-		return receipt, nil // kept on the item; nothing wakes the bot for it
-	}
 	delivery, hold := s.deliverMail(ctx, cp, nil)
 	if delivery == "held" {
 		hold = firstNonempty(hold, "the bot is paused or has taken its mail turns for this hour")

@@ -297,20 +297,6 @@ func (s *runtimeServer) botItemRoute(ctx context.Context, botID, item string) (b
 	return it, nil
 }
 
-// recordItemStatusMail keeps a --type status --item note as a comment on the item: nothing wakes
-// the bot for it; it reads it with bot item show.
-func (s *runtimeServer) recordItemStatusMail(ctx context.Context, it botItem, from, subject, body string) error {
-	text := strings.TrimSpace(strings.Join([]string{subject, body}, "\n\n"))
-	return s.itemTx(ctx, func(tx *sql.Tx) error {
-		cur, err := loadItemTx(ctx, tx, it.UID)
-		if err != nil {
-			return err
-		}
-		_, err = addItemEventTx(ctx, tx, &cur, "commented", itemActor{Kind: "agent", From: from}, map[string]any{"text": text}, false)
-		return err
-	})
-}
-
 // linkWorkerToItem links a worker's dispatch to the item of the bot that started it and moves the
 // item to working.
 func (s *runtimeServer) linkWorkerToItem(ctx context.Context, botID, sid, item, dispatchID string) error {

@@ -70,7 +70,7 @@ func (v *view) previewCard(anchor ui.Element, id string, get func() botPreview, 
 		}
 	})
 	ui.PopoverBase(anchor, open, func(panel ui.Element) {
-		uikit.StyleMenuPopup(panel, 372, p)
+		uikit.StyleMenuPopup(panel, 360, p)
 		bot := v.aboutID(id)
 		showHome := func(needs bool) {
 			closeCard()
@@ -104,7 +104,6 @@ func (v *view) previewCard(anchor ui.Element, id string, get func() botPreview, 
 					}).Style(v.small(p.TextMuted))
 				})
 			})
-			ui.Show(func() bool { return get().pinned }, func() { ui.Icon(icons.Pin).Style(square(14), style.TextColor(p.TextMuted)) })
 			v.panelIcon("Open bot home", icons.House, func() { showHome(false) })
 		})
 		activity := ui.NewMemo(func() string {
@@ -134,18 +133,37 @@ func (v *view) previewCard(anchor ui.Element, id string, get func() botPreview, 
 		ui.Show(func() bool { return get().waiting > 0 }, func() {
 			theme.HDivider(p.BorderSubtle)
 			ui.Column().Style(fill, style.Gap(2)).Children(func() {
-				ui.Row().Style(fill, style.Align(style.Center), style.Gap(6)).Children(func() {
-					ui.Text(func() string { return fmt.Sprintf("%d pending", get().waiting) }).Style(grow, medium, style.FontSize(theme.FontBase), style.TextColor(p.TextPrimary))
-					uikit.Button("View", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, TrailingIcon: icons.ArrowRight}).
-						Key("bot-preview-view-" + id).OnClick(func() { v.change(func() { showHome(true) }) })
+				ui.ButtonBase().Key("bot-preview-view-"+id).Label("Review").Style(fill, style.Cursor(style.CursorPointer), style.Radius(theme.RadiusSM), v.hoverFill()).OnClick(func() { v.change(func() { showHome(false) }) }).Children(func() {
+					ui.Row().Style(fill, style.Align(style.Center), style.Gap(4), style.Padding(2, 0)).Children(func() {
+						ui.Text(func() string {
+							if get().waiting == 1 {
+								return "1 thing needs you"
+							}
+							return fmt.Sprintf("%d things need you", get().waiting)
+						}).Style(grow, medium, style.FontSize(theme.FontBase), style.TextColor(p.TextPrimary))
+						ui.Text("Review").Style(v.small(p.TextSecondary))
+						ui.Icon(icons.ArrowRight).Style(square(12), style.TextColor(p.TextSecondary))
+					})
 				})
-				itemsOnly := func() bool {
-					v.s.Rev.Track()
-					return get().waiting > 1 && get().waiting == v.s.NeedsYou(id)
-				}
-				expanded := ui.NewSignal(false)
-				ui.Show(itemsOnly, func() {
-					summary := func() string { return fmt.Sprintf("%d items flagged for you", get().waiting) }
+				count := ui.NewMemo(v.read(func() int { return v.s.NeedsYou(id) }))
+				bot.pendingPreview(showHome, closeCard, false)
+				ui.Show(func() bool { return get().waiting-count.Get() > 3 }, func() {
+					ui.Text(func() string {
+						more := get().waiting - count.Get() - 3
+						if more == 1 {
+							return "+1 more ask"
+						}
+						return fmt.Sprintf("+%d more asks", more)
+					}).Style(style.PaddingLeft(18), v.small(p.TextMuted))
+				})
+				ui.Show(func() bool { return count.Get() > 0 }, func() {
+					expanded := ui.NewSignal(false)
+					summary := func() string {
+						if count.Get() == 1 {
+							return "1 item it flagged for you"
+						}
+						return fmt.Sprintf("%d items it flagged for you", count.Get())
+					}
 					ui.ButtonBase().Label(summary).Style(fill, style.Cursor(style.CursorPointer), v.hoverFill(), style.Radius(theme.RadiusSM)).
 						OnClick(func() { expanded.Set(!expanded.Peek()) }).Children(func() {
 						ui.Row().Style(fill, style.Gap(6), style.Align(style.Center), style.Padding(3, 0)).Children(func() {
@@ -154,8 +172,8 @@ func (v *view) previewCard(anchor ui.Element, id string, get func() botPreview, 
 							ui.Icon(chevron(expanded.Get)).Style(square(12), style.TextColor(p.TextMuted))
 						})
 					})
+					ui.Show(expanded.Get, func() { bot.pendingPreview(showHome, closeCard, true) })
 				})
-				ui.Show(func() bool { return !itemsOnly() || expanded.Get() }, func() { bot.pendingPreview(showHome, closeCard) })
 			})
 		})
 	}, place)
@@ -170,22 +188,25 @@ type previewRequest struct {
 }
 
 // Collect only while the popover is mounted. Keep the same order as the Needs you panel.
-func (v *view) previewRequests() []previewRequest {
+func (v *view) previewRequests(items bool) []previewRequest {
 	const limit = 3
 	v.s.Rev.Track()
 	var rows []previewRequest
-	if n := v.s.PendingTools(v.botID); n > 0 {
-		rows = append(rows, previewRequest{key: "tools", title: fmt.Sprintf("Approvals (%d)", n), hint: "Review pending tools", icon: icons.Shield, tools: true})
-	}
-	for _, ch := range v.askingChats() {
-		title := chatLabel(v.bot(), ch)
-		if ch.Home {
-			title = "Your chat with " + v.bot().Name
+	if !items {
+		if n := v.s.PendingTools(v.botID); n > 0 {
+			rows = append(rows, previewRequest{key: "tools", title: fmt.Sprintf("Approvals (%d)", n), hint: "Review pending tools", icon: icons.Shield, tools: true})
 		}
-		rows = append(rows, previewRequest{key: "chat-" + ch.ID, chat: ch.ID, title: title, hint: ch.Ask.line(), icon: choose(ch.Ask.Approval, icons.Shield, icons.ChatQuestion)})
-		if len(rows) == limit {
-			return rows
+		for _, ch := range v.askingChats() {
+			title := chatLabel(v.bot(), ch)
+			if ch.Home {
+				title = "Your chat with " + v.bot().Name
+			}
+			rows = append(rows, previewRequest{key: "chat-" + ch.ID, chat: ch.ID, title: title, hint: choose(ch.Ask.Approval, "Wants your approval", "Waiting for your answer"), icon: choose(ch.Ask.Approval, icons.Shield, icons.ChatQuestion)})
+			if len(rows) == limit {
+				return rows
+			}
 		}
+		return rows
 	}
 	for _, it := range v.detail().Items {
 		if it.Status != "needs_you" {
@@ -203,8 +224,8 @@ func (v *view) previewRequests() []previewRequest {
 	return rows
 }
 
-func (v *view) pendingPreview(showHome func(bool), closeCard func()) {
-	rows := rx.DeriveDeep(v.previewRequests)
+func (v *view) pendingPreview(showHome func(bool), closeCard func(), items bool) {
+	rows := rx.DeriveDeep(func() []previewRequest { return v.previewRequests(items) })
 	type requestKey struct {
 		id   string
 		icon *ui.SVG
@@ -237,10 +258,10 @@ func (v *view) pendingPreview(showHome func(bool), closeCard func()) {
 			OnClick(func() { v.change(open) }).Children(func() {
 			ui.Row().Style(fill, style.Gap(6), style.Padding(3, 2), style.Align(style.Center)).Children(func() {
 				ui.Icon(row.Peek().icon).Style(square(12), style.TextColor(v.p.TextMuted))
-				ui.Text(title).Style(grow, oneLine, v.small(v.p.TextSecondary))
-			})
-			ui.Show(func() bool { return row.Get().hint != "" }, func() {
-				ui.Text(func() string { return row.Get().hint }).Style(fill, style.PaddingLeft(20), oneLine, v.small(v.p.TextMuted))
+				ui.Text(title).Style(grow, oneLine, v.small(v.p.TextPrimary))
+				ui.Show(func() bool { return row.Get().hint != "" }, func() {
+					ui.Text(func() string { return "· " + row.Get().hint }).Style(style.MaxWidth(178), oneLine, v.small(v.p.TextMuted))
+				})
 			})
 		})
 	})

@@ -113,11 +113,11 @@ func (v *view) botsPage() {
 			uikit.SectionGroup("How bots work", "Each bot can override these defaults in its own settings.", p, func() {
 				eachRow(work, machineKey, p.Border, false, func(m func() BotsMachine) {
 					v.botSwitch(m, BotsCodeWorkSwitch, "Use worker agents", func(string) string {
-						return "Delegate code work to workers. Turn off to let bots do the work themselves."
+						return "Bots hand code work to other agents, so several tasks can run at once. When off, they do it themselves."
 					}, func() bool { return m().CodeWork == "workers" }, cb.OnSetBotWorkers)
 					theme.HDivider(p.Border)
 					v.botSwitch(m, BotsQuestionsSwitch, "Track tasks and questions", func(string) string {
-						return "Keep tasks and questions in Needs you. Turn off to get replies directly in chat."
+						return "Bots list them under Needs you and In progress. When off, they are only in the chat."
 					}, func() bool { return m().Questions == "needs-you" }, cb.OnSetBotQuestions)
 				})
 			})
@@ -182,7 +182,7 @@ func (v *view) botSwitch(m func() BotsMachine, name, title string, detail func(o
 		}
 		return title
 	}
-	settingRow(v.p, label, func() string { return detail(other()) }, func() {
+	row := settingRow(v.p, label, func() string { return detail(other()) }, func() {
 		on, changed := choice(v, get, func(on bool) {
 			if set != nil {
 				set(id, on)
@@ -193,6 +193,11 @@ func (v *view) botSwitch(m func() BotsMachine, name, title string, detail func(o
 			Disabled: follow(v, func() bool { return v.s.BotsBusy[BotsBusyKey(id, name)] }),
 		})
 	})
+	if name == BotsCodeWorkSwitch || name == BotsQuestionsSwitch {
+		uikit.SettingsTarget(row, v.p, follow(v, func() bool {
+			return v.s.BotWorkTarget == BotsBusyKey(id, name) || v.s.BotWorkTarget == BotsBusyKey(id, "both")
+		}))
+	}
 }
 
 // botsOfMachine is a machine's group: its bots and what they are reached through.

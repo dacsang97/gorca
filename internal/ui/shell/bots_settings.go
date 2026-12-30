@@ -111,6 +111,12 @@ func (a *App) readBotsMachine(target botMachineTarget) (out settings.BotsMachine
 	for _, rec := range list.Bots {
 		b := bots.BotFromRecord(rec)
 		b.MachineID = target.id
+		if out.CodeWork == "" && (list.IsOwnerApp == nil || *list.IsOwnerApp) {
+			if defaults, ok := rec["workChoiceDefaults"].(map[string]any); ok {
+				out.CodeWork, _ = defaults["codeWork"].(string)
+				out.Questions, _ = defaults["questions"].(string)
+			}
+		}
 		records = append(records, b)
 		state := "Active"
 		switch {

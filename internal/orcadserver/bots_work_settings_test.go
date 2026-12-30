@@ -23,7 +23,7 @@ func TestBotWorkDefaultsAndOverrides(t *testing.T) {
 	if b["codeWork"] != "workers" || b["questions"] != "needs-you" || b["effectiveCodeWork"] != "workers" || b["effectiveQuestions"] != "needs-you" {
 		t.Fatalf("pinned: %v", b)
 	}
-	e.mustCall(t, "bots.update", map[string]any{"botId": id, "updates": map[string]any{"codeWork": "default"}})
+	e.mustCall(t, "bots.update", map[string]any{"botId": id, "updates": map[string]any{"codeWork": nil}})
 	b = botByID(t, e, id)
 	if code, q := e.srv.botWorkChoices(b); b["codeWork"] != nil || code != "self" || q != "needs-you" {
 		t.Fatalf("partial reset: %v, %s/%s", b, code, q)

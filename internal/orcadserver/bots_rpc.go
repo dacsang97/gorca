@@ -607,6 +607,7 @@ func (s *runtimeServer) botsList(ctx context.Context, enabled bool, raw json.Raw
 	}
 	work := s.readBotWorkSettings(ctx)
 	code, questions := work.choices(nil)
+	defaults := map[string]string{"codeWork": code, "questions": questions}
 	out := make([]any, len(bots))
 	result := map[string]any{"bots": out, "roster": out, "botsEnabled": enabled, "workspaceCleanup": cleanup, "hideBotCreatedWorkspaces": true, "hasDesktop": s.hasDesktop(), "isDesktop": isDesktop, "isOwnerApp": isOwnerApp,
 		"botCodeWork": code, "botQuestions": questions, "botWorkIntro": s.botWorkIntro(ctx, work, bots)}
@@ -619,6 +620,7 @@ func (s *runtimeServer) botsList(ctx context.Context, enabled bool, raw json.Raw
 	for i, b := range bots {
 		b = cloneBot(b)
 		b["effectiveCodeWork"], b["effectiveQuestions"] = work.choices(b)
+		b["workChoiceDefaults"] = defaults
 		if st := botHomeStatus(folders, b, root); st != "" {
 			b["status"] = st
 		}
@@ -1167,7 +1169,7 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 		case "permissionMode":
 			continue // set with the agent below
 		case "codeWork", "questions":
-			if v == "default" {
+			if v == nil || v == "default" {
 				v = nil
 			} else if !validBotWorkChoice(k, v) {
 				return nil, botErr("invalid_argument", "Invalid value for "+k)

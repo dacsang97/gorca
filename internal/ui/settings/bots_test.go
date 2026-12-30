@@ -45,6 +45,7 @@ func TestBotWorkDefaultsByMachine(t *testing.T) {
 	s.Bots = botsFixture()
 	m := &s.Bots.Machines[1]
 	m.Enabled, m.CodeWork, m.Questions = true, "workers", "chat"
+	s.BotWorkTarget = BotsBusyKey("studio", BotsQuestionsSwitch)
 	var changed []string
 	tt, click := botsTester(t, s, Callbacks{
 		OnSetBotWorkers: func(id string, on bool) {

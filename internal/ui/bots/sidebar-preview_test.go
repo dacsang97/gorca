@@ -82,11 +82,21 @@ func TestSidebarHoverNeedsYou(t *testing.T) {
 				t.Fatal(err, tt.Texts())
 			}
 			settle(tt)
-			if active || !tt.HasText("2 pending") || !tt.HasText(choose(mode == "items-only", "Idle", "Working")) || !tt.HasText("Scout") {
+			if active || !tt.HasText("2 things need you") || !tt.HasText(choose(mode == "items-only", "Idle", "Working")) || !tt.HasText("Scout") {
 				t.Fatal(tt.Texts())
 			}
 			if mode == "items-only" {
-				clicker(t, tt)("2 items flagged for you")
+				if dir := os.Getenv("GORCA_RENDER_SNAPSHOT_DIR"); dir != "" {
+					f, err := os.Create(filepath.Join(dir, "hover-two-items.png"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer f.Close()
+					if err := png.Encode(f, tt.Image()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				clicker(t, tt)("2 items it flagged for you")
 				clicker(t, tt)("#2 Background work")
 				if s.SelectedID != "b" || s.Panel.item != 2 || !s.Collapsed["b"] {
 					t.Fatal(tt.Texts())
@@ -95,10 +105,11 @@ func TestSidebarHoverNeedsYou(t *testing.T) {
 				return
 			}
 			if mode == "item" || mode == "chat" {
+				clicker(t, tt)("1 item it flagged for you")
 				s.Details["b"].Items[0].Title = "Updated notes"
 				s.Rev.Touch()
 				settle(tt)
-				if !tt.HasText("#1 Updated notes") || !tt.HasText("Ship today?") || tt.HasText("Background work") {
+				if !tt.HasText("#1 Updated notes") || !tt.HasText("Waiting for your answer") || tt.HasText("Background work") {
 					t.Fatal(tt.Texts())
 				}
 				if mode == "item" {
@@ -118,7 +129,7 @@ func TestSidebarHoverNeedsYou(t *testing.T) {
 				checkReactive(t, tt)
 				return
 			}
-			if err := tt.Hover("View"); err != nil {
+			if err := tt.Hover("Review"); err != nil {
 				t.Fatal(err, tt.Texts())
 			}
 			settle(tt)
@@ -132,8 +143,8 @@ func TestSidebarHoverNeedsYou(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			clicker(t, tt)("View")
-			if s.SelectedID != "b" || s.Folded != (mode == "face") || !s.Collapsed["b"] || !s.Collapsed["a"] || !tt.HasText("Ship today?") || tt.HasText("Background work") || tt.HasText("View") || !s.Panel.needsOnly {
+			clicker(t, tt)("Review")
+			if s.SelectedID != "b" || s.Folded != (mode == "face") || !s.Collapsed["b"] || !s.Collapsed["a"] || !tt.HasText("Ship today?") || tt.HasText("2 things need you") || s.Panel.needsOnly || s.Panel.Hidden || s.Panel.folded["Needs you"] {
 				t.Fatal(tt.Texts())
 			}
 			checkReactive(t, tt)
