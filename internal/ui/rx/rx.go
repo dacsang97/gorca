@@ -12,28 +12,26 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Rev counts the changes of a model kept in plain Go values. The zero value
+// Rev signals changes to a model kept in plain Go values. The zero value
 // is ready to use. All its methods run on the UI thread.
 type Rev struct {
-	sig *ui.Signal[uint64]
-	n   uint64
-}
-
-func (r *Rev) signal() *ui.Signal[uint64] {
-	if r.sig == nil {
-		r.sig = ui.NewSignal(r.n)
-	}
-	return r.sig
+	sig *ui.Signal[struct{}]
 }
 
 // Touch tells the views reading the model that it changed.
 func (r *Rev) Touch() {
-	r.n++
-	r.signal().Set(r.n)
+	if r.sig != nil {
+		r.sig.Notify()
+	}
 }
 
 // Track subscribes the binding, memo or effect running to the model.
-func (r *Rev) Track() { r.signal().Get() }
+func (r *Rev) Track() {
+	if r.sig == nil {
+		r.sig = new(ui.Signal[struct{}])
+	}
+	r.sig.Get()
+}
 
 // Derive returns a memo of what fn reads from the models of revs. Its readers
 // wake only when the value changes. Like any memo it belongs to the view that

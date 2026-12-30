@@ -11,7 +11,7 @@ func init() {
 	mygo.App.WhenReady(protectWindowDispatcher)
 }
 
-// MyGo beta.14 uses a hidden top-level MyGoApp window to dispatch UI work,
+// MyGo uses a hidden top-level MyGoApp window to dispatch UI work,
 // including App.Quit after the last visible window closes. Windows tools that
 // send WM_CLOSE to every top-level window can destroy that dispatcher first,
 // stranding the process in GetMessage with the single-instance lock held.

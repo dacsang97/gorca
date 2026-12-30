@@ -67,6 +67,8 @@ func main() {
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
 	}
+	// Include failures opening the profile and locating helpers before App.Run.
+	mygo.Updater.JudgeStart()
 	mygo.Use(updater.New(updater.Options{Interval: desktopUpdateCheckInterval}))
 
 	var (

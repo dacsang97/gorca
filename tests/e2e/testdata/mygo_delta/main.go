@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/updater"
 )
 
 func main() {
@@ -35,7 +36,7 @@ func install(certPath string) error {
 	}
 	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}
 	defer transport.CloseIdleConnections()
-	mygo.Updater.SetHTTPClient(&http.Client{Transport: transport})
+	updater.SetHTTPClient(&http.Client{Transport: transport})
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	update, err := mygo.Updater.Check(ctx)
