@@ -162,15 +162,13 @@ func (v *view) setItemSnooze(it Item, until int64) {
 func (v *view) openItemDetail(it Item) {
 	d := &v.s.Panel
 	d.activity, d.item = nil, it.Number
-	if v.cb.OnItemOpened != nil && v.bot().shouldOpenItem(it) {
-		v.cb.OnItemOpened(v.bot(), it)
-	}
+	d.walk = v.detail().newWalk(it, strings.TrimSpace(d.itemSearch))
 }
 
 func (d *DetailPanel) CloseItem(number int) {
 	if d.item == number {
 		d.item = 0
-		d.activity = nil
+		d.activity, d.walk = nil, nil
 	}
 }
 
@@ -337,6 +335,7 @@ func (v *view) panelTab(tab int, label string, icon *ui.SVG, wide func() bool) {
 func (d *DetailPanel) home() {
 	d.prefs.generator.stop()
 	d.settings, d.item, d.automation, d.suggestion, d.itemBot, d.linked = false, 0, "", "", "", nil
+	d.walk = nil
 }
 
 // panelBack heads a page of the panel, which Escape leaves too.
@@ -587,13 +586,15 @@ func (v *view) panelSections() {
 		specs := []itemGroupSpec{
 			{id: "working", title: "Working", defaultFolded: false},
 			{id: "waiting", title: "Waiting", defaultFolded: false},
-			{id: "planned", title: "Planned", defaultFolded: false},
+			{id: "planned", title: "Planned", defaultFolded: true},
 			{id: "snoozed", title: "Snoozed", defaultFolded: true},
 			{id: "stale", title: "Stale", defaultFolded: true},
 			{id: "closed", title: "Closed", defaultFolded: true},
 		}
 		for _, spec := range specs {
-			count := func() int { return len(groupItems(spec.id)) }
+			count := func() int {
+				return v.detail().groupTotal(spec.id, query(), len(groupItems(spec.id)))
+			}
 			ui.Show(func() bool { return count() > 0 }, func() {
 				var headerActions func()
 				if spec.id == "stale" {
@@ -668,19 +669,7 @@ func (v *view) panelSections() {
 func (v *view) panelItemGroup(groupID string, ago clock, numWidth func() float32) {
 	d, p := &v.s.Panel, v.p
 	allRows := rx.DeriveDeep(func() []Item {
-		nowMS := time.Now().UnixMilli()
-		q := strings.TrimSpace(d.itemSearch)
-		var out []Item
-		for _, it := range v.detail().Items {
-			if classifyPanelItem(it, nowMS) != groupID {
-				continue
-			}
-			if q != "" && !matchesItemQuery(it, q) {
-				continue
-			}
-			out = append(out, it)
-		}
-		return out
+		return v.detail().orderedItems(groupID, strings.TrimSpace(d.itemSearch), time.Now().UnixMilli())
 	})
 	shownRows := rx.DeriveDeep(func() []Item {
 		list := allRows.Get()
@@ -691,7 +680,7 @@ func (v *view) panelItemGroup(groupID string, ago clock, numWidth func() float32
 		if d.groupRows != nil && d.groupRows[groupID] > capRows {
 			capRows = d.groupRows[groupID]
 		}
-		if len(list) <= capRows {
+		if len(list) <= capRows+1 {
 			return list
 		}
 		return list[:capRows]
@@ -699,7 +688,12 @@ func (v *view) panelItemGroup(groupID string, ago clock, numWidth func() float32
 	ui.ForStore(shownRows, func(it Item) int { return it.Number }, func(it *ui.Store[Item]) {
 		v.panelItemRow(it, groupID, ago, numWidth)
 	})
-	moreCount := v.read(func() int { return len(allRows.Get()) - len(shownRows.Get()) })
+	moreCount := v.read(func() int {
+		return v.detail().groupTotal(groupID, strings.TrimSpace(d.itemSearch), len(allRows.Get())) - len(shownRows.Get())
+	})
+	if groupID == "closed" {
+		v.closedPageStatus()
+	}
 	ui.Show(func() bool { return moreCount() > 0 }, func() {
 		ui.ButtonBase().Key("show-more-"+groupID).
 			Label(func() string { return fmt.Sprintf("Show %d more", moreCount()) }).
@@ -709,8 +703,11 @@ func (v *view) panelItemGroup(groupID string, ago clock, numWidth func() float32
 					if d.groupRows == nil {
 						d.groupRows = map[string]int{}
 					}
-					cur := max(defaultItemGroupRows, d.groupRows[groupID])
-					d.groupRows[groupID] = cur + 15
+					rows := len(allRows.Get())
+					d.groupRows[groupID] = max(defaultItemGroupRows, rows)
+					if groupID == "closed" && rows == len(shownRows.Get()) {
+						v.moreClosed(nil)
+					}
 				})
 			}).
 			Children(func() {

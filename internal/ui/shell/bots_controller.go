@@ -840,10 +840,19 @@ func (a *App) loadBotPage(b bots.Bot) *bots.Detail {
 
 	a.loadChatActivity(b.MachineID, b.ID, d)
 	var items struct {
-		Items []bots.Item `json:"items"`
+		Items            []bots.Item    `json:"items"`
+		Counts           map[string]int `json:"counts"`
+		NextClosedCursor string         `json:"nextClosedCursor"`
 	}
 	if a.botsCallFor(b.MachineID, botsCallTimeout, "bots.items.owner.list", map[string]any{"botId": b.ID, "all": true, "limit": 200}, &items) == nil {
 		d.Items = items.Items
+		d.ClosedTotal = items.Counts["done"] + items.Counts["canceled"]
+		if len(items.Items) > 0 {
+			last := items.Items[len(items.Items)-1]
+			if last.Status == "done" || last.Status == "canceled" {
+				d.ClosedCursor = items.NextClosedCursor
+			}
+		}
 	}
 	var tools struct {
 		Own            []bots.Tool `json:"own"`
@@ -1099,14 +1108,15 @@ func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 				})
 			}()
 		},
-		SearchChats:    a.searchBotChats,
-		LoadItemEvents: a.loadItemEvents,
-		Mentions:       a.itemMentions(pal),
-		LocalActions:   a.localBotActions(),
-		Palette:        pal,
-		RailVisible:    a.railVisible,
-		OnRefresh:      func() { go a.refreshBots(true, "") },
-		OnBack:         func() { a.SetActiveSection(apprail.SectionWorkspaces) },
+		SearchChats:     a.searchBotChats,
+		LoadItemEvents:  a.loadItemEvents,
+		LoadClosedItems: a.loadClosedItems,
+		Mentions:        a.itemMentions(pal),
+		LocalActions:    a.localBotActions(),
+		Palette:         pal,
+		RailVisible:     a.railVisible,
+		OnRefresh:       func() { go a.refreshBots(true, "") },
+		OnBack:          func() { a.SetActiveSection(apprail.SectionWorkspaces) },
 		LiveChat: func(ch bots.Chat) bots.Chat {
 			a.rev.Track()
 			if sess := a.chatSession(ch.ID); sess != nil {

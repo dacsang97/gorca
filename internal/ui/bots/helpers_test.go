@@ -47,6 +47,9 @@ func checkReactive(t *testing.T, tt *ui.Tester) {
 func mountBot(t *testing.T, s *State, cb Callbacks, id string, part func(*view), width, height float32) *ui.Tester {
 	t.Helper()
 	tt := ui.NewTester(func() {
+		if window := cb.Palette.UITheme(); window.Dark {
+			ui.Current().SetTheme(window)
+		}
 		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { part(newView(s, cb).aboutID(id)) })
 	}, width, height)
 	t.Cleanup(func() { checkReactive(t, tt) })

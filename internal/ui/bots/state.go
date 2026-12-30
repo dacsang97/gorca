@@ -326,19 +326,22 @@ type Automation struct {
 
 // Detail is what the selected bot's page shows, loaded from orcad.
 type Detail struct {
-	Look        LookState
-	Memory      []MemoryRow
-	Chats       []Chat
-	Suggestions []Suggestion
-	Work        []Work
-	Items       []Item
-	Tools       []Tool
-	Inherited   []InheritedTool
-	HostServers *bool
-	ToolsError  string
-	Hooks       []Hook
-	Listener    Listener
-	Automations []Automation
+	Look         LookState
+	Memory       []MemoryRow
+	Chats        []Chat
+	Suggestions  []Suggestion
+	Work         []Work
+	Items        []Item
+	ClosedTotal  int
+	ClosedCursor string
+	closedPages  *closedPages
+	Tools        []Tool
+	Inherited    []InheritedTool
+	HostServers  *bool
+	ToolsError   string
+	Hooks        []Hook
+	Listener     Listener
+	Automations  []Automation
 }
 
 // State is touched through Rev after a change made outside the package.
@@ -530,7 +533,8 @@ func (s *State) Apply(r Refresh) bool {
 			d.Memory = nd.Memory
 			d.Look = nd.Look
 			d.Chats, d.Suggestions, d.Work = nd.Chats, nd.Suggestions, nd.Work
-			d.Items, d.Tools, d.Hooks = nd.Items, nd.Tools, nd.Hooks
+			d.Tools, d.Hooks = nd.Tools, nd.Hooks
+			d.refreshItems(nd)
 			d.Inherited, d.HostServers, d.ToolsError = nd.Inherited, nd.HostServers, nd.ToolsError
 		}
 		if r.Automations != nil {

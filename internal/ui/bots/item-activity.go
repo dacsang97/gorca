@@ -98,6 +98,7 @@ func (s *State) ShowItem(it Item) {
 		return
 	}
 	d.activity, d.item, d.itemBot = nil, it.Number, it.BotID
+	d.walk = s.Detail(it.BotID).newWalk(it, "")
 	if listed := findItem(s.Detail(it.BotID), it.Number); listed == nil || listed.Version < it.Version {
 		d.linked = &it
 	}
@@ -219,19 +220,17 @@ func (v *view) itemPage(number int) {
 	})
 
 	stepItem := func(delta int) {
-		items := ui.Untrack(v.detail).Items
-		idx := slices.IndexFunc(items, func(it Item) bool { return it.Number == number })
-		targetIdx := idx + delta
-		if idx >= 0 && targetIdx >= 0 && targetIdx < len(items) {
-			target := items[targetIdx].Number
-			v.change(func() { d.activity, d.item = nil, target })
-		}
+		v.change(func() { v.stepItem(number, delta) })
 	}
 
 	// Keyboard shortcuts matching Orca's BotItemPane & BotItemQuickReplyRows:
 	// Esc / Cmd+[ returns to Bot Home; Alt+Cmd+Up/Down steps items; 1..9 picks quick replies or focuses Other…
 	ui.Shortcut(0, ui.KeyEscape, func() { v.change(d.home) })
-	ui.Shortcut(ui.Cmd, ui.KeyBracketLeft, func() { v.change(d.home) })
+	if ui.Cmd == ui.Super {
+		ui.Shortcut(ui.Cmd, ui.KeyBracketLeft, func() { v.change(d.home) })
+	} else {
+		ui.Shortcut(ui.Alt, ui.KeyLeft, func() { v.change(d.home) })
+	}
 	ui.Shortcut(ui.Cmd|ui.Alt, ui.KeyUp, func() { stepItem(-1) })
 	ui.Shortcut(ui.Cmd|ui.Alt, ui.KeyDown, func() { stepItem(1) })
 	digitKeys := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9}
@@ -332,21 +331,22 @@ func (v *view) itemNavBar(number int, reload func(), compact func() bool, detail
 	p, d := v.p, &v.s.Panel
 	home := d.home
 
-	ui.Row().Style(fill, style.Padding(6, 12, 4, 10), style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+	over := ui.NewSignal(false)
+	ui.Row().Style(fill, style.Padding(6, 12, 4, 10), style.Gap(4), style.Align(style.Center), style.NoShrink(true)).OnHover(over.Set).Children(func() {
 		back, title := "Back to bot home", "Home"
 		if v.s.GroupID != "" && d.member == "" {
 			back, title = "Back to group", fmt.Sprintf("%s · Item #%d", ui.Untrack(v.bot).Name, number)
 		}
 		v.panelIcon(back, icons.ArrowLeft, home)
 		ui.Text(title).Style(grow, oneLine, style.FontSize(theme.FontSM), medium, style.FontFeatures("tnum"), style.TextColor(p.TextSecondary)).Tooltip(title)
-		ui.Show(compact, func() {
+		ui.Show(func() bool { return compact() && (over.Get() || details.Get()) }, func() {
 			uikit.ActionIcon(icons.ListFilter, p, uikit.ActionIconProps{Title: "Item details", Tooltip: "Item details", Active: details.Get, BoxSize: theme.ControlSM, GlyphSize: 15}).
 				OnClick(func() { details.Set(!details.Peek()) })
 		})
 
 		if v.cb.LoadItemEvents != nil {
 			loading := v.read(func() bool { return d.activity != nil && d.activity.loading })
-			ui.Show(rx.Not(loading), func() {
+			ui.Show(func() bool { return !loading() && (!compact() || over.Get()) }, func() {
 				v.panelIcon("Refresh item activity", icons.Refresh, reload)
 			})
 		}
@@ -362,8 +362,9 @@ func (v *view) itemStickyHeader(item func() Item, number int) {
 		ui.Row().Style(fill, style.Gap(5), style.Align(style.Start)).Children(func() {
 			ui.Text(fmt.Sprintf("#%d", number)).Label(fmt.Sprintf("Item #%d", number)).
 				Style(style.NoShrink(true), style.FontSize(theme.FontLG), style.TextColor(p.TextMuted))
-			ui.Text(func() string { return orcarpc.PlainBotMentions(item().Title) }).
-				Style(grow, style.Shrink(1), style.FontSize(theme.FontLG), semibold, style.TextColor(p.TextPrimary)).Selectable()
+			title := func() string { return orcarpc.PlainBotMentions(item().Title) }
+			ui.Text(title).
+				Style(grow, style.Shrink(1), style.FontSize(theme.FontLG), semibold, style.TextColor(p.TextPrimary), style.MaxLines(2), style.Ellipsis("…")).Selectable().Tooltip(title)
 		})
 
 		ui.Row().Style(fill, style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
@@ -438,7 +439,11 @@ func (v *view) itemStickyHeader(item func() Item, number int) {
 					return "Snoozed"
 				}, p, uikit.TagProps{Tone: uikit.ToneNeutral})
 			})
-			v.age(ago, func() int64 { return itemActivityAt(item()) })
+			ui.Show(func() bool { return item().CreatedAt > 0 }, func() {
+				ui.Text(func() string { ago.track(); return formatEventTimestamp(item().CreatedAt) }).
+					Style(style.FontSize(theme.FontXS), style.FontFeatures("tnum"), style.TextColor(p.TextMuted), style.NoShrink(true)).
+					Tooltip(func() string { return time.UnixMilli(item().CreatedAt).Format("Monday, 2 January 2006, 15:04") })
+			})
 		})
 
 		links := rx.DeriveDeep(func() []ItemLink { return slices.Clone(item().Links) })
@@ -920,6 +925,10 @@ func formatEventTimestamp(ms int64) string {
 	now := time.Now()
 	if t.Year() == now.Year() && t.YearDay() == now.YearDay() {
 		return t.Format("15:04")
+	}
+	yesterday := now.AddDate(0, 0, -1)
+	if t.Year() == yesterday.Year() && t.YearDay() == yesterday.YearDay() {
+		return "Yesterday " + t.Format("15:04")
 	}
 	return t.Format("2 Jan, 15:04")
 }
@@ -1523,9 +1532,8 @@ func (v *view) renderTimelineEventRow(e timelineEntry) {
 
 func (v *view) itemStepper(number int, step func(int)) {
 	position := rx.DeriveDeep(func() [2]int {
-		items := v.detail().Items
-		idx := slices.IndexFunc(items, func(it Item) bool { return it.Number == number })
-		return [2]int{idx + 1, len(items)}
+		v.s.Rev.Track()
+		return v.s.Panel.walk.position(number)
 	})
 	ui.Show(func() bool {
 		pos := position.Get()
@@ -1551,6 +1559,7 @@ func (v *view) itemStepper(number int, step func(int)) {
 }
 
 func (v *view) itemCommentDock(item func() Item, number int, closePicker *func(), onRevealLatest func(), step func(int)) {
+	v.closedPageStatus()
 	s, d, p := v.s, &v.s.Panel, v.p
 	key := fmt.Sprintf("item-%s-%d", v.botID, number)
 	draft := v.read(func() string { return s.Drafts[key] })

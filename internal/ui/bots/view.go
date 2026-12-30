@@ -18,6 +18,7 @@ import (
 // Render ones run once for each thing they show.
 type Callbacks struct {
 	LoadItemEvents            func(Bot, Item, func([]ItemEvent, bool, error))
+	LoadClosedItems           func(Bot, string, func([]Item, string, error))
 	SearchChats               func(Bot, string, func([]string, int, error))
 	RenderCloudWebhooksNotice func()
 	RenderCloudWebhook        func(string)

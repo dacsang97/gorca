@@ -262,6 +262,18 @@ func (a *App) markChatSeen(b bots.Bot) {
 	}
 }
 
+func (a *App) loadClosedItems(b bots.Bot, cursor string, finish func([]bots.Item, string, error)) {
+	go func() {
+		var page struct {
+			Items            []bots.Item
+			NextClosedCursor string
+		}
+		params := map[string]any{"botId": b.ID, "closedOnly": true, "limit": 50, "closedCursor": cursor}
+		err := a.botsCallFor(b.MachineID, botsCallTimeout, "bots.items.owner.list", params, &page)
+		a.postUI(func() { finish(page.Items, page.NextClosedCursor, err) })
+	}()
+}
+
 func (a *App) loadItemEvents(b bots.Bot, it bots.Item, finish func([]bots.ItemEvent, bool, error)) {
 	if a.Client() == nil && a.ConnectMachine == nil {
 		finish(nil, false, errors.New("Reconnect to load this item’s activity."))

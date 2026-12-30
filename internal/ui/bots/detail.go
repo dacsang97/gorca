@@ -22,6 +22,7 @@ type DetailPanel struct {
 	member                 string
 	people                 peopleDraft
 	activity               *itemActivity
+	walk                   *itemWalk
 	history                *historySearch
 	prefs                  botPreferences
 	Hidden                 bool
