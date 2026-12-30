@@ -3419,7 +3419,10 @@ func (s *runtimeServer) dispatchSCMAndTrackers(ctx context.Context, req localrpc
 		return map[string]any{"pr": nil, "review": nil}, nil, true
 	case "hostedReview.getCreationEligibility":
 		return map[string]any{"eligible": false, "reason": "provider_unconfigured"}, nil, true
-	case "github.listIssues", "github.listWorkItems", "github.listLabels", "github.listAssignableUsers", "github.listBindableAccounts", "gitlab.listIssues", "gitlab.listMRs", "gitlab.listWorkItems", "gitlab.listLabels", "gitlab.listAssignableUsers", "gitlab.todos", "linear.listIssues", "linear.agentIssueList", "linear.mcpListIssues", "linear.listProjects", "linear.agentProjectList", "linear.listTeams", "linear.agentTeamList", "linear.listCustomViews", "jira.listIssues", "jira.searchIssues", "jira.listProjects", "jira.listFavouriteFilters":
+	case "github.listWorkItems":
+		result, err := s.githubWorkItems(ctx, req.Params)
+		return result, err, true
+	case "github.listIssues", "github.listLabels", "github.listAssignableUsers", "github.listBindableAccounts", "gitlab.listIssues", "gitlab.listMRs", "gitlab.listWorkItems", "gitlab.listLabels", "gitlab.listAssignableUsers", "gitlab.todos", "linear.listIssues", "linear.agentIssueList", "linear.mcpListIssues", "linear.listProjects", "linear.agentProjectList", "linear.listTeams", "linear.agentTeamList", "linear.listCustomViews", "jira.listIssues", "jira.searchIssues", "jira.listProjects", "jira.listFavouriteFilters":
 		return map[string]any{"items": []any{}, "issues": []any{}, "mrs": []any{}, "projects": []any{}, "teams": []any{}, "labels": []any{}, "users": []any{}, "accounts": []any{}, "views": []any{}, "filters": []any{}, "todos": []any{}}, nil, true
 	case "gitlab.diagnoseAuth", "bitbucket.status", "linear.status", "jira.status", "jira.readStatus":
 		return map[string]any{"connected": false, "authenticated": false}, nil, true

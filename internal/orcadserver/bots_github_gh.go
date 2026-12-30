@@ -44,7 +44,7 @@ var ghAPI = func(ctx context.Context, dir string, req ghRequest) (ghReply, error
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	args := []string{"api", "-i"}
+	args := []string{"api", "-i", "--hostname", "github.com"}
 	for k, v := range req.Headers {
 		args = append(args, "-H", k+": "+v)
 	}
@@ -154,7 +154,8 @@ func (s *runtimeServer) ghCall(ctx context.Context, req ghRequest) (ghReply, err
 		return r, err
 	}
 	if g.limiter.observe(r, time.Now()) {
-		s.logDiag("github_rate_limited", map[string]any{"path": req.Path, "status": r.Status})
+		path, _, _ := strings.Cut(req.Path, "?")
+		s.logDiag("github_rate_limited", map[string]any{"path": path, "status": r.Status})
 		return r, errGhRateLimited
 	}
 	return r, nil

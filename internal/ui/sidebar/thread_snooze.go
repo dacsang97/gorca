@@ -14,24 +14,20 @@ import (
 type threadSnoozeForm struct {
 	open       *ui.Signal[bool]
 	day, month *ui.Signal[time.Time]
-	clock      *ui.Signal[string]
+	clock      *ui.Signal[time.Time]
 	row        Thread
 }
 
 func newThreadSnoozeForm() threadSnoozeForm {
-	return threadSnoozeForm{open: ui.NewSignal(false), day: ui.NewSignal(time.Time{}), month: ui.NewSignal(time.Time{}), clock: ui.NewSignal("")}
+	return threadSnoozeForm{open: ui.NewSignal(false), day: ui.NewSignal(time.Time{}), month: ui.NewSignal(time.Time{}), clock: ui.NewSignal(time.Time{})}
 }
 
 func (f *threadSnoozeForm) show(row Thread) {
-	now := time.Now()
-	next := time.Date(now.Year(), now.Month(), now.Day(), now.Hour()+1, 0, 0, 0, now.Location())
-	if !next.After(now) {
-		next = next.Add(time.Hour)
-	}
+	next := threadMorning(time.Now(), false)
 	f.row = row
 	f.day.Set(next)
 	f.month.Set(time.Date(next.Year(), next.Month(), 1, 0, 0, 0, 0, next.Location()))
-	f.clock.Set(next.Format("15:04"))
+	f.clock.Set(time.Date(2000, 1, 1, 9, 0, 0, 0, time.UTC))
 	f.open.Set(true)
 }
 
@@ -83,7 +79,7 @@ func threadWakeTime(day time.Time, clock string, now time.Time) time.Time {
 
 func (v *view) threadSnoozeDialog() {
 	f, p := &v.s.threadSnooze, v.p
-	wake := func() time.Time { return threadWakeTime(f.day.Get(), f.clock.Get(), time.Now()) }
+	wake := func() time.Time { return threadWakeTime(f.day.Get(), f.clock.Get().Format("15:04"), time.Now()) }
 	accept := func() {
 		if at := ui.Untrack(wake); !at.IsZero() && f.open.Peek() {
 			v.s.SnoozeThread(f.row, at)
@@ -92,55 +88,138 @@ func (v *view) threadSnoozeDialog() {
 			saveOptions(v.cb)
 		}
 	}
-	uikit.Modal(f.open, p, uikit.ModalProps{Title: "Snooze thread", SubtitleFunc: func() string { return f.row.Agent.Name }, Width: 340, OkText: "Snooze", OkDisabled: func() bool { return wake().IsZero() }, OnOk: accept, OnClose: func() { f.row = Thread{} }}, func() {
-		now := time.Now()
-		today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-		ui.Row().Style(fillWidth, style.Align(style.Center)).Children(func() {
-			uikit.ActionIcon(icons.ChevronLeft, p, uikit.ActionIconProps{Title: "Previous month", Disabled: func() bool { return !f.month.Get().After(today) }}).OnClick(func() { f.month.Set(f.month.Peek().AddDate(0, -1, 0)) })
-			ui.Text(func() string { return f.month.Get().Format("January 2006") }).Style(grow, style.TextAlign(style.Center), style.TextColor(p.TextPrimary), weight(theme.WeightSemibold))
-			uikit.ActionIcon(icons.ChevronRight, p, uikit.ActionIconProps{Title: "Next month"}).OnClick(func() { f.month.Set(f.month.Peek().AddDate(0, 1, 0)) })
+	uikit.Modal(f.open, p, uikit.ModalProps{Width: 320, NoFooter: true, OnClose: func() { f.row = Thread{} }}, func() {
+		ctx := ui.Current()
+		now := ui.NewSignal(time.Now())
+		var cancel func()
+		var tick func()
+		tick = func() {
+			now.Set(time.Now())
+			cancel = ctx.After(30*time.Second, tick)
+		}
+		cancel = ctx.After(30*time.Second, tick)
+		ui.OnCleanup(func() { cancel() })
+		today := ui.NewMemo(func() time.Time {
+			n := now.Get()
+			return time.Date(n.Year(), n.Month(), n.Day(), 0, 0, 0, 0, n.Location())
 		})
-		ui.Row().Style(fillWidth).Children(func() {
-			for _, s := range []string{"Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"} {
-				ui.Text(s).Style(grow, style.Basis(0), style.TextAlign(style.Center), style.FontSize(theme.FontXS), style.TextColor(p.TextMuted))
-			}
+		until := ui.NewMemo(func() time.Time { now.Get(); return wake() })
+		ui.Column().Style(fillWidth, style.Gap(6), style.MarginTop(6), style.PaddingX(3)).Children(func() {
+			ui.Text("Snooze until").Style(style.FontSize(theme.FontMD), weight(theme.WeightSemibold), style.TextColor(p.TextPrimary))
+			ui.Text(theme.CleanDisplayText(f.row.Agent.Name)).Style(fillWidth, oneLine, style.FontSize(theme.FontBase), style.TextColor(p.TextMuted))
 		})
-		ui.DynamicOn(f.month.Get, func(month time.Time) {
-			start := month.AddDate(0, 0, -int(month.Weekday()))
-			for week := range 6 {
-				if start.AddDate(0, 0, week*7).After(month.AddDate(0, 1, -1)) {
-					break
+		ui.Column().Style(fillWidth, style.Gap(4)).Children(func() {
+			ui.Row().Style(fillWidth, style.Align(style.Center), style.Height(32), style.MarginTop(4), style.MarginBottom(4), style.PaddingX(3), style.Gap(4)).Children(func() {
+				ui.Text(func() string { return f.month.Get().Format("January 2006") }).Style(grow, style.FontSize(theme.FontMD), style.TextColor(p.TextPrimary))
+				uikit.ActionIcon(icons.ChevronLeft, p, uikit.ActionIconProps{Title: "Previous month", Disabled: func() bool { return !f.month.Get().After(today.Get()) }}).OnClick(func() { f.month.Set(f.month.Peek().AddDate(0, -1, 0)) })
+				uikit.ActionIcon(icons.ChevronRight, p, uikit.ActionIconProps{Title: "Next month"}).OnClick(func() { f.month.Set(f.month.Peek().AddDate(0, 1, 0)) })
+			})
+			ui.Row().Style(fillWidth, style.Height(32), style.Align(style.Center)).Children(func() {
+				for _, s := range []string{"S", "M", "T", "W", "T", "F", "S"} {
+					ui.Text(s).Style(grow, style.Basis(0), style.TextAlign(style.Center), style.FontSize(theme.FontXS), style.TextColor(p.TextMuted))
 				}
-				ui.Row().Style(fillWidth).Children(func() {
-					for i := range 7 {
-						day := start.AddDate(0, 0, week*7+i)
-						if day.Month() != month.Month() {
-							ui.Box().Style(grow, style.Basis(0))
-							continue
-						}
-						selected := func() bool {
-							picked := f.day.Get()
-							return day.Year() == picked.Year() && day.YearDay() == picked.YearDay()
-						}
-						ui.ButtonBase().Label(day.Format("2006-01-02")).Disabled(day.Before(today)).Selected(selected).Style(grow, style.Basis(0), style.Height(30), centered, style.Radius(theme.RadiusSM), pointer, hoverFill(p.BgHover), chosen(selected, p)).OnClick(func() {
-							f.day.Set(day)
-							if day.Equal(today) && ui.Untrack(wake).IsZero() && time.Now().Hour() < 23 {
-								f.clock.Set(time.Now().Add(time.Hour).Format("15:00"))
-							}
-						}).Children(func() {
-							ui.Text(strconv.Itoa(day.Day())).Style(style.FontSize(theme.FontSM), style.TextColor(p.TextPrimary), style.When(func() bool { return day.Before(today) }, style.Opacity(.35)))
-						})
+			})
+			focusDay := f.day.Peek().Day()
+			ui.DynamicOn(f.month.Get, func(month time.Time) {
+				start := month.AddDate(0, 0, -int(month.Weekday()))
+				var cells [32]ui.Element
+				initial := focusDay
+				focusDay = 0
+				for week := range 6 {
+					if start.AddDate(0, 0, week*7).After(month.AddDate(0, 1, -1)) {
+						break
 					}
-				})
-			}
+					ui.Row().Style(fillWidth).Children(func() {
+						for i := range 7 {
+							day := start.AddDate(0, 0, week*7+i)
+							if day.Month() != month.Month() {
+								ui.Box().Style(grow, style.Basis(0))
+								continue
+							}
+							selected := func() bool {
+								picked := f.day.Get()
+								return day.Year() == picked.Year() && day.YearDay() == picked.YearDay()
+							}
+							past := func() bool { return day.Before(today.Get()) }
+							ui.Row().Style(grow, style.Basis(0), centered).Children(func() {
+								btn := ui.ButtonBase().Label(day.Format("2006-01-02")).Disabled(past).Selected(selected).Style(
+									size(32, 32), centered, style.Radius(theme.RadiusMD), pointer, hoverFill(p.BgHover),
+									style.When(func() bool { return day.Equal(today.Get()) }, style.BorderColor(p.TextMuted.Alpha(.6)), style.BorderWidth(1)),
+									style.When(selected, fill(p.Solid)), style.Checked(style.Background(p.Solid), style.TextColor(p.SolidText)))
+								cells[day.Day()] = btn
+								if initial == day.Day() {
+									btn.AutoFocus()
+								}
+								btn.OnKey(func(ev ui.KeyEvent) bool {
+									if ev.Mods != 0 {
+										return false
+									}
+									target := day
+									switch ev.Key {
+									case ui.KeyLeft:
+										target = day.AddDate(0, 0, -1)
+									case ui.KeyRight:
+										target = day.AddDate(0, 0, 1)
+									case ui.KeyUp:
+										target = day.AddDate(0, 0, -7)
+									case ui.KeyDown:
+										target = day.AddDate(0, 0, 7)
+									case ui.KeyHome:
+										target = day.AddDate(0, 0, -int(day.Weekday()))
+									case ui.KeyEnd:
+										target = day.AddDate(0, 0, 6-int(day.Weekday()))
+									case ui.KeyPageUp, ui.KeyPageDown:
+										delta := 1
+										if ev.Key == ui.KeyPageUp {
+											delta = -1
+										}
+										first := month.AddDate(0, delta, 0)
+										target = first.AddDate(0, 0, min(day.Day(), first.AddDate(0, 1, -1).Day())-1)
+									default:
+										return false
+									}
+									if target.Before(today.Peek()) {
+										target = today.Peek()
+									}
+									if target.Month() != month.Month() {
+										focusDay = target.Day()
+										f.month.Set(target.AddDate(0, 0, 1-target.Day()))
+									} else {
+										cells[target.Day()].Focus()
+									}
+									return true
+								}).OnClick(func() {
+									f.day.Set(day)
+									next := time.Now().Add(time.Hour)
+									if day.Equal(today.Peek()) && ui.Untrack(wake).IsZero() && next.YearDay() == day.YearDay() {
+										f.clock.Set(time.Date(2000, 1, 1, next.Hour(), 0, 0, 0, time.UTC))
+									}
+								}).Children(func() {
+									ui.Text(strconv.Itoa(day.Day())).Style(style.FontSize(theme.FontMD), style.TextColor(p.TextPrimary), style.When(past, style.Opacity(.65)), style.When(selected, style.TextColor(p.SolidText)))
+								})
+							})
+						}
+					})
+				}
+			})
 		})
-		uikit.Input(f.clock, p, uikit.InputProps{Label: "Wake time", Placeholder: "HH:MM", Prefix: icons.Clock}).OnSubmit(accept)
-		ui.Text(func() string {
-			at := wake()
+		ui.Row().Style(fillWidth, style.Align(style.Center), style.PaddingX(3)).Children(func() {
+			ui.Text("Time").Style(grow, style.TextColor(p.TextPrimary), style.FontSize(theme.FontBase), weight(theme.WeightMedium))
+			ui.Row().Style(size(128, 32), style.Align(style.Center)).Children(func() {
+				ui.TimeInput(f.clock).Label("Wake time").Style(fillWidth, style.Height(32)).OnShortcut(0, ui.KeyEnter, accept)
+				ui.Icon(icons.Clock).Style(style.Position(style.Absolute), style.Top(9), style.Right(12), size(13, 13), style.TextColor(p.TextSecondary))
+			})
+		})
+		uikit.Button(func() string {
+			at := until.Get()
 			if at.IsZero() {
-				return "Choose a valid time in the future."
+				return "Pick a later time"
 			}
-			return at.Format("Mon, Jan 2 · 15:04 MST")
-		}).Style(style.FontSize(theme.FontSM), style.TextColor(p.TextSecondary))
+			layout := "Mon, Jan 2, 3:04 PM"
+			if at.YearDay() == today.Get().YearDay() && at.Year() == today.Get().Year() {
+				layout = "3:04 PM"
+			}
+			return "Snooze until " + at.Format(layout)
+		}, p, uikit.ButtonProps{Label: "Snooze", Block: true, Variant: uikit.BtnPrimary, Disabled: func() bool { return until.Get().IsZero() }}).Style(style.Height(32), style.Margin(4, 3, 4, 3)).OnClick(accept)
 	})
 }

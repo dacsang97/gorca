@@ -3,6 +3,8 @@ package shell
 import (
 	"context"
 	"encoding/json"
+	"runtime"
+	"strconv"
 	"testing"
 	"time"
 
@@ -99,7 +101,9 @@ func TestThreadLauncherSelectAndSend(t *testing.T) {
 	case raw := <-created:
 		var req struct {
 			Agent, Worktree string
-			FirstMessage    struct{ Body struct{ Blocks []struct{ Text string } } }
+			FirstMessage    struct {
+				Body struct{ Blocks []struct{ Text string } }
+			}
 		}
 		if json.Unmarshal(raw, &req) != nil || req.Agent != "codex" || req.Worktree != "id:folder:new" || len(req.FirstMessage.Body.Blocks) != 1 || req.FirstMessage.Body.Blocks[0].Text != "Source: #72\n\nReview this change" {
 			t.Fatalf("wrong launch: %s", raw)
@@ -114,6 +118,11 @@ func TestThreadLauncherQuickActions(t *testing.T) {
 		{"Open terminal", "session.tabs.createTerminal"},
 		{"Command", "session.tabs.createTerminal"},
 		{"Branch", "worktree.create"},
+		{"SourceBranch", "worktree.create"},
+		{"SourcePR", "agentSession.create"},
+		{"SourceIssues", "agentSession.create"},
+		{"TypedIssue", "agentSession.create"},
+		{"DeletedIssue", "agentSession.create"},
 		{"Open browser", "session.tabs.createBrowser"},
 		{"New file", "session.tabs.openFile"},
 		{"Bot", "agentSession.send"},
@@ -124,8 +133,12 @@ func TestThreadLauncherQuickActions(t *testing.T) {
 			app.PostUI = func(fn func()) { queued <- fn }
 			app.machineOrder = []string{"studio"}
 			app.machineCatalogs = map[string]sidebar.MachineCatalog{"studio": {Name: "Studio"}}
-			if tc.label == "Branch" {
-				app.Sidebar.NewChatsStartIn = "new"
+			switch tc.label {
+			case "Branch", "SourceBranch", "SourcePR", "SourceIssues", "TypedIssue", "DeletedIssue":
+				app.Sidebar.NewChatsStartIn = "last"
+				if tc.label == "Branch" {
+					app.Sidebar.NewChatsStartIn = "new"
+				}
 				app.machineCatalogs["studio"] = sidebar.MachineCatalog{
 					Name: "Studio", Projects: []state.Project{{ID: "repo", Kind: "git"}},
 					Spaces: []state.Worktree{
@@ -142,6 +155,38 @@ func TestThreadLauncherQuickActions(t *testing.T) {
 				switch req.Method {
 				case "agentSession.agents":
 					return []orcarpc.RegisteredAgent{{Agent: "omp", Name: "OMP"}}, nil
+				case "github.listWorkItems":
+					var params struct{ Repo, Query string }
+					if json.Unmarshal(req.Params, &params) != nil || params.Repo != "main" {
+						t.Errorf("wrong source target: %s", req.Params)
+					}
+					switch params.Query {
+					case "is:issue is:open":
+						issue := func(n int, title, state string, age time.Duration) orcarpc.GitHubThreadSource {
+							return orcarpc.GitHubThreadSource{Number: n, Kind: "issue", State: state, Title: title, URL: "https://github.com/a/b/issues/" + strconv.Itoa(n), UpdatedAt: time.Now().Add(-age).Format(time.RFC3339)}
+						}
+						return map[string]any{"items": []orcarpc.GitHubThreadSource{
+							issue(1188, "[Bug][Payments] Payments fail on flaky networks", "open", 50*time.Minute),
+							issue(974, "Discount codes ignore the currency of the cart they are applied to when a gift card covers part of it", "closed", 9*24*time.Hour),
+							issue(951, "Receipts show the wrong time zone", "open", 15*24*time.Hour),
+							issue(940, "Cart badge keeps its count after checkout", "open", 21*24*time.Hour),
+						}}, nil
+					case "is:issue missing":
+						return map[string]any{"items": []orcarpc.GitHubThreadSource{}}, nil
+					case "is:issue missing!":
+						return nil, &orcarpc.RPCError{Code: "unavailable", Message: "GitHub unavailable"}
+					case "is:pr is:open":
+						return map[string]any{"items": []orcarpc.GitHubThreadSource{
+							{Number: 17, Kind: "pr", Title: "Improve loading", URL: "https://github.com/a/b/pull/17"},
+							{Number: 21, Kind: "pr", Title: "Add shortcuts", URL: "https://github.com/a/b/pull/21"},
+						}}, nil
+					case "#72":
+						return map[string]any{"items": []orcarpc.GitHubThreadSource{
+							{Number: 72, Kind: "issue", Title: "Review shortcuts", URL: "https://github.com/a/b/issues/72"},
+						}}, nil
+					}
+					t.Errorf("unexpected query: %s", req.Params)
+					return nil, nil
 				case "git.localBranches":
 					var params struct{ Worktree string }
 					if json.Unmarshal(req.Params, &params) != nil || params.Worktree != "id:main" {
@@ -173,7 +218,11 @@ func TestThreadLauncherQuickActions(t *testing.T) {
 				request.After()
 			}
 			app.showThreadLauncher("studio", "")
-			tt := newAppTester(app, func() { app.renderThreadLauncher(app.threads.launcher, theme.Dark) }, 600, 480)
+			var width, height float32 = 600, 480
+			if tc.label == "SourceIssues" {
+				width, height = 880, 900
+			}
+			tt := newAppTester(app, func() { app.renderThreadLauncher(app.threads.launcher, theme.Dark) }, width, height)
 			tt.SetDark(true)
 			tt.Frame()
 			deadline := time.After(3 * time.Second)
@@ -191,7 +240,103 @@ func TestThreadLauncherQuickActions(t *testing.T) {
 				}
 				tt.Frame()
 			}
+			capture := func(id string) {
+				tt.Advance(300 * time.Millisecond)
+				tt.Frame()
+				snapshot(t, tt, id)
+			}
+			waitText := func(label string) {
+				t.Helper()
+				for !tt.HasText(label) {
+					select {
+					case fn := <-queued:
+						fn()
+						tt.Frame()
+					case <-deadline:
+						t.Fatal("missing", label, tt.Texts())
+					}
+				}
+			}
 			switch tc.label {
+			case "SourceIssues":
+				click("Tools")
+				click("From an issue, PR or branch")
+				click("GitHub issues")
+				var stale func()
+				select {
+				case stale = <-queued:
+				case <-deadline:
+					t.Fatal("no issues response")
+				}
+				capture("launcher-source-loading")
+				tt.Key(0, ui.KeyBackspace)
+				tt.Frame()
+				click("Pull requests")
+				stale()
+				tt.Frame()
+				if tt.HasText("Receipts show the wrong time zone") {
+					t.Fatal("stale issues replaced pull requests")
+				}
+				waitText("#21 Add shortcuts")
+				click("Back")
+				click("GitHub issues")
+				waitText("Receipts show the wrong time zone")
+				capture("launcher-source-issues")
+				tt.Type("missing")
+				tt.Frame()
+				waitText("No matches for “missing”")
+				snapshot(t, tt, "launcher-source-empty")
+				tt.Type("!")
+				waitText("GitHub unavailable")
+				snapshot(t, tt, "launcher-source-error")
+				tt.Key(0, ui.KeyEscape)
+				tt.Frame()
+				if tt.HasText("GitHub unavailable") || !tt.HasText("Message") {
+					t.Fatal(tt.Texts())
+				}
+				return
+			case "SourceBranch", "SourcePR", "TypedIssue", "DeletedIssue":
+				click("Tools")
+				if tc.label == "TypedIssue" || tc.label == "DeletedIssue" {
+					click("Message")
+					tt.Type("Fix #72")
+					tt.Frame()
+					tt.Key(0, ui.KeyEnter)
+					waitText("#72 Review shortcuts")
+					capture("launcher-typed-issue")
+					tt.Key(0, ui.KeyTab)
+					tt.Frame()
+					if !tt.HasText("Remove source") {
+						t.Fatal(tt.Texts())
+					}
+					capture("launcher-issue-picked")
+					if tc.label == "DeletedIssue" {
+						for range 4 {
+							tt.Key(0, ui.KeyBackspace)
+						}
+						tt.Frame()
+						if tt.HasText("Remove source") {
+							t.Fatal(tt.Texts())
+						}
+					}
+				} else {
+					click("From an issue, PR or branch")
+					capture("launcher-source-menu")
+					if tc.label == "SourceBranch" {
+						click("Branches")
+						waitText("release")
+						capture("launcher-source-branches")
+						click("release")
+					} else {
+						click("Pull requests")
+						waitText("#21 Add shortcuts")
+						capture("launcher-source-prs")
+						tt.Key(0, ui.KeyDown)
+						tt.Key(0, ui.KeyEnter)
+					}
+				}
+				tt.Frame()
+				click("Send")
 			case "Branch":
 				click("Tools")
 				select {
@@ -249,7 +394,12 @@ func TestThreadLauncherQuickActions(t *testing.T) {
 						Repo, BaseBranch              string
 						Activate, Select              bool
 						Envelope                      struct{ SessionID string }
-						Message                       struct{ Body struct{ Blocks []struct{ Text string } } }
+						Message                       struct {
+							Body struct{ Blocks []struct{ Text string } }
+						}
+						FirstMessage struct {
+							Body struct{ Blocks []struct{ Text string } }
+						}
 					}
 					if err := json.Unmarshal(req.Params, &params); err != nil {
 						t.Fatal(err)
@@ -261,7 +411,20 @@ func TestThreadLauncherQuickActions(t *testing.T) {
 						created = params.BotID == "review"
 					}
 					if req.Method == tc.method {
-						if tc.label == "Branch" {
+						if tc.label == "SourcePR" || tc.label == "TypedIssue" || tc.label == "DeletedIssue" {
+							want := "Source: https://github.com/a/b/pull/21\n\n#21"
+							if tc.label == "TypedIssue" {
+								want = "Source: https://github.com/a/b/issues/72\n\nFix #72"
+							} else if tc.label == "DeletedIssue" {
+								want = "Fix"
+							}
+							blocks := params.FirstMessage.Body.Blocks
+							if len(blocks) != 1 || blocks[0].Text != want || params.Worktree != "id:main" {
+								t.Fatalf("wrong source: %s", req.Params)
+							}
+							return
+						}
+						if tc.label == "Branch" || tc.label == "SourceBranch" {
 							if params.Repo != "id:repo" || params.BaseBranch != "release" {
 								t.Fatalf("wrong branch: %s", req.Params)
 							}
@@ -320,6 +483,21 @@ func TestThreadLauncherCompactProject(t *testing.T) {
 	}
 	if err := tt.Click("Customer platform frontend worker"); err != nil || app.threads.launcher.workspace != "" {
 		t.Fatalf("failed to clear selected project: %v", err)
+	}
+	tt.Frame()
+	mod := ui.Ctrl
+	if runtime.GOOS == "darwin" {
+		mod = ui.Cmd
+	}
+	tt.Key(mod, ui.Key1)
+	tt.Frame()
+	if app.threads.launcher.workspace != "one" {
+		t.Fatal("first shortcut did not target visible project")
+	}
+	tt.Key(mod|ui.Shift, ui.KeyN)
+	tt.Frame()
+	if app.threads.launcher.workspace != "" {
+		t.Fatal("chat shortcut left a project selected")
 	}
 }
 

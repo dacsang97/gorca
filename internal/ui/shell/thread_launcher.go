@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -159,12 +160,17 @@ func (a *App) renderThreadLauncher(l *threadLauncher, p theme.Palette) {
 	linking := ui.NewSignal(false)
 	newRepoID := ui.NewSignal("")
 	baseBranch := ui.NewSignal("")
+	picker := &threadSourcePicker{
+		app: a, machine: machine, workspace: workspace, prompt: &l.prompt,
+		source: source, linking: linking, repo: newRepoID, branch: baseBranch, linked: ui.NewSignal(threadSourceRow{}),
+		add: ui.NewSignal(false), typed: ui.NewSignal(false), dismissed: -1,
+	}
 	pick := func(id string) {
 		newRepoID.Set("")
 		baseBranch.Set("")
 		if id != l.workspace {
-			source.Set("")
-			linking.Set(false)
+			picker.reset()
+			picker.unlink()
 			l.workspace = id
 			workspace.Set(id)
 		}
@@ -213,8 +219,7 @@ func (a *App) renderThreadLauncher(l *threadLauncher, p theme.Palette) {
 			return false
 		}
 		if linking.Peek() && !terminal() && !bot() {
-			linking.Set(false)
-			source.Set("")
+			picker.unlink()
 		} else if file.Peek() {
 			file.Set(false)
 		} else {
@@ -233,7 +238,9 @@ func (a *App) renderThreadLauncher(l *threadLauncher, p theme.Palette) {
 				h := viewport.Get().Height
 				return max(0, min(h*.3-20, h-370))
 			}))
-			form := ui.Column().Style(s.Width(s.Percent(80)), s.MaxWidth(677), s.Gap(8), s.NoShrink(true))
+			form := ui.Column().Style(s.Width(func() float32 {
+				return max(0, min(704, viewport.Get().Width-64))
+			}), s.Gap(8), s.NoShrink(true))
 			form.Children(func() {
 				ui.Text(func() string {
 					if bot() {
@@ -248,7 +255,8 @@ func (a *App) renderThreadLauncher(l *threadLauncher, p theme.Palette) {
 				ui.Show(rx.Not(bot), func() {
 					renderRecentThreadProjects(choices.Get, workspace, busy, p, pickRecent, pick, func() { a.openAddProject(machine.Peek(), nil) })
 				})
-				ui.Column().Style(s.Width(s.Fill), s.Background(p.BgSurface), s.BorderWidth(1), s.BorderColor(p.InputBorder), s.Radius(12), s.Padding(6), s.Gap(6), s.MarginBottom(8)).Children(func() {
+				picker.anchor = ui.Column().Style(s.Width(s.Fill), s.Background(p.BgSurface), s.BorderWidth(1), s.BorderColor(p.InputBorder), s.Radius(12), s.Padding(6), s.Gap(6), s.MarginBottom(8))
+				picker.anchor.Children(func() {
 					ui.Show(terminal, func() {
 						ui.Row().Style(s.Width(s.Fill), s.Padding(4, 8), s.Align(s.Center)).Children(func() {
 							ui.Text("$").Style(s.FontSize(theme.FontSM), s.TextColor(p.TextPrimary))
@@ -258,12 +266,24 @@ func (a *App) renderThreadLauncher(l *threadLauncher, p theme.Palette) {
 					ui.Show(rx.Not(terminal), func() {
 						ui.Show(func() bool { return linking.Get() && !bot() }, func() {
 							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-								uikit.Input(source, p, uikit.InputProps{Label: "Source", Placeholder: "Issue, PR or branch", Variant: uikit.FieldBorderless, Grow: true, AutoFocus: true, Disabled: busy})
-								uikit.ActionIcon(icons.Close, p, uikit.ActionIconProps{Title: "Remove source", Disabled: busy}).OnClick(func() { linking.Set(false); source.Set("") })
+								ui.DynamicOn(picker.linked.Get, func(item threadSourceRow) {
+									if item.token == "" {
+										uikit.Input(source, p, uikit.InputProps{Label: "Source", Placeholder: "Issue, PR or branch", Variant: uikit.FieldBorderless, Grow: true, AutoFocus: true, Disabled: busy})
+										return
+									}
+									ui.Icon(icons.GitHub).Style(s.Width(14), s.Height(14), s.TextColor(p.TextMuted), s.MarginLeft(8))
+									ui.Text(item.token+" "+item.label).Style(s.Grow(1), s.MinWidth(0), s.PaddingX(8), s.SingleLine(true), s.Ellipsis("…"), s.FontSize(theme.FontSM), s.TextColor(p.TextPrimary)).Tooltip(item.url)
+								})
+								uikit.ActionIcon(icons.Close, p, uikit.ActionIconProps{Title: "Remove source", Disabled: busy}).OnClick(picker.unlink)
 							})
 						})
-						field := uikit.TextAreaBuffer(&l.prompt, p, uikit.TextAreaProps{Label: "Message", Placeholder: "Describe a task", Height: 72, Variant: uikit.FieldBorderless, Disabled: busy})
-						field.OnTextKey(func(k ui.TextKey) bool {
+						field := uikit.TextAreaBuffer(&l.prompt, p, uikit.TextAreaProps{Label: "Message", Placeholder: "Describe a task", Height: 56, Variant: uikit.FieldBorderless, Disabled: busy})
+						picker.field = field
+						picker.renderTyped(p, bot, busy)
+						field.OnChange(picker.edited).OnTextKey(func(k ui.TextKey) bool {
+							if picker.typed.Peek() && picker.key != nil && picker.key(k) {
+								return true
+							}
 							if k.Key == ui.KeyEnter && k.Mods == 0 {
 								submit()
 								return true
@@ -273,7 +293,7 @@ func (a *App) renderThreadLauncher(l *threadLauncher, p theme.Palette) {
 					})
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 						ui.Show(func() bool { return workspace.Get() != "" && !bot() && !terminal() && !linking.Get() }, func() {
-							uikit.ActionIcon(icons.Plus, p, uikit.ActionIconProps{Title: "From an issue, PR or branch", Disabled: busy}).OnClick(func() { linking.Set(true) })
+							picker.renderAdd(p, busy)
 						})
 						ui.Box().Style(s.Grow(1))
 						uikit.Select(contact, contacts, p, uikit.SelectProps[threadContact]{Label: "Agent or bot", Size: theme.SizeSM, Disabled: busy, Text: func() string {
@@ -283,7 +303,10 @@ func (a *App) renderThreadLauncher(l *threadLauncher, p theme.Palette) {
 								}
 							}
 							return "Agent or bot"
-						}, OnChange: func(threadContact) { file.Set(false) }}).Style(s.MaxWidth(s.Percent(65)), s.BorderWidth(0), s.Background(s.Transparent))
+						}, OnChange: func(threadContact) {
+							picker.reset()
+							file.Set(false)
+						}}).Style(s.MaxWidth(s.Percent(65)), s.BorderWidth(0), s.Background(s.Transparent))
 						uikit.Button("", p, uikit.ButtonProps{Icon: icons.ArrowUp, Label: "Send", Tooltip: "Send", Variant: uikit.BtnPrimary, Disabled: blocked, Loading: busy}).Style(s.Radius(20)).OnClick(submit)
 					})
 				})
@@ -355,19 +378,28 @@ func renderRecentThreadProjects(choices func() threadProjectChoices, workspace *
 	width := row.Size()
 	stacked := func() bool { return width.Get().Width < 388 && len(projects()) > 1 }
 	row.Style(s.When(stacked, s.Direction(s.Vertical))).Children(func() {
+		mod := ui.Ctrl
+		if runtime.GOOS == "darwin" {
+			mod = ui.Cmd
+		}
+		ui.Shortcut(mod|ui.Shift, ui.KeyN, func() {
+			if !busy() {
+				pick("")
+			}
+		})
 		uikit.Button("Chat", p, uikit.ButtonProps{
-			Icon: icons.MessageSquare, Tooltip: "No project", Variant: uikit.BtnGhost, Size: theme.SizeSM,
+			Icon: icons.MessageSquare, Tooltip: "No project", Variant: uikit.BtnGhost, Size: theme.SizeSM, Hotkey: "mod+shift+n",
 			Active: func() bool { return workspace.Get() == "" }, Disabled: busy,
 		}).OnClick(func() { pick("") })
 		ui.Show(func() bool { return len(projects()) > 1 && !stacked() }, func() {
 			ui.Box().Style(s.Width(1), s.Height(16), s.Background(p.BorderSubtle))
 		})
 		capacity := func() int { return max(1, (int(width.Get().Width)-268)/120) }
-		renderThreadProjectSlots(choices, workspace, capacity, busy, p, pick, explicit, add)
+		renderThreadProjectSlots(choices, workspace, capacity, busy, p, pick, explicit, add, mod)
 	})
 }
 
-func renderThreadProjectSlots(choices func() threadProjectChoices, workspace *ui.Signal[string], capacity func() int, busy func() bool, p theme.Palette, pick, explicit func(string), add func()) {
+func renderThreadProjectSlots(choices func() threadProjectChoices, workspace *ui.Signal[string], capacity func() int, busy func() bool, p theme.Palette, pick, explicit func(string), add func(), mod ui.Modifiers) {
 	projects := func() []uikit.Option[string] { return choices().all }
 	ui.Row().Style(s.MinWidth(0), s.MaxWidth(s.Percent(100)), s.Gap(6), s.Align(s.Center)).Children(func() {
 		recent := func() []uikit.Option[string] {
@@ -382,18 +414,50 @@ func renderThreadProjectSlots(choices func() threadProjectChoices, workspace *ui
 			}
 			return slots
 		}
+		toggle := func(id string) {
+			if busy() {
+				return
+			}
+			if workspace.Peek() == id {
+				pick("")
+			} else {
+				pick(id)
+			}
+		}
+		keys := [...]ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9}
+		ui.DynamicOn(func() int { return min(len(recent()), len(keys)) }, func(n int) {
+			for i, key := range keys[:n] {
+				ui.Shortcut(mod, key, func() {
+					if slots := recent(); i < len(slots) {
+						toggle(slots[i].Value)
+					}
+				})
+			}
+		})
 		ui.For(recent, func(o uikit.Option[string]) string { return o.Value + "\x00" + o.Label }, func(o uikit.Option[string]) {
 			active := func() bool { return workspace.Get() == o.Value }
-			ui.Column().Style(s.MinWidth(0), s.MaxWidth(140), s.Shrink(1)).Children(func() {
-				uikit.Button(o.Label, p, uikit.ButtonProps{
-					Icon: icons.Folder, Variant: uikit.BtnGhost, Size: theme.SizeSM, Tooltip: o.Label,
-					Block: true, Active: active, Disabled: busy,
-				}).OnClick(func() {
-					if active() {
-						pick("")
-					} else {
-						pick(o.Value)
-					}
+			index := func() int {
+				return slices.IndexFunc(recent(), func(item uikit.Option[string]) bool { return item.Value == o.Value })
+			}
+			ui.ButtonBase().Label(o.Label).Tooltip(o.Label).Selected(active).Disabled(busy).
+				Style(s.Height(28), s.MinWidth(0), s.MaxWidth(154), s.Shrink(1), s.PaddingX(8), s.Gap(8), s.Radius(theme.RadiusMD), s.BorderWidth(1), s.BorderColor(p.BorderSubtle), s.Cursor(s.CursorPointer), s.Align(s.Center), s.Hover(s.Background(p.BgHover)), s.Checked(s.Background(p.BgSidebarActive), s.TextColor(p.TextPrimary), s.BorderColor(p.InputBorder))).
+				OnClick(func() { toggle(o.Value) }).Children(func() {
+				letters := []rune(strings.ToUpper(o.Label))
+				ui.DynamicOn(index, func(i int) {
+					ink := theme.SpaceColor(max(0, i))
+					ui.Box().Style(s.Width(16), s.Height(16), s.NoShrink(true), s.Radius(4), s.Background(ink.Alpha(.22)), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+						ui.Text(string(letters[:min(len(letters), 2)])).Style(s.FontSize(9), s.TextColor(ink))
+					})
+				})
+				ui.Text(o.Label).Style(s.Shrink(1), s.MinWidth(0), s.FontSize(theme.FontSM), s.SingleLine(true), s.Ellipsis("…"), s.TextColor(p.TextPrimary))
+				ui.Show(active, func() {
+					ui.Icon(icons.Close).Style(s.Width(13), s.Height(13), s.NoShrink(true), s.TextColor(p.TextPrimary))
+				}, func() {
+					ui.DynamicOn(index, func(i int) {
+						if i >= 0 && i < 9 {
+							uikit.Hotkey("mod+"+strconv.Itoa(i+1), true, p)
+						}
+					})
 				})
 			})
 		})

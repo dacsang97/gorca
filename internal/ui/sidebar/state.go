@@ -22,6 +22,7 @@ type State struct {
 	// threadFolds are the status sections of Threads toggled from their default.
 	threadFolds    map[threadGroup]bool
 	threadSections map[string]bool
+	threadExpanded map[string]bool
 
 	optionsOpen, statusOpen   *ui.Signal[bool]
 	threadDisplayOpen         *ui.Signal[bool]

@@ -14,10 +14,46 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestThreadExpandedSectionKeepsAttention(t *testing.T) {
+	s := NewState()
+	s.ThreadsView = true
+	rows := []Thread{}
+	for i, name := range []string{"A", "B", "C", "D", "E", "F", "G", "H", "I", "J"} {
+		rows = append(rows, Thread{ThreadHome: true, Agent: state.AgentItem{Name: name, SessionID: name, Unread: name == "I"}, Latest: time.Unix(int64(100-i), 0)})
+	}
+	tt := newTester(t, func() {
+		Render(s, nil, withSnap(state.Snapshot{}, Callbacks{Palette: theme.Dark, LoadThreads: func([]MachineCatalog) ([]Thread, bool) { return rows, false }, ActiveSessionID: func() string { return "J" }}))
+	}, 320, 840)
+	tt.Frame()
+	for _, name := range []string{"I", "J"} {
+		if _, ok := tt.Find("Open thread: " + name); !ok {
+			t.Fatal("hidden active or unread conversation", tt.Texts())
+		}
+	}
+	if _, ok := tt.Find("Open thread: G"); ok {
+		t.Fatal("group not capped", tt.Texts())
+	}
+	if err := tt.Click("Show more"); err != nil {
+		t.Fatal(err, tt.Texts())
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Open thread: G"); !ok {
+		t.Fatal("missing expanded conversation", tt.Texts())
+	}
+	if err := tt.Click("Show fewer"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Open thread: G"); ok {
+		t.Fatal("group not collapsed")
+	}
+}
+
 func TestThreadUnifiedSwitchAndCustomWake(t *testing.T) {
 	s := NewState()
+	const title = "Fix the failing totals in the checkout summary"
 	rows := []Thread{
-		{ThreadHome: true, Agent: state.AgentItem{Name: "Design review", SessionID: "a", Provider: "codex", Urgency: state.UrgencyDone}},
+		{ThreadHome: true, Agent: state.AgentItem{Name: title, SessionID: "a", Provider: "codex", Urgency: state.UrgencyDone}},
 		{ThreadHome: true, Agent: state.AgentItem{Name: "Audio prototype", SessionID: "b", Provider: "omp", Urgency: state.UrgencyWorking}},
 		{Agent: state.AgentItem{Name: "Release checklist", SessionID: "c", WorktreeID: "wt", Provider: "omp", Urgency: state.UrgencyBlocked}, WorkspaceName: "Website"},
 	}
@@ -33,7 +69,7 @@ func TestThreadUnifiedSwitchAndCustomWake(t *testing.T) {
 				}))
 			})
 		})
-	}, 800, 680)
+	}, 1280, 900)
 	tt.Frame()
 	click := func(label string) {
 		t.Helper()
@@ -73,7 +109,7 @@ func TestThreadUnifiedSwitchAndCustomWake(t *testing.T) {
 	if _, ok := tt.Find("Mark as done: Release checklist"); ok {
 		t.Fatal("a pending question can be archived")
 	}
-	click("Snooze: Design review")
+	click("Snooze: " + title)
 	for _, label := range []string{"15 minutes", "1 hour", "3 hours", "Tomorrow"} {
 		if !tt.HasText(label) {
 			t.Fatalf("missing %s: %v", label, tt.Texts())
@@ -83,18 +119,32 @@ func TestThreadUnifiedSwitchAndCustomWake(t *testing.T) {
 	tt.Advance(time.Second)
 	tt.Frame()
 	capture("custom-wake")
+	tomorrow := threadMorning(time.Now(), false)
+	if !threadWakeTime(s.threadSnooze.day.Peek(), s.threadSnooze.clock.Peek().Format("15:04"), time.Now()).Equal(tomorrow) {
+		t.Fatal("expected tomorrow morning")
+	}
+	if err := tt.Focus(tomorrow.Format("2006-01-02")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(0, ui.KeyRight)
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
 	click("Snooze")
-	if !tt.HasText("Snoozed") || tt.HasText("Open thread: Design review") {
+	if got := s.ThreadChoiceFor(rows[0], time.Now()).SnoozedUntil; got != tomorrow.AddDate(0, 0, 1).UnixMilli() {
+		t.Fatalf("arrow navigation picked %v", time.UnixMilli(got))
+	}
+	if !tt.HasText("Snoozed") || tt.HasText("Open thread: "+title) {
 		t.Fatal(tt.Texts())
 	}
 	click("Expand Snoozed threads")
-	click("Wake thread: Design review")
-	click("Open thread: Design review")
+	click("Wake thread: " + title)
+	click("Open thread: " + title)
 	if opened != "a" {
 		t.Fatalf("woke wrong conversation: %s", opened)
 	}
 	click("Show Workspaces")
-	if s.ThreadsView || !tt.HasText("Design review") || !tt.HasText("Audio prototype") {
+	if s.ThreadsView || !tt.HasText(title) || !tt.HasText("Audio prototype") {
 		t.Fatal(tt.Texts())
 	}
 }

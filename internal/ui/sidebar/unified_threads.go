@@ -64,8 +64,14 @@ func (l *threadList) sectionLabel(label string) {
 		l.s.threadSections[key] = !l.s.threadSections[key]
 		l.s.Rev.Touch()
 	}).Children(func() {
-		ui.Row().Style(fillWidth, style.Align(style.Center)).Children(func() {
-			ui.Text(label).Style(grow, oneLine, style.FontSize(theme.FontSM), weight(theme.WeightSemibold), style.TextColor(l.p.TextSecondary))
+		ui.Row().Style(fillWidth, style.Align(style.Center), style.Gap(6)).Children(func() {
+			if cmp.Or(l.s.ThreadGroupBy, "Project") == "Project" && label != "No project" {
+				letters := []rune(strings.ToUpper(label))
+				ui.Box().Style(size(16, 16), centered, style.Radius(4), style.Background(l.p.Accent.Alpha(.2))).Children(func() {
+					ui.Text(string(letters[:min(2, len(letters))])).Style(style.FontSize(9), style.TextColor(l.p.TextSecondary))
+				})
+			}
+			ui.Text(label).Style(style.Shrink(1), oneLine, style.FontSize(theme.FontSM), weight(theme.WeightSemibold), style.TextColor(l.p.TextSecondary))
 			ui.Icon(chevronGlyph(expanded)).Style(size(12, 12), style.TextColor(l.p.TextMuted))
 		})
 	})
@@ -180,6 +186,24 @@ func (l *threadList) unifiedRows(threads bool, focused func() bool, tabs *ui.Mem
 		ui.ScrollView().Key("unified-threads").Style(fillWidth, style.MinHeight(0), frame, style.PaddingBottom(4)).Children(func() {
 			ui.Show(func() bool { return !hasRows() }, l.notice)
 			ui.For(order, func(r threadRef) threadRef { return r }, func(ref threadRef) {
+				if ref.more {
+					key := l.s.threadSectionKey(ref.section)
+					ui.ButtonBase().Style(fillWidth, style.Padding(6, 16), pointer, hoverFill(l.p.BgHover)).OnClick(func() {
+						if l.s.threadExpanded == nil {
+							l.s.threadExpanded = map[string]bool{}
+						}
+						l.s.threadExpanded[key] = !l.s.threadExpanded[key]
+						l.s.Rev.Touch()
+					}).Children(func() {
+						ui.Text(track(l.view, func() string {
+							if l.s.threadExpanded[key] {
+								return "Show fewer"
+							}
+							return "Show more"
+						})).Style(grow, style.TextColor(l.p.TextMuted), style.FontSize(theme.FontSM))
+					})
+					return
+				}
 				if ref.section != "" {
 					l.sectionLabel(ref.section)
 					return

@@ -109,6 +109,7 @@ type threadRef struct {
 	header  bool
 	group   threadGroup // of a header
 	section string
+	more    bool
 }
 
 // ThreadDisplay is what a thread's row shows, as Orca's Thread display menu has it. The zero value
@@ -234,6 +235,9 @@ func (v *view) newThreadList() *threadList {
 			m.rows[ref] = row
 			m.order = append(m.order, ref)
 			m.targets = append(m.targets, ref)
+		}
+		if st.ThreadsView && !st.LegacySidebar && !m.searching && st.ThreadGroupBy != "None" {
+			l.capSections(&m)
 		}
 		return m
 	}, never)
@@ -564,7 +568,7 @@ type threadView struct {
 	urgency                                  state.Urgency
 	badge                                    avatarKey
 	active, pending, closed, closable        bool
-	deletable                                bool
+	deletable, failed                        bool
 	done, snoozed, unread                    bool
 	hasBadge, icon, time, mark               bool
 }
@@ -640,6 +644,7 @@ func (l *threadList) threadView(ref threadRef) threadView {
 		return t
 	}
 	t.urgency = row.urgency()
+	t.failed = agentFailed(&a)
 	t.active = workspaceVisible(l.cb) && a.MachineID == activeMachineID(machines) && (a.SessionID != "" && a.SessionID == get(l.cb.ActiveSessionID) ||
 		a.TerminalHandle != "" && a.TerminalHandle == get(l.cb.ActiveTerminalHandle))
 	if a.TerminalHandle != "" {
@@ -782,15 +787,14 @@ func (l *threadList) threadRow(ref threadRef) {
 		card := ui.ButtonBase().Label(func() string { t := now.Get(); return t.verb + ": " + t.title }).
 			Description(func() string { return now.Get().context }).
 			Disabled(func() bool { return now.Get().pending }).Selected(active).
-			Style(grow, style.Height(func() float32 {
-				height := theme.ControlMD
+			Style(grow, style.Dynamic(func() style.Attr {
+				if !l.s.LegacySidebar {
+					return style.Of(style.PaddingY(7), style.MinHeight(34))
+				}
 				if twoLines() {
-					height = 44
+					return style.Height(44)
 				}
-				if now.Get().projectName != "" {
-					height += 16
-				}
-				return height
+				return style.Height(theme.ControlMD)
 			}), style.Justify(style.Center), style.Radius(theme.RadiusMD), style.PaddingLeft(8), style.PaddingRight(6), pointer, theme.ButtonTransition,
 				hoverFill(p.BgHover), chosen(active, p)).
 			ContextMenu(func(m *ui.Menu) {
@@ -834,13 +838,11 @@ func (l *threadList) threadRow(ref threadRef) {
 				}
 			}).
 			OnClick(func() { act(cb.OnOpenThread) }).Children(func() {
+			if !l.s.LegacySidebar {
+				l.detailedThread(now.Get)
+				return
+			}
 			ui.Column().Style(fillWidth, style.Gap(1)).Children(func() {
-				ui.Show(func() bool { return now.Get().projectName != "" }, func() {
-					ui.Row().Style(fillWidth, style.Gap(6), style.Height(16), style.Align(style.Center)).Children(func() {
-						ui.Icon(icons.Folder).Style(size(13, 13), style.TextColor(p.TextMuted))
-						ui.Text(func() string { return now.Get().projectName }).Style(grow, oneLine, style.FontSize(theme.FontXS), style.TextColor(p.TextMuted))
-					})
-				})
 				ui.Row().Style(fillWidth, style.Gap(7), style.Align(style.Start)).Children(func() {
 					// The marks sit on the title's line.
 					lead := style.Of(style.Height(18), style.NoShrink(true), centered)
@@ -863,9 +865,6 @@ func (l *threadList) threadRow(ref threadRef) {
 						ui.Row().Style(fillWidth, style.Height(18), style.Gap(6), style.Align(style.Center)).Children(func() {
 							ui.Text(title).Style(grow, style.FontSize(theme.FontSM), oneLine,
 								style.TextColor(p.TextPrimary), style.When(quiet, style.TextColor(p.TextSecondary)), style.When(active, weight(theme.WeightMedium)))
-							ui.Show(func() bool { return now.Get().review != "" }, func() {
-								ui.Icon(icons.Branch).Style(size(14, 14), style.TextColor(p.TextMuted)).Tooltip(func() string { return "Pull request: " + now.Get().review })
-							})
 							// The time and the status give their place to the close button under the pointer.
 							yields := style.When(func() bool { return !now.Get().pending }, style.GroupHover(style.Opacity(0)))
 							ui.Show(func() bool { return now.Get().time }, func() {
