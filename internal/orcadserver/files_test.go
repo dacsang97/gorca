@@ -22,6 +22,48 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
+func TestFileSearchPathsPrioritizesLiteralPath(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "sub", "note.txt"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cat := catalog{repos: []orcarpc.RepoInfo{{Path: root, ID: "folder", Kind: "folder"}}}
+	assertFirst := func(t *testing.T, query string) {
+		t.Helper()
+		out, rpcErr := cat.dispatchFiles(t.Context(), nil, localrpc.Request{
+			Method: "files.searchPaths",
+			Params: mustJSON(map[string]any{"worktree": "id:folder::" + root, "query": query, "limit": 1}),
+		})
+		if rpcErr != nil {
+			t.Fatal(rpcErr)
+		}
+		got := mustJSON(out)
+		if string(got) != `{"files":[{"relativePath":"sub/note.txt"}]}` {
+			t.Fatalf("search %q = %s, want only sub/note.txt", query, got)
+		}
+	}
+
+	t.Run("dot prefix", func(t *testing.T) {
+		assertFirst(t, "./sub/note.txt")
+	})
+	t.Run("case collision", func(t *testing.T) {
+		variant, err := os.OpenFile(filepath.Join(root, "sub", "Note.txt"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if errors.Is(err, os.ErrExist) {
+			t.Skip("case-insensitive filesystem")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := variant.Close(); err != nil {
+			t.Fatal(err)
+		}
+		assertFirst(t, "sub/note.txt")
+	})
+}
+
 func TestBOMUTF16FilePreviewAndGuardedWrite(t *testing.T) {
 	root := t.TempDir()
 	cat := catalog{repos: []orcarpc.RepoInfo{{Path: root, ID: "folder", Kind: "folder"}}}
