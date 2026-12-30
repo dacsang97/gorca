@@ -38,6 +38,7 @@ type Callbacks struct {
 	OnRefresh                  func()
 	OnSelect                   func(botID string)
 	LiveChat                   func(Chat) Chat
+	HostUnavailable            func(machineID string) string
 	OnRevealAsk                func(Bot, Chat) // brings the open prompt of a chat being opened into view
 	OnTab                      func(tab int)
 	RenderFiles                func(Bot)

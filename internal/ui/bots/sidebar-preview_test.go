@@ -52,7 +52,7 @@ func TestSidebarPinOrder(t *testing.T) {
 }
 
 func TestSidebarHoverNeedsYou(t *testing.T) {
-	for _, mode := range []string{"row", "face", "item", "chat", "items-only", "worker"} {
+	for _, mode := range []string{"row", "face", "item", "chat", "items-only", "worker", "availability"} {
 		t.Run(mode, func(t *testing.T) {
 			s := NewState()
 			s.SetBots([]Bot{{ID: "a", Name: "Atlas", Avatar: "mascot:E1"}, {ID: "b", Name: "Scout", Avatar: "mascot:A1"}})
@@ -68,6 +68,17 @@ func TestSidebarHoverNeedsYou(t *testing.T) {
 			s.Panel.folded = map[string]bool{"Needs you": true}
 			active := false
 			cb := Callbacks{Palette: theme.Dark, OnSelect: func(id string) { s.SelectedID = id }, OnOpen: func() { active = true }}
+			hostState := ui.NewSignal("")
+			if mode == "availability" {
+				b := s.byID("b")
+				b.MachineID, b.MachineName = "remote", "Studio"
+				cb.HostUnavailable = func(machine string) string {
+					if machine == "remote" {
+						return hostState.Get()
+					}
+					return ""
+				}
+			}
 			tt := ui.NewTester(func() {
 				v := newView(s, cb)
 				ui.Row().Style(fill, style.Height(style.Fill), style.Background(theme.Dark.BgPanel)).Children(func() {
@@ -84,6 +95,27 @@ func TestSidebarHoverNeedsYou(t *testing.T) {
 			settle(tt)
 			if active || !tt.HasText("2 things need you") || !tt.HasText(choose(mode == "items-only", "Idle", "Working")) || !tt.HasText("Scout") {
 				t.Fatal(tt.Texts())
+			}
+			if mode == "availability" {
+				for _, state := range []string{"Connecting", "Offline", "Paused", "Working"} {
+					s.byID("b").Paused = state == "Paused"
+					hostState.Set(choose(state == "Offline" || state == "Connecting", state, ""))
+					s.Rev.Touch()
+					settle(tt)
+					_, review := tt.Find("Review")
+					_, home := tt.Find("Open Scout’s Home")
+					if !home || !tt.HasText(state) || review != (state == "Working") {
+						t.Fatalf("state %s, home=%v review=%v: %v", state, home, review, tt.Texts())
+					}
+				}
+				hostState.Set("Offline")
+				settle(tt)
+				clicker(t, tt)("Open Scout’s Home")
+				if !active || !tt.Focused("Bot Home items") || !s.Collapsed["b"] {
+					t.Fatal(tt.Texts())
+				}
+				checkReactive(t, tt)
+				return
 			}
 			if mode == "worker" {
 				d := s.Details["b"]

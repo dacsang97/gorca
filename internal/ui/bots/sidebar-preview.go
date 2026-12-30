@@ -24,14 +24,14 @@ type botPreview struct {
 func (e sidebarEntry) preview() botPreview {
 	status := "Idle"
 	switch {
+	case e.bot.Paused:
+		status = "Paused"
 	case e.attention:
 		status = "Needs you"
 	case e.unread:
 		status = "Unread"
 	case e.running:
 		status = "Working"
-	case e.bot.Paused:
-		status = "Paused"
 	}
 	return botPreview{id: e.bot.ID, name: e.bot.Name, status: status, face: faceOf(e.bot), pinned: e.pin >= 0, attention: e.attention, running: e.running, waiting: e.waiting}
 }
@@ -74,6 +74,28 @@ func (v *view) previewCard(anchor ui.Element, id string, get func() botPreview, 
 	ui.PopoverBase(anchor, open, func(panel ui.Element) {
 		uikit.StyleMenuPopup(panel, 360, p)
 		bot := v.aboutID(id)
+		host := func() string {
+			b := bot.bot()
+			return cmp.Or(b.MachineName, b.MachineID, "This computer")
+		}
+		down := ui.NewMemo(func() string {
+			if v.cb.HostUnavailable != nil {
+				return v.cb.HostUnavailable(bot.bot().MachineID)
+			}
+			return ""
+		})
+		status := ui.NewMemo(func() string {
+			switch {
+			case down.Get() != "":
+				return down.Get()
+			case bot.bot().Paused:
+				return "Paused"
+			case get().running:
+				return "Working"
+			default:
+				return "Idle"
+			}
+		})
 		showHome := func(needs bool) {
 			closeCard()
 			v.openBot(id)
@@ -86,12 +108,13 @@ func (v *view) previewCard(anchor ui.Element, id string, get func() botPreview, 
 			delete(d.folded, "Needs you")
 		}
 		ui.OnCleanup(func() { overPanel = false })
-		panel.Key("bot-preview-"+id).OnHover(func(in bool) { overPanel = in; hover() }).Style(style.Padding(12), style.Gap(9), style.Background(p.BgPanel))
+		win := c.Size()
+		panel.Key("bot-preview-"+id).OnHover(func(in bool) { overPanel = in; hover() }).Style(style.MaxWidth(func() float32 { return max(0, win.Get().Width-16) }), style.Padding(12), style.Gap(10), style.Background(p.BgPanel))
 		ui.Row().Style(fill, style.Align(style.Center), style.Gap(9)).Children(func() {
 			v.botFace(func() face { return get().face }, 40).Style(style.Radius(theme.RadiusMD))
 			ui.Column().Style(grow, style.Gap(3)).Children(func() {
 				ui.Row().Style(fill, style.Gap(5), style.Align(style.Center)).Children(func() {
-					ui.Icon(func() *ui.SVG { return choose(bot.bot().MachineID == "", icons.Desktop, icons.Server) }).Style(square(12), style.TextColor(p.TextMuted))
+					ui.Icon(func() *ui.SVG { return choose(bot.bot().MachineID == "", icons.Desktop, icons.Server) }).Label(func() string { return "Runs on " + host() }).Tooltip(host).Style(square(12), style.TextColor(p.TextMuted))
 					ui.Text(func() string { return get().name }).Style(grow, oneLine, semibold, style.FontSize(theme.FontBase), style.TextColor(p.TextPrimary)).Tooltip(func() string {
 						if desc := bot.bot().Specialty; desc != "" {
 							return get().name + "\n" + desc
@@ -99,20 +122,27 @@ func (v *view) previewCard(anchor ui.Element, id string, get func() botPreview, 
 						return get().name
 					})
 				})
-				ui.Row().Style(style.Align(style.Center), style.Gap(5)).Children(func() {
-					ui.Box().Style(square(8), style.Radius(4), style.BorderWidth(1), style.BorderColor(p.TextMuted))
-					ui.Text(func() string {
-						if bot.bot().Paused {
-							return "Paused"
-						}
-						if get().running {
-							return "Working"
-						}
-						return "Idle"
-					}).Style(v.small(p.TextMuted))
+				ui.Row().Tooltip(status.Get).Style(fill, style.Align(style.Center), style.Gap(6)).Children(func() {
+					ui.Box().Style(square(12), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+						ui.DynamicOn(status.Get, func(state string) {
+							switch state {
+							case "Paused":
+								ui.Icon(icons.Pause).Style(square(12), style.TextColor(p.TextMuted))
+							case "Working", "Connecting", "Connecting…":
+								uikit.Spinner(12, p.TextSecondary)
+							case "Idle":
+								ui.Box().Style(square(8), style.Radius(4), style.BorderWidth(1), style.BorderColor(p.TextMuted))
+							default:
+								ui.Icon(icons.Plug).Style(square(12), style.TextColor(p.TextMuted))
+							}
+						})
+					})
+					ui.Text(status.Get).Style(grow, oneLine, v.small(p.TextMuted))
 				})
 			})
-			v.panelIcon("Open bot home", icons.House, func() { showHome(false) })
+			ui.DynamicOn(func() string { return get().name }, func(name string) {
+				v.panelIcon("Open "+name+"’s Home", icons.House, func() { showHome(false) })
+			})
 		})
 		activity := ui.NewMemo(func() string {
 			b := bot.bot()
@@ -127,20 +157,14 @@ func (v *view) previewCard(anchor ui.Element, id string, get func() botPreview, 
 					}
 				}
 			}
-			if b.MachineName != "" && line != "" {
-				return b.MachineName + " · " + line
-			}
-			if line == "" {
-				return b.MachineName
-			}
 			return line
 		})
 		ui.Show(func() bool { return get().waiting == 0 && activity.Get() != "" }, func() {
 			ui.Text(activity.Get).Style(fill, oneLine, v.small(p.TextSecondary))
 		})
-		ui.Show(func() bool { return get().waiting > 0 }, func() {
+		ui.Show(func() bool { return down.Get() == "" && !bot.bot().Paused && get().waiting > 0 }, func() {
 			theme.HDivider(p.BorderSubtle)
-			ui.Column().Style(fill, style.Gap(2)).Children(func() {
+			ui.Column().Style(fill, style.Gap(6)).Children(func() {
 				ui.ButtonBase().Key("bot-preview-view-"+id).Label("Review").Style(fill, style.Cursor(style.CursorPointer), style.Radius(theme.RadiusSM), v.hoverFill()).OnClick(func() { v.change(func() { showHome(false) }) }).Children(func() {
 					ui.Row().Style(fill, style.Align(style.Center), style.Gap(4), style.Padding(2, 0)).Children(func() {
 						ui.Text(func() string {
@@ -148,7 +172,7 @@ func (v *view) previewCard(anchor ui.Element, id string, get func() botPreview, 
 								return "1 thing needs you"
 							}
 							return fmt.Sprintf("%d things need you", get().waiting)
-						}).Style(grow, medium, style.FontSize(theme.FontBase), style.TextColor(p.TextPrimary))
+						}).Style(grow, medium, v.small(p.TextPrimary))
 						ui.Text("Review").Style(v.small(p.TextSecondary))
 						ui.Icon(icons.ArrowRight).Style(square(12), style.TextColor(p.TextSecondary))
 					})
@@ -171,9 +195,8 @@ func (v *view) previewCard(anchor ui.Element, id string, get func() botPreview, 
 					ui.ButtonBase().Label(summary).Style(fill, style.Cursor(style.CursorPointer), v.hoverFill(), style.Radius(theme.RadiusSM)).
 						OnClick(func() { expanded.Set(!expanded.Peek()) }).Children(func() {
 						ui.Row().Style(fill, style.Gap(6), style.Align(style.Center), style.Padding(3, 0)).Children(func() {
-							ui.Icon(icons.Layers).Style(square(12), style.TextColor(p.TextSecondary))
-							ui.Text(summary).Style(grow, oneLine, v.small(p.TextSecondary))
-							ui.Icon(chevron(expanded.Get)).Style(square(12), style.TextColor(p.TextMuted))
+							ui.Icon(previewInbox).Style(square(12), style.TextColor(p.TextSecondary))
+							ui.Text(summary).Style(grow, oneLine, v.small(p.TextPrimary))
 						})
 					})
 					ui.Show(expanded.Get, func() { bot.pendingPreview(showHome, closeCard, true) })
@@ -182,6 +205,8 @@ func (v *view) previewCard(anchor ui.Element, id string, get func() botPreview, 
 		})
 	}, place)
 }
+
+var previewInbox = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 12 7 4h10l4 8v8H3zM3 12h5l2 3h4l2-3h5"/></svg>`))
 
 type previewRequest struct {
 	key, title, hint string
@@ -200,7 +225,7 @@ func (d *Detail) extraNeeds(chats []Chat, emit func(previewRequest)) int {
 		}
 		n++
 		if emit != nil {
-			emit(previewRequest{key: "sign-in-" + tool.Name, title: tool.Name, hint: "Needs you to sign in", icon: icons.Shield, tools: true})
+			emit(previewRequest{key: "sign-in-" + tool.Name, title: tool.Name, hint: "Needs you to sign in", icon: icons.TriangleAlert, tools: true})
 		}
 	}
 	for _, w := range d.Work {
@@ -315,7 +340,13 @@ func (v *view) pendingPreview(showHome func(bool), closeCard func(), items bool)
 			Style(fill, style.Cursor(style.CursorPointer), theme.MenuItemTransition, style.Radius(theme.RadiusSM), v.hoverFill()).
 			OnClick(func() { v.change(open) }).Children(func() {
 			ui.Row().Style(fill, style.Gap(6), style.Padding(3, 2), style.Align(style.Center)).Children(func() {
-				ui.Icon(row.Peek().icon).Style(square(12), style.TextColor(v.p.TextMuted))
+				ink := v.p.AgentQuestion
+				if row.Peek().item != 0 {
+					ink = v.p.TextMuted
+				} else if row.Peek().icon == icons.TriangleAlert {
+					ink = v.p.DangerText
+				}
+				ui.Icon(row.Peek().icon).Style(square(12), style.TextColor(ink))
 				ui.Text(title).Style(grow, oneLine, v.small(v.p.TextPrimary))
 				ui.Show(func() bool { return row.Get().hint != "" }, func() {
 					ui.Text(func() string { return "· " + row.Get().hint }).Style(style.MaxWidth(178), oneLine, v.small(v.p.TextMuted))

@@ -1090,6 +1090,19 @@ func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 		}
 	}
 	return bots.Callbacks{
+		HostUnavailable: func(machineID string) string {
+			a.rev.Track()
+			a.mu.RLock()
+			defer a.mu.RUnlock()
+			if machineID == a.activeMachineID && a.client != nil {
+				return ""
+			}
+			status := a.machineCatalogs[machineID].Status
+			if status == "Connected" {
+				return ""
+			}
+			return status
+		},
 		RenderCloudWebhooksNotice: a.renderCloudWebhooksNotice,
 		RenderCloudWebhook:        a.renderCloudWebhook,
 		LoadWebhookCalls: func(b bots.Bot, hookID string, finish func([]bots.HookCall, error)) {
