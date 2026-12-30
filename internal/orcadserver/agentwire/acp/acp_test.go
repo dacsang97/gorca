@@ -692,6 +692,12 @@ func TestPromptEndings(t *testing.T) {
 	}{
 		{"cancelled", OMP, `"result":{"stopReason":"cancelled"}`, agentwire.Cancelled, ""},
 		{"refusal", OMP, `"result":{"stopReason":"refusal"}`, agentwire.Failed, "refused"},
+		{"throttled stop", OMP, `"result":{"stopReason":"rate_limit"}`, agentwire.Failed, "rate limit"},
+		{"failed stop", OMP, `"result":{"stopReason":"error"}`, agentwire.Failed, "reported an error"},
+		{"throttled request", OMP, `"error":{"code":429,"message":"Too many requests"}`, agentwire.Failed, "Too many requests"},
+		{"spent allowance", OMP, `"error":{"code":429,"message":"subscription:free-usage-exhausted"}`, agentwire.Failed, "free usage allowance"},
+		{"spent balance", OMP, `"error":{"code":-32603,"message":"Payment required","data":{"http_status":402,"message":"usage balance exhausted"}}`, agentwire.Failed, "usage balance"},
+		{"conflicting balance", OMP, `"error":{"code":-32603,"message":"Throttled","data":{"http_status":429,"message":"usage balance exhausted"}}`, agentwire.Failed, "Throttled"},
 		{"max tokens", Antigravity, `"result":{"stopReason":"max_tokens"}`, agentwire.Failed, "output limit"},
 		{"max requests", OMP, `"result":{"stopReason":"max_turn_requests"}`, agentwire.Failed, "limit of model requests"},
 		{"error details", OMP, `"error":{"code":-32603,"message":"Internal error","data":{"details":"Provider request failed: overloaded"}}`, agentwire.Failed, "Provider request failed: overloaded"},

@@ -454,6 +454,12 @@ func (d *driver) stopped(reason, failure string) (agentwire.Outcome, string) {
 	if failure != "" {
 		return agentwire.Failed, failure
 	}
+	switch reason {
+	case "rate_limit":
+		return agentwire.Failed, name + " hit a rate limit. Try again later."
+	case "error":
+		return agentwire.Failed, name + " reported an error."
+	}
 	return agentwire.Completed, ""
 }
 
@@ -467,10 +473,34 @@ func (d *driver) promptError(e *rpcError) string {
 		return "OMP is still busy with the previous request. Try again."
 	case omp && e.Code == codeInternal && strings.HasPrefix(dataText(e.Data, "details"), "No API key found for "):
 		return sentence(detail) + " Run `omp` in a terminal and use /login."
-	case detail == "":
+	}
+
+	var data struct {
+		Status  int    `json:"http_status"`
+		Message string `json:"message"`
+	}
+	decode(e.Data, &data)
+	words := strings.TrimSpace(data.Message)
+	if words == "" {
+		words = detail
+	}
+	status := data.Status
+	if status == 0 {
+		status = e.Code
+	}
+	// A 429 alone is throttling, not proof that the account is out of credit.
+	switch {
+	case (status == 429 || status == codeBusy) && strings.Contains(words, "subscription:free-usage-exhausted"):
+		return d.dialect.name() + " has exhausted its free usage allowance."
+	case status == 402 && strings.HasPrefix(strings.ToLower(words), "usage balance exhausted"):
+		return d.dialect.name() + " has exhausted its usage balance."
+	case detail != "":
+		return detail
+	case status == 429:
+		return d.dialect.name() + " hit a rate limit. Try again later."
+	default:
 		return d.dialect.name() + " reported an error."
 	}
-	return detail
 }
 
 func usageOf(raw json.RawMessage) *agentwire.Usage {
