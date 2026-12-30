@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.38.0](https://github.com/dacsang97/gorca/compare/v0.37.0...v0.38.0) (2026-12-30)
+
+
+### Features
+
+* **bots:** keep delegated work and owner decisions connected across devices ([#424](https://github.com/dacsang97/gorca/issues/424)) ([7614668](https://github.com/dacsang97/gorca/commit/7614668a506ac11e699e513a79bd9018121b81fa)), refs [#423](https://github.com/dacsang97/gorca/issues/423)
+
+
+### Bug Fixes
+
+* **cli:** explain where to manage pairing for a selected server ([#422](https://github.com/dacsang97/gorca/issues/422)) ([402e299](https://github.com/dacsang97/gorca/commit/402e2998c246d92534fb64e462db0507a36176f2))
+
 ## [0.37.0](https://github.com/dacsang97/gorca/compare/v0.36.0...v0.37.0) (2026-12-30)
 
 
