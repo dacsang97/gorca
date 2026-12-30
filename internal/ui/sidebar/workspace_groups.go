@@ -86,7 +86,7 @@ func (s *State) workspaceRows(m *MachineCatalog, host string, f projectFilter) (
 	}
 	total = 0
 	for _, wt := range m.Spaces {
-		if !wt.Archived && (host == "" || wt.HostKind == "" || wt.HostKind == host) {
+		if !wt.Archived && !IsThreadHome(wt) && (host == "" || wt.HostKind == "" || wt.HostKind == host) {
 			total++
 		}
 	}

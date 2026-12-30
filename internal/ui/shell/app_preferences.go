@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -87,7 +88,10 @@ func (a *App) saveAppPreferences() {
 	hideAuto := false
 	hideBots := true
 	if a.Sidebar != nil {
-		filters = &a.Sidebar.Preferences
+		snapshot := a.Sidebar.Preferences
+		snapshot.ThreadChoices = maps.Clone(snapshot.ThreadChoices)
+		snapshot.ActivityCleared = maps.Clone(snapshot.ActivityCleared)
+		filters = &snapshot
 		hideAuto = a.Sidebar.HideAutomationWorkspaces
 		hideBots = a.Sidebar.HideBotWorkspaces
 	}

@@ -14,6 +14,83 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/sidebar"
 )
 
+func TestThreadHomeLaunchAndProjectRouting(t *testing.T) {
+	for _, tc := range []struct {
+		name, selected, workspace, preferred, wantAgent string
+	}{
+		{"Home", "", "folder:shared", "codex", "codex"},
+		{"project", "repo::/checkout", "repo::/checkout", "missing", "omp"},
+		{"ordinary folder", "folder:mine", "folder:mine", "disabled", "omp"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := newTestLocalClient(t, func(_ context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
+				var params map[string]any
+				_ = json.Unmarshal(req.Params, &params)
+				switch req.Method {
+				case "agentSession.agents":
+					return []map[string]any{{"agent": "disabled", "available": false}, {"agent": "omp"}, {"agent": "codex"}}, nil
+				case "settings.get":
+					return map[string]any{"settings": map[string]string{"defaultTuiAgent": tc.preferred}}, nil
+				case "folderWorkspace.create":
+					if tc.selected == "" && params["projectGroupId"] == "orca:thread-home" {
+						return map[string]any{"folder": map[string]string{"id": "shared"}}, nil
+					}
+				case "agentSession.create":
+					if params["worktree"] == "id:"+tc.workspace && params["agent"] == tc.wantAgent {
+						return map[string]any{"ok": true, "value": map[string]string{"sessionId": "new-chat"}}, nil
+					}
+				}
+				return nil, &orcarpc.RPCError{Code: "unexpected_call", Message: req.Method + ": " + string(req.Params)}
+			})
+			defer host.Close()
+			chat, err := createThread(t.Context(), host, tc.selected)
+			if err != nil || chat.SessionID != "new-chat" || chat.WorktreeID != tc.workspace || chat.Agent != tc.wantAgent {
+				t.Fatalf("created %+v, error %v", chat, err)
+			}
+		})
+	}
+}
+
+func TestThreadHomeStaysInHistoryAcrossMachineSwitch(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	app.activeMachineID = "remote"
+	queued := make(chan func(), 4)
+	app.PostUI = func(fn func()) { queued <- fn }
+	app.ConnectMachine = func(_ context.Context, machine string) (*orcarpc.Client, error) {
+		if machine != "" {
+			t.Errorf("selected local Home, connected to %q", machine)
+		}
+		return newTestLocalClient(t, func(_ context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
+			switch req.Method {
+			case "agentSession.agents":
+				return []orcarpc.RegisteredAgent{{Agent: "omp"}}, nil
+			case "folderWorkspace.create":
+				return map[string]any{"folder": map[string]string{"id": "shared"}}, nil
+			case "agentSession.create":
+				return map[string]any{"ok": true, "value": map[string]string{"sessionId": "new-chat"}}, nil
+			}
+			return nil, &orcarpc.RPCError{Code: "unexpected_call", Message: req.Method}
+		}), nil
+	}
+	app.OnActivateMachine = func(MachineActivation) { t.Error("late launch stole focus") }
+	app.startThread("", "")
+	app.settings.SwitchingMachine = true
+	for app.threads.starting.Load() {
+		select {
+		case fn := <-queued:
+			fn()
+		case <-time.After(3 * time.Second):
+			t.Fatal("launch did not finish")
+		}
+	}
+	m := sidebar.MachineCatalog{Spaces: []state.Worktree{{ID: "folder:shared", Path: "/data/profiles/default/threads/home"}}}
+	rows := map[sidebar.ThreadKey]sidebar.Thread{}
+	collectMachineThreads(rows, m, app.threads.history[""].rows, nil)
+	if !rows[sidebar.ThreadKey{Workspace: "folder:shared", Session: "new-chat"}].ThreadHome {
+		t.Fatalf("local Home chat missing from Threads: %+v", rows)
+	}
+}
+
 func TestThreadsKeepMachineIdentityAndPreferActualTabs(t *testing.T) {
 	const wt = "repo::/checkout"
 	live := &state.AgentItem{ID: "conversation", SessionID: "conversation", WorktreeID: wt, Name: "Live name", StateSince: time.Unix(10, 0)}

@@ -5,8 +5,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/sidebar"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 )
 
@@ -39,6 +41,33 @@ func TestAppPreferencesStayWithThisApp(t *testing.T) {
 	fresh.LoadAppPreferences()
 	if fresh.prefsLoaded.Load() {
 		t.Fatal("without a saved file, this computer's runtime may still supply the earlier choice once")
+	}
+}
+
+func TestThreadPreferencesSurviveRelaunch(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "gorca-preferences.json")
+	app := NewApp(state.NewStore(nil), nil, "")
+	app.PreferencesPath = path
+	now := time.Unix(123456, 0)
+	done := sidebar.Thread{Agent: state.AgentItem{MachineID: "mini", WorktreeID: "project", SessionID: "one"}}
+	later := done
+	later.Agent.SessionID = "two"
+	app.Sidebar.SetThreadDone(done, true)
+	app.Sidebar.SnoozeThread(later, now.Add(time.Hour))
+	app.Sidebar.ThreadsFolded = true
+	app.Sidebar.ThreadsHeight = 314
+	app.Sidebar.ThreadDisplay.HideWorkspace = true
+	app.saveAppPreferences()
+
+	next := NewApp(state.NewStore(nil), nil, "")
+	next.PreferencesPath = path
+	next.LoadAppPreferences()
+	s := next.Sidebar
+	if !s.ThreadsFolded || s.ThreadsHeight != 314 || !s.ThreadDisplay.HideWorkspace {
+		t.Fatalf("lost thread layout: %+v", s.Preferences)
+	}
+	if !s.ThreadChoiceFor(done, now).Done || s.ThreadChoiceFor(later, now).SnoozedUntil != now.Add(time.Hour).UnixMilli() {
+		t.Fatalf("lost thread choices: %+v", s.ThreadChoices)
 	}
 }
 

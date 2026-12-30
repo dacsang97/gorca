@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
@@ -29,6 +30,8 @@ type Thread struct {
 	Latest                     time.Time
 	Closed, Pending            bool
 	ThreadHome                 bool
+	Done                       bool
+	SnoozedUntil               int64
 }
 
 func (t Thread) Key() ThreadKey {
@@ -36,30 +39,20 @@ func (t Thread) Key() ThreadKey {
 	return ThreadKey{a.MachineID, a.WorktreeID, a.SessionID, a.TerminalHandle}
 }
 
-// threadGroup is a status section of Threads, in the order the sections show.
 type threadGroup uint8
 
 const (
-	threadsNeedYou threadGroup = iota
-	threadsWorking
+	threadsActive threadGroup = iota
+	threadsSnoozed
 	threadsDone
-	threadsIdle
-	threadsHistory
 	threadGroups
 )
 
 func (g threadGroup) title() string {
-	switch g {
-	case threadsNeedYou:
-		return urgencySectionTitle(state.UrgencyBlocked)
-	case threadsWorking:
-		return urgencySectionTitle(state.UrgencyWorking)
-	case threadsDone:
-		return urgencySectionTitle(state.UrgencyDone)
-	case threadsHistory:
-		return "History"
+	if g == threadsSnoozed {
+		return "Snoozed"
 	}
-	return urgencySectionTitle(state.UrgencyIdle)
+	return "Done"
 }
 
 func (t Thread) urgency() state.Urgency {
@@ -67,25 +60,23 @@ func (t Thread) urgency() state.Urgency {
 }
 
 func (t Thread) group() threadGroup {
-	if t.Closed {
-		return threadsHistory
-	}
-	switch t.urgency() {
-	case state.UrgencyBlocked:
-		return threadsNeedYou
-	case state.UrgencyWorking:
-		return threadsWorking
-	case state.UrgencyDone:
+	if t.Done {
 		return threadsDone
 	}
-	return threadsIdle
+	if t.SnoozedUntil != 0 {
+		return threadsSnoozed
+	}
+	return threadsActive
 }
 
-// orderThreads sorts by status section, then newest first.
+// Closed tabs and live chats share one timeline; only the owner's choices move rows out.
 func orderThreads(rows []Thread) {
 	slices.SortFunc(rows, func(a, b Thread) int {
 		if n := cmp.Compare(a.group(), b.group()); n != 0 {
 			return n
+		}
+		if a.SnoozedUntil != b.SnoozedUntil {
+			return cmp.Compare(a.SnoozedUntil, b.SnoozedUntil)
 		}
 		if n := b.Latest.Compare(a.Latest); n != 0 {
 			return n
@@ -139,12 +130,11 @@ type threadsModel struct {
 	counts   [threadGroups]int
 	// searching reports a filter, which shows every section unfolded.
 	searching, loading bool
+	nextWake           int64
 }
 
-// threadGroupFolded reports a folded status section. History starts folded:
-// it is long, and nothing in it runs.
 func (s *State) threadGroupFolded(g threadGroup) bool {
-	return s.threadFolds[g] != (g == threadsHistory)
+	return g != threadsActive && !s.threadFolds[g]
 }
 
 // threadList is the mounted Threads section.
@@ -159,6 +149,9 @@ func (v *view) newThreadList() *threadList {
 	// Loading may start work, so it answers a change and never a binding.
 	ui.WatchFunc(v.machines, func(machines, _ []MachineCatalog) {
 		rows, loading := v.cb.LoadThreads(machines)
+		if v.s.PruneThreadChoices(rows, time.Now()) {
+			saveOptions(v.cb)
+		}
 		loaded.Set(threadsLoaded{slices.Clone(rows), loading})
 	}, nil)
 	l.model = ui.NewMemoFunc(func() threadsModel {
@@ -172,8 +165,16 @@ func (v *view) newThreadList() *threadList {
 			return botHomes[agentMachineKey(row.Agent.MachineID, row.Agent.WorktreeID)] ||
 				len(filter.terms) > 0 && !filter.textMatch(row.Agent.Name, row.Agent.Provider, row.WorkspaceName, row.MachineName)
 		})
-		orderThreads(rows)
 		m := threadsModel{rows: make(map[threadRef]Thread, len(rows)), projects: map[string]threadProject{}, searching: len(filter.terms) > 0, loading: now.loading}
+		at := time.Now()
+		for i := range rows {
+			choice := st.ThreadChoiceFor(rows[i], at)
+			rows[i].Done, rows[i].SnoozedUntil = choice.Done, choice.SnoozedUntil
+			if until := choice.SnoozedUntil; until > at.UnixMilli() && (m.nextWake == 0 || until < m.nextWake) {
+				m.nextWake = until
+			}
+		}
+		orderThreads(rows)
 		for _, machine := range v.machines() {
 			byID := make(map[string]threadProject, len(machine.Projects))
 			for i, project := range machine.Projects {
@@ -187,7 +188,7 @@ func (v *view) newThreadList() *threadList {
 		}
 		for _, row := range rows {
 			g := row.group()
-			if m.counts[g] == 0 {
+			if g != threadsActive && m.counts[g] == 0 {
 				m.order = append(m.order, threadRef{header: true, group: g})
 			}
 			m.counts[g]++
@@ -206,6 +207,20 @@ func (v *view) newThreadList() *threadList {
 		}
 		return m
 	}, never)
+	ctx := ui.Current()
+	cancel := func() {}
+	ui.Watch(func() int64 { return l.model.Get().nextWake }, func(until, _ int64) {
+		cancel()
+		if until != 0 {
+			cancel = ctx.After(max(time.Millisecond, time.Until(time.UnixMilli(until))), func() {
+				if v.s.PruneThreadChoices(loaded.Peek().rows, time.Now()) {
+					saveOptions(v.cb)
+				}
+				v.s.Rev.Touch()
+			})
+		}
+	})
+	ui.OnCleanup(func() { cancel() })
 	return l
 }
 
@@ -220,6 +235,8 @@ func (l *threadList) render() {
 		switch {
 		case folded():
 			return style.NoShrink(true)
+		case l.projectsFolded() && st.BotsFolded:
+			return style.Of(style.Grow(1), style.MinHeight(sectionHeaderHeight))
 		case st.ThreadsHeight > 0:
 			return style.Of(style.MaxHeight(min(max(st.ThreadsHeight, botsMinHeight), botsMaxStoredHeight)), style.MinHeight(sectionHeaderHeight))
 		}
@@ -286,7 +303,7 @@ func (l *threadList) threadPlaces() []threadPlace {
 			projects[project.ID] = threadProject{ProjectLabel(project), avatarKey{project.BadgeColor, i}}
 		}
 		for _, wt := range m.Spaces {
-			if wt.Archived || wt.CreatedByAutomation || botHomes[agentMachineKey(m.ID, wt.ID)] {
+			if wt.Archived || wt.CreatedByAutomation || IsThreadHome(wt) || botHomes[agentMachineKey(m.ID, wt.ID)] {
 				continue
 			}
 			project, inProject := projects[wt.RepoID]
@@ -330,7 +347,7 @@ func (l *threadList) newThreadButtons() {
 		cb.OnStartThread(machine, workspace)
 	}
 	uikit.HeaderIcon(icons.Rename, p, uikit.ActionIconProps{Title: "New thread", Tooltip: "New thread", Disabled: busy}).
-		OnClick(func() { start("", "") })
+		OnClick(func() { start(activeMachineID(l.machines()), "") })
 	btn := uikit.HeaderIcon(icons.ChevronDown, p, uikit.ActionIconProps{Title: "New thread in…", Tooltip: "New thread in…", Active: st.threadPickerOpen.Get, Disabled: busy})
 	btn.OnClick(func() {
 		st.threadPickerQuery.Set("")
@@ -342,20 +359,42 @@ func (l *threadList) newThreadButtons() {
 			q := newProjectFilter(st.threadPickerQuery.Get(), false, false)
 			return slices.DeleteFunc(l.threadPlaces(), func(place threadPlace) bool { return !q.textMatch(place.find) })
 		}, slices.Equal)
-		homeShown := func() bool {
-			return newProjectFilter(st.threadPickerQuery.Get(), false, false).textMatch("Home")
-		}
+		homes := ui.NewMemoFunc(func() []threadPlace {
+			machines := l.machines()
+			q := newProjectFilter(st.threadPickerQuery.Get(), false, false)
+			var homes []threadPlace
+			for _, m := range machines {
+				if !m.Active && !machineOnline(m) || !q.textMatch("Home No project", m.Name) {
+					continue
+				}
+				label := "No project"
+				if len(machines) > 1 {
+					label += " · " + m.Name
+				}
+				homes = append(homes, threadPlace{machine: m.ID, title: label, current: m.Active})
+			}
+			slices.SortStableFunc(homes, func(a, b threadPlace) int {
+				if a.current == b.current {
+					return 0
+				}
+				if a.current {
+					return -1
+				}
+				return 1
+			})
+			return homes
+		}, slices.Equal)
 		uikit.Input(st.threadPickerQuery, p, uikit.InputProps{Label: "Search workspaces", Placeholder: "Search workspaces…", Prefix: icons.Search, Clearable: true}).OnSubmit(func() {
-			if found := matches.Peek(); len(found) > 0 {
+			if found := homes.Peek(); len(found) > 0 {
+				start(found[0].machine, "")
+			} else if found := matches.Peek(); len(found) > 0 {
 				start(found[0].machine, found[0].workspace)
-			} else if ui.Untrack(homeShown) {
-				start("", "")
 			}
 		})
 		ui.Text("New thread in…").Style(style.Padding(6, 8, 2, 8), style.FontSize(theme.FontXS), weight(theme.WeightSemibold), style.TextColor(p.TextMuted))
 		ui.ScrollView().Style(fillWidth, style.MaxHeight(320)).Children(func() {
-			ui.Show(homeShown, func() {
-				scopeRow("Home", "New thread in Home", icons.House, nil, false, p).OnClick(func() { start("", "") })
+			ui.For(homes, func(place threadPlace) string { return place.machine }, func(place threadPlace) {
+				scopeRow(place.title, "New thread in Home"+strings.TrimPrefix(place.title, "No project"), icons.House, nil, false, p).OnClick(func() { start(place.machine, "") })
 			})
 			ui.For(matches, func(place threadPlace) string { return place.key }, func(place threadPlace) {
 				ui.ButtonBase().Label("New thread in "+place.title).Tooltip(place.detail).
@@ -379,7 +418,7 @@ func (l *threadList) newThreadButtons() {
 					})
 				})
 			})
-			ui.Show(func() bool { return len(matches.Get()) == 0 && !homeShown() }, func() {
+			ui.Show(func() bool { return len(matches.Get()) == 0 && len(homes.Get()) == 0 }, func() {
 				ui.Text("No matching workspaces").Style(style.FontSize(theme.FontSM), style.TextColor(p.TextMuted), style.Padding(8))
 			})
 		})
@@ -425,7 +464,7 @@ func (l *threadList) notice() {
 		case m.loading:
 			return "Loading threads…"
 		}
-		return "No threads yet. Agents and chats you start in a workspace show here by status."
+		return "No threads yet. Start a chat here or in a workspace."
 	}
 	ui.Text(text).Style(fillWidth, style.Padding(2, 9, 10, 9), style.FontSize(theme.FontXS), style.TextColor(p.TextMuted), style.Pretty(true))
 }
@@ -449,11 +488,7 @@ func (l *threadList) groupRow(g threadGroup) {
 				st.Rev.Touch()
 			}).Children(func() {
 			ui.Row().Style(fillWidth, style.Gap(6), style.Align(style.Center)).Children(func() {
-				ink := p.TextMuted
-				if g == threadsNeedYou {
-					ink = p.UrgencyBlocked
-				}
-				ui.Text(g.title()).Style(style.FontSize(theme.FontXS), weight(theme.WeightSemibold), style.TextColor(ink))
+				ui.Text(g.title()).Style(style.FontSize(theme.FontXS), weight(theme.WeightSemibold), style.TextColor(p.TextMuted))
 				ui.Text(func() string { return strconv.Itoa(l.model.Get().counts[g]) }).Style(grow, style.FontSize(theme.FontXS), tabularNums, style.TextColor(p.TextMuted))
 				ui.Icon(chevronGlyph(func() bool { return !folded() })).Style(size(11, 11), style.NoShrink(true), style.TextColor(p.TextMuted))
 			})
@@ -469,6 +504,7 @@ type threadView struct {
 	badge                                    avatarKey
 	active, pending, closed, closable        bool
 	deletable                                bool
+	done, snoozed, unread                    bool
 	hasBadge, icon, time, mark               bool
 }
 
@@ -481,23 +517,26 @@ func (l *threadList) threadView(ref threadRef) threadView {
 	machines, a, show := l.machines(), row.Agent, l.s.ThreadDisplay
 	project, inProject := m.projects[agentMachineKey(a.MachineID, a.WorktreeID)]
 	workspace := row.WorkspaceName
-	if workspace == "" {
+	if row.ThreadHome {
+		workspace = "No project"
+	} else if workspace == "" {
 		workspace = a.WorktreeID
 	}
 	t := threadView{
 		title: theme.CleanDisplayText(a.Name), verb: "Open thread", provider: a.Provider, pending: row.Pending, closed: row.Closed,
 		badge: project.avatar, hasBadge: inProject && !show.HideProjectBadge, icon: show.AgentIcon,
 		time: !show.HideTime, mark: !show.HideStatus && !row.Closed,
+		done: row.Done, snoozed: row.SnoozedUntil != 0, unread: a.Unread || a.RolledUnread,
 	}
 	if t.title == "" {
-		t.title = "New conversation"
+		t.title = "New thread"
 	}
 	// The row's second line; the full place is always in the tooltip and for a screen reader.
 	var place, full []string
 	if show.ProjectName && project.name != "" {
 		place = append(place, project.name)
 	}
-	if !show.HideWorkspace && (len(place) == 0 || workspace != project.name) {
+	if !row.ThreadHome && !show.HideWorkspace && (len(place) == 0 || workspace != project.name) {
 		place = append(place, workspace)
 	}
 	if project.name != "" && project.name != workspace {
@@ -507,13 +546,18 @@ func (l *threadList) threadView(ref threadRef) threadView {
 	if len(machines) > 1 && row.MachineName != "" {
 		place, full = append(place, row.MachineName), append(full, row.MachineName)
 	}
+	if row.SnoozedUntil != 0 {
+		place = append(place, "Until "+time.UnixMilli(row.SnoozedUntil).Format("Mon 15:04"))
+	}
 	t.subtitle, t.context = strings.Join(place, " · "), strings.Join(full, " · ")
 	if !row.Latest.IsZero() {
 		t.since = row.Latest.UnixNano()
 	}
 	t.deletable = row.ThreadHome && !row.Pending && a.SessionID != "" && a.TerminalHandle == "" && l.cb.OnDeleteThread != nil
 	if row.Closed {
-		t.verb = "Reopen thread"
+		if !row.Done {
+			t.verb = "Reopen thread"
+		}
 		return t
 	}
 	t.urgency = row.urgency()
@@ -550,6 +594,48 @@ func (v *view) renderDeleteThreadDialog() {
 	})
 }
 
+func (l *threadList) threadPreview(anchor ui.Element, now *ui.Memo[threadView]) {
+	ctx, p := ui.Current(), l.p
+	open := ui.NewSignal(false)
+	cancel := func() {}
+	hide := func() { cancel(); open.Set(false) }
+	ui.OnCleanup(func() { cancel() })
+	anchor.OnPressInside(hide).OnHover(func(over bool) {
+		hide()
+		if over {
+			cancel = ctx.After(300*time.Millisecond, func() { open.Set(true) })
+		}
+	})
+	ui.PopoverBase(anchor, open, func(panel ui.Element) {
+		uikit.StyleMenuPopup(panel, 292, p)
+		panel.PassThrough(true).Style(style.Padding(12), style.Gap(7), style.Background(p.BgPanel))
+		ui.Text(func() string { return now.Get().title }).Style(fillWidth, style.FontSize(theme.FontBase), weight(theme.WeightSemibold), style.TextColor(p.TextPrimary), style.MaxLines(3), style.Ellipsis("…"))
+		ui.Text(func() string { return now.Get().context }).Style(fillWidth, style.FontSize(theme.FontSM), style.TextColor(p.TextMuted), style.MaxLines(2), style.Ellipsis("…"))
+		theme.HDivider(p.BorderSubtle)
+		ui.Row().Style(fillWidth, style.Align(style.Center), style.Gap(6)).Children(func() {
+			ui.DynamicOn(func() string { return now.Get().provider }, func(provider string) {
+				if provider != "" {
+					icons.RenderAgent(provider, 14, p.TextSecondary)
+				}
+			})
+			ui.Text(func() string { return orcarpc.BotAgentLabel(now.Get().provider) }).Style(grow, oneLine, style.FontSize(theme.FontSM), style.TextColor(p.TextSecondary))
+			ui.Text(func() string {
+				t := now.Get()
+				switch {
+				case t.closed:
+					return "Closed"
+				case t.urgency == state.UrgencyDone && t.unread:
+					return "Agent finished · Unread"
+				case t.urgency == state.UrgencyDone:
+					return "Agent finished"
+				default:
+					return urgencySectionTitle(t.urgency)
+				}
+			}).Style(style.FontSize(theme.FontSM), style.TextColor(p.TextMuted))
+		})
+	}, ui.Placement{Side: ui.SideRight, Offset: 14})
+}
+
 // threadRow lays a thread out as Orca's card does: the title with its time and status, and under
 // it where the thread runs.
 func (l *threadList) threadRow(ref threadRef) {
@@ -564,10 +650,44 @@ func (l *threadList) threadRow(ref threadRef) {
 	active := func() bool { return now.Get().active }
 	twoLines := func() bool { return now.Get().subtitle != "" }
 	// A thread at rest reads quieter than one that works or waits.
-	quiet := func() bool { t := now.Get(); return !t.active && t.urgency <= state.UrgencyDone }
+	quiet := func() bool { t := now.Get(); return !t.active && !t.unread }
+	action := func() string {
+		if now.Get().done {
+			return "Reopen thread"
+		}
+		if now.Get().snoozed {
+			return "Unsnooze"
+		}
+		return "Move to Done"
+	}
+	choose := func(until time.Time) {
+		act(func(row Thread) {
+			if row.Pending {
+				return
+			}
+			if until.IsZero() {
+				l.s.SetThreadDone(row, !row.Done && row.SnoozedUntil == 0)
+			} else {
+				l.s.SnoozeThread(row, until)
+			}
+			l.s.Rev.Touch()
+			saveOptions(cb)
+		})
+	}
+	toggle := func() { choose(time.Time{}) }
+	remove := func() {
+		act(func(row Thread) {
+			if !row.ThreadHome || row.Pending {
+				return
+			}
+			l.s.deleteThreadTarget = row
+			l.s.Rev.Touch()
+			l.s.deleteThreadOpen.Set(true)
+		})
+	}
 	ui.Row().Group().Style(fillWidth, style.PaddingX(5), style.PaddingY(1), style.Align(style.Center)).Children(func() {
-		ui.ButtonBase().Label(func() string { t := now.Get(); return t.verb + ": " + t.title }).
-			Description(func() string { return now.Get().context }).Tooltip(func() string { t := now.Get(); return t.title + " — " + t.context }).
+		card := ui.ButtonBase().Label(func() string { t := now.Get(); return t.verb + ": " + t.title }).
+			Description(func() string { return now.Get().context }).
 			Disabled(func() bool { return now.Get().pending }).Selected(active).
 			Style(grow, style.Height(func() float32 {
 				if twoLines() {
@@ -576,6 +696,29 @@ func (l *threadList) threadRow(ref threadRef) {
 				return theme.ControlMD
 			}), style.Justify(style.Center), style.Radius(theme.RadiusMD), style.PaddingLeft(8), style.PaddingRight(6), pointer, theme.ButtonTransition,
 				hoverFill(p.BgHover), chosen(active, p)).
+			ContextMenu(func(m *ui.Menu) {
+				if now.Peek().pending {
+					return
+				}
+				m.Item(ui.Untrack(action)).OnClick(toggle)
+				if !now.Peek().done {
+					m.Separator()
+					m.Item("Snooze · 1 hour").OnClick(func() { choose(time.Now().Add(time.Hour)) })
+					m.Item("Snooze · Tomorrow morning").OnClick(func() {
+						at := time.Now()
+						choose(time.Date(at.Year(), at.Month(), at.Day()+1, 9, 0, 0, 0, at.Location()))
+					})
+					m.Item("Snooze · Next week").OnClick(func() {
+						at := time.Now()
+						days := 7 - (int(at.Weekday())+6)%7
+						choose(time.Date(at.Year(), at.Month(), at.Day()+days, 9, 0, 0, 0, at.Location()))
+					})
+				}
+				if now.Peek().deletable {
+					m.Separator()
+					m.Item("Delete thread").OnClick(remove)
+				}
+			}).
 			OnClick(func() { act(cb.OnOpenThread) }).Children(func() {
 			ui.Row().Style(fillWidth, style.Gap(7), style.Align(style.Start)).Children(func() {
 				// The marks sit on the title's line.
@@ -600,15 +743,19 @@ func (l *threadList) threadRow(ref threadRef) {
 						ui.Text(title).Style(grow, style.FontSize(theme.FontSM), oneLine,
 							style.TextColor(p.TextPrimary), style.When(quiet, style.TextColor(p.TextSecondary)), style.When(active, weight(theme.WeightMedium)))
 						// The time and the status give their place to the close button under the pointer.
-						yields := style.When(func() bool { t := now.Get(); return t.closable || t.deletable }, style.GroupHover(style.Opacity(0)))
+						yields := style.When(func() bool { return !now.Get().pending }, style.GroupHover(style.Opacity(0)))
 						ui.Show(func() bool { return now.Get().time }, func() {
 							ui.Row().Style(style.NoShrink(true), yields).Children(func() { ageLabel(func() int64 { return now.Get().since }, p) })
 						})
 						// The empty slot keeps the times aligned.
 						ui.Show(func() bool { return now.Get().mark }, func() {
 							ui.Row().Style(size(16, 16), style.NoShrink(true), centered, yields).Children(func() {
-								ui.Show(func() bool { return now.Get().urgency != state.UrgencyIdle }, func() {
+								ui.Show(func() bool { t := now.Get(); return t.urgency != state.UrgencyIdle && t.urgency != state.UrgencyDone }, func() {
 									uikit.AgentStatus(func() state.Urgency { return now.Get().urgency }, true, p)
+								}, func() {
+									ui.Show(func() bool { return now.Get().unread }, func() {
+										ui.Box().Style(size(6, 6), style.Radius(3), style.Background(p.Accent))
+									})
 								})
 							})
 						})
@@ -619,17 +766,17 @@ func (l *threadList) threadRow(ref threadRef) {
 				})
 			})
 		})
-		ui.Show(func() bool { return now.Get().deletable }, func() {
-			uikit.ActionIcon(icons.Trash, p, uikit.ActionIconProps{TitleFunc: func() string { return "Delete thread: " + title() }, Tooltip: "Delete thread", BoxSize: 22, GlyphSize: 12}).
-				Style(style.Position(style.Absolute), style.Right(9), style.When(func() bool { return now.Get().closable }, style.Right(33)),
-					style.Top(3), style.Opacity(0), style.GroupHover(style.Opacity(1)), style.Focused(style.Opacity(1))).
-				OnClick(func() {
-					act(func(row Thread) {
-						l.s.deleteThreadTarget = row
-						l.s.Rev.Touch()
-						l.s.deleteThreadOpen.Set(true)
-					})
-				})
+		l.threadPreview(card, now)
+		ui.Show(func() bool { return !now.Get().pending }, func() {
+			ui.DynamicOn(action, func(label string) {
+				icon := icons.Check
+				if label != "Move to Done" {
+					icon = icons.RotateCcw
+				}
+				uikit.ActionIcon(icon, p, uikit.ActionIconProps{TitleFunc: func() string { return label + ": " + title() }, Tooltip: label, BoxSize: 22, GlyphSize: 14}).
+					Style(style.Position(style.Absolute), style.Right(9), style.When(func() bool { return now.Get().closable }, style.Right(33)), style.Top(3), style.Opacity(0), style.GroupHover(style.Opacity(1)), style.Focused(style.Opacity(1))).
+					OnClick(toggle)
+			})
 		})
 		// The close button lies over the end of the title's line, and shows with the pointer or the focus.
 		ui.Show(func() bool { return now.Get().closable }, func() {

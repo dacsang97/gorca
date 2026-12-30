@@ -1,11 +1,22 @@
 package sidebar
 
 import (
+	"path"
 	"sort"
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/state"
 )
+
+// IsThreadHome recognizes the host's profile-relative chat folder, not a
+// user project named Home. The host verifies the exact root on deletion.
+func IsThreadHome(wt state.Worktree) bool {
+	if wt.BotID != "" || wt.RepoID != "" || !strings.HasPrefix(wt.ID, "folder:") {
+		return false
+	}
+	dir, ok := strings.CutSuffix(strings.ReplaceAll(wt.Path, `\`, "/"), "/threads/home")
+	return ok && path.Base(path.Dir(dir)) == "profiles" && path.Base(dir) != ".." && path.Base(dir) != "."
+}
 
 type projectRow struct {
 	isHeader        bool
@@ -63,7 +74,7 @@ func buildProjectRows(snap state.Snapshot) []projectRow {
 
 	eligible := make(map[string]state.Worktree, len(snap.Worktrees))
 	for _, wt := range snap.Worktrees {
-		if wt.Archived {
+		if wt.Archived || IsThreadHome(wt) {
 			continue
 		}
 		if snap.HostFilter != "" && wt.HostKind != "" && wt.HostKind != snap.HostFilter {
@@ -257,7 +268,7 @@ func projectTreeRows(snap state.Snapshot, collapsed map[string]bool, machine str
 func projectTreeRowsWithOpts(snap state.Snapshot, collapsed map[string]bool, machine string, f projectFilter, hideAutomations bool) (rows []projectRow, shown, total int) {
 	f.scope.HideAutomation = hideAutomations
 	hostOK := func(wt state.Worktree) bool {
-		if wt.Archived {
+		if wt.Archived || IsThreadHome(wt) {
 			return false
 		}
 		return snap.HostFilter == "" || wt.HostKind == "" || wt.HostKind == snap.HostFilter

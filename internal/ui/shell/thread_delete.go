@@ -2,25 +2,12 @@ package shell
 
 import (
 	"context"
-	"path"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
-	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/sidebar"
 )
-
-// The client can recognize the profile-relative path, not the host's root.
-// The host checks the exact active profile path before deleting anything.
-func isThreadHome(wt state.Worktree) bool {
-	if wt.BotID != "" || wt.RepoID != "" || !strings.HasPrefix(wt.ID, "folder:") {
-		return false
-	}
-	dir, ok := strings.CutSuffix(strings.ReplaceAll(wt.Path, `\`, "/"), "/threads/home")
-	return ok && path.Base(path.Dir(dir)) == "profiles" && path.Base(dir) != ".." && path.Base(dir) != "."
-}
 
 func (a *App) deleteThread(row sidebar.Thread) {
 	ag, key := row.Agent, row.Key()

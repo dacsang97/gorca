@@ -190,7 +190,7 @@ func (s *State) nestedProjectRows(m *MachineCatalog, host string, f projectFilte
 		}
 		var orphanPinned []projectRow
 		for _, wt := range m.Spaces {
-			if projectIDs[wt.RepoID] || wt.Archived || host != "" && wt.HostKind != "" && wt.HostKind != host || f.scope.hides(wt) || shouldHideAutomationSpace(wt, f.scope.HideAutomation) || !f.statusMatch(wt) {
+			if projectIDs[wt.RepoID] || wt.Archived || IsThreadHome(wt) || host != "" && wt.HostKind != "" && wt.HostKind != host || f.scope.hides(wt) || shouldHideAutomationSpace(wt, f.scope.HideAutomation) || !f.statusMatch(wt) {
 				continue
 			}
 			if len(f.terms) > 0 && !f.textMatch(append(projectFields(other), spaceFields(wt)...)...) {
