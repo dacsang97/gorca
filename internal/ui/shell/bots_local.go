@@ -35,6 +35,7 @@ func (a *App) localBotActions() bots.LocalActions {
 		PickItemFiles:   a.pickItemFiles,
 		ReadItemPicture: a.readChatPicture,
 		OnItemFiles:     a.sendItemFiles,
+		OnDecisionReply: a.sendItemReply,
 		GenerateAvatar: func(ctx context.Context, id, description string, finish func([]byte, error)) {
 			go func() {
 				data, err := botavatar.Generate(ctx, id, description)

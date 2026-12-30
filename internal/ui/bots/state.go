@@ -199,6 +199,7 @@ func BotFromRecord(r map[string]any) Bot {
 }
 
 type Question struct {
+	Slot        int      `json:"slot"`
 	Text        string   `json:"text"`
 	Options     []string `json:"options"`
 	Recommended int      `json:"recommended"`

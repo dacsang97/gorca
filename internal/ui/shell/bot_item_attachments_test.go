@@ -13,6 +13,26 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/bots"
 )
 
+func TestRemotePartialDecisionReply(t *testing.T) {
+	app := sampleBotsApp(t)
+	remote := newTestLocalClient(t, func(_ context.Context, r localrpc.Request) (any, *orcarpc.RPCError) {
+		var p struct {
+			QuestionEvent int
+			Answers       []bots.ItemAnswer
+			Text          string
+		}
+		if r.Method != "bots.items.owner.comment" || json.Unmarshal(r.Params, &p) != nil || p.QuestionEvent != 82 || len(p.Answers) != 2 || p.Answers[0].Ask != 0 || !p.Answers[1].Skipped || p.Answers[1].Ask != 2 || p.Text != "Ship? → Go" {
+			t.Errorf("unexpected batch: %s %s", r.Method, r.Params)
+		}
+		return map[string]any{"item": map[string]any{"status": "needs_you"}}, nil
+	})
+	app.botClients = map[string]*orcarpc.Client{"remote": remote}
+	out, err := app.postItemReply(bots.Bot{ID: "research", MachineID: "remote"}, bots.Item{Number: 239, QuestionEvent: 82}, bots.ItemReply{Text: "Ship? → Go", Answers: []bots.ItemAnswer{{Ask: 0, Option: "Go"}, {Ask: 2, Skipped: true}}})
+	if err != nil || out["item"] == nil {
+		t.Fatalf("partial reply: %v %v", out, err)
+	}
+}
+
 func TestRemoteItemReplyAttachments(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		t.Run(fmt.Sprintf("second upload fails=%t", fail), func(t *testing.T) {
@@ -53,7 +73,7 @@ func TestRemoteItemReplyAttachments(t *testing.T) {
 				return nil, nil
 			})
 			app.botClients = map[string]*orcarpc.Client{"remote": remote}
-			_, err := app.postItemFiles(bots.Bot{ID: "research", MachineID: "remote", ChatSessionID: "sess_remote"}, bots.Item{Number: 239, Version: 4}, "", []bots.ItemAttachment{{Name: "one.png", Data: []byte("one")}, {Name: "two.png", Data: []byte("two")}})
+			_, err := app.postItemReply(bots.Bot{ID: "research", MachineID: "remote", ChatSessionID: "sess_remote"}, bots.Item{Number: 239, Version: 4}, bots.ItemReply{Files: []bots.ItemAttachment{{Name: "one.png", Data: []byte("one")}, {Name: "two.png", Data: []byte("two")}}})
 			if fail {
 				if err == nil || !strings.Contains(err.Error(), "quota exceeded") || comments.Load() != 0 {
 					t.Fatalf("partial reply: %v, comments=%d", err, comments.Load())

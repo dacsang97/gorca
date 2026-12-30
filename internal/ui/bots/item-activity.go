@@ -30,20 +30,22 @@ type ItemEvent struct {
 		Why       string `json:"why"`
 	} `json:"actor"`
 	Body struct {
-		Text     string     `json:"text"`
-		Note     string     `json:"note"`
-		Status   string     `json:"status"`
-		From     string     `json:"from"`
-		To       string     `json:"to"`
-		StatusTo string     `json:"statusTo"`
-		Field    string     `json:"field"`
-		Kind     string     `json:"kind"`
-		Ref      string     `json:"ref"`
-		Forced   bool       `json:"forced"`
-		Until    int64      `json:"until"`
-		Asks     []Question `json:"asks"`
-		Files    []string   `json:"files"`
-		Images   []string   `json:"images"`
+		Text     string       `json:"text"`
+		Note     string       `json:"note"`
+		Status   string       `json:"status"`
+		From     string       `json:"from"`
+		To       string       `json:"to"`
+		StatusTo string       `json:"statusTo"`
+		Field    string       `json:"field"`
+		Kind     string       `json:"kind"`
+		Ref      string       `json:"ref"`
+		Forced   bool         `json:"forced"`
+		Until    int64        `json:"until"`
+		Asks     []Question   `json:"asks"`
+		Answers  []ItemAnswer `json:"answers"`
+		Plain    bool         `json:"plain"`
+		Files    []string     `json:"files"`
+		Images   []string     `json:"images"`
 		Answer   *struct {
 			Ask    int    `json:"ask"`
 			Option string `json:"option"`
@@ -101,9 +103,13 @@ func (s *State) ShowItem(it Item) {
 	}
 }
 
-// ItemChanged takes in an item the owner changed, when a link opened it.
+// Apply the owner response before the next poll so a submitted decision cannot be picked twice.
 func (s *State) ItemChanged(it Item) {
-	if at := s.Panel.linked; at != nil && at.BotID == it.BotID && at.Number == it.Number {
+	if listed := findItem(s.Detail(it.BotID), it.Number); listed != nil && listed.Version < it.Version {
+		*listed = it
+		s.Rev.Touch()
+	}
+	if at := s.Panel.linked; at != nil && at.BotID == it.BotID && at.Number == it.Number && at.Version <= it.Version {
 		s.Panel.linked = &it
 		s.Rev.Touch()
 	}
@@ -236,17 +242,21 @@ func (v *view) itemPage(number int) {
 			if cur.Status != "needs_you" || len(cur.Questions) == 0 {
 				return
 			}
-			ordered := orderedQuestionOptions(cur.Questions[0])
+			index := v.openDecision(cur)
+			if index < 0 {
+				return
+			}
+			ordered := orderedQuestionOptions(cur.Questions[index])
 			if slot < len(ordered) {
-				if cur.Questions[0].Multi {
+				if cur.Questions[index].Multi {
 					if v.toggleAnswer != nil {
 						v.toggleAnswer(ordered[slot].origIdx)
 					}
 					return
 				}
-				busyKey := fmt.Sprintf("answer-%s-%d-0", v.botID, number)
+				busyKey := fmt.Sprintf("answer-%s-%d-%d", v.botID, number, index)
 				v.change(func() {
-					v.submitQuestionAnswer(cur, 0, ordered[slot].label, busyKey)
+					v.submitQuestionAnswer(cur, index, ordered[slot].label, busyKey)
 				})
 				jumpToLatest()
 			} else if slot == len(ordered) && focusOtherInput != nil {
@@ -1012,6 +1022,13 @@ func (v *view) buildTimelineEntries(it Item, raw []ItemEvent) (entries []timelin
 			continue
 		}
 		if lastOpenAskIdx >= 0 && e.Actor.Kind == "owner" && (e.Kind == "commented" || e.Kind == "comment") {
+			if e.Body.Plain {
+				continue
+			}
+			if len(e.Body.Answers) > 0 {
+				askAnswers[lastOpenAskIdx] = orcarpc.PlainBotMentions(e.Body.Text)
+				continue
+			}
 			ans := strings.TrimSpace(e.Body.Text)
 			if e.Body.Answer != nil && strings.TrimSpace(e.Body.Answer.Option) != "" {
 				if ans == "" {
@@ -1548,8 +1565,15 @@ func (v *view) itemCommentDock(item func() Item, number int, closePicker *func()
 				picks.Sync(text, -1)
 				text = uikit.LinkMentions(text, picks.List())
 			}
-			if attached := files(); attached != nil {
-				v.cb.OnItemFiles(v.bot(), item(), key, text, attached.files)
+			var attached []ItemAttachment
+			if f := files(); f != nil {
+				attached = f.files
+			}
+			if v.replyToDecision(item(), text, attached) {
+				return
+			}
+			if len(attached) > 0 {
+				v.cb.OnItemFiles(v.bot(), item(), key, text, attached)
 			} else if v.cb.OnItemChange != nil {
 				v.cb.OnItemChange(v.bot(), item(), key, text)
 			}
@@ -1567,13 +1591,21 @@ func (v *view) itemCommentDock(item func() Item, number int, closePicker *func()
 		if it.Status != "needs_you" || len(it.Questions) == 0 {
 			return ""
 		}
-		return firstPlainQuestionLine(it.Questions[0].Text)
+		index := v.openDecision(it)
+		if index < 0 {
+			return ""
+		}
+		return firstPlainQuestionLine(it.Questions[index].Text)
 	})
 
 	placeholder := v.read(func() string {
 		it := item()
 		if it.Status == "needs_you" && len(it.Questions) > 0 && (d.hideReplyMark == nil || !d.hideReplyMark[number]) {
-			if len(it.Questions[0].Options) > 0 {
+			index := v.openDecision(it)
+			if index < 0 {
+				return "All questions reviewed"
+			}
+			if len(it.Questions[index].Options) > 0 {
 				return "Reply or pick an option…"
 			}
 			return "Reply to " + v.bot().Name + "…"

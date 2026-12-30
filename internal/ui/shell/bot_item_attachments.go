@@ -49,6 +49,18 @@ func (a *App) pickItemFiles(b bots.Bot, finish func([]bots.ItemAttachment)) {
 
 func (a *App) sendItemFiles(b bots.Bot, it bots.Item, key, text string, files []bots.ItemAttachment) {
 	s := a.Bots
+	draft := s.Drafts[key]
+	sent := slices.Clone(files)
+	a.sendItemReply(b, it, key, bots.ItemReply{Text: text, Files: sent}, func() {
+		if s.Drafts[key] == draft {
+			delete(s.Drafts, key)
+		}
+		s.ClearItemFiles(key, sent)
+	})
+}
+
+func (a *App) sendItemReply(b bots.Bot, it bots.Item, key string, reply bots.ItemReply, done func()) {
+	s := a.Bots
 	if s.Busy[key] {
 		return
 	}
@@ -60,24 +72,20 @@ func (a *App) sendItemFiles(b bots.Bot, it bots.Item, key, text string, files []
 		}
 		b = *owner
 	}
-	draft := s.Drafts[key]
-	sent := slices.Clone(files)
 	s.Busy[key] = true
 	s.ActionError = ""
 	go func() {
-		out, err := a.postItemFiles(b, it, text, sent)
+		out, err := a.postItemReply(b, it, reply)
 		a.finishBotAction(b.MachineID, "Sending item reply", b.ID, key, out, err, func(out map[string]any) {
-			if s.Drafts[key] == draft {
-				delete(s.Drafts, key)
-			}
-			s.ClearItemFiles(key, sent)
 			a.itemChanged(out)
+			done()
 		}, nil)
 	}()
 }
 
 // Bind uploads and the one non-idempotent comment to the same client, even if the active machine changes.
-func (a *App) postItemFiles(b bots.Bot, it bots.Item, text string, files []bots.ItemAttachment) (map[string]any, error) {
+func (a *App) postItemReply(b bots.Bot, it bots.Item, reply bots.ItemReply) (map[string]any, error) {
+	files := reply.Files
 	ctx, cancel := context.WithTimeout(context.Background(), chatRequestTimeout)
 	defer cancel()
 	cl, err := a.botClientFor(ctx, b.MachineID)
@@ -96,11 +104,22 @@ func (a *App) postItemFiles(b bots.Bot, it bots.Item, text string, files []bots.
 		}
 		paths = append(paths, path)
 	}
-	params := map[string]any{"botId": b.ID, "item": it.Number, "text": text, "images": paths, "requireImages": true}
+	method := "bots.items.owner.comment"
+	params := map[string]any{"botId": b.ID, "item": it.Number, "text": reply.Text}
+	if len(paths) > 0 {
+		method = "bots.items.owner.commentWithAttachments"
+		params["images"], params["requireImages"] = paths, true
+	}
+	if reply.Plain {
+		params["plain"] = true
+	}
+	if len(reply.Answers) > 0 {
+		params["answers"], params["questionEvent"] = reply.Answers, it.QuestionEvent
+	}
 	if it.Version > 0 {
 		params["expectedVersion"] = it.Version
 	}
 	var out map[string]any
-	err = a.callBotRPC(ctx, cl, "bots.items.owner.commentWithAttachments", params, &out)
+	err = a.callBotRPC(ctx, cl, method, params, &out)
 	return out, err
 }

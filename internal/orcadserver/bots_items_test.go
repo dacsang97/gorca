@@ -474,6 +474,71 @@ func TestOwnerSetsWaitingAndAnswersOnlyTheCurrentQuestions(t *testing.T) {
 	e.mustCall(t, "bots.items.owner.comment", map[string]any{"item": 1, "answer": map[string]any{"ask": 0, "option": "A"}, "questionEvent": qe})
 }
 
+func TestBotItemGroupedDecisionValidation(t *testing.T) {
+	e := newMailEnv(t)
+	e.mustCall(t, "bots.items.add", map[string]any{"title": "Decide", "callerToolToken": "tt_alpha"})
+	good := map[string]any{"text": "Where?", "options": []string{"Here", "There"}}
+	p := map[string]any{"id": "1", "callerToolToken": "tt_alpha"}
+	for _, bad := range []map[string]any{
+		{"text": " "},
+		{"text": "Which?", "multi": true},
+		{"text": "Which?", "options": []string{"A", "A | hint"}},
+		{"text": "Which?", "options": []string{"A"}, "recommended": 0},
+		{"text": "Which?", "options": []string{"A"}, "recommended": 2},
+	} {
+		p["decisions"] = []any{good, bad}
+		e.wantErr(t, "bots.items.set", p, "invalid_argument")
+	}
+	p["decisions"] = []any{good, map[string]any{"text": "When?"}}
+	p["multi"] = false
+	e.wantErr(t, "bots.items.set", p, "invalid_argument")
+}
+
+func TestOwnerItemPartialAnswersSkipsAndStale(t *testing.T) {
+	e := newMailEnv(t)
+	e.mustCall(t, "bots.items.add", map[string]any{"title": "Decide", "callerToolToken": "tt_alpha"})
+	set := map[string]any{"id": "1", "callerToolToken": "tt_alpha", "decisions": []any{
+		map[string]any{"text": "Where?", "options": []string{"Here | local", "There"}, "recommended": 1},
+		map[string]any{"text": "When?"},
+		map[string]any{"text": "Which?", "options": []string{"X", "Y"}, "multi": true},
+	}}
+	asked := itemOf(e.mustCall(t, "bots.items.set", set))
+	event := asked["questionEvent"]
+	questions := asked["questions"].([]any)
+	if len(questions) != 3 || questions[0].(map[string]any)["recommended"] != float64(1) || questions[2].(map[string]any)["multi"] != true {
+		t.Fatalf("lost decisions: %v", questions)
+	}
+	const comment = "bots.items.owner.comment"
+	plain := itemOf(e.mustCall(t, comment, map[string]any{"item": 1, "text": "Thinking", "plain": true}))
+	if plain["questionEvent"] != event || len(plain["questions"].([]any)) != 3 {
+		t.Fatalf("plain comment consumed questions: %v", plain)
+	}
+	first := map[string]any{"ask": 0, "option": "Here"}
+	reply := map[string]any{"item": 1, "text": "Where? → Here\nWhen? → Skipped", "answers": []any{first, first}, "questionEvent": event}
+	e.wantErr(t, comment, reply, "invalid_argument")
+	reply["answers"] = []any{first, map[string]any{"ask": 1, "option": "", "skipped": true}}
+	partial := itemOf(e.mustCall(t, comment, reply))
+	left := partial["questions"].([]any)
+	if partial["status"] != "needs_you" || partial["questionEvent"] != event || len(left) != 1 || left[0].(map[string]any)["slot"] != float64(2) {
+		t.Fatalf("partial reply: %v", partial)
+	}
+	e.wantErr(t, comment, reply, "item_questions_changed")
+	reply["text"] = "Which? → X, Y"
+	reply["answers"] = []any{map[string]any{"ask": 2, "option": "X, Y"}}
+	done := itemOf(e.mustCall(t, comment, reply))
+	if done["status"] != "working" || done["questionEvent"] != nil || len(done["questions"].([]any)) != 0 {
+		t.Fatalf("completion: %v", done)
+	}
+	e.wantErr(t, comment, reply, "item_questions_changed")
+	e.mustCall(t, "bots.items.set", set)
+	e.wantErr(t, comment, reply, "item_questions_changed")
+	db, _ := e.srv.botItemsDB()
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM item_events WHERE json_extract(body,'$.questionEvent') = ? AND mail IN ('sent','owed')`, event).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("expected one mail per accepted batch, got %d: %v", count, err)
+	}
+}
+
 func TestOwedItemMailConcurrentDeliveryAndSaveFailure(t *testing.T) {
 	e := newMailEnv(t)
 	e.mustCall(t, "bots.items.add", map[string]any{"title": "Twice", "callerToolToken": "tt_alpha"})

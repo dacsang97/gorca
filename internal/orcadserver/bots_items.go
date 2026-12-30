@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -85,6 +86,7 @@ type itemActor struct {
 }
 
 type itemAsk struct {
+	Slot        int      `json:"slot"`
 	Text        string   `json:"text"`
 	Options     []string `json:"options,omitempty"`
 	Recommended int      `json:"recommended,omitempty"` // 1-based option, 0 for none
@@ -410,6 +412,41 @@ func formatMobileItemEvent(e itemEventRow) map[string]any {
 	}
 }
 
+// Fold replies over the original immutable ask. Never renumber the surviving slots.
+func pendingItemAsks(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, it botItem) ([]itemAsk, error) {
+	var body, answered []byte
+	err := q.QueryRowContext(ctx, `SELECT question.body, (
+		SELECT json_group_array(json_extract(answer.value, '$.ask'))
+		FROM item_events reply, json_each(reply.body, '$.answers') answer
+		WHERE reply.item_uid = question.item_uid AND reply.id > question.id AND reply.id <= ?
+		  AND reply.kind = 'commented' AND json_extract(reply.body, '$.questionEvent') = question.id
+	) FROM item_events question WHERE question.id = ? AND question.item_uid = ?`,
+		it.LastEventID, it.QuestionEvent.Int64, it.UID).Scan(&body, &answered)
+	if err != nil {
+		return nil, err
+	}
+	var b struct {
+		Asks []itemAsk `json:"asks"`
+	}
+	if err := json.Unmarshal(body, &b); err != nil {
+		return nil, err
+	}
+	var slots []int
+	if err := json.Unmarshal(answered, &slots); err != nil {
+		return nil, err
+	}
+	pending := b.Asks[:0]
+	for i, ask := range b.Asks {
+		if !slices.Contains(slots, i) {
+			ask.Slot = i
+			pending = append(pending, ask)
+		}
+	}
+	return pending, nil
+}
+
 func (s *runtimeServer) itemView(ctx context.Context, q interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 	QueryRowContext(context.Context, string, ...any) *sql.Row
@@ -490,18 +527,12 @@ func (s *runtimeServer) itemView(ctx context.Context, q interface {
 		}
 	}
 	if it.Status == "needs_you" && it.QuestionEvent.Valid {
-		var body string
-		if q.QueryRowContext(ctx, `SELECT body FROM item_events WHERE id = ?`, it.QuestionEvent.Int64).Scan(&body) == nil {
-			var b struct {
-				Asks []itemAsk `json:"asks"`
-			}
-			if json.Unmarshal([]byte(body), &b) == nil && len(b.Asks) > 0 {
-				v["questions"] = b.Asks
-				v["questionEvent"] = it.QuestionEvent.Int64
-				v["question"] = map[string]any{
-					"eventId": strconv.FormatInt(it.QuestionEvent.Int64, 10),
-					"text":    formatMobileItemQuestionText(b.Asks),
-				}
+		if asks, err := pendingItemAsks(ctx, q, it); err == nil && len(asks) > 0 {
+			v["questions"] = asks
+			v["questionEvent"] = it.QuestionEvent.Int64
+			v["question"] = map[string]any{
+				"eventId": strconv.FormatInt(it.QuestionEvent.Int64, 10),
+				"text":    formatMobileItemQuestionText(asks),
 			}
 		}
 	}
@@ -672,16 +703,22 @@ type itemParams struct {
 	Ask             any    `json:"ask"`
 	Option          any    `json:"option"`
 	Recommended     any    `json:"recommended"`
-	Multi           bool   `json:"multi"`
-	File            any    `json:"file"`
-	Link            any    `json:"link"`
-	Ref             any    `json:"ref"`
-	All             bool   `json:"all"`
-	Here            bool   `json:"here"`
-	Force           bool   `json:"force"`
-	Limit           int    `json:"limit"`
-	Cursor          any    `json:"cursor"`
-	After           any    `json:"after"`
+	Multi           *bool  `json:"multi"`
+	Decisions       []struct {
+		Text        string   `json:"text"`
+		Options     []string `json:"options"`
+		Recommended *int     `json:"recommended"`
+		Multi       bool     `json:"multi"`
+	} `json:"decisions"`
+	File   any  `json:"file"`
+	Link   any  `json:"link"`
+	Ref    any  `json:"ref"`
+	All    bool `json:"all"`
+	Here   bool `json:"here"`
+	Force  bool `json:"force"`
+	Limit  int  `json:"limit"`
+	Cursor any  `json:"cursor"`
+	After  any  `json:"after"`
 }
 
 func (p itemParams) ref() string {
@@ -990,7 +1027,9 @@ func (s *runtimeServer) itemsSet(ctx context.Context, raw json.RawMessage) (any,
 		return nil, err
 	}
 	var p itemParams
-	_ = json.Unmarshal(raw, &p)
+	if json.Unmarshal(raw, &p) != nil {
+		return nil, botErr("invalid_argument", "Invalid item parameters")
+	}
 	status := ""
 	if p.Status != "" {
 		status = itemStatuses[p.Status]
@@ -1002,7 +1041,27 @@ func (s *runtimeServer) itemsSet(ctx context.Context, raw json.RawMessage) (any,
 	if err != nil {
 		return nil, err
 	}
-	if p.Multi {
+	if p.Decisions != nil {
+		if p.Ask != nil || p.Option != nil || p.Recommended != nil || p.Multi != nil || len(p.Decisions) < 2 || len(p.Decisions) > itemAsksMax {
+			return nil, botErr("invalid_argument", fmt.Sprintf("Give 2 to %d decisions without separate question flags", itemAsksMax))
+		}
+		for i, d := range p.Decisions {
+			var rec []string
+			if d.Recommended != nil {
+				rec = []string{strconv.Itoa(*d.Recommended)}
+			}
+			group, err := parseItemAsks([]string{d.Text}, d.Options, rec)
+			if err != nil {
+				return nil, err
+			}
+			if d.Multi && len(d.Options) == 0 {
+				return nil, botErr("invalid_argument", "--multi requires an --ask with options")
+			}
+			group[0].Slot, group[0].Multi = i, d.Multi
+			asks = append(asks, group[0])
+		}
+	}
+	if p.Multi != nil && *p.Multi {
 		if len(asks) != 1 || len(asks[0].Options) == 0 {
 			return nil, botErr("invalid_argument", "--multi requires an --ask with options")
 		}
@@ -1133,10 +1192,10 @@ func parseItemAsks(asks, options, recommended []string) ([]itemAsk, error) {
 	out := make([]itemAsk, 0, len(asks))
 	for _, a := range asks {
 		a = strings.TrimSpace(a)
-		if strings.ContainsAny(a, "\r\n") || len([]rune(a)) > 500 {
+		if a == "" || strings.ContainsAny(a, "\r\n") || len([]rune(a)) > 500 {
 			return nil, botErr("invalid_argument", "--ask is one line of at most 500 characters")
 		}
-		out = append(out, itemAsk{Text: a})
+		out = append(out, itemAsk{Slot: len(out), Text: a})
 	}
 	for i, o := range options {
 		label, detail, _ := strings.Cut(o, "|")
@@ -1400,6 +1459,12 @@ type ownerItemParams struct {
 		Ask    int    `json:"ask"`
 		Option string `json:"option"`
 	} `json:"answer"`
+	Answers []struct {
+		Ask     *int   `json:"ask"`
+		Option  string `json:"option"`
+		Skipped bool   `json:"skipped"`
+	} `json:"answers"`
+	Plain           bool   `json:"plain"`
 	Until           any    `json:"until"`
 	To              string `json:"to"`
 	Limit           int    `json:"limit"`
@@ -1563,7 +1628,7 @@ func (s *runtimeServer) ownerItemsShow(ctx context.Context, raw json.RawMessage)
 }
 
 // ownerItemsComment: the owner's comment or answer. It owes the bot item mail, and an item that
-// asked or waited moves back to working.
+// asked or waited moves back to working once its questions are resolved.
 func (s *runtimeServer) ownerItemsComment(ctx context.Context, raw json.RawMessage, requireAttachments bool) (any, error) {
 	p, via, err := s.parseOwnerItemRequest(ctx, raw)
 	if err != nil {
@@ -1598,23 +1663,64 @@ func (s *runtimeServer) ownerItemsComment(ctx context.Context, raw json.RawMessa
 		if want, ok := intValue64(p.ExpectedVersion); ok && want != it.Version {
 			return botErr("item_version_changed", fmt.Sprintf("Item %d changed; read it again", it.Number))
 		}
-		if p.Answer != nil {
-			// An answer is to the questions on the item now: a newer set replaces what was answered.
-			if q, ok := intValue64(p.QuestionEvent); ok && (!it.QuestionEvent.Valid || it.QuestionEvent.Int64 != q) {
-				return botErr("item_questions_changed", "The bot asked something new; read the item again")
+		body := map[string]any{"text": p.Text}
+		keepQuestions := p.Plain && it.QuestionEvent.Valid
+		if p.Plain {
+			body["plain"] = true
+		}
+		if p.Answer != nil || p.Answers != nil {
+			if p.Plain || (p.Answers != nil && (p.Answer != nil || len(p.Answers) == 0)) {
+				return botErr("invalid_argument", "Send one answer, a batch of answers, or a plain comment")
 			}
-			if it.Status != "needs_you" || !it.QuestionEvent.Valid {
-				return botErr("item_questions_changed", "This item has no open question")
+			q, ok := intValue64(p.QuestionEvent)
+			if n, numeric := p.QuestionEvent.(float64); numeric && n != float64(q) {
+				ok = false
+			}
+			if it.Status != "needs_you" || !it.QuestionEvent.Valid || ((p.Answers != nil || p.QuestionEvent != nil) && (!ok || q != it.QuestionEvent.Int64)) {
+				return botErr("item_questions_changed", "The questions changed; read the item again")
+			}
+			asks, err := pendingItemAsks(ctx, tx, it)
+			if err != nil {
+				return err
+			}
+			if p.Answer != nil {
+				if len(asks) != 1 || asks[0].Slot != p.Answer.Ask || q == 0 && asks[0].Slot != 0 {
+					return botErr("item_questions_changed", "Read the current questions and answer by slot")
+				}
+			} else {
+				if strings.TrimSpace(p.Text) == "" {
+					return botErr("invalid_argument", "Include the answer summary for the bot")
+				}
+				var open, seen [itemAsksMax]bool
+				for _, ask := range asks {
+					open[ask.Slot] = true
+				}
+				for _, a := range p.Answers {
+					if a.Ask == nil || *a.Ask < 0 || *a.Ask >= itemAsksMax || seen[*a.Ask] {
+						return botErr("invalid_argument", "Each answer needs a distinct question slot")
+					}
+					if !open[*a.Ask] {
+						return botErr("item_questions_changed", "This question is no longer open")
+					}
+					if !a.Skipped && strings.TrimSpace(a.Option) == "" {
+						return botErr("invalid_argument", "Answer or skip each submitted question")
+					}
+					if err := checkItemText("option", a.Option, itemTextMax); err != nil {
+						return err
+					}
+					seen[*a.Ask] = true
+				}
+				body["questionEvent"], body["answers"] = q, p.Answers
+				keepQuestions = len(p.Answers) < len(asks)
 			}
 		}
-		body := map[string]any{"text": p.Text}
 		if len(p.Images) > 0 {
 			body["images"] = p.Images
 		}
 		if p.Answer != nil {
 			body["answer"] = map[string]any{"ask": p.Answer.Ask, "option": p.Answer.Option}
 		}
-		if it.Status == "needs_you" || it.Status == "waiting" {
+		if !keepQuestions && (it.Status == "needs_you" || it.Status == "waiting") {
 			body["statusTo"] = "working"
 			if err := setItemStatusTx(ctx, tx, &it, "working"); err != nil {
 				return err

@@ -132,7 +132,7 @@ func (v *view) itemCard(item func() Item) {
 					picks.Sync(text, -1)
 					text = uikit.LinkMentions(text, picks.List())
 				}
-				if v.cb.OnItemChange != nil {
+				if !v.replyToDecision(item(), text, nil) && v.cb.OnItemChange != nil {
 					v.cb.OnItemChange(v.bot(), item(), key, text)
 				}
 			}
@@ -216,9 +216,13 @@ func (v *view) submitQuestionAnswer(it Item, askIdx int, words, busyKey string) 
 	if words == "" || v.s.Busy[busyKey] {
 		return
 	}
+	if len(it.Questions) > 1 && v.cb.OnDecisionReply != nil {
+		v.holdDecision(it, askIdx, heldDecision{words: words})
+		return
+	}
 	if v.cb.OnAnswer != nil {
 		v.s.Busy[busyKey] = true
-		v.cb.OnAnswer(v.bot(), it, askIdx, words, busyKey)
+		v.cb.OnAnswer(v.bot(), it, it.questionSlot(askIdx), words, busyKey)
 		return
 	}
 	if v.cb.OnItemChange != nil {
@@ -237,6 +241,7 @@ func (v *view) questionsWithOtherFocus(item func() Item, number int, focusOther 
 	p, d := v.p, &v.s.Panel
 	type ask struct {
 		index int
+		event int64
 		Question
 	}
 	asks := rx.DeriveDeep(func() []ask {
@@ -244,25 +249,37 @@ func (v *view) questionsWithOtherFocus(item func() Item, number int, focusOther 
 		if it.Status != "needs_you" {
 			return nil
 		}
-		list := make([]ask, len(it.Questions))
+		v.s.Rev.Track()
+		list := make([]ask, 0, len(it.Questions))
+		open := v.openDecision(it)
 		for i, q := range it.Questions {
+			if v.cb.OnDecisionReply != nil && i != open {
+				continue
+			}
 			q.Options = slices.Clone(q.Options)
-			list[i] = ask{i, q}
+			list = append(list, ask{i, it.QuestionEvent, q})
 		}
 		return list
 	})
 
 	ui.Column().Style(fill, style.Gap(10)).Children(func() {
-		ui.For(asks, func(q ask) int { return q.index }, func(q ask) {
+		if v.cb.OnDecisionReply != nil {
+			v.decisionSummary(item)
+		}
+		ui.For(asks, func(q ask) [3]int64 { return [3]int64{q.event, int64(q.index), int64(q.Slot)} }, func(q ask) {
 			key := fmt.Sprintf("answer-%s-%d-%d", v.botID, number, q.index)
-			otherKey := fmt.Sprintf("other-%s-%d-%d", v.botID, number, q.index)
+			current := ui.Untrack(item)
+			otherKey := v.otherAnswerKey(current, q.index)
 			commentKey := fmt.Sprintf("item-%s-%d", v.botID, number)
 			busy := v.busy(key)
+			if len(current.Questions) > 1 && v.cb.OnDecisionReply != nil {
+				busy = v.busy(commentKey)
+			}
 			ordered := orderedQuestionOptions(q.Question)
 			var checked *ui.Signal[uint16]
 			if q.Multi {
 				checked = ui.NewSignal(uint16(0))
-				if q.index == 0 {
+				if q.index == 0 || v.cb.OnDecisionReply != nil {
 					v.toggleAnswer = func(index int) {
 						if !ui.Untrack(busy) {
 							checked.Set(checked.Peek() ^ (1 << index))
@@ -458,12 +475,12 @@ func (v *view) questionsWithOtherFocus(item func() Item, number int, focusOther 
 							})
 							return true
 						})
-						if q.index == 0 && focusOther != nil {
+						if (q.index == 0 || v.cb.OnDecisionReply != nil) && focusOther != nil {
 							*focusOther = func() { otherField.Focus() }
 						}
 						hasOtherText := v.read(func() bool { return strings.TrimSpace(otherGetter()) != "" })
 						if q.Multi {
-							uikit.Button("Send", p, uikit.ButtonProps{Size: theme.SizeSM, Disabled: func() bool {
+							uikit.Button(choose(len(current.Questions) > 1, "Next", "Send"), p, uikit.ButtonProps{Size: theme.SizeSM, Disabled: func() bool {
 								return busy() || (checked.Get() == 0 && !hasOtherText())
 							}}).OnClick(submitOther)
 							return
@@ -479,6 +496,9 @@ func (v *view) questionsWithOtherFocus(item func() Item, number int, focusOther 
 				})
 			})
 		})
+		if v.cb.OnDecisionReply != nil {
+			v.decisionFooter(item)
+		}
 	})
 }
 
