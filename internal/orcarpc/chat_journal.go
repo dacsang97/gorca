@@ -114,7 +114,10 @@ type ChatBody struct {
 	BotReplyCard            *ChatBotReply         `json:"botReplyCard,omitempty"`
 	BotCreateOffer          *ChatBotCreateOffer   `json:"botCreateOffer,omitempty"`
 	BotCreateOfferWithAgent *ChatBotCreateOffer   `json:"botCreateOfferWithAgent,omitempty"`
+	ProviderFrame           *BotOfferFrame        `json:"providerFrame,omitempty"`
 	AutomationResult        *ChatAutomationResult `json:"automationResult,omitempty"`
+	AutomationRun           *ChatAutomationRun    `json:"automationRun,omitempty"`
+	*ChatRunNotStarted
 
 	TurnID     string `json:"turnId,omitempty"`
 	Outcome    string `json:"outcome,omitempty"`

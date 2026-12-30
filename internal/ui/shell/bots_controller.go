@@ -47,8 +47,9 @@ type botsMeta struct {
 	files       botFilesPanel
 	focusNewBot string
 	roomSeq     uint64
-	itemOpen    *itemOpen // the item link being opened
-	deepLink    func()    // opens the link that waits for the bots to be read
+	itemOpen    *itemOpen                         // the item link being opened
+	itemMarks   map[itemMarkTarget]*itemMarkQueue // Activity writes on the UI thread, per host and bot
+	deepLink    func()                            // opens the link that waits for the bots to be read
 	answers     map[string]botsAnswer
 	editorSeq   uint64
 	enabled     atomic.Bool
@@ -570,7 +571,7 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 				IsDesktop   *bool            `json:"isDesktop"`
 				IsOwnerApp  *bool            `json:"isOwnerApp"`
 			}
-			if err := a.botsCallFor(tgt.id, botsCallTimeout, "bots.list", map[string]any{}, &list); err != nil {
+			if err := a.botsCallFor(tgt.id, botsCallTimeout, "bots.list", map[string]any{"includeItemActivity": true}, &list); err != nil {
 				res.err = err
 				results[idx] = res
 				return
@@ -778,6 +779,7 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		if a.Bots.Apply(r) && r.LayoutRead {
 			a.botsMeta.layoutRead.Store(true)
 		}
+		a.syncItemActivity(read, seq)
 		a.pollLookRuns()
 		a.InvalidateViews()
 	})
@@ -1965,6 +1967,12 @@ func (a *App) renderBotSession(b bots.Bot, sess *chatpane.SessionState, pal them
 		cur := bot()
 		a.botsDoFor(cur.MachineID, "Trying again", cur.ID, "retry-kickoff", botsCallTimeout, "bots.kickoff.retry", map[string]any{"botId": cur.ID}, nil)
 	}
+	cb.OnSendRunAgain = func(sessionID, runID string, done func(error)) {
+		cur := bot()
+		a.botsDoWith(cur.MachineID, "Sending run again", cur.ID, "", botsCallTimeout, "bots.sendRunAgain",
+			map[string]any{"botId": cur.ID, "sessionId": sessionID, "runId": runID},
+			func(map[string]any) { done(nil) }, func(err error) string { done(err); return "" })
+	}
 	cb.ResolveSender = func(address string) chatpane.SenderInfo {
 		return a.resolveChatSender(bot().MachineID, address, pal)
 	}
@@ -2201,6 +2209,9 @@ func (a *App) renderNewBot(p theme.Palette) {
 	}
 	found := func() inventory {
 		a.rev.Track()
+		if d := a.Bots.NewBot; d != nil && d.OnTakeOver != nil && !a.isActiveMachine(d.TakeOverMachine) {
+			return inventory{chat: a.chatInventory(a.cachedBotClient(d.TakeOverMachine))}
+		}
 		cl, agents := a.installedAgentInventory("")
 		return inventory{agents, a.chatInventory(cl)}
 	}

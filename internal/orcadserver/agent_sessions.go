@@ -424,9 +424,12 @@ type queuedUserMessage struct {
 	// A bot's mail waiting for its chat's turn: nobody watches it, and its turn answers MailIDs.
 	Unattended bool                       `json:"unattended,omitempty"`
 	MailIDs    []string                   `json:"mailIds,omitempty"`
+	MailExempt bool                       `json:"mailExempt,omitempty"`
 	From       *orcarpc.ChatMessageSource `json:"from,omitempty"`
 	// Automation: a bot automation's run (its text is Orca's, already fenced).
-	Automation bool `json:"automation,omitempty"`
+	Automation    bool                       `json:"automation,omitempty"`
+	AutomationRun *orcarpc.ChatAutomationRun `json:"automationRun,omitempty"`
+	TookOver      *botTakeOverNotice         `json:"tookOver,omitempty"`
 	// Group: a group member's turn (its text is Orca's, the room fenced); GroupHandoff: a bot's
 	// hand-off started it.
 	Group        bool `json:"group,omitempty"`
@@ -434,7 +437,8 @@ type queuedUserMessage struct {
 	// LookAround: a look-around run's prompt (P12).
 	LookAround bool `json:"lookAround,omitempty"`
 	// Kickoff: Orca's first turn to a bot it just created.
-	Kickoff bool `json:"kickoff,omitempty"`
+	Kickoff    bool `json:"kickoff,omitempty"`
+	CardAnswer bool `json:"cardAnswer,omitempty"`
 	// Owner: a person's own message, whose picked bots its turn describes.
 	Owner bool `json:"owner,omitempty"`
 	// Options are the picks the message was sent with, applied when its turn starts.
@@ -1637,7 +1641,6 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			return nil, rpcError("not_found", "Session not found"), true
 		}
 		rec.manager = m
-		stored := storedItemsLocked(rec)
 		// An out-of-epoch cursor cannot page this journal; answer with Orca's reset
 		// shape so a phone reloads from the current tail page.
 		if p.Cursor != nil && p.Cursor.Epoch != "" && p.Cursor.Epoch != rec.Epoch {
@@ -1646,6 +1649,7 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			m.mu.Unlock()
 			return map[string]any{"ok": false, "reset": "epoch_changed", "page": page, "fence": fence}, nil, true
 		}
+		stored := storedItemsLocked(rec)
 		page := agentSessionHistoryPageLocked(rec, p.Direction, p.Cursor, p.Limit)
 		m.mu.Unlock()
 		return map[string]any{"ok": true, "page": page, "items": stored}, nil, true
@@ -1665,7 +1669,9 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			rec.manager = m
 			for i, it := range rec.Items {
 				if it.ID == p.ItemID {
-					found = journalWireItem(rec, it, i+1, true)
+					if item := journalWireItem(rec, it, i+1, true); item != nil {
+						found = item
+					}
 					break
 				}
 			}
@@ -2067,9 +2073,13 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			return nil, rpcError("not_found", "Session not found"), true
 		}
 		rec.manager = m
+		var discarded []string
 		val := map[string]any{"deleted": false, "messageId": p.MessageID, "disposition": "missing"}
 		for i, q := range rec.QueuedMessages {
 			if q.MessageID == p.MessageID {
+				if rec.Bot != nil {
+					discarded = q.MailIDs
+				}
 				rec.QueuedMessages = append(rec.QueuedMessages[:i], rec.QueuedMessages[i+1:]...)
 				val = map[string]any{"deleted": true, "messageId": p.MessageID}
 				rec.Sequence++
@@ -2083,6 +2093,9 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 		cur := journalCursor{Epoch: rec.Epoch, Sequence: rec.Sequence}
 		fence := rec.Fence
 		m.mu.Unlock()
+		if len(discarded) > 0 {
+			m.server.settleBotMail(p.Envelope.SessionID, discarded, "cancelled", "", false)
+		}
 		return mutationSuccess(false, fence, cur, val), nil, true
 
 	case "agentSession.setTargetSelection":
@@ -2334,8 +2347,8 @@ func (m *agentSessionManager) structuredAlertRequest(worktreeID, sessionID, stat
 	if rec := m.sessions[sessionID]; rec != nil {
 		req.AgentType = rec.Agent
 		for i := len(rec.Items) - 1; i >= 0; i-- {
-			if it := rec.Items[i]; it != nil && it.Kind == "assistant" && strings.TrimSpace(it.Text) != "" {
-				req.AgentLastAssistant = orcarpc.PlainBotMentions(it.Text)
+			if it := rec.Items[i]; it != nil && it.Kind == rowAssistant && it.ParentID == "" && strings.TrimSpace(it.Text) != "" {
+				req.AgentLastAssistant = orcarpc.PlainBotMentions(visibleChatText(rec, it))
 				break
 			}
 		}

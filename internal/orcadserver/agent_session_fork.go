@@ -66,7 +66,7 @@ func forkBoundaryLocked(rec *persistedAgentSession, itemID string) (int, string)
 		return -1, "This reply is no longer in the chat. Open the chat again and try again."
 	}
 	it := rec.Items[at]
-	if it.Kind != rowAssistant || it.ParentID != "" || it.BotReply || it.Origin != "" || it.Streaming || it.TurnID == "" || strings.TrimSpace(it.Text) == "" {
+	if it.Kind != rowAssistant || it.ParentID != "" || it.BotReply || it.Origin != "" || it.Streaming || it.TurnID == "" || strings.TrimSpace(visibleChatText(rec, it)) == "" {
 		return -1, "Only a finished reply of the bot can be forked."
 	}
 	if (rec.AwaitingTurnEnd || rec.Status == "running") && rec.ActiveTurnID == it.TurnID {

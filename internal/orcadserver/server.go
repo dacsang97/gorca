@@ -62,6 +62,7 @@ type runtimeServer struct {
 	// holds the turn mutex). Never call submitTurn, or anything that takes a turn mutex, while
 	// holding botsMu.
 	botsMu           sync.Mutex
+	botTakeOverMu    sync.Mutex
 	orcaHomeOverride string
 	// botWork counts bot work running off the request path (turn ends, approval timeouts).
 	botWork sync.WaitGroup
@@ -452,6 +453,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	if terminal != nil {
 		go mux.routeEvents()
 		s.startAgentPresenceWatcher(ctx)
+		s.recoverBotMail()
 		s.startOrchestrationDelivery(ctx)
 		s.remoteOrchestration().start(ctx)
 		s.startBotItemsSweep(ctx)
@@ -1136,7 +1138,7 @@ func (s *runtimeServer) dispatch(ctx context.Context, principal *paired.Principa
 		}
 		return out, rpcErr
 	case "worktree.archive", "worktree.restore", "worktree.set":
-		out, rpcErr := s.catalog.dispatch(ctx, req)
+		out, rpcErr := s.catalog.dispatch(withRPCPrincipal(ctx, principal), req)
 		if rpcErr == nil {
 			if repoID, _, _, ok := workspace.SplitWorktreeID(catalogWorktreeSelector(req.Params)); ok {
 				s.emitWorktreesChanged(repoID)

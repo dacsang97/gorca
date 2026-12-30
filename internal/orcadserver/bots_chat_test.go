@@ -674,8 +674,11 @@ func TestBotDoneNotificationFollowsTheBot(t *testing.T) {
 	id := bot["id"].(string)
 	sid := e.mustCall(t, "bots.chat.open", map[string]any{"botId": id})["sessionId"].(string)
 	turn := e.send(t, context.Background(), sid, "hi")
-	e.claude(sid, claudeInit, claudeResult("Here it is.", "d1"))
+	e.claude(sid, claudeInit, claudeResult("Here it is.\n\nNO_REPLY", "d1"))
 	e.waitOutcome(t, sid, turn)
+	if got := e.m.structuredAlertRequest(e.session(sid).WorktreeID, sid, "done").AgentLastAssistant; got != "Here it is." {
+		t.Fatalf("phone alert: %q", got)
+	}
 	if !e.m.botWantsDoneNotification(sid) {
 		t.Fatal("taskComplete on: no notification")
 	}

@@ -337,6 +337,14 @@ func (v *view) spaceContextMenu(target ui.Element, now func() (menuSpace, bool))
 				item(icons.Folder, "Archive workspace", func(at menuSpace) { cb.OnUpdateWorkspace(at.machineID, at.wt.ID, "isArchived", true) })
 			}
 		}
+		if cb.OnHandToBot != nil && cb.CanHandToBot != nil && cb.CanHandToBot() && at.canHandToBot() {
+			menuSeparator(menu, p)
+			item(icons.Bot, "Hand to bot…", func(at menuSpace) {
+				if at.canHandToBot() && cb.CanHandToBot() {
+					cb.OnHandToBot(at.machineID, at.wt)
+				}
+			})
+		}
 		if canRemove {
 			if canRename || canEdit {
 				menuSeparator(menu, p)
@@ -348,6 +356,11 @@ func (v *view) spaceContextMenu(target ui.Element, now func() (menuSpace, bool))
 			})
 		}
 	})
+}
+
+func (at menuSpace) canHandToBot() bool {
+	_, _, suffix, git := workspace.SplitWorktreeID(at.wt.ID)
+	return git && suffix == "" && at.project.Kind != "folder" && !at.wt.Archived && !at.unreachable()
 }
 
 func (s *State) askRename(t renameTarget) {

@@ -260,6 +260,26 @@ func resolveCurrentWorktreeParam(ctx context.Context, tr *cliTransport, key stri
 // shell: file-backed flags, the `current` workspace, and the caller's terminal,
 // which orchestration uses to route replies and wake the right agent.
 func prepareRuntimeParams(ctx context.Context, tr *cliTransport, key string, params map[string]any, cwd string) *CLIError {
+	if key == "bot create" && params["on"] != nil {
+		// Old hosts ignore `on`, producing an apparently valid *local* card.
+		if tr.isRemote {
+			return newCLIError("mailbox_is_local", "Use --on from the proposing bot's computer, without --environment.", nil)
+		}
+		status := tr.cachedStatus
+		if status == nil {
+			raw, _, err := tr.callFn(ctx, "status.get", nil)
+			if err != nil {
+				return err
+			}
+			status = &orcarpc.StatusResult{}
+			if json.Unmarshal(raw, status) != nil {
+				return newCLIError("invalid_runtime_response", "The runtime returned an invalid status response.", nil)
+			}
+		}
+		if !contains(status.Capabilities, "bots.create-offer-destination.v1") {
+			return newCLIError("incompatible_runtime", "Update the host running this chat before making an offer on another server.", nil)
+		}
+	}
 	if err := inlineFileFlags(params, effectiveCWD(cwd)); err != nil {
 		return err
 	}

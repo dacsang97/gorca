@@ -554,9 +554,15 @@ func TestDiscordPendingReplySurvivesAReconnectButNotADisconnect(t *testing.T) {
 	sid := ask(discordTestGuild, "700000000000000001", "over a reconnect")
 	frames <- ""
 	<-connected
-	answer(sid, "still here")
+	answer(sid, "still here\n**NO_REPLY**")
 	if got := fake.texts(); len(got) != 1 || got[0] != "still here" {
-		t.Fatalf("a reconnect lost the reply: %q", got)
+		t.Fatalf("expected only the visible reply after reconnect: %q", got)
+	}
+
+	sid = ask(discordTestGuild, "700000000000000004", "quiet turn")
+	answer(sid, "`NO_REPLY`")
+	if got := fake.texts(); len(got) != 1 {
+		t.Fatalf("posted a quiet reply: %q", got)
 	}
 
 	sid = ask(discordTestGuild, "700000000000000002", "then the server goes")

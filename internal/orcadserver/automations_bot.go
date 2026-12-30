@@ -1109,9 +1109,13 @@ func (m *agentSessionManager) deliverBotRunTurn(ctx context.Context, sid, text, 
 	turnMu := m.sessionTurnMutex(sid)
 	turnMu.Lock()
 	defer turnMu.Unlock()
+	return m.deliverBotRunTurnHeld(ctx, sid, text, msgID)
+}
+
+func (m *agentSessionManager) deliverBotRunTurnHeld(ctx context.Context, sid, text, msgID string) error {
 	m.mu.Lock()
 	rec := m.sessions[sid]
-	if rec == nil || rec.Bot == nil || rec.Bot.Retired {
+	if rec == nil || rec.Bot == nil || rec.Bot.Retired || rec.Bot.Retiring {
 		m.mu.Unlock()
 		return botErr("bot_chat_closed", "The bot chat is closed")
 	}
@@ -1139,10 +1143,17 @@ func (m *agentSessionManager) deliverBotRunTurn(ctx context.Context, sid, text, 
 		m.mu.Unlock()
 		return errBotChatCapped
 	}
-	if rec.Status == "running" || rec.AwaitingTurnEnd {
-		rec.QueuedMessages = append(rec.QueuedMessages, queuedUserMessage{MessageID: msgID, Text: text, State: "waiting", Unattended: true, Automation: true})
+	if sessionWorking(rec) {
+		rec.QueuedMessages = append(rec.QueuedMessages, queuedUserMessage{MessageID: msgID, Text: text, State: "waiting", Unattended: true, Automation: true, AutomationRun: botTurnRun(ctx)})
 		rec.Sequence++
 		err := m.saveSessionLocked(rec)
+		if err != nil {
+			rec.QueuedMessages = rec.QueuedMessages[:len(rec.QueuedMessages)-1]
+			rec.Sequence--
+		} else {
+			m.markQueueDirtyLocked(sid)
+			m.publishLocked(sid)
+		}
 		m.mu.Unlock()
 		return err
 	}
@@ -1227,13 +1238,17 @@ func (svc *AutomationService) executeBotRun(runCtx context.Context, store *profi
 		skip(botString(b, "name") + " is paused.")
 		return
 	}
+	text := botRunPrompt(auto, run, time.Now(), s.cliCommandName())
+	snapshot := botRunSnapshot(auto, run, t.BotID)
 	sid, err := s.botRunChat(runCtx, b, *t, run.Title, run.ID)
 	if err != nil {
-		if e := botsRPCError(err); e.Code == "bot_chats_limit" {
-			skip(e.Message)
+		reason := botsRPCError(err)
+		if reason.Code == "bot_chats_limit" {
+			skip(reason.Message)
 			return
 		}
-		fail(botsRPCError(err).Message)
+		s.showRunNotStarted(runCtx, b, *t, sid, snapshot, text, reason.Message)
+		fail(reason.Message)
 		return
 	}
 	msgID := botRunMessageID(run.ID)
@@ -1246,7 +1261,7 @@ func (svc *AutomationService) executeBotRun(runCtx context.Context, store *profi
 	run.WorkspaceID, run.WorkspaceDisplayName = &wsID, &name
 	run.TerminalSessionID, run.TerminalPaneKey, run.TerminalPtyID = nil, nil, nil
 	save(run)
-	if err := m.deliverBotRunTurn(runCtx, sid, botRunPrompt(auto, run, time.Now(), m.server.cliCommandName()), msgID); err != nil {
+	if err := m.deliverBotRunTurn(withBotTurnRun(runCtx, snapshot), sid, text, msgID); err != nil {
 		if errors.Is(err, errBotChatCapped) {
 			// Held: a wait tries again shortly; the owner hears the chat is capped.
 			s.noteBotMailCapped(sid)
@@ -1257,7 +1272,9 @@ func (svc *AutomationService) executeBotRun(runCtx context.Context, store *profi
 			}
 			return
 		}
-		fail(botsRPCError(err).Message)
+		reason := botsRPCError(err).Message
+		s.showRunNotStarted(runCtx, b, *t, sid, snapshot, text, reason)
+		fail(reason)
 		if t.RunsIn == "new" {
 			s.clearBotChatActiveAutomationRun(sid, run.ID)
 			s.retireFinishedBotAutomationChat(context.Background(), t.BotID, sid)
@@ -1297,11 +1314,7 @@ func (svc *AutomationService) finishBotRun(runCtx context.Context, store *profil
 		msg := execErr.Error()
 		final.Status, final.Error = "dispatch_failed", &msg
 	}
-	if final.Status == "completed" {
-		if b, bErr := s.resolveAutomationBot(runCtx, t.BotID); bErr == nil && botString(b, "id") == t.BotID {
-			final = s.deliverBotRunResult(runCtx, auto, *t, final, b)
-		}
-	}
+	final = s.deliverBotRunResult(runCtx, auto, *t, final)
 	_ = svc.saveRunMutation(context.Background(), store, profileID, final)
 	s.clearBotChatActiveAutomationRun(sid, run.ID)
 	s.retireFinishedBotAutomationChat(context.Background(), t.BotID, sid)
@@ -1339,18 +1352,30 @@ func (svc *AutomationService) awaitBotRunTurn(ctx context.Context, store *profil
 	}
 }
 
-// deliverBotRunResult sends a finished run's answer where its target says. A quiet answer
-// (NO_REPLY) goes nowhere; a run already in the Home Chat, or with results to none, needs nothing.
-func (s *runtimeServer) deliverBotRunResult(ctx context.Context, auto Automation, t automationBotTarget, run AutomationRun, b botRecord) AutomationRun {
-	reply := ""
-	if run.OutputSnapshot != nil {
-		reply = strings.TrimSpace(run.OutputSnapshot.Content)
+// cleanBotOutput projects the raw turn receipt onto the run's own snapshot. A quiet answer
+// and a missing answer both leave no snapshot, but only the former counts as an answer.
+func (run *AutomationRun) cleanBotOutput() (reply string, quiet bool) {
+	if run.OutputSnapshot == nil {
+		return "", false
 	}
-	if isQuietBotReply(reply) {
+	raw := strings.TrimSpace(run.OutputSnapshot.Content)
+	reply = orcarpc.QuietBotResultText(raw)
+	if reply == "" {
 		run.OutputSnapshot = nil
+		return "", raw != ""
+	}
+	run.OutputSnapshot.Content = reply
+	return reply, false
+}
+
+// deliverBotRunResult keeps the same visible answer in history and in any Home Chat delivery.
+func (s *runtimeServer) deliverBotRunResult(ctx context.Context, auto Automation, t automationBotTarget, run AutomationRun) AutomationRun {
+	reply, quiet := run.cleanBotOutput()
+	if run.Status != "completed" || quiet || t.ResultsTo != "chat" || t.RunsIn != "new" {
 		return run
 	}
-	if t.ResultsTo != "chat" || t.RunsIn != "new" {
+	b, bErr := s.resolveAutomationBot(ctx, t.BotID)
+	if bErr != nil || botString(b, "id") != t.BotID {
 		return run
 	}
 	if reply == "" {
@@ -1637,6 +1662,12 @@ func isRetirableAutomationChatLocked(rec *persistedAgentSession) bool {
 	}
 	if rec.Status == "running" || rec.AwaitingTurnEnd || rec.queuedDispatches > 0 || len(rec.QueuedMessages) > 0 || rec.asksOwner() || rec.Bot.Stopping {
 		return false
+	}
+	// A queued run may have been refused before admission. Keep its retry reachable.
+	for _, it := range rec.Items {
+		if it.RunNotStarted != nil && !it.RunNotStarted.RetrySpent {
+			return false
+		}
 	}
 	if hasOnlyAutomationUserTurnsLocked(rec) {
 		return true

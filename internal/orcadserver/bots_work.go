@@ -71,8 +71,10 @@ func (s *runtimeServer) recordBotWorkStarting(ctx context.Context, botID, chatID
 	})
 	if err != nil {
 		s.setBotWorkStarting(dispatchID, false)
+		return err
 	}
-	return err
+	s.bindWorkerRequest(chatID, dispatchID)
+	return nil
 }
 
 func (s *runtimeServer) markBotWorkRunning(ctx context.Context, dispatchID, taskID string) {
@@ -85,6 +87,23 @@ func (s *runtimeServer) markBotWorkRunning(ctx context.Context, dispatchID, task
 
 func (s *runtimeServer) closeBotWork(ctx context.Context, dispatchID, reason string) {
 	defer s.setBotWorkStarting(dispatchID, false)
+	if h := s.orchestration; h != nil && (reason == "start_failed" || reason == "gone") {
+		h.mu.Lock()
+		id := h.state.WorkerRequests[dispatchID]
+		var sid string
+		if id != "" {
+			delete(h.state.WorkerRequests, dispatchID)
+			if msg := h.messageLocked(id); msg != nil && reason == "gone" && !h.awaitingWorkerLocked(id) {
+				sid = strings.TrimPrefix(msg.To, botMailboxPrefix)
+			} else {
+				h.saveLocked()
+			}
+		}
+		h.mu.Unlock()
+		if sid != "" {
+			s.settleBotMail(sid, []string{id}, "could_not_finish:worker_gone", "", false)
+		}
+	}
 	if _, err := s.botItemsDB(); err != nil {
 		return
 	}
@@ -593,31 +612,6 @@ func (s *runtimeServer) botsWorkForget(ctx context.Context, raw json.RawMessage)
 	return map[string]any{"forgotten": n}, nil
 }
 
-// chatHasLiveWorker reports whether chatID currently follows any starting or running worker.
-func (s *runtimeServer) chatHasLiveWorker(ctx context.Context, chatID string) bool {
-	rows, err := s.openBotWork(ctx, "", chatID)
-	if err != nil || len(rows) == 0 {
-		return false
-	}
-	for _, r := range rows {
-		status := ""
-		if h := s.orchestration; h != nil {
-			h.mu.Lock()
-			if w := h.workerLocked(r.DispatchID); w != nil {
-				status = w.Status
-			}
-			h.mu.Unlock()
-		}
-		if status == "" && r.Status == "starting" {
-			status = "starting"
-		}
-		if status != "" && workerStillLive(status) {
-			return true
-		}
-	}
-	return false
-}
-
 // botWorkNote tells a chat with live work where it is, at the start of its turn.
 func (s *runtimeServer) botWorkNote(ctx context.Context, chatID string) string {
 	rows, err := s.openBotWork(ctx, "", chatID)
@@ -708,7 +702,7 @@ func (s *runtimeServer) botsReply(ctx context.Context, raw json.RawMessage) (any
 			}
 		}
 	}
-	text := strings.TrimSpace(p.Text)
+	text := strings.TrimSpace(orcarpc.QuietBotResultText(p.Text))
 	if text == "" && len(files) == 0 {
 		return nil, botErr("invalid_argument", "--text or --file is required")
 	}

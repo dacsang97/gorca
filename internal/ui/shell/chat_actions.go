@@ -738,6 +738,11 @@ func (a *App) acceptBotCreateOffer(machineID string, offer orcarpc.ChatBotCreate
 			params["avatar"] = "mascot:" + prop.Mascot
 		}
 	}
+	if prop.Destination != nil {
+		delete(params, "fromOffer")
+		a.acceptPairedBotOffer(machineID, offer, params, done)
+		return
+	}
 	a.botsDoFor(machineID, "Creating "+prop.Name, offer.OfferID, "accept-offer", botsCallTimeout, "bots.create", params, func(map[string]any) {
 		if done != nil {
 			done()

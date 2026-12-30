@@ -19,7 +19,7 @@ func TestBotChatTreeOwnSearchUnseenSeen(t *testing.T) {
 	if _, rpcErr := e.m.submitTurn(withBotTurnUnattended(context.Background()), side, body, ""); rpcErr != nil {
 		t.Fatalf("side turn: %+v", rpcErr)
 	}
-	e.claude(side, claudeInit, claudeResult("Nightly report ready.", "u-side"))
+	e.claude(side, claudeInit, claudeResult("Nightly report ready.\n\n**NO_REPLY**", "u-side"))
 	waitFor(t, "side turn outcome", func() bool { return e.session(side).Bot.Outcomes != nil && len(e.session(side).Bot.Outcomes) > 0 })
 	waitFor(t, "side thread unseen", func() bool { return e.session(side).Bot.Unseen })
 
@@ -90,6 +90,18 @@ func TestBotChatTreeOwnSearchUnseenSeen(t *testing.T) {
 	}
 	if unseen := e.mustCall(t, "bots.chats.unseen", nil)["unseen"].(map[string]any); len(unseen) != 0 {
 		t.Fatalf("unseen after seen: %v", unseen)
+	}
+
+	turn := e.send(t, withBotTurnUnattended(context.Background()), side, "another run")
+	e.claude(side, claudeResult("NO_REPLY", "u-quiet"))
+	if e.waitOutcome(t, side, turn) != "quiet" || e.session(side).Bot.Unseen {
+		t.Fatal("a silent background wake marked the side chat as new")
+	}
+	if note, _ := e.srv.botRecentOtherChatsNote(id, home); strings.Contains(note, botQuietMarker) {
+		t.Fatalf("a quiet result primed the next prompt: %s", note)
+	}
+	if found := e.mustCall(t, "bots.chats.search", map[string]any{"botId": id, "query": botQuietMarker}); len(found["chats"].([]any)) != 0 {
+		t.Fatal("search matched a hidden control marker")
 	}
 
 	// Search matches titles, previews, and conversation text; unknown text matches nothing.

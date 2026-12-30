@@ -137,7 +137,7 @@ func (v *view) itemPage(number int) {
 		return last
 	}).Get
 
-	if cur := ui.Untrack(item); v.cb.OnItemOpened != nil && (cur.OpenedAt == nil || (cur.LastActivityAt > 0 && *cur.OpenedAt < cur.LastActivityAt)) {
+	if cur := ui.Untrack(item); v.cb.OnItemOpened != nil && ui.Untrack(v.bot).shouldOpenItem(cur) {
 		b := ui.Untrack(v.bot)
 		ui.Current().After(0, func() {
 			v.cb.OnItemOpened(b, cur)

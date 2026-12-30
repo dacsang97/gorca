@@ -53,6 +53,9 @@ func botLastAsk(rec *persistedAgentSession) string {
 			if it.Origin == botCreatedOrigin {
 				return botCreatedStatusLabel
 			}
+			if it.Origin == "card-answer" {
+				return ""
+			}
 			break
 		}
 	}
@@ -133,7 +136,7 @@ func (m *agentSessionManager) kickoffNeedsRetry(sid string, asked bool) bool {
 			}
 			kickoffs++
 		case rowAssistant:
-			if strings.TrimSpace(it.Text) != "" {
+			if strings.TrimSpace(visibleChatText(rec, it)) != "" {
 				return false
 			}
 		}

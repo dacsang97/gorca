@@ -18,10 +18,11 @@ func TestBotSettingsPanel(t *testing.T) {
 	s.SetBots([]Bot{b})
 	s.Panel.openPreferences(b, "")
 	var paused, enabled bool
-	var every, at, mode, agent string
+	var every, at, mode, agent, upkeepAgent string
 	cb := Callbacks{
 		Palette: theme.Dark, OnPause: func(_ Bot, v bool) { paused = v },
 		OnTidyUp:       func(_ Bot, v bool, e, a string) { enabled, every, at = v, e, a },
+		OnUpkeepNow:    func(b Bot) { upkeepAgent = b.Agent },
 		OnSetPermMode:  func(_ Bot, v string) { mode = v },
 		SettingsAgents: func() map[string]bool { return map[string]bool{"claude": true, "omp": true} },
 		OnSetAgent:     func(_ Bot, v string) { agent = v },
@@ -67,9 +68,14 @@ func TestBotSettingsPanel(t *testing.T) {
 	b = BotFromRecord(map[string]any{"id": "b", "agent": "codex", "lookAroundSupported": false, "lookAroundWhy": "Codex can’t look around yet."})
 	s.Rev.Touch()
 	tt.Frame()
-	// Memory upkeep is claude's; Look around is shown for every agent, with why it is off for this one.
-	if tt.HasText("Memory upkeep") || !tt.HasText("Look around") || !tt.HasText("Not available for Codex") {
+	// A bot that can't look around can still run tool-free memory upkeep.
+	if !tt.HasText("Memory upkeep") || !tt.HasText("Look around") || !tt.HasText("Not available for Codex") {
 		t.Fatal(tt.Texts())
+	}
+	click("Configure Memory upkeep")
+	click("Run now")
+	if upkeepAgent != "codex" {
+		t.Fatalf("ran upkeep for %q instead of Codex", upkeepAgent)
 	}
 	checkReactive(t, tt)
 }

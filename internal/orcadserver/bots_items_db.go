@@ -216,6 +216,20 @@ var botItemsMigrations = []string{
 	// 11: why a look was skipped, apart from the error of a look that ran (its column is added by
 	// the Go step of the same index, only when missing).
 	`CREATE TABLE IF NOT EXISTS bot_look_state (bot_id TEXT PRIMARY KEY);`,
+	// 12: the owner's Activity cursors and bounded, oldest-first item marks, in this file's event space.
+	`CREATE TABLE IF NOT EXISTS bot_item_activity (
+		bot_id TEXT PRIMARY KEY,
+		seen INTEGER NOT NULL,
+		cleared INTEGER NOT NULL,
+		marks TEXT NOT NULL
+	);
+	CREATE INDEX IF NOT EXISTS idx_items_needs_you ON items(owner_bot_id) WHERE status = 'needs_you';`,
+	// 13: claim each run resend once, including across restarts.
+	`CREATE TABLE IF NOT EXISTS bot_run_resends (
+		run_id TEXT PRIMARY KEY,
+		session_id TEXT NOT NULL,
+		claimed_at INTEGER NOT NULL
+	);`,
 }
 
 // botItemsGoSteps run with the migration of the same index, in its transaction, for what SQLite

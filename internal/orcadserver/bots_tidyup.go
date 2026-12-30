@@ -1,7 +1,7 @@
 package orcadserver
 
-// Tidy-up (P11): a bot tidies its own MEMORY.md overnight. The run has no tools: claude is started
-// with every tool turned off, in an empty folder of orcad's own, and given MEMORY.md as numbered
+// Tidy-up (P11): a bot tidies its own MEMORY.md overnight. Its agent runs without tools
+// in an empty folder of orcad's own, and is given MEMORY.md as numbered
 // lines (fenced, as notes). It answers with operations on those lines only (Orca's ops: merge,
 // retire, demote); orcad checks each one, skips what doesn't fit, and applies the rest under the
 // bot's memory lock: merged and retired lines go to memory/archive.md, demoted ones to
@@ -10,16 +10,13 @@ package orcadserver
 // history row, which the owner can undo; a short note goes to the Home Chat.
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -187,86 +184,13 @@ func (s *runtimeServer) tidyUps() *tidyUpRunning {
 	return s.tidyUpRuns
 }
 
-// ---------- the agent ----------
-
-// tidyUpAgentRun runs the agent once with no tools on prompt and returns its reply. Tests replace it.
-var tidyUpAgentRun = func(ctx context.Context, s *runtimeServer, agent, prompt string) (string, error) {
-	if agent != "claude" {
-		return "", errTidyUpUnsupported
-	}
-	bin := ""
-	if m := s.agentSessions; m != nil {
-		bin, _ = m.resolveAgentBinary("claude")
-	}
-	if bin == "" {
-		return "", errors.New("claude was not found on this computer")
-	}
-	// A fresh private folder outside $HOME, so no CLAUDE.md in a parent folder reaches the run.
-	dir, err := os.MkdirTemp(tidyUpTempBase(), "orca-tidy-up-")
-	if err != nil {
-		return "", err
-	}
-	defer os.RemoveAll(dir)
-	ctx, cancel := context.WithTimeout(ctx, tidyUpRunTimeout)
-	defer cancel()
-	// --tools "": no built-in tool at all; no MCP config is loaded either.
-	// --setting-sources project, in an empty folder: none of the owner's settings, hooks or plugins.
-	cmd := exec.CommandContext(ctx, bin, tidyUpClaudeArgs()...)
-	cmd.Dir = dir
-	cmd.Stdin = strings.NewReader(prompt)
-	var out bytes.Buffer
-	cmd.Stdout = &limitedBuffer{buf: &out, max: tidyUpReplyMax}
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("the tidy-up run failed: %w", err)
-	}
-	return out.String(), nil
-}
-
-// tidyUpTempBase is the temp folder, or /tmp when that one sits inside $HOME (Windows keeps its
-// temp folder in the profile; there it stays).
-func tidyUpTempBase() string {
-	base := os.TempDir()
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" || runtime.GOOS == "windows" {
-		return base
-	}
-	if rel, err := filepath.Rel(home, base); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "/tmp"
-	}
-	return base
-}
-
-var errTidyUpUnsupported = errors.New("Tidy-up runs on claude bots for now")
-
-// tidyUpClaudeArgs: a print run with no tools, no MCP servers and no settings but the (empty)
-// folder's own.
-func tidyUpClaudeArgs() []string {
-	return []string{
-		"-p", "--output-format", "text", "--tools", "", "--setting-sources", "project",
-		"--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`,
-	}
-}
-
-type limitedBuffer struct {
-	buf *bytes.Buffer
-	max int
-}
-
-func (l *limitedBuffer) Write(p []byte) (int, error) {
-	if room := l.max - l.buf.Len(); room > 0 {
-		if len(p) > room {
-			l.buf.Write(p[:room])
-		} else {
-			l.buf.Write(p)
-		}
-	}
-	return len(p), nil
-}
-
 // tidyUpPrompt is Orca's operations prompt: MEMORY.md as numbered lines with refs.
 func tidyUpPrompt(lines []string, topics []string, archiveTail string) string {
 	var numbered strings.Builder
 	for i, l := range lines {
+		if memorySecretLooking(l) {
+			continue // retain the original line numbers, but never send credentials
+		}
 		keep := ""
 		if tidyUpKeep(l) {
 			keep = "  (owner's: leave alone)"
@@ -450,25 +374,63 @@ func planTidyUp(lines []string, ops []tidyUpOp) tidyUpPlan {
 
 // ---------- running ----------
 
-// runTidyUp tidies one bot's memory now. reason "" means it ran (or had nothing to change).
-func (s *runtimeServer) runTidyUp(ctx context.Context, botID string) error {
+// startTidyUp reserves the bot before returning "started" to the owner. A scheduled
+// run takes the same slot, but waits here so the scheduler runs one bot at a time.
+func (s *runtimeServer) startTidyUp(ctx context.Context, b botRecord, manual bool) string {
+	if b == nil {
+		return "not_found"
+	}
+	if paused, _ := b["paused"].(bool); paused {
+		return "paused"
+	}
+	agent := botString(b, "agent")
+	if !isBotAgent(agent) {
+		return "unsupported"
+	}
+	if s.agentSessions == nil {
+		return "unavailable"
+	}
+	bin, found := s.agentSessions.resolveAgentBinary(agent)
+	if !found || !filepath.IsAbs(bin) {
+		return "unavailable"
+	}
+	botID := botString(b, "id")
 	tr := s.tidyUps()
 	tr.mu.Lock()
 	if tr.bots[botID] {
 		tr.mu.Unlock()
-		return botErr("running", "A tidy-up is already running for this bot")
+		return "running"
 	}
 	tr.bots[botID] = true
 	tr.mu.Unlock()
-	defer func() {
-		tr.mu.Lock()
-		delete(tr.bots, botID)
-		tr.mu.Unlock()
-	}()
+	run := func(ctx context.Context) {
+		defer func() {
+			tr.mu.Lock()
+			delete(tr.bots, botID)
+			tr.mu.Unlock()
+		}()
+		s.runTidyUp(ctx, botID, agent, bin, manual)
+	}
+	if manual {
+		s.botWork.Add(1)
+		go func() {
+			defer s.botWork.Done()
+			run(context.WithoutCancel(ctx))
+		}()
+	} else {
+		run(ctx)
+	}
+	return ""
+}
+
+func (s *runtimeServer) runTidyUp(ctx context.Context, botID, agent, bin string, manual bool) {
 	started := time.Now()
 	st := s.tidyUpState(botID)
+	if manual && st.TurnedOff != nil {
+		st.TurnedOff, st.Failures = nil, 0
+	}
 	st.LastRunAt = started.UnixMilli()
-	fail := func(err error) error {
+	fail := func(err error) {
 		msg := err.Error()
 		st.Error = &msg
 		st.Failures++
@@ -477,15 +439,19 @@ func (s *runtimeServer) runTidyUp(ctx context.Context, botID string) error {
 			st.TurnedOff = &off
 		}
 		s.saveTidyUpState(botID, st)
-		return err
 	}
 	root, home, b, err := s.botHomeOf(ctx, botID)
 	if err != nil {
-		return fail(err)
+		fail(err)
+		return
+	}
+	if paused, _ := b["paused"].(bool); paused || botString(b, "agent") != agent {
+		return // never send the bot's notes to a provider it no longer uses
 	}
 	data, err := readHomeFile(root, home, "MEMORY.md", botMemoryFileMax)
 	if err != nil {
-		return fail(err)
+		fail(err)
+		return
 	}
 	lines := memoryLines(string(data))
 	var topics []string
@@ -494,7 +460,7 @@ func (s *runtimeServer) runTidyUp(ctx context.Context, botID string) error {
 			ents, _ := f.ReadDir(-1)
 			_ = f.Close()
 			for _, e := range ents {
-				if e.Type().IsRegular() && strings.HasSuffix(e.Name(), ".md") && e.Name() != "archive.md" {
+				if e.Type().IsRegular() && strings.HasSuffix(e.Name(), ".md") && e.Name() != "archive.md" && !memorySecretLooking(e.Name()) {
 					topics = append(topics, "memory/"+e.Name())
 				}
 			}
@@ -504,18 +470,21 @@ func (s *runtimeServer) runTidyUp(ctx context.Context, botID string) error {
 	archive, _ := readHomeFile(root, home, filepath.Join("memory", "archive.md"), 1<<20)
 	tail := string(archive)
 	if len(tail) > 4000 {
-		tail = tail[len(tail)-4000:]
+		// Start on a whole line so truncation can't strip a secret's prefix.
+		_, tail, _ = strings.Cut(tail[len(tail)-4000:], "\n")
 	}
-	reply, err := tidyUpAgentRun(ctx, s, botString(b, "agent"), tidyUpPrompt(lines, topics, tail))
+	if memorySecretLooking(tail) {
+		tail = ""
+	}
+	reply, err := tidyUpAgentRun(ctx, bin, agent, readBotLaunch(b), tidyUpPrompt(lines, topics, tail))
 	if err != nil {
-		if errors.Is(err, errTidyUpUnsupported) {
-			return botErr("unsupported", err.Error())
-		}
-		return fail(err)
+		fail(err)
+		return
 	}
 	ops, err := tidyUpOps(reply)
 	if err != nil {
-		return fail(err)
+		fail(err)
+		return
 	}
 	var plan tidyUpPlan
 	var rowID string
@@ -546,7 +515,8 @@ func (s *runtimeServer) runTidyUp(ctx context.Context, botID string) error {
 		return plan.keep, nil
 	})
 	if err != nil {
-		return fail(err)
+		fail(err)
+		return
 	}
 	sum := &tidyUpSummary{At: started.UnixMilli(), TookMs: time.Since(started).Milliseconds(), Learned: []string{}, Replace: []string{}, Filed: []tidyUpFiledInfo{}, Moved: plan.moved, Merged: plan.merged, Skipped: plan.skipped}
 	for topic, ls := range plan.topics {
@@ -574,7 +544,6 @@ func (s *runtimeServer) runTidyUp(ctx context.Context, botID string) error {
 		}
 	}
 	s.saveTidyUpState(botID, st)
-	return nil
 }
 
 // appendHomeLines adds lines under a dated heading to a file in the home (made with its title);
@@ -640,7 +609,7 @@ func (s *runtimeServer) tickTidyUps(ctx context.Context, now time.Time) {
 	for _, b := range bots {
 		botID := botString(b, "id")
 		set := tidyUpSettingOf(b)
-		if paused, _ := b["paused"].(bool); paused || !set.On || botString(b, "agent") != "claude" {
+		if !set.On {
 			continue
 		}
 		st := s.tidyUpState(botID)
@@ -654,7 +623,7 @@ func (s *runtimeServer) tickTidyUps(ctx context.Context, now time.Time) {
 		if set.Every == "week" && st.LastRunAt > 0 && slot.Sub(time.UnixMilli(st.LastRunAt)) < 7*24*time.Hour-tidyUpWindow {
 			continue
 		}
-		_ = s.runTidyUp(ctx, botID) // one at a time; its outcome is in its state
+		s.startTidyUp(ctx, b, false)
 	}
 }
 
@@ -697,33 +666,9 @@ func (s *runtimeServer) botsTidyUpNow(ctx context.Context, raw json.RawMessage) 
 	}
 	bots, _ := s.normalizedBots(ctx)
 	_, b := findBot(bots, botID)
-	switch {
-	case b == nil:
-		return map[string]any{"started": false, "refused": "not_found"}, nil
-	case botString(b, "agent") != "claude":
-		return map[string]any{"started": false, "refused": "unsupported"}, nil
+	if why := s.startTidyUp(ctx, b, true); why != "" {
+		return map[string]any{"started": false, "refused": why}, nil
 	}
-	if paused, _ := b["paused"].(bool); paused {
-		return map[string]any{"started": false, "refused": "paused"}, nil
-	}
-	tr := s.tidyUps()
-	tr.mu.Lock()
-	running := tr.bots[botID]
-	tr.mu.Unlock()
-	if running {
-		return map[string]any{"started": false, "refused": "running"}, nil
-	}
-	s.botWork.Add(1)
-	go func() {
-		defer s.botWork.Done()
-		// The owner asked: a run that turned itself off may try again.
-		st := s.tidyUpState(botID)
-		if st.TurnedOff != nil {
-			st.TurnedOff, st.Failures = nil, 0
-			s.saveTidyUpState(botID, st)
-		}
-		_ = s.runTidyUp(context.WithoutCancel(ctx), botID)
-	}()
 	return map[string]any{"started": true}, nil
 }
 

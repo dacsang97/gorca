@@ -20,9 +20,12 @@ type Callbacks struct {
 	// BotHomes holds the bots' home workspaces of every machine, by BotHomeKey.
 	// BotWorkspaces holds workspaces created or owned by bots, hidden from Projects when HideBotWorkspaces is on.
 	// BotOf is the bot whose home a workspace is, nil for any other workspace.
-	BotHomes      func() map[string]bool
-	BotWorkspaces func() map[string]bool
-	BotOf         func(machineID, worktreeID string) *BotMark
+	BotHomes       func() map[string]bool
+	BotWorkspaces  func() map[string]bool
+	BotOf          func(machineID, worktreeID string) *BotMark
+	BotItems       func() []BotItemActivity
+	OnOpenBotItem  func(BotItemActivity)
+	OnMarkBotItems func([]BotItemActivity, BotItemAction)
 	// RenderBots makes the Bots section above Projects, once per mount; nil when this window never
 	// shows bots. ShowBots reports whether the section shows now; nil is always.
 	// BotsFolded reports that section folded to its header.
@@ -63,6 +66,9 @@ type Callbacks struct {
 	OnCreateSpace     func(ask NewSpace, finish func(error) bool)
 	OnArchiveWorktree func(worktreeID string)
 	OnUpdateWorkspace func(machineID, worktreeID, field string, value any)
+	CanHandToBot      func() bool
+	OnHandToBot       func(machineID string, worktree state.Worktree)
+	RenderHandToBot   func()
 	// OnRemoveWorktree, OnRemoveProject and OnSetProjectColor act on the
 	// machine that holds the item (machineID "" is this computer), whichever
 	// machine is active.

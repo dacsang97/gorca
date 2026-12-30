@@ -997,6 +997,9 @@ func (s *SessionState) SidebarActivity() (ask string, at int64, working, live bo
 		row := rows[i]
 		at = max(at, row.ObservedAt)
 		if row.Body.Role == "user" && row.ParentItemID == "" {
+			if row.Body.Origin == "card-answer" {
+				break
+			}
 			ask = messageLine(&row.Body)
 			if botCreated(&row.Body) {
 				ask = botCreatedNotice

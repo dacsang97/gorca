@@ -1542,8 +1542,23 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 				}
 				if isOffer {
 					delete(p, "offer")
+					if raw, present := p["on"]; present {
+						on, _ := raw.(string)
+						if strings.TrimSpace(on) == "" {
+							return "", nil, nil, newCLIError("invalid_argument", "--on needs one saved server name or id.", nil)
+						}
+						if _, explicit := parsed.Flags["worktree"]; explicit {
+							return "", nil, nil, newCLIError("invalid_argument", "--on cannot be combined with --worktree.", nil)
+						}
+						// A bot's implicit home is on the proposing computer.
+						delete(p, "worktree")
+						p["on"] = strings.TrimSpace(on)
+					}
 					return "bots.createOffer", p, nil, nil
 				}
+			}
+			if _, present := p["on"]; present {
+				return "", nil, nil, newCLIError("invalid_argument", "--on requires --offer.", nil)
 			}
 			return "bots.create", p, nil, nil
 		case "bot set":

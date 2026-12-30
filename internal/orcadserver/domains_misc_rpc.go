@@ -3020,6 +3020,10 @@ func (s *runtimeServer) dispatchAgentSessionRemaining(ctx context.Context, princ
 		var texts []string
 		owner := true
 		for _, qm := range rec.QueuedMessages {
+			if rec.Bot != nil && (qm.Unattended || len(qm.MailIDs) != 0 || qm.Automation || qm.Group || qm.TookOver != nil) {
+				s.agentSessions.mu.Unlock()
+				return nil, rpcError("conflict", "Bot work must run separately from your messages. Let the queued turns finish."), true
+			}
 			if strings.TrimSpace(qm.Text) != "" {
 				owner = owner && qm.Owner
 				texts = append(texts, qm.Text)

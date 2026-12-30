@@ -875,7 +875,11 @@ func (r item) renderBotCreateOffer() {
 		return orcarpc.ChatBotCreateOffer{}
 	}, &s.shown)
 	creating := ui.NewSignal(false)
+	createdRemote := ui.NewSignal("")
 	existingBot := func() SenderInfo {
+		if offerMemo.Get().Proposal.Destination != nil {
+			return SenderInfo{}
+		}
 		name := strings.TrimSpace(offerMemo.Get().Proposal.Name)
 		if name == "" || r.cb.ResolveSender == nil {
 			return SenderInfo{}
@@ -919,13 +923,23 @@ func (r item) renderBotCreateOffer() {
 						})
 					})
 				})
+				ui.Show(func() bool { return offerMemo.Get().Proposal.Destination != nil }, func() {
+					ui.Text(func() string {
+						if d := offerMemo.Get().Proposal.Destination; d != nil {
+							return "On " + d.Label
+						}
+						return ""
+					}).Style(style.FontSize(theme.FontSM), style.TextColor(p.Accent))
+				})
 				ui.Text(func() string { return offerMemo.Get().Proposal.Purpose }).
 					Style(style.FontSize(theme.FontSM+0.5), style.TextColor(p.TextSecondary)).
 					Selectable()
 			})
-			ui.DynamicOn(func() bool { return existingBot().BotID != "" }, func(created bool) {
+			ui.DynamicOn(func() bool {
+				return existingBot().BotID != "" || createdRemote.Get() != "" && createdRemote.Get() == offerMemo.Get().OfferID
+			}, func(created bool) {
 				if created {
-					if r.cb.OpenSender != nil {
+					if r.cb.OpenSender != nil && offerMemo.Get().Proposal.Destination == nil {
 						lit := style.Background(p.FillSecondary)
 						ui.ButtonBase().
 							Label(func() string { return "Open " + offerMemo.Get().Proposal.Name }).
@@ -964,7 +978,11 @@ func (r item) renderBotCreateOffer() {
 					resetTimer := r.c.After(5*time.Second, func() {
 						creating.Set(false)
 					})
-					r.cb.OnAcceptBotOffer(ui.Untrack(offerMemo.Get), func() {
+					offer := ui.Untrack(offerMemo.Get)
+					r.cb.OnAcceptBotOffer(offer, func() {
+						if offer.Proposal.Destination != nil {
+							createdRemote.Set(offer.OfferID)
+						}
 						if resetTimer != nil {
 							resetTimer()
 						}

@@ -792,9 +792,6 @@ func (h *orchestrationHub) recordMessageLocked(method string, p orchSendParams, 
 		if orig.Type == "status" {
 			return orchMessage{}, nil, rpcError("invalid_argument", "Status messages take no reply; send a new message instead")
 		}
-		if orig.BotID != "" && orig.BotOutcome == "" {
-			orig.BotOutcome = "answered"
-		}
 		if isPeerAddress(orig.From) && strings.HasPrefix(from, botMailboxPrefix) && orig.To != from {
 			return orchMessage{}, nil, rpcError("forbidden", "That message was sent to another chat. Nothing was sent.")
 		}
@@ -885,6 +882,12 @@ func (h *orchestrationHub) recordMessageLocked(method string, p orchSendParams, 
 	}
 	if msg.BotID == "" && strings.HasPrefix(to, botMailboxPrefix) {
 		msg.BotID = h.botOfMailboxLocked(to)
+	}
+	if replyTo != "" {
+		if orig := h.messageLocked(replyTo); orig != nil && orig.BotID != "" && orig.BotOutcome == "" {
+			orig.BotOutcome = "answered"
+			h.forgetWorkerRequestLocked(orig.ID)
+		}
 	}
 	h.state.Messages = append(h.state.Messages, msg)
 	return *msg, settled, nil

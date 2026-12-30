@@ -1,10 +1,14 @@
 package orcacli
 
 import (
+	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
 func TestBotCommandsMapToOrcaMethods(t *testing.T) {
@@ -199,6 +203,43 @@ func TestChatRenameCopiedReferenceAndExplicitBlank(t *testing.T) {
 		if !ok || method != "agentSession.rename" || p["sessionId"] != tc.want {
 			t.Errorf("chat rename with %q routed to %q with %v; want sessionId %q", tc.flag, method, p, tc.want)
 		}
+	}
+}
+
+func TestBotOfferDestinationCannotFallBackToLocal(t *testing.T) {
+	t.Setenv("ORCA_WORKTREE_ID", "folder:home")
+	parse := func(flags string) (string, any, any, *CLIError) {
+		args := strings.Fields("bot create --name Scout --purpose review " + flags)
+		parsed := NormalizeCommandPositionals(CommandSpecs(), ParseArgs(args, CommandSpecs()))
+		return mapCLICommandToRPC("bot create", parsed, ".", strings.NewReader(""))
+	}
+	for _, flags := range []string{"--on server", "--offer --on", "--offer --on server --worktree current"} {
+		if _, _, _, err := parse(flags); err == nil || err.Code != "invalid_argument" {
+			t.Errorf("allowed ambiguous destination %q: %v", flags, err)
+		}
+	}
+	method, raw, _, err := parse("--offer --on studio")
+	if err != nil || method != "bots.createOffer" {
+		t.Fatalf("paired offer: %s %v", method, err)
+	}
+	params := raw.(map[string]any)
+	tr := &cliTransport{cachedStatus: &orcarpc.StatusResult{Capabilities: []string{"bots.create-offer-agent.v1"}}}
+	if err := prepareRuntimeParams(t.Context(), tr, "bot create", params, "."); err == nil || err.Code != "incompatible_runtime" {
+		t.Fatalf("old host would turn a remote offer into a local one: %v", err)
+	}
+	tr.cachedStatus = nil
+	tr.callFn = func(_ context.Context, m string, _ any) (json.RawMessage, string, *CLIError) {
+		if m != "status.get" {
+			t.Fatalf("unexpected effect: %s", m)
+		}
+		return json.RawMessage(`{"capabilities":["bots.create-offer-destination.v1"]}`), "local", nil
+	}
+	if err := prepareRuntimeParams(t.Context(), tr, "bot create", params, "."); err != nil || params["worktree"] != nil || params["on"] != "studio" {
+		t.Fatalf("destination: %v %v", params, err)
+	}
+	tr.isRemote = true
+	if err := prepareRuntimeParams(t.Context(), tr, "bot create", params, "."); err == nil || err.Code != "mailbox_is_local" {
+		t.Fatalf("forwarded offer on the wrong computer: %v", err)
 	}
 }
 

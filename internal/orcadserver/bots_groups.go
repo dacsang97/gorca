@@ -209,6 +209,18 @@ func (s *runtimeServer) groupMessages(ctx context.Context, groupID, threadID str
 		}
 		var m botGroupMessage
 		if json.Unmarshal([]byte(rec), &m) == nil {
+			// Older rooms may have saved the control marker as a reply.
+			for i := range m.Turns {
+				turn := &m.Turns[i]
+				if turn.Reply != nil {
+					if text := orcarpc.QuietBotResultText(*turn.Reply); text == "" {
+						turn.Reply = nil
+					} else if text != *turn.Reply {
+						turn.Reply = &text
+					}
+				}
+				turn.Answer = orcarpc.QuietBotResultText(turn.Answer)
+			}
 			out = append(out, m)
 		}
 	}
@@ -802,14 +814,10 @@ func (s *runtimeServer) runGroupTurn(ctx context.Context, q *botGroupRoomQueue, 
 		setTurn(func(t *botGroupTurn) { t.State, t.Outcome = "stopped", "cancelled" })
 		return ""
 	}
-	reply = strings.TrimSpace(reply)
-	quiet := isQuietBotReply(reply)
-	if !quiet {
-		reply = orcarpc.StripQuietBotMarker(reply)
-	}
+	reply = strings.TrimSpace(orcarpc.QuietBotResultText(reply))
 	setTurn(func(t *botGroupTurn) {
 		t.State, t.Outcome, t.DurationMs = "done", outcome, time.Since(started).Milliseconds()
-		if quiet || reply == "" {
+		if reply == "" {
 			t.Reply = nil
 		} else {
 			r := reply
@@ -819,9 +827,6 @@ func (s *runtimeServer) runGroupTurn(ctx context.Context, q *botGroupRoomQueue, 
 			t.Reply = &r
 		}
 	})
-	if quiet {
-		return ""
-	}
 	return reply
 }
 
@@ -1551,6 +1556,10 @@ func (s *runtimeServer) groupTurnRows(ctx context.Context, p botGroupParams) (an
 			for _, it := range rec.Items {
 				if turnID != "" && it.TurnID == turnID && it.Kind != "user" {
 					cp := *it
+					cp.Text = visibleChatText(rec, it)
+					if cp.Kind == rowAssistant && cp.Text == "" && len(cp.Images) == 0 {
+						continue
+					}
 					items = append(items, cp)
 				}
 			}
@@ -1764,7 +1773,7 @@ func (s *runtimeServer) recordGroupPeerMail(ctx context.Context, callerSid, targ
 // subsequent members see the answer.
 func (s *runtimeServer) recordGroupPeerAnswer(ctx context.Context, replierSid, answerText string) {
 	m := s.agentSessions
-	answerText = strings.TrimSpace(answerText)
+	answerText = strings.TrimSpace(orcarpc.QuietBotResultText(answerText))
 	if m == nil || replierSid == "" || answerText == "" {
 		return
 	}

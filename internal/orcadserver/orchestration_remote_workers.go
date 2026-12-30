@@ -607,6 +607,9 @@ func (s *runtimeServer) settleRemoteWorker(dispatchID, status string) {
 	h := s.orchestration
 	h.mu.Lock()
 	if w := h.workerLocked(dispatchID); w != nil && w.Remote != nil {
+		if status == "stopped" || status == "abandoned" {
+			h.stopRequestWorkerLocked(w, status, time.Now().UnixMilli())
+		}
 		w.Status, w.Blocked, w.Remote.Start, w.UpdatedAt = status, false, nil, time.Now().UnixMilli()
 		h.saveLocked()
 	}
@@ -623,9 +626,12 @@ func (s *runtimeServer) stopRemoteWorker(ctx context.Context, w orchWorker, link
 	h, r := s.orchestration, s.remoteOrchestration()
 	h.mu.Lock()
 	if cur := h.workerLocked(w.DispatchID); cur != nil {
+		priorMessages := len(h.state.Messages)
+		h.stopRequestWorkerLocked(cur, "stopped", time.Now().UnixMilli())
 		cur.Status, cur.Blocked, cur.UpdatedAt = "stopped", false, time.Now().UnixMilli()
 		cur.Remote.StopRequest = newPeerID("fwd")
 		if err := h.saveLockedErr(); err != nil {
+			h.state.Messages = h.state.Messages[:priorMessages]
 			cur.Status, cur.Remote.StopRequest = w.Status, w.Remote.StopRequest
 			h.mu.Unlock()
 			return nil, rpcError("runtime_error", "Could not record the stop: "+err.Error())

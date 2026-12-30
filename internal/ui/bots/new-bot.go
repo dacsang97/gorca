@@ -12,6 +12,10 @@ import (
 )
 
 type NewBotDraft struct {
+	// Hand to bot creates on the chosen computer and sends the first turn
+	// only after the workspace has moved under the new home.
+	TakeOverMachine                            string
+	OnTakeOver                                 func(Bot)
 	generator                                  avatarDraft
 	picture                                    *ui.Bitmap
 	png                                        []byte

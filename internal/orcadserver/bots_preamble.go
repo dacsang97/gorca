@@ -17,7 +17,7 @@ import (
 )
 
 // botQuietMarker as a bot's whole final message means it stays silent.
-const botQuietMarker = "NO_REPLY"
+const botQuietMarker = orcarpc.BotQuietMarker
 
 const botMemoryLineCap = 200
 
@@ -42,8 +42,8 @@ func botPreambleTools() []string {
 }
 
 func botPreambleRules(agent, botID string, directOnDevice bool) []string {
-	mailRule := "- Cross-bot & mail: check `orca bot list` for work outside your purpose (before asking which project) or `@`-mentions (`orca orchestration send --to bot:<name> --type question|handoff --subject '...' --body-file <file>`, add `--chat new` for its own chat; answer mail with `orca orchestration reply --id <message id> --body-file <file>`). Status never wakes: keep on items, never resend as mail. Answer agent mail with only what it asks (no thanks/acks); when nobody waits on an answer, make your whole final message only " + botQuietMarker + "."
-	replyRule := "- Silence & outputs: to stay silent (nobody waits or already replied/acked), make your whole final message only " + botQuietMarker + ", even where SOUL.md or MEMORY.md asks for a status line."
+	mailRule := "- Cross-bot & mail: check `orca bot list` for work outside your purpose (before asking which project) or `@`-mentions (`orca orchestration send --to bot:<name> --type question|handoff --subject '...' --body-file <file>`, add `--chat new` for its own chat; answer mail with `orca orchestration reply --id <message id> --body-file <file>`). Status never wakes: keep on items, never resend as mail. Answer agent mail with only what it asks (no thanks/acks)."
+	replyRule := "- Direct messages need an answer. If a worker is still running, say what is underway. Only when nobody is waiting or you already delivered the answer, make your entire final message " + botQuietMarker + ". Never append it to prose or send it with `orca bot reply`."
 	itemRule := "- Items: one per deliverable or decision (`orca bot item add --title '...' --done-means '...'`), `orca bot item list` (`--all` adds closed ones), `orca bot item show <n>`, `orca orchestration worker-start --item <n>`, `orca bot item link <n> dispatch:<id>`, `orca bot item comment <n> --text '...'` (`--file <absolute path>`), `orca bot item done <n>`, `orca bot item cancel <n> --reason '...'`. Change status only on state change: active workers = In progress (never Waiting); external waits with no worker = `orca bot item set <n> --status waiting --note '...'` + linked wake-up (3-day checkback if none); owner decisions = `orca bot item set <n> --status needs-you --comment '...' --ask '<question?>' --option '<choice>' --recommended <n>` (plain words, no IDs/hashes; pass `--expected-version <version>` when an update depends on what you read). Answer item mail on the item, then " + botQuietMarker + " unless a chat waits; check the item before acting on crash-repeated mail; comment first, answer last. Outside Items, use the title in plain words, never bare `#n`."
 	// Small on-device models can repeat the background silence marker
 	// even when a person asks for an answer.

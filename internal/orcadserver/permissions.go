@@ -92,7 +92,7 @@ func permissionForMethod(method string) methodPermission {
 
 func isMobileAllowedMethod(method string) bool {
 	switch method {
-	case "agentSession.subscribeAvailability", "rpc.readStagedReply", "ui.setWorkspaceNotificationMuted":
+	case "agentSession.subscribeAvailability", "rpc.readStagedReply", "ui.setWorkspaceNotificationMuted", "bots.items.owner.mark":
 		return true
 	}
 	if meta, ok := rpcMetadata(method); ok {

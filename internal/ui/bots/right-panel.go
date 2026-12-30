@@ -162,7 +162,7 @@ func (v *view) setItemSnooze(it Item, until int64) {
 func (v *view) openItemDetail(it Item) {
 	d := &v.s.Panel
 	d.activity, d.item = nil, it.Number
-	if v.cb.OnItemOpened != nil && (it.OpenedAt == nil || (it.LastActivityAt > 0 && *it.OpenedAt < it.LastActivityAt)) {
+	if v.cb.OnItemOpened != nil && v.bot().shouldOpenItem(it) {
 		v.cb.OnItemOpened(v.bot(), it)
 	}
 }

@@ -113,9 +113,9 @@ func TestBotMailQuestionIsATurnAndItsAnswerGoesBack(t *testing.T) {
 	}
 
 	// Beta answers only in its chat: the answer goes back to Alpha's chat, as mail.
-	e.claude(e.betaHome, claudeInit, claudeResult("Yes, green since 10:02.", "b1"))
+	e.claude(e.betaHome, claudeInit, claudeResult("Yes, green since 10:02.\n\nNO_REPLY", "b1"))
 	waitFor(t, "the answer to reach alpha", func() bool { return len(e.sendsTo(e.alphaHome)) == 1 })
-	if got := e.sendsTo(e.alphaHome)[0].text; !strings.Contains(got, "Type: \"answer\"\nFrom (verified by Orca): \""+sessionMailbox(e.betaHome)+"\"") || !strings.Contains(got, "Yes, green since 10:02.") {
+	if got := e.sendsTo(e.alphaHome)[0].text; !strings.Contains(got, "Type: \"answer\"\nFrom (verified by Orca): \""+sessionMailbox(e.betaHome)+"\"") || !strings.Contains(got, "Yes, green since 10:02.\n```") {
 		t.Fatalf("answer turn:\n%s", got)
 	}
 	res := e.mustCall(t, "bots.request.outcome", map[string]any{"messageId": id})
@@ -158,16 +158,80 @@ func TestBotMailConcurrentSendsNeverRunTwoTurns(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	rec := e.session(e.betaHome)
-	queued := 0
-	for _, q := range rec.QueuedMessages {
-		queued += len(q.MailIDs)
-	}
 	if n := len(e.sendsTo(e.betaHome)); n != 1 {
 		t.Fatalf("%d turns started at once", n)
 	}
-	if len(rec.Bot.DeliveredMail) != 6 {
-		t.Fatalf("delivered ids: %d", len(rec.Bot.DeliveredMail))
+	// Every message must actually reach a turn, not just the deduplication list.
+	e.claude(e.betaHome, claudeInit)
+	for i := range 6 {
+		rec := e.session(e.betaHome)
+		if !rec.AwaitingTurnEnd {
+			break
+		}
+		e.claude(e.betaHome, claudeResult("NO_REPLY", fmt.Sprintf("busy%d", i)))
+		waitFor(t, "queued dispatch", func() bool { return e.session(e.betaHome).queuedDispatches == 0 })
+		e.srv.orchestrationPass(context.Background())
+	}
+	seen := map[string]int{}
+	for _, send := range e.sendsTo(e.betaHome) {
+		for line := range strings.Lines(send.text) {
+			if id, ok := strings.CutPrefix(line, "### Message "); ok {
+				seen[strings.TrimSpace(id)]++
+			}
+		}
+	}
+	if len(seen) != 6 {
+		t.Fatalf("mail lost while busy: %v", seen)
+	}
+	for id, count := range seen {
+		if count != 1 || !e.msg(id).Woken {
+			t.Fatalf("mail %s delivered %d times, woken=%v", id, count, e.msg(id).Woken)
+		}
+	}
+}
+
+func TestBotBusyMailHoldsOverflowAndQueuesOnlyExemptReportsAtCap(t *testing.T) {
+	e := newMailEnv(t)
+	ctx := context.Background()
+	e.send(t, ctx, e.betaHome, "check progress")
+	e.m.mu.Lock()
+	for range botMailTurnsPerHour {
+		st := e.m.sessions[e.betaHome].Bot
+		st.MailTurnTimes = append(st.MailTurnTimes, time.Now().UnixMilli())
+	}
+	e.m.mu.Unlock()
+	h := e.srv.orchestration
+	box := sessionMailbox(e.betaHome)
+	h.mu.Lock()
+	for _, id := range []string{"pending", "report", "overflow"} {
+		kind := "worker_done"
+		if id == "pending" {
+			kind = "question"
+		}
+		h.state.Messages = append(h.state.Messages, &orchMessage{
+			ID: id, To: box, BotID: e.beta, From: "term_worker", SenderTrusted: true, Type: kind, Body: id,
+		})
+		if id == "report" {
+			h.mu.Unlock()
+			e.srv.deliverSessionMail(ctx, box)
+			h.mu.Lock()
+		}
+	}
+	h.mu.Unlock()
+	e.srv.deliverSessionMail(ctx, box)
+	if e.msg("pending").Read || e.msg("overflow").Read || !e.msg("report").Read {
+		t.Fatal("a held message was marked read or a queued report was not acknowledged")
+	}
+	e.claude(e.betaHome, claudeInit, claudeResult("Checking.", "start"))
+	waitFor(t, "queued exempt report", func() bool { return len(e.sendsTo(e.betaHome)) == 2 })
+	if got := e.lastSend(t).text; !strings.Contains(got, "### Message report") || strings.Contains(got, "### Message pending") {
+		t.Fatalf("wrong capped turn: %s", got)
+	}
+	e.srv.orchestrationPass(ctx)
+	e.claude(e.betaHome, claudeResult("NO_REPLY", "quiet"))
+	waitFor(t, "overflow report", func() bool { return len(e.sendsTo(e.betaHome)) == 3 })
+	if !strings.Contains(e.lastSend(t).text, "### Message overflow") || e.msg("pending").Woken {
+		t.Fatal("overflow lost or normal mail bypassed the loop cap")
 	}
 }
 

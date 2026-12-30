@@ -282,6 +282,7 @@ const (
 	rowBotReply
 	rowBotCreateOffer
 	rowAutomationResult
+	rowAutomationRun
 	rowAssistant
 	rowReasoning
 	rowNotice
@@ -305,6 +306,9 @@ func kindOf(body *orcarpc.ChatBody) rowKind {
 			if botCreated(body) {
 				return rowBotCreated
 			}
+			if body.AutomationRun != nil {
+				return rowAutomationRun
+			}
 			if orcarpc.IsAgentMailBody(body) {
 				return rowAgentMail
 			}
@@ -315,6 +319,10 @@ func kindOf(body *orcarpc.ChatBody) rowKind {
 			return rowReasoning
 		}
 		return rowNotice
+	case "automation-run-not-started":
+		if body.ChatRunNotStarted != nil && body.Run != nil {
+			return rowAutomationRun
+		}
 	case "tool-call":
 		return rowTool
 	case "diff":
@@ -327,7 +335,7 @@ func kindOf(body *orcarpc.ChatBody) rowKind {
 			return rowBotRequest
 		case body.Presentation == "bot-reply" && body.BotReplyCard != nil:
 			return rowBotReply
-		case body.Presentation == "bot-create-offer" && body.BotCreateOfferOf() != nil:
+		case body.BotCreateOfferOf() != nil:
 			return rowBotCreateOffer
 		case body.Presentation == "automation-result" && body.AutomationResult != nil:
 			return rowAutomationResult
@@ -371,6 +379,8 @@ func (v *view) renderItem(id string, nested bool) {
 			r.renderBotCreateOffer()
 		case rowAutomationResult:
 			r.renderAutomationResult()
+		case rowAutomationRun:
+			r.renderAutomationRun()
 		case rowAssistant:
 			r.renderAssistant()
 		case rowReasoning:

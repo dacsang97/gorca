@@ -82,8 +82,11 @@ type agentRenderItem struct {
 	Images    []string `json:"images,omitempty"`
 	// Origin names a user row Orca sent itself ("bot-created": a new bot's kickoff), which
 	// clients show as a notice instead of the owner's words.
-	Origin string                     `json:"origin,omitempty"`
-	From   *orcarpc.ChatMessageSource `json:"from,omitempty"`
+	Origin        string                     `json:"origin,omitempty"`
+	AutomationRun *orcarpc.ChatAutomationRun `json:"automationRun,omitempty"`
+	RunNotStarted *orcarpc.ChatRunNotStarted `json:"runNotStarted,omitempty"`
+	TookOver      *botTakeOverNotice         `json:"tookOver,omitempty"`
+	From          *orcarpc.ChatMessageSource `json:"from,omitempty"`
 
 	ToolName   string `json:"toolName,omitempty"`
 	ToolStatus string `json:"toolStatus,omitempty"`
@@ -353,8 +356,11 @@ func wireAgentMailSource(rec *persistedAgentSession, text string, from *orcarpc.
 // whole lifts the head limit of a tool call's output.
 func journalWireBody(rec *persistedAgentSession, it *agentRenderItem, whole bool) map[string]any {
 	switch it.Kind {
+	case rowRunNotStarted:
+		return runNotStartedBody(it)
 	case rowUser:
-		blocks := journalTextBlocks(it.Text)
+		text := visibleChatText(rec, it)
+		blocks := journalTextBlocks(text)
 		for _, path := range it.Images {
 			blocks = append(blocks, map[string]any{"type": "image-ref", "path": path})
 		}
@@ -362,8 +368,14 @@ func journalWireBody(rec *persistedAgentSession, it *agentRenderItem, whole bool
 		if it.Origin != "" {
 			body["origin"] = it.Origin
 		}
+		if it.AutomationRun != nil {
+			body["automationRun"] = it.AutomationRun
+		}
+		if it.TookOver != nil {
+			body["tookOver"] = it.TookOver
+		}
 		if it.Origin == "" {
-			if src := wireAgentMailSource(rec, it.Text, it.From); src != nil {
+			if src := wireAgentMailSource(rec, text, it.From); src != nil {
 				body["from"] = src
 			}
 		} else if it.From != nil {
@@ -371,7 +383,15 @@ func journalWireBody(rec *persistedAgentSession, it *agentRenderItem, whole bool
 		}
 		return body
 	case rowAssistant, rowReasoning:
-		body := map[string]any{"kind": "message", "role": it.Kind, "blocks": journalTextBlocks(it.Text)}
+		text := visibleChatText(rec, it)
+		if rec.Bot != nil && it.Kind == rowAssistant && text == "" && len(it.Images) == 0 {
+			return nil
+		}
+		blocks := journalTextBlocks(text)
+		for _, path := range it.Images {
+			blocks = append(blocks, map[string]any{"type": "image-ref", "path": path})
+		}
+		body := map[string]any{"kind": "message", "role": it.Kind, "blocks": blocks}
 		if it.BotReply {
 			body["botReply"] = true
 		}
@@ -458,6 +478,9 @@ func journalWireBody(rec *persistedAgentSession, it *agentRenderItem, whole bool
 		if text == "" && it.BotCreateOffer != nil {
 			text = botCreateOfferWireText(it.BotCreateOffer, "")
 		}
+		if it.BotCreateOffer != nil && it.BotCreateOffer.Proposal.Destination != nil {
+			return remoteBotOfferBody(it.BotCreateOffer, text)
+		}
 		body := map[string]any{"kind": "status", "text": text, "presentation": "bot-create-offer"}
 		if it.BotCreateOffer != nil {
 			if it.BotCreateOffer.Proposal.Agent != "" {
@@ -522,6 +545,12 @@ func journalWireBody(rec *persistedAgentSession, it *agentRenderItem, whole bool
 // is the row's stable 1-based position in the session's item list.
 func journalWireItem(rec *persistedAgentSession, it *agentRenderItem, sequence int, whole bool) map[string]any {
 	body := journalWireBody(rec, it, whole)
+	if body == nil {
+		if !quietBotNeedsNotice(rec, sequence-1) {
+			return nil
+		}
+		body = map[string]any{"kind": "status", "text": "Nothing to report"}
+	}
 	item := map[string]any{
 		"itemId":     it.ID,
 		"revision":   it.Revision,
@@ -564,14 +593,24 @@ func turnPermissionMode(rec *persistedAgentSession) string {
 func journalQueuedMessagesWire(rec *persistedAgentSession) []any {
 	out := make([]any, 0, len(rec.QueuedMessages))
 	for i, q := range rec.QueuedMessages {
-		blocks := journalTextBlocks(q.Text)
+		text := visibleBotPrompt(rec.Bot, q.MessageID, q.Text)
+		if q.TookOver != nil {
+			text = firstNonempty(q.TookOver.Goal, "Took over "+q.TookOver.Workspace)
+		}
+		blocks := journalTextBlocks(text)
 		for _, path := range q.Paths {
 			blocks = append(blocks, map[string]any{"type": "image-ref", "path": path})
 		}
 		body := map[string]any{"kind": "message", "role": "user", "blocks": blocks}
-		if q.Kickoff {
+		if q.CardAnswer {
+			body["origin"] = "card-answer"
+		} else if q.Kickoff {
 			body["origin"] = botCreatedOrigin
-		} else if src := wireAgentMailSource(rec, q.Text, q.From); src != nil {
+		} else if q.AutomationRun != nil {
+			body["origin"], body["automationRun"] = "automation-run", q.AutomationRun
+		} else if q.TookOver != nil {
+			body["origin"], body["tookOver"] = "took-over", q.TookOver
+		} else if src := wireAgentMailSource(rec, text, q.From); src != nil {
 			body["from"] = src
 		}
 		out = append(out, map[string]any{
@@ -652,18 +691,24 @@ func agentSessionHistoryPageLocked(rec *persistedAgentSession, direction string,
 		hasOlder = start > 0
 	}
 	items := make([]any, 0, end-start)
+	removed := []string{}
 	for i := start; i < end; i++ {
-		items = append(items, journalWireItem(rec, rec.Items[i], i+1, false))
+		if item := journalWireItem(rec, rec.Items[i], i+1, false); item != nil {
+			items = append(items, item)
+		} else {
+			removed = append(removed, rec.Items[i].ID)
+		}
 	}
+	// Cursors span the source window, even if every row in it was quiet.
 	var oldest, newest any
-	if len(items) > 0 {
+	if end > start {
 		oldest = journalCursor{Epoch: rec.Epoch, Sequence: start + 1}
 		newest = journalCursor{Epoch: rec.Epoch, Sequence: end}
 	}
 	// An empty page keeps the request cursor; otherwise the next same-direction
 	// request continues from the oldest returned row.
 	nextCursor := journalCursor{Epoch: rec.Epoch, Sequence: start + 1}
-	if len(items) == 0 && cursor != nil {
+	if end == start && cursor != nil {
 		nextCursor = *cursor
 	}
 	page := map[string]any{
@@ -674,7 +719,7 @@ func agentSessionHistoryPageLocked(rec *persistedAgentSession, direction string,
 		"stagedTarget":   stagedTargetWire(rec),
 		"direction":      direction,
 		"items":          items,
-		"removedItemIds": []string{},
+		"removedItemIds": removed,
 		"submissions":    []any{},
 		"window": map[string]any{
 			"oldest":     oldest,
@@ -720,6 +765,10 @@ func storedItemsLocked(rec *persistedAgentSession) []*agentRenderItem {
 	items := make([]*agentRenderItem, 0, len(rec.Items))
 	for _, it := range rec.Items {
 		cp := *it
+		cp.Text = visibleChatText(rec, it)
+		if rec.Bot != nil && it.Kind == rowAssistant && cp.Text == "" && len(cp.Images) == 0 {
+			continue
+		}
 		items = append(items, &cp)
 	}
 	return items
@@ -924,6 +973,7 @@ func (m *agentSessionManager) publishLocked(sessionID string) {
 		}
 	}
 	items := make([]map[string]any, 0, len(b.order))
+	removed := []string{}
 	var endedTurns []string
 	for _, id := range b.order {
 		i, ok := position[id]
@@ -931,7 +981,11 @@ func (m *agentSessionManager) publishLocked(sessionID string) {
 			continue
 		}
 		it := rec.Items[i]
-		items = append(items, journalWireItem(rec, it, i+1, false))
+		if item := journalWireItem(rec, it, i+1, false); item != nil {
+			items = append(items, item)
+		} else {
+			removed = append(removed, id)
+		}
 		if it.Kind == rowTurn && it.Outcome != "" {
 			endedTurns = append(endedTurns, it.ID)
 		}
@@ -968,10 +1022,15 @@ func (m *agentSessionManager) publishLocked(sessionID string) {
 				m.resetStreamLocked(sub, rec, "journal_gap")
 				continue
 			}
+			if sub.appends != nil {
+				for _, id := range removed {
+					sub.appends.Remove(id)
+				}
+			}
 			frame["batch"] = map[string]any{
 				"cursor":         cursor,
 				"items":          sub.batchItems(rec.Epoch, items, endedTurns),
-				"removedItemIds": []string{},
+				"removedItemIds": removed,
 				"submissions":    []any{},
 			}
 			if !sub.enqueue(m.streamEnvelope(sub.reqID, frame)) {

@@ -516,6 +516,12 @@ func (s *runtimeServer) superviseWorkers(views map[string]terminalView) bool {
 // escalateLocked mails w's coordinator about a worker issue.
 func (h *orchestrationHub) escalateLocked(w *orchWorker, reason, detail string, now int64) {
 	subject := "Worker " + w.DispatchID + " " + reason
+	var botID string
+	if request := h.state.WorkerRequests[w.DispatchID]; request != "" {
+		if msg := h.messageLocked(request); msg != nil && msg.To == w.CoordinatorTerminal {
+			botID = msg.BotID
+		}
+	}
 	if reason == strandedMailReason {
 		subject = "Queued mail has not reached the worker"
 	}
@@ -523,6 +529,7 @@ func (h *orchestrationHub) escalateLocked(w *orchWorker, reason, detail string, 
 		ID: newOrchID("msg"), RunID: w.RunID, From: firstNonempty(w.TerminalHandle, "dispatch:"+w.DispatchID),
 		To: firstNonempty(w.CoordinatorTerminal, coordinatorMailbox), Type: "escalation",
 		Subject: subject, Body: detail, StopReason: reason,
+		BotID: botID, SenderVerified: true, SenderTrusted: true,
 		TaskID: w.TaskID, DispatchID: w.DispatchID, CreatedAt: now,
 	})
 }

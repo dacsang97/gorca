@@ -97,10 +97,19 @@ type WorkspaceProvenance struct {
 type WorktreeBotOwner struct {
 	InstallationID      string `json:"installationId,omitempty"`
 	BotID               string `json:"botId"`
-	How                 string `json:"how,omitempty"`       // "created" | "handed"
+	How                 string `json:"how,omitempty"`       // "created" | "handed-over"
 	Placement           string `json:"placement,omitempty"` // "top-level" when explicitly unnested
 	OriginChatSessionID string `json:"originChatSessionId,omitempty"`
 	Released            bool   `json:"released,omitempty"`
+}
+
+// WorktreeParentRef identifies a parent on another installation. Its workspace
+// key alone must never be resolved against the child's local catalog.
+type WorktreeParentRef struct {
+	InstallationID string `json:"installationId"`
+	WorkspaceKey   string `json:"workspaceKey"`
+	InstanceID     string `json:"instanceId"`
+	BotOwned       bool   `json:"botOwned,omitempty"`
 }
 
 type WorktreeInfo struct {
@@ -124,6 +133,7 @@ type WorktreeInfo struct {
 	HostID               string               `json:"hostId,omitempty"`
 	HostKind             string               `json:"hostKind,omitempty"` // fallback if populated
 	ParentWorktreeID     string               `json:"parentWorktreeId,omitempty"`
+	CrossStoreParent     *WorktreeParentRef   `json:"crossStoreParent,omitempty"`
 	IsMainWorktree       bool                 `json:"isMainWorktree"`
 	Archived             bool                 `json:"archived,omitempty"`
 	IsArchived           bool                 `json:"isArchived"`

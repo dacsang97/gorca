@@ -212,6 +212,7 @@ type ChatBotProposal struct {
 	Worktrees   []ChatBotProposalHandedWorkspace `json:"worktrees,omitempty"`
 	Agent       string                           `json:"agent,omitempty"`
 	Launch      *ChatBotLaunch                   `json:"launch,omitempty"`
+	Destination *BotOfferDestination             `json:"destination,omitempty"`
 }
 
 // ChatBotCreateOffer is Orca's `botCreateOffer` / `botCreateOfferWithAgent` status card payload
@@ -228,10 +229,17 @@ func (b *ChatBody) BotCreateOfferOf() *ChatBotCreateOffer {
 	if b == nil {
 		return nil
 	}
-	if b.BotCreateOffer != nil {
-		return b.BotCreateOffer
+	if b.Presentation == "turn-notice" {
+		return b.ProviderFrame.offer()
 	}
-	return b.BotCreateOfferWithAgent
+	offer := b.BotCreateOffer
+	if offer == nil {
+		offer = b.BotCreateOfferWithAgent
+	}
+	if offer != nil && offer.Proposal.Destination != nil {
+		return nil
+	}
+	return offer
 }
 
 // BotRequestOutcomeResult is Orca's bots.request.outcome response shape.

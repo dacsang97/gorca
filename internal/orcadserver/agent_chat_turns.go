@@ -407,6 +407,9 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 		m.mu.Unlock()
 		return nil, rpcError("bot_chat_closed", "This bot chat is closed (replaced by a new Home Chat, or its bot was deleted); it is kept as history only.")
 	}
+	if rec.Bot != nil && rec.Bot.Dispatching != nil && rec.Bot.Dispatching.MessageID == msgID {
+		rec.Bot.Dispatching = nil
+	}
 	forkHold := m.forkCopyPendingLocked(sessionID)
 	if (rec.Bot != nil && rec.Bot.Stopping) || forkHold {
 		// A quiet background turn's relay is stopping, or a copy of this chat is being made: this
@@ -416,7 +419,9 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 		}
 		rec.QueuedMessages = append(rec.QueuedMessages, queuedUserMessage{
 			MessageID: msgID, Text: text, Paths: paths, State: "waiting",
-			Unattended: botTurnUnattended(ctx), MailIDs: botTurnMail(ctx), From: botTurnMailSource(ctx), Automation: botTurnAutomation(ctx), Group: botTurnGroup(ctx), GroupHandoff: botTurnGroupHandoff(ctx), LookAround: botTurnLookAround(ctx), Kickoff: botTurnKickoff(ctx), Owner: ownerMessage(ctx),
+			AutomationRun: botTurnRun(ctx), TookOver: botTurnTakeOver(ctx),
+			CardAnswer: botCardAnswer(ctx),
+			Unattended: botTurnUnattended(ctx), MailIDs: botTurnMail(ctx), MailExempt: botTurnMailExempt(ctx), From: botTurnMailSource(ctx), Automation: botTurnAutomation(ctx), Group: botTurnGroup(ctx), GroupHandoff: botTurnGroupHandoff(ctx), LookAround: botTurnLookAround(ctx), Kickoff: botTurnKickoff(ctx), Owner: ownerMessage(ctx),
 		})
 		rec.Sequence++
 		m.saveSessionLocked(rec)
@@ -435,6 +440,15 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 	userItem := &agentRenderItem{ID: msgID, TurnID: turnID, Kind: rowUser, Text: text, Images: paths, From: botTurnMailSource(ctx), ObservedAt: now}
 	if rec.Bot != nil && botTurnKickoff(ctx) {
 		userItem.Origin = botCreatedOrigin
+	}
+	if rec.Bot != nil && botCardAnswer(ctx) {
+		userItem.Origin = "card-answer"
+	}
+	if run := botTurnRun(ctx); run != nil {
+		userItem.AutomationRun, userItem.Origin = run, "automation-run"
+	}
+	if notice := botTurnTakeOver(ctx); notice != nil {
+		userItem.TookOver, userItem.Origin = notice, "took-over"
 	}
 	if trackSend {
 		hash := sha256.Sum256([]byte(text))
@@ -551,6 +565,9 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 				rec.Bot.NeedsPreamble = true
 			}
 			rec.Bot.SkillsHash, rec.Bot.BoundProject = botPreface.previousSkillsHash, botPreface.previousProject
+			if botPreface.personTurn {
+				rec.Bot.Questions = botPreface.previousQuestions
+			}
 			if botPreface.sentPreamble {
 				rec.Bot.RulesHash = ""
 			}
@@ -1384,7 +1401,9 @@ func (m *agentSessionManager) finishTurnLocked(
 		if it.TurnID != turnID {
 			continue
 		}
-		changed := false
+		// A provider may close its assistant item before the turn. Only now can
+		// a quiet result become a direct-chat notice rather than a hidden row.
+		changed := rec.Bot != nil && it.Kind == rowAssistant && isQuietBotReply(it.Text)
 		if it.Streaming {
 			it.Streaming = false
 			it.CompletedAt = now
@@ -1457,10 +1476,7 @@ func (m *agentSessionManager) finishTurnLocked(
 		rec.Bot.Stopping = false
 	}
 	if len(rec.QueuedMessages) > 0 {
-		q := rec.QueuedMessages[0]
-		rec.QueuedMessages = rec.QueuedMessages[1:]
-		rec.queuedDispatches++
-		q.session = rec
+		q := takeQueuedTurnLocked(rec)
 		fx.nextQueued = &q
 		m.markQueueDirtyLocked(sid)
 	}
@@ -1468,7 +1484,7 @@ func (m *agentSessionManager) finishTurnLocked(
 	fx.urgent = true
 	fx.statusChanged = true
 	// A turn the user stopped needs no announcement, however it ended.
-	if live && outcome == agentwire.Completed && !wasStopping {
+	if live && outcome == agentwire.Completed && !wasStopping && (rec.Bot == nil || !isQuietBotReply(receipt.ReplyText)) {
 		fx.notify = "done"
 	}
 }
@@ -1630,6 +1646,18 @@ func (m *agentSessionManager) noteChatLocked(rec *persistedAgentSession, tone, t
 	_ = m.saveSessionLocked(rec)
 }
 
+// Caller holds m.mu and has checked that a message is waiting.
+func takeQueuedTurnLocked(rec *persistedAgentSession) queuedUserMessage {
+	q := rec.QueuedMessages[0]
+	rec.QueuedMessages = rec.QueuedMessages[1:]
+	rec.queuedDispatches++
+	if rec.Bot != nil {
+		rec.Bot.Dispatching = &q
+	}
+	q.session = rec
+	return q
+}
+
 // dispatchNextQueuedTurnAsync starts the turn of a message that waited for
 // the previous turn to end.
 func (m *agentSessionManager) dispatchNextQueuedTurnAsync(sessionID string, q queuedUserMessage) {
@@ -1650,11 +1678,20 @@ func (m *agentSessionManager) dispatchNextQueuedTurnAsync(sessionID string, q qu
 		if len(q.MailIDs) > 0 {
 			ctx = withBotTurnMail(ctx, q.MailIDs)
 		}
+		if q.MailExempt {
+			ctx = withBotTurnMailExempt(ctx)
+		}
 		if q.From != nil {
 			ctx = withBotTurnMailSource(ctx, q.From)
 		}
 		if q.Automation {
 			ctx = withBotTurnAutomation(ctx)
+			if q.AutomationRun != nil {
+				ctx = withBotTurnRun(ctx, q.AutomationRun)
+			}
+		}
+		if q.TookOver != nil {
+			ctx = withBotTurnTakeOver(ctx, q.TookOver)
 		}
 		if q.Group {
 			ctx = withBotTurnGroup(ctx)
@@ -1667,6 +1704,9 @@ func (m *agentSessionManager) dispatchNextQueuedTurnAsync(sessionID string, q qu
 		}
 		if q.Kickoff {
 			ctx = withBotTurnKickoff(ctx)
+		}
+		if q.CardAnswer {
+			ctx = withBotCardAnswer(ctx)
 		}
 		if q.Owner {
 			ctx = withOwnerMessage(ctx)
@@ -1687,18 +1727,21 @@ func (m *agentSessionManager) dispatchNextQueuedTurnAsync(sessionID string, q qu
 			m.publishLocked(sessionID)
 		}
 		if rpcErr != nil && m.sessions[sessionID] == rec {
+			if rec.Bot != nil && rec.Bot.Dispatching != nil && rec.Bot.Dispatching.MessageID == q.MessageID {
+				rec.Bot.Dispatching = nil
+			}
 			// No turn was recorded, so no turn end will take the next
 			// waiting message: say why this one was dropped and move on.
-			m.noteChatLocked(rec, "error", rpcErr.Message)
-			if !rec.AwaitingTurnEnd && len(rec.QueuedMessages) > 0 {
-				head := rec.QueuedMessages[0]
-				rec.QueuedMessages = rec.QueuedMessages[1:]
-				rec.queuedDispatches++
-				head.session = rec
+			if q.AutomationRun == nil || !m.noteRunNotStartedLocked(rec, q.AutomationRun, q.Text, rpcErr.Message) {
+				m.noteChatLocked(rec, "error", rpcErr.Message)
+			}
+			if !rec.AwaitingTurnEnd && rec.queuedDispatches == 0 && len(rec.QueuedMessages) > 0 {
+				head := takeQueuedTurnLocked(rec)
 				next = &head
 				m.markQueueDirtyLocked(sessionID)
 				m.publishLocked(sessionID)
 			}
+			_ = m.saveSessionLocked(rec)
 		}
 		m.mu.Unlock()
 		if next != nil {
@@ -1880,6 +1923,10 @@ func (m *agentSessionManager) cancelTurn(ctx context.Context, sessionID string) 
 	}
 	turnID = rec.ActiveTurnID
 	rec.Stopping = true
+	var discarded []queuedUserMessage
+	if rec.Bot != nil {
+		discarded = rec.QueuedMessages
+	}
 	if len(rec.QueuedMessages) > 0 {
 		rec.QueuedMessages = nil
 		m.markQueueDirtyLocked(sessionID)
@@ -1889,6 +1936,11 @@ func (m *agentSessionManager) cancelTurn(ctx context.Context, sessionID string) 
 	m.publishLocked(sessionID)
 	_ = m.saveSessionLocked(rec)
 	m.mu.Unlock()
+	for _, q := range discarded {
+		if len(q.MailIDs) > 0 {
+			m.server.settleBotMail(sessionID, q.MailIDs, "cancelled", "", false)
+		}
+	}
 
 	_ = m.drive(ctx, sessionID, func(d agentwire.Driver) []string {
 		// Checked under the driver's lock, which a later turn's frames
