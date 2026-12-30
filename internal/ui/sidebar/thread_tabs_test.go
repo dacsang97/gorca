@@ -20,7 +20,7 @@ func TestInlineThreadTabsWorkspaceActions(t *testing.T) {
 			Machines: func() []MachineCatalog {
 				return []MachineCatalog{{ID: "local", Name: "Laptop", Active: true,
 					Projects: []state.Project{{ID: "p", Name: "Orbit", Path: "/repos/orbit"}},
-					Spaces:   []state.Worktree{{ID: "docs", RepoID: "p", Name: "Documentation", Path: "/repos/orbit/docs", Active: true}},
+					Spaces:   []state.Worktree{{ID: "docs", RepoID: "p", Name: "Documentation", Path: "/repos/orbit/docs", Active: true, PRState: "Merged"}},
 				}}
 			},
 			LoadThreads: func([]MachineCatalog) ([]Thread, bool) {
@@ -61,5 +61,23 @@ func TestInlineThreadTabsWorkspaceActions(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("Previous review") {
 		t.Fatalf("missing opted-in closed chat: %v", tt.Texts())
+	}
+	for _, label := range []string{"Show Threads", "Thread display", "Group threads by PR status", "Search threads and tabs"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	if !tt.HasText("Merged") {
+		t.Fatal(tt.Texts())
+	}
+	tt.Type("main.go")
+	tt.Frame()
+	if tt.HasText("Review changes") || tt.HasText("Preview") || !tt.HasText("main.go") {
+		t.Fatal(tt.Texts())
+	}
+	tt.Key(0, ui.KeyEnter)
+	if opened != "file" {
+		t.Fatalf("search opened %q instead of the matching editor", opened)
 	}
 }

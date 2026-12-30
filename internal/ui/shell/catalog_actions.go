@@ -12,6 +12,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/apprail"
+	"github.com/dacsang97/gorca/internal/ui/sidebar"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/egoist/mygo/plugins/updater"
 	"github.com/egoist/mygo/ui"
@@ -397,6 +398,16 @@ func (a *App) activateWorktreeContent(wt state.Worktree, agent *state.AgentItem,
 		a.postUI(func() {
 			if a.Client() != cl || a.selectedCheckoutID() != wt.ID {
 				return
+			}
+			if wt.RepoID != "" && wt.ID != "" && !wt.Archived && !wt.CreatedByAutomation && wt.BotID == "" && !sidebar.IsThreadHome(wt) {
+				key := sidebar.BotHomeKey(a.currentActiveMachineID(), wt.RepoID)
+				if a.Sidebar.LastChatWorkspace[key] != wt.ID {
+					if a.Sidebar.LastChatWorkspace == nil {
+						a.Sidebar.LastChatWorkspace = make(map[string]string)
+					}
+					a.Sidebar.LastChatWorkspace[key] = wt.ID
+					a.saveAppPreferences()
+				}
 			}
 			snap := a.Store.Snapshot()
 			snap.ActiveWorktreeID = wt.ID

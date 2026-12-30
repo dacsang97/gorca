@@ -65,6 +65,14 @@ func TestExperimentalUnifiedSidebar(t *testing.T) {
 		if !tester.HasText("Unified sidebar") {
 			t.Fatal(tester.Texts())
 		}
+		if label == "On" {
+			for _, target := range []string{"New chats start in", "Last workspace"} {
+				if err := tester.Click(target); err != nil {
+					t.Fatal(err, tester.Texts())
+				}
+				tester.Frame()
+			}
+		}
 		if err := tester.Click(label); err != nil {
 			t.Fatal(err, tester.Texts())
 		}
@@ -78,6 +86,9 @@ func TestExperimentalUnifiedSidebar(t *testing.T) {
 	next.LoadAppPreferences()
 	if next.Sidebar.LegacySidebar {
 		t.Fatal("re-enabled unified sidebar did not survive relaunch")
+	}
+	if next.Sidebar.NewChatsStartIn != "last" {
+		t.Fatal("explicit workspace placement lost on relaunch")
 	}
 }
 

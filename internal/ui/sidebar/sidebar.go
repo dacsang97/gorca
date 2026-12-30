@@ -100,12 +100,13 @@ func (v *view) full() {
 				}
 				if at.threadsOnly {
 					threads := v.threads
-					search(func() int { return len(threads.model.Peek().targets) }, threads.openTarget)
+					tabs := threads.tabResults(true)
+					search(func() int { return len(threads.model.Peek().targets) + len(tabs.Peek()) }, func() { threads.openTarget(tabs.Peek()) })
 					ui.Show(v.botsShown, v.botsSplit)
 					v.projectsBody = ui.Column().Style(fillWidth, style.MinHeight(0), style.Grow(1), style.Basis(0))
 					v.projectsBody.Children(func() {
 						threads.unifiedHeader(true)
-						threads.unifiedRows(true, focused.Get)
+						threads.unifiedRows(true, focused.Get, tabs)
 					})
 					break
 				}
@@ -114,7 +115,7 @@ func (v *view) full() {
 				ui.Show(v.botsShown, v.botsSplit)
 				if at.unified {
 					v.threads.unifiedHeader(false)
-					v.threads.unifiedRows(false, focused.Get)
+					v.threads.unifiedRows(false, focused.Get, v.threads.tabResults(false))
 				}
 				l.render()
 				if !at.unified && v.threads != nil {

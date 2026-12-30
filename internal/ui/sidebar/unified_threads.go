@@ -13,6 +13,9 @@ import (
 )
 
 func (m *threadsModel) sectionTitle(row Thread, by string) string {
+	if by == "PR status" {
+		return workspaceGroupLabel("PR", m.projects[agentMachineKey(row.Agent.MachineID, row.Agent.WorktreeID)].review)
+	}
 	if by == "Agent status" {
 		if row.urgency() == state.UrgencyDone {
 			return "Finished"
@@ -47,13 +50,18 @@ func (m *threadsModel) arrangeThreads(by string) {
 	})
 }
 
+func (s *State) threadSectionKey(label string) string {
+	return cmp.Or(s.ThreadGroupBy, "Project") + "\x00" + label
+}
+
 func (l *threadList) sectionLabel(label string) {
-	expanded := func() bool { return l.model.Get().searching || !l.s.threadSections[label] }
+	expanded := func() bool { return l.model.Get().searching || !l.s.threadSections[l.s.threadSectionKey(label)] }
 	ui.ButtonBase().Label("Toggle thread group: "+label).Style(fillWidth, style.Padding(5, 12), pointer, hoverFill(l.p.BgHover)).OnClick(func() {
 		if l.s.threadSections == nil {
 			l.s.threadSections = map[string]bool{}
 		}
-		l.s.threadSections[label] = !l.s.threadSections[label]
+		key := l.s.threadSectionKey(label)
+		l.s.threadSections[key] = !l.s.threadSections[key]
 		l.s.Rev.Touch()
 	}).Children(func() {
 		ui.Row().Style(fillWidth, style.Align(style.Center)).Children(func() {
@@ -95,27 +103,37 @@ func (l *threadList) unifiedHeader(threads bool) {
 	})
 }
 
-func (l *threadList) openTarget() {
+func (l *threadList) openTarget(tabs []tabResult) {
 	m := l.model.Peek()
-	if len(m.targets) == 0 || l.cb.OnOpenThread == nil {
+	n := len(m.targets) + len(tabs)
+	if n == 0 {
 		return
 	}
-	row := m.rows[m.targets[clampCursor(l.s.filterCursor.Peek(), len(m.targets))]]
-	if !row.Pending {
+	i := clampCursor(l.s.filterCursor.Peek(), n)
+	if i >= len(m.targets) {
+		if l.cb.OnOpenThreadTab != nil {
+			l.cb.OnOpenThreadTab(tabs[i-len(m.targets)].tab)
+		}
+		return
+	}
+	row := m.rows[m.targets[i]]
+	if !row.Pending && l.cb.OnOpenThread != nil {
 		l.cb.OnOpenThread(row)
 	}
 }
 
-type tabPlace struct{ machine, workspace, name string }
+type tabResult struct {
+	heading string
+	tab     ThreadTab
+}
 
-func (l *threadList) unifiedRows(threads bool, focused func() bool) {
-	order := ui.NewMemoFunc(func() []threadRef { return l.model.Get().order }, slices.Equal)
-	places := ui.NewMemoFunc(func() []tabPlace {
+func (l *threadList) tabResults(threads bool) *ui.Memo[[]tabResult] {
+	return ui.NewMemoFunc(func() []tabResult {
 		l.s.Rev.Track()
 		if l.cb.ThreadTabs == nil {
 			return nil
 		}
-		var out []tabPlace
+		var out []tabResult
 		bots := get(l.cb.BotHomes)
 		filter := newProjectFilter(l.s.FilterQuery, false, false)
 		for _, m := range scopedMachines(l.s.MachineScope, l.machines()) {
@@ -128,18 +146,32 @@ func (l *threadList) unifiedRows(threads bool, focused func() bool) {
 				if home {
 					name = "No project"
 				}
-				if !filter.textMatch(name, m.Name) || len(l.cb.ThreadTabs(m.ID, wt.ID)) == 0 {
-					continue
-				}
+				heading := name
 				if len(l.machines()) > 1 {
-					name += " · " + m.Name
+					heading += " · " + m.Name
 				}
-				out = append(out, tabPlace{m.ID, wt.ID, name})
+				for _, tab := range l.cb.ThreadTabs(m.ID, wt.ID) {
+					if !filter.textMatch(name, m.Name, wt.RepoName, tab.Title, tab.FilePath, tab.Shell) {
+						continue
+					}
+					out = append(out, tabResult{heading, tab})
+					heading = ""
+				}
 			}
 		}
 		return out
 	}, slices.Equal)
-	hasRows := func() bool { return len(order.Get()) != 0 || len(places.Get()) != 0 }
+}
+
+func (l *threadList) unifiedRows(threads bool, focused func() bool, tabs *ui.Memo[[]tabResult]) {
+	order := ui.NewMemoFunc(func() []threadRef { return l.model.Get().order }, slices.Equal)
+	hasRows := func() bool { return len(order.Get()) != 0 || len(tabs.Get()) != 0 }
+	cursorIndex := func() int {
+		if !focused() || !threads || strings.TrimSpace(l.s.FilterQuery) == "" {
+			return -1
+		}
+		return clampCursor(l.s.filterCursor.Get(), len(l.model.Get().targets)+len(tabs.Get()))
+	}
 	ui.Show(func() bool { return hasRows() || threads }, func() {
 		frame := style.Of(style.MaxHeight(style.Percent(threadsMaxPercent)))
 		if threads {
@@ -157,11 +189,9 @@ func (l *threadList) unifiedRows(threads bool, focused func() bool) {
 					return
 				}
 				cursor := func() bool {
-					if !threads || !focused() || strings.TrimSpace(l.s.FilterQuery) == "" {
-						return false
-					}
+					i := cursorIndex()
 					targets := l.model.Get().targets
-					return len(targets) > 0 && targets[clampCursor(l.s.filterCursor.Get(), len(targets))] == ref
+					return i >= 0 && i < len(targets) && targets[i] == ref
 				}
 				row := ui.Column().Style(fillWidth, style.When(cursor, style.Background(l.p.BgHover)))
 				row.Children(func() { l.threadRow(ref) })
@@ -173,9 +203,23 @@ func (l *threadList) unifiedRows(threads bool, focused func() bool) {
 					})
 				}
 			})
-			ui.For(places, func(p tabPlace) tabPlace { return p }, func(p tabPlace) {
-				ui.Text(p.name).Style(fillWidth, style.Padding(6, 12), style.FontSize(theme.FontXS), style.TextColor(l.p.TextMuted), oneLine)
-				l.inlineThreadTabs(p.machine, p.workspace)
+			ui.For(tabs, func(r tabResult) tabResult { return r }, func(r tabResult) {
+				if r.heading != "" {
+					ui.Text(r.heading).Style(fillWidth, style.Padding(6, 12), style.FontSize(theme.FontXS), style.TextColor(l.p.TextMuted), oneLine)
+				}
+				cursor := func() bool {
+					i := cursorIndex() - len(l.model.Get().targets)
+					return i >= 0 && i < len(tabs.Get()) && tabs.Get()[i] == r
+				}
+				row := ui.Column().Style(fillWidth, style.When(cursor, style.Background(l.p.BgHover)))
+				row.Children(func() { l.inlineThreadTab(r.tab) })
+				if threads {
+					ui.Watch(cursor, func(on, _ bool) {
+						if on {
+							row.ScrollIntoView(ui.ScrollIntoViewOptions{})
+						}
+					})
+				}
 			})
 		})
 	})

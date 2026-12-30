@@ -562,21 +562,81 @@ func createThreadWithPrompt(ctx context.Context, host *orcarpc.Client, wtID, age
 // The picker resolves the active host before dispatch. An empty machine ID
 // means local, including when opening its Home from another machine.
 func (a *App) startThread(machineID, wtID string) {
-	a.startThreadChat(machineID, wtID, "", "")
+	a.startBranchThreadChat(machineID, wtID, "", "", "", "")
 }
 
-func (a *App) startThreadChat(machineID, wtID, agent, prompt string) {
+func (a *App) chatStart() string {
+	a.Sidebar.Rev.Track()
+	if choice := a.Sidebar.NewChatsStartIn; choice != "" {
+		return choice
+	}
+	if a.Sidebar.ThreadsView {
+		return "last"
+	}
+	return "new"
+}
+
+func (a *App) recentThreadTarget(machineID, worktreeID string) (string, string) {
+	for _, host := range a.threadHosts() {
+		if host.ID != machineID {
+			continue
+		}
+		i := slices.IndexFunc(host.Spaces, func(w state.Worktree) bool { return w.ID == worktreeID })
+		if i < 0 {
+			break
+		}
+		repo := host.Spaces[i].RepoID
+		if repo == "" {
+			break
+		}
+		if a.chatStart() == "new" && slices.ContainsFunc(host.Projects, func(p state.Project) bool { return p.ID == repo && p.Kind == "git" }) {
+			return worktreeID, repo
+		}
+		last := a.Sidebar.LastChatWorkspace[sidebar.BotHomeKey(machineID, repo)]
+		homes := a.botHomeIDs()
+		for _, w := range host.Spaces {
+			if w.RepoID != repo || w.Archived || w.CreatedByAutomation || w.BotID != "" || homes[sidebar.BotHomeKey(machineID, w.ID)] || sidebar.IsThreadHome(w) {
+				continue
+			}
+			if w.Active {
+				return w.ID, ""
+			}
+			if w.ID == last || last == "" && w.IsMain {
+				worktreeID = w.ID
+			}
+		}
+		break
+	}
+	return worktreeID, ""
+}
+
+func (a *App) startBranchThreadChat(machineID, wtID, agent, prompt, newRepoID, baseBranch string) {
 	if !a.threads.starting.CompareAndSwap(false, true) {
 		return
 	}
 	current := a.beginThreadNavigation()
 	a.InvalidateViews()
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), machineActionTimeout)
+		wait := machineActionTimeout
+		if newRepoID != "" {
+			wait = createSpaceWait
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), wait)
 		defer cancel()
 		var chat orcarpc.AgentHistoryThread
+		var created *orcarpc.WorktreeInfo
 		err := a.withMachineClient(ctx, machineID, func(ctx context.Context, host *orcarpc.Client) error {
 			var err error
+			if newRepoID != "" {
+				created, err = host.WorkspaceCreate(ctx, newRepoID, "", baseBranch, true)
+				if err != nil {
+					return err
+				}
+				if created == nil || created.ID == "" {
+					return errors.New("the machine did not return the new workspace")
+				}
+				wtID = created.ID
+			}
 			if agent == "" {
 				chat, err = createThread(ctx, host, wtID)
 			} else {
@@ -591,6 +651,15 @@ func (a *App) startThreadChat(machineID, wtID, agent, prompt string) {
 			a.threads.starting.Store(false)
 			a.InvalidateViews()
 			if err != nil {
+				if created != nil && created.ID != "" {
+					if a.isActiveMachine(machineID) {
+						go a.RefreshInitialData(context.Background())
+					} else {
+						a.requestMachineCatalogRefresh()
+					}
+					a.PostToast("Workspace created, but the chat could not start: " + chatReason(err))
+					return
+				}
 				a.PostToast("Could not start thread: " + chatReason(err))
 				return
 			}

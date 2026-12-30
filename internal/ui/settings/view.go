@@ -217,6 +217,8 @@ type Callbacks struct {
 	OnChangeFontSize    func(size int)
 	OnChangeShowAppRail func(show bool)
 	OnUnifiedSidebar    func(enabled bool)
+	ChatStart           func() string
+	OnChatStart         func(string)
 	OnAddSSH            func(target orcarpc.SSHTarget)
 	OnUpdateSSH         func(target orcarpc.SSHTarget)
 	OnConnectSSH        func(id string)

@@ -32,6 +32,7 @@ type Thread struct {
 	ThreadHome                 bool
 	Done                       bool
 	SnoozedUntil               int64
+	workers                    []state.AgentItem
 }
 
 func (t Thread) Key() ThreadKey {
@@ -119,8 +120,8 @@ type ThreadDisplay struct {
 
 // threadProject is the project of a thread's workspace.
 type threadProject struct {
-	name   string
-	avatar avatarKey
+	name, review string
+	avatar       avatarKey
 }
 
 type threadsModel struct {
@@ -152,10 +153,14 @@ func (v *view) newThreadList() *threadList {
 	// Loading may start work, so it answers a change and never a binding.
 	ui.WatchFunc(v.machines, func(machines, _ []MachineCatalog) {
 		rows, loading := v.cb.LoadThreads(machines)
+		rows = slices.Clone(rows)
+		if !v.s.LegacySidebar {
+			rows = withThreadWorkers(rows, machines)
+		}
 		if v.s.PruneThreadChoices(rows, time.Now()) {
 			saveOptions(v.cb)
 		}
-		loaded.Set(threadsLoaded{slices.Clone(rows), loading})
+		loaded.Set(threadsLoaded{rows, loading})
 	}, nil)
 	l.model = ui.NewMemoFunc(func() threadsModel {
 		st := v.s
@@ -184,10 +189,11 @@ func (v *view) newThreadList() *threadList {
 		for _, machine := range v.machines() {
 			byID := make(map[string]threadProject, len(machine.Projects))
 			for i, project := range machine.Projects {
-				byID[project.ID] = threadProject{ProjectLabel(project), avatarKey{project.BadgeColor, i}}
+				byID[project.ID] = threadProject{name: ProjectLabel(project), avatar: avatarKey{project.BadgeColor, i}}
 			}
 			for _, wt := range machine.Spaces {
 				if project, ok := byID[wt.RepoID]; ok {
+					project.review = wt.PRState
 					m.projects[agentMachineKey(machine.ID, wt.ID)] = project
 				}
 			}
@@ -204,7 +210,7 @@ func (v *view) newThreadList() *threadList {
 					m.order = append(m.order, threadRef{header: true, section: section})
 					lastSection = section
 				}
-				if !m.searching && st.threadSections[section] {
+				if !m.searching && st.threadSections[st.threadSectionKey(section)] {
 					continue
 				}
 			}
@@ -324,7 +330,7 @@ func (l *threadList) threadPlaces() []threadPlace {
 		}
 		projects := make(map[string]threadProject, len(m.Projects))
 		for i, project := range m.Projects {
-			projects[project.ID] = threadProject{ProjectLabel(project), avatarKey{project.BadgeColor, i}}
+			projects[project.ID] = threadProject{name: ProjectLabel(project), avatar: avatarKey{project.BadgeColor, i}}
 		}
 		for _, wt := range m.Spaces {
 			if wt.Archived || wt.CreatedByAutomation || IsThreadHome(wt) || botHomes[agentMachineKey(m.ID, wt.ID)] {
@@ -462,7 +468,7 @@ func (l *threadList) displayMenu() {
 		uikit.StyleMenuPopup(panel, 220, p)
 		if st.ThreadsView && !st.LegacySidebar {
 			ui.Text("Group by").Style(style.Padding(4, 8), style.FontSize(theme.FontXS), weight(theme.WeightSemibold), style.TextColor(p.TextMuted))
-			for _, label := range []string{"Project", "Agent status", "None"} {
+			for _, label := range []string{"Project", "PR status", "Agent status", "None"} {
 				scopeRow(label, "Group threads by "+label, icons.ListFilter, track(l.view, func() bool { return cmp.Or(st.ThreadGroupBy, "Project") == label }), false, p).OnClick(func() {
 					st.ThreadGroupBy = label
 					st.threadDisplayOpen.Set(false)
@@ -474,15 +480,27 @@ func (l *threadList) displayMenu() {
 		}
 		ui.Text("Thread display").Style(style.Padding(4, 8), style.FontSize(theme.FontXS), weight(theme.WeightSemibold), style.TextColor(p.TextMuted))
 		d := &st.ThreadDisplay
+		project, agent := &d.ProjectName, &d.AgentIcon
+		if !st.LegacySidebar {
+			project, agent = &st.HideThreadProject, &st.HideThreadAgent
+			l.checkOption("Pull requests", func() bool { return !st.HideThreadReviews }, func(on bool) {
+				st.HideThreadReviews = !on
+				saveOptions(l.cb)
+			})
+		} else {
+			l.checkOption("Project badge", func() bool { return !d.HideProjectBadge }, func(on bool) {
+				d.HideProjectBadge = !on
+				saveOptions(l.cb)
+			})
+		}
 		for _, option := range []struct {
 			label string
 			field *bool
 			on    bool // the field's value while the option is checked
 		}{
-			{"Project badge", &d.HideProjectBadge, false},
 			{"Workspace name", &d.HideWorkspace, false},
-			{"Project name", &d.ProjectName, true},
-			{"Agent icon", &d.AgentIcon, true},
+			{"Project name", project, st.LegacySidebar},
+			{"Agent icon", agent, st.LegacySidebar},
 			{"Last activity time", &d.HideTime, false},
 			{"Status indicator", &d.HideStatus, false},
 			{"Plain terminals", &st.ShowPlainTerminals, true},
@@ -541,6 +559,7 @@ func (l *threadList) groupRow(g threadGroup) {
 // threadView is what a thread's row shows.
 type threadView struct {
 	title, subtitle, context, verb, provider string
+	projectName, review                      string
 	since                                    int64 // Unix nanoseconds; 0 is unknown
 	urgency                                  state.Urgency
 	badge                                    avatarKey
@@ -575,10 +594,28 @@ func (l *threadList) threadView(ref threadRef) threadView {
 	}
 	// The row's second line; the full place is always in the tooltip and for a screen reader.
 	var place, full []string
-	if show.ProjectName && project.name != "" {
+	alreadyNamed := ""
+	if !l.s.LegacySidebar {
+		t.icon = !l.s.HideThreadAgent && a.Provider != ""
+		if !l.s.HideThreadReviews {
+			t.review = project.review
+		}
+		underProject := row.group() == threadsActive && (!l.s.ThreadsView || cmp.Or(l.s.ThreadGroupBy, "Project") == "Project")
+		if underProject {
+			alreadyNamed = project.name
+			if !l.s.ThreadsView {
+				alreadyNamed = workspace
+			}
+		} else if !l.s.HideThreadProject && !row.ThreadHome {
+			t.projectName = cmp.Or(project.name, workspace)
+			alreadyNamed = t.projectName
+		}
+		t.hasBadge = false
+	} else if show.ProjectName && project.name != "" {
 		place = append(place, project.name)
+		alreadyNamed = project.name
 	}
-	if !row.ThreadHome && !show.HideWorkspace && (len(place) == 0 || workspace != project.name) {
+	if !row.ThreadHome && !show.HideWorkspace && workspace != alreadyNamed && (l.s.LegacySidebar || workspace != t.title) {
 		place = append(place, workspace)
 	}
 	if project.name != "" && project.name != workspace {
@@ -746,10 +783,14 @@ func (l *threadList) threadRow(ref threadRef) {
 			Description(func() string { return now.Get().context }).
 			Disabled(func() bool { return now.Get().pending }).Selected(active).
 			Style(grow, style.Height(func() float32 {
+				height := theme.ControlMD
 				if twoLines() {
-					return 44
+					height = 44
 				}
-				return theme.ControlMD
+				if now.Get().projectName != "" {
+					height += 16
+				}
+				return height
 			}), style.Justify(style.Center), style.Radius(theme.RadiusMD), style.PaddingLeft(8), style.PaddingRight(6), pointer, theme.ButtonTransition,
 				hoverFill(p.BgHover), chosen(active, p)).
 			ContextMenu(func(m *ui.Menu) {
@@ -764,6 +805,9 @@ func (l *threadList) threadRow(ref threadRef) {
 					}
 					m.Item(label).OnClick(func() { act(cb.OnOpenThread) })
 				}
+				if !l.s.LegacySidebar && !t.closed && cb.OnJumpToAgent != nil {
+					l.workerMenu(m, ref)
+				}
 				if !t.closed && !t.snoozed && !t.done && cb.OnSetAgentUnread != nil {
 					label := "Mark as unread"
 					if t.unread {
@@ -771,7 +815,11 @@ func (l *threadList) threadRow(ref threadRef) {
 					}
 					m.Item(label).OnClick(func() { act(func(row Thread) { cb.OnSetAgentUnread(&row.Agent, !t.unread) }) })
 				}
-				m.Item(ui.Untrack(action)).Disabled(!t.snoozed && !t.done && t.urgency >= state.UrgencyWorking).OnClick(toggle)
+				busy := !t.snoozed && !t.done && t.urgency >= state.UrgencyWorking
+				done := m.Item(ui.Untrack(action)).Disabled(busy).OnClick(toggle)
+				if busy && !l.s.LegacySidebar {
+					done.Subtitle("Running")
+				}
 				if !t.done && !t.snoozed {
 					m.Submenu("Snooze", func(menu *ui.Menu) {
 						threadSnoozeMenu(func(label string, run func()) { menu.Item(label).OnClick(run) }, choose, custom)
@@ -786,48 +834,59 @@ func (l *threadList) threadRow(ref threadRef) {
 				}
 			}).
 			OnClick(func() { act(cb.OnOpenThread) }).Children(func() {
-			ui.Row().Style(fillWidth, style.Gap(7), style.Align(style.Start)).Children(func() {
-				// The marks sit on the title's line.
-				lead := style.Of(style.Height(18), style.NoShrink(true), centered)
-				ui.Show(func() bool { return now.Get().hasBadge }, func() {
-					ui.Row().Style(lead).Children(func() {
-						ui.DynamicOn(func() avatarKey { return now.Get().badge }, func(k avatarKey) {
-							ui.Box().Style(size(8, 8), style.Radius(2.5), style.Background(k.color()))
-						})
+			ui.Column().Style(fillWidth, style.Gap(1)).Children(func() {
+				ui.Show(func() bool { return now.Get().projectName != "" }, func() {
+					ui.Row().Style(fillWidth, style.Gap(6), style.Height(16), style.Align(style.Center)).Children(func() {
+						ui.Icon(icons.Folder).Style(size(13, 13), style.TextColor(p.TextMuted))
+						ui.Text(func() string { return now.Get().projectName }).Style(grow, oneLine, style.FontSize(theme.FontXS), style.TextColor(p.TextMuted))
 					})
 				})
-				ui.Show(func() bool { return now.Get().icon }, func() {
-					ui.Row().Style(lead).Children(func() {
-						// The logo is remade only for another provider: a status change leaves it alone.
-						ui.DynamicOn(func() string { return now.Get().provider }, func(provider string) {
-							icons.RenderAgent(provider, 14, p.TextSecondary)
+				ui.Row().Style(fillWidth, style.Gap(7), style.Align(style.Start)).Children(func() {
+					// The marks sit on the title's line.
+					lead := style.Of(style.Height(18), style.NoShrink(true), centered)
+					ui.Show(func() bool { return now.Get().hasBadge }, func() {
+						ui.Row().Style(lead).Children(func() {
+							ui.DynamicOn(func() avatarKey { return now.Get().badge }, func(k avatarKey) {
+								ui.Box().Style(size(8, 8), style.Radius(2.5), style.Background(k.color()))
+							})
 						})
 					})
-				})
-				ui.Column().Style(grow, style.Gap(1)).Children(func() {
-					ui.Row().Style(fillWidth, style.Height(18), style.Gap(6), style.Align(style.Center)).Children(func() {
-						ui.Text(title).Style(grow, style.FontSize(theme.FontSM), oneLine,
-							style.TextColor(p.TextPrimary), style.When(quiet, style.TextColor(p.TextSecondary)), style.When(active, weight(theme.WeightMedium)))
-						// The time and the status give their place to the close button under the pointer.
-						yields := style.When(func() bool { return !now.Get().pending }, style.GroupHover(style.Opacity(0)))
-						ui.Show(func() bool { return now.Get().time }, func() {
-							ui.Row().Style(style.NoShrink(true), yields).Children(func() { ageLabel(func() int64 { return now.Get().since }, p) })
+					ui.Show(func() bool { return now.Get().icon }, func() {
+						ui.Row().Style(lead).Children(func() {
+							// The logo is remade only for another provider: a status change leaves it alone.
+							ui.DynamicOn(func() string { return now.Get().provider }, func(provider string) {
+								icons.RenderAgent(provider, 14, p.TextSecondary)
+							})
 						})
-						// The empty slot keeps the times aligned.
-						ui.Show(func() bool { return now.Get().mark }, func() {
-							ui.Row().Style(size(16, 16), style.NoShrink(true), centered, yields).Children(func() {
-								ui.Show(func() bool { t := now.Get(); return t.urgency != state.UrgencyIdle && t.urgency != state.UrgencyDone }, func() {
-									uikit.AgentStatus(func() state.Urgency { return now.Get().urgency }, true, p)
-								}, func() {
-									ui.Show(func() bool { return now.Get().unread }, func() {
-										ui.Box().Style(size(6, 6), style.Radius(3), style.Background(p.Accent))
+					})
+					ui.Column().Style(grow, style.Gap(1)).Children(func() {
+						ui.Row().Style(fillWidth, style.Height(18), style.Gap(6), style.Align(style.Center)).Children(func() {
+							ui.Text(title).Style(grow, style.FontSize(theme.FontSM), oneLine,
+								style.TextColor(p.TextPrimary), style.When(quiet, style.TextColor(p.TextSecondary)), style.When(active, weight(theme.WeightMedium)))
+							ui.Show(func() bool { return now.Get().review != "" }, func() {
+								ui.Icon(icons.Branch).Style(size(14, 14), style.TextColor(p.TextMuted)).Tooltip(func() string { return "Pull request: " + now.Get().review })
+							})
+							// The time and the status give their place to the close button under the pointer.
+							yields := style.When(func() bool { return !now.Get().pending }, style.GroupHover(style.Opacity(0)))
+							ui.Show(func() bool { return now.Get().time }, func() {
+								ui.Row().Style(style.NoShrink(true), yields).Children(func() { ageLabel(func() int64 { return now.Get().since }, p) })
+							})
+							// The empty slot keeps the times aligned.
+							ui.Show(func() bool { return now.Get().mark }, func() {
+								ui.Row().Style(size(16, 16), style.NoShrink(true), centered, yields).Children(func() {
+									ui.Show(func() bool { t := now.Get(); return t.urgency != state.UrgencyIdle && t.urgency != state.UrgencyDone }, func() {
+										uikit.AgentStatus(func() state.Urgency { return now.Get().urgency }, true, p)
+									}, func() {
+										ui.Show(func() bool { return now.Get().unread }, func() {
+											ui.Box().Style(size(6, 6), style.Radius(3), style.Background(p.Accent))
+										})
 									})
 								})
 							})
 						})
-					})
-					ui.Show(twoLines, func() {
-						ui.Text(func() string { return now.Get().subtitle }).Style(fillWidth, style.FontSize(theme.FontXS), style.TextColor(p.TextMuted), oneLine)
+						ui.Show(twoLines, func() {
+							ui.Text(func() string { return now.Get().subtitle }).Style(fillWidth, style.FontSize(theme.FontXS), style.TextColor(p.TextMuted), oneLine)
+						})
 					})
 				})
 			})

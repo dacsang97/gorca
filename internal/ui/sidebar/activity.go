@@ -26,13 +26,16 @@ type Preferences struct {
 	AgentSortMode, Status, ProjectSort                             string
 	// ThreadsFolded hides the Threads list under its header. ThreadsHeight caps the section's
 	// height in DIPs once its seam with Projects was dragged; 0 is the content-sized default.
-	ThreadsFolded                         bool
-	ThreadsHeight                         float32
-	ThreadDisplay                         ThreadDisplay
-	ThreadChoices                         ThreadChoices `json:",omitempty"`
-	LegacySidebar, ThreadsView            bool
-	ThreadGroupBy                         string
-	ShowPlainTerminals, ShowClosedThreads bool
+	ThreadsFolded                                         bool
+	ThreadsHeight                                         float32
+	ThreadDisplay                                         ThreadDisplay
+	ThreadChoices                                         ThreadChoices `json:",omitempty"`
+	LegacySidebar, ThreadsView                            bool
+	ThreadGroupBy                                         string
+	NewChatsStartIn                                       string            `json:",omitempty"`
+	LastChatWorkspace                                     map[string]string `json:",omitempty"`
+	HideThreadReviews, HideThreadProject, HideThreadAgent bool
+	ShowPlainTerminals, ShowClosedThreads                 bool
 	// BotsHeight caps the Bots section's height in DIPs once its seam with Projects was dragged;
 	// 0 is the default content-sized share. ProjectsFolded hides the whole Projects list, and
 	// BotsFolded the whole Bots list (the Bots area keeps it; the app saves it here).

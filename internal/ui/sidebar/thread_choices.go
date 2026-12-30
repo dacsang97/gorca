@@ -1,6 +1,7 @@
 package sidebar
 
 import (
+	"slices"
 	"time"
 
 	"github.com/dacsang97/gorca/internal/state"
@@ -9,10 +10,11 @@ import (
 type ThreadChoices map[string]ThreadChoice
 
 type ThreadChoice struct {
-	Done         bool   `json:",omitempty"`
-	SnoozedUntil int64  `json:",omitempty"`
-	ActivityAt   int64  `json:",omitempty"`
-	Request      string `json:",omitempty"`
+	Done         bool                  `json:",omitempty"`
+	SnoozedUntil int64                 `json:",omitempty"`
+	ActivityAt   int64                 `json:",omitempty"`
+	Request      string                `json:",omitempty"`
+	Workers      []threadWorkerRequest `json:",omitempty"`
 }
 
 // Session identity survives a tab closing or a terminal being rebound.
@@ -37,7 +39,11 @@ func threadBaseline(row Thread) ThreadChoice {
 	if !at.IsZero() {
 		choice.ActivityAt = at.UnixMilli()
 	}
-	if row.urgency() == state.UrgencyBlocked || state.ParseUrgency(a.Status) == state.UrgencyBlocked || agentFailed(a) {
+	urgency := row.urgency()
+	if len(row.workers) != 0 {
+		urgency = state.MaxUrgency(a.Urgency, state.ParseUrgency(a.Status))
+	}
+	if urgency == state.UrgencyBlocked || agentFailed(a) {
 		choice.Request = "blocked"
 		if agentFailed(a) {
 			choice.Request = "fault"
@@ -64,6 +70,9 @@ func (s *State) setThreadChoice(row Thread, done bool, until int64) {
 		s.ThreadChoices = make(ThreadChoices)
 	}
 	choice := threadBaseline(row)
+	for i := range row.workers {
+		choice.Workers = append(choice.Workers, workerRequest(&row.workers[i]))
+	}
 	choice.Done, choice.SnoozedUntil = done, until
 	s.ThreadChoices[key] = choice
 }
@@ -86,6 +95,11 @@ func (choice ThreadChoice) wakes(row Thread, now time.Time) bool {
 	}
 	// A fresh turn reopens Done. Only a new question or failure interrupts
 	// a snooze; completing work or editing the title does not.
+	for i := range row.workers {
+		if !slices.Contains(choice.Workers, workerRequest(&row.workers[i])) {
+			return true
+		}
+	}
 	current := threadBaseline(row)
 	newRequest := current.Request != "" && (current.Request != choice.Request || current.ActivityAt > choice.ActivityAt)
 	return newRequest || choice.Done && current.ActivityAt > choice.ActivityAt

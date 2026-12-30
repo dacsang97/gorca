@@ -14,6 +14,64 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/sidebar"
 )
 
+func TestThreadRecentProjectPlacement(t *testing.T) {
+	a := NewApp(state.NewStore(nil), nil, "")
+	a.LoadMachineCatalog = func(context.Context, string, func(sidebar.MachineCatalog)) error { return nil }
+	a.machineOrder = []string{"", "studio"}
+	a.machineCatalogs = map[string]sidebar.MachineCatalog{"studio": {Name: "Studio", Projects: []state.Project{{ID: "p", Kind: "git"}}, Spaces: []state.Worktree{
+		{ID: "main", RepoID: "p", IsMain: true}, {ID: "branch", RepoID: "p"}, {ID: "bot", RepoID: "p", BotID: "b"},
+	}}}
+	a.Sidebar.LastChatWorkspace = map[string]string{sidebar.BotHomeKey("studio", "p"): "branch"}
+	if _, repo := a.recentThreadTarget("studio", "main"); repo != "p" {
+		t.Fatal("expected a separate checkout")
+	}
+	a.Sidebar.ThreadsView = true
+	if id, repo := a.recentThreadTarget("studio", "main"); id != "branch" || repo != "" {
+		t.Fatalf("expected last visit, got %q %q", id, repo)
+	}
+	a.Sidebar.LastChatWorkspace[sidebar.BotHomeKey("studio", "p")] = "bot"
+	if id, _ := a.recentThreadTarget("studio", "main"); id != "main" {
+		t.Fatalf("bot workspace selected: %q", id)
+	}
+	a.Sidebar.NewChatsStartIn = "new"
+	queued := make(chan func(), 4)
+	a.PostUI = func(fn func()) { queued <- fn }
+	a.ConnectMachine = func(_ context.Context, machine string) (*orcarpc.Client, error) {
+		if machine != "studio" {
+			t.Errorf("wrong host: %s", machine)
+		}
+		return newTestLocalClient(t, func(_ context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
+			var p map[string]any
+			_ = json.Unmarshal(req.Params, &p)
+			switch req.Method {
+			case "worktree.create":
+				if p["repo"] == "id:p" && p["baseBranch"] == "feature/review" {
+					return map[string]any{"worktree": map[string]string{"id": "fresh"}}, nil
+				}
+			case "agentSession.create":
+				if p["worktree"] == "id:fresh" {
+					return map[string]any{"ok": true, "value": map[string]string{"sessionId": "new-chat"}}, nil
+				}
+			}
+			return nil, &orcarpc.RPCError{Code: "unexpected_call", Message: req.Method}
+		}), nil
+	}
+	id, repo := a.recentThreadTarget("studio", "main")
+	a.startBranchThreadChat("studio", id, "omp", "review", repo, "feature/review")
+	select {
+	case <-queued:
+		a.mu.RLock()
+		defer a.mu.RUnlock()
+		if !slices.ContainsFunc(a.threads.history["studio"].rows, func(row orcarpc.AgentHistoryThread) bool {
+			return row.SessionID == "new-chat" && row.WorktreeID == "fresh"
+		}) {
+			t.Fatal("chat not routed to the new checkout")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("workspace launch did not complete")
+	}
+}
+
 func TestThreadHomeLaunchAndProjectRouting(t *testing.T) {
 	for _, tc := range []struct {
 		name, selected, workspace, preferred, wantAgent string

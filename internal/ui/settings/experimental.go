@@ -19,6 +19,15 @@ func (v *view) experimentalPage() {
 			})
 			uikit.Switch(unified, p, uikit.SwitchProps{Label: "Unified sidebar", ShowState: true, OnChange: changed})
 		})
+		if v.cb.ChatStart != nil && v.cb.OnChatStart != nil {
+			ui.Show(follow(v, func() bool { return !s.LegacySidebar }), func() {
+				uikit.SettingRow("New chats start in", "Last workspace opens where you were. New workspace always starts with its own copy.", nil, p, func() {
+					selected, change := choice(v, v.cb.ChatStart, v.cb.OnChatStart)
+					options := []uikit.Option[string]{{Value: "last", Label: "Last workspace"}, {Value: "new", Label: "New workspace"}}
+					uikit.Select(selected, func() []uikit.Option[string] { return options }, p, uikit.SelectProps[string]{Label: "New chats start in", Size: theme.SizeSM, OnChange: change})
+				})
+			})
+		}
 	})
 
 	supported := orcad.ProgramResumeSupported()

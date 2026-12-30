@@ -91,6 +91,7 @@ func (a *App) saveAppPreferences() {
 	if a.Sidebar != nil {
 		snapshot := a.Sidebar.Preferences
 		snapshot.ThreadChoices = maps.Clone(snapshot.ThreadChoices)
+		snapshot.LastChatWorkspace = maps.Clone(snapshot.LastChatWorkspace)
 		snapshot.ActivityCleared = maps.Clone(snapshot.ActivityCleared)
 		filters = &snapshot
 		hideAuto = a.Sidebar.HideAutomationWorkspaces

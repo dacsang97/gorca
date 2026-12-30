@@ -58,7 +58,7 @@ func (l *projectList) workspaceThreads(key, machineID, workspaceID string) {
 }
 
 func (v *view) inlineThreadTabs(machineID, workspaceID string) {
-	cb, p := v.cb, v.p
+	cb := v.cb
 	if cb.ThreadTabs == nil || workspaceID == "" {
 		return
 	}
@@ -69,35 +69,38 @@ func (v *view) inlineThreadTabs(machineID, workspaceID string) {
 		}
 		return cb.ThreadTabs(machineID, workspaceID)
 	}, slices.Equal)
-	ui.For(tabs, func(tab ThreadTab) ThreadTab { return tab }, func(tab ThreadTab) {
-		active := func() bool { return tab.Active && workspaceVisible(cb) }
-		ui.Row().Group().Style(fillWidth, style.PaddingLeft(22), style.PaddingRight(5), style.Align(style.Center)).Children(func() {
-			ui.ButtonBase().Label("Open tab: " + tab.Title).Selected(active).Tooltip(tab.Title).
-				Style(grow, style.Height(theme.ControlMD), style.Radius(theme.RadiusMD), style.PaddingLeft(8), style.PaddingRight(28), pointer, hoverFill(p.BgHover), chosen(active, p)).
-				OnClick(func() {
-					if cb.OnOpenThreadTab != nil {
-						cb.OnOpenThreadTab(tab)
-					}
-				}).Children(func() {
-				ui.Row().Style(fillWidth, style.Align(style.Center), style.Gap(7)).Children(func() {
-					splittree.TabIcon{
-						Palette: p, Active: active,
-						Tab: func() splittree.Tab {
-							return splittree.Tab{Kind: tab.Kind, FilePath: tab.FilePath, Shell: tab.Shell}
-						},
-						Ink: func() style.Color { return p.TextMuted }, Opacity: func() float32 { return 1 },
-					}.Render()
-					ui.Text(tab.Title).Style(grow, oneLine, style.FontSize(13), style.TextColor(p.TextPrimary))
-					if tab.Dirty {
-						ui.Box().Style(size(6, 6), style.Radius(3), style.Background(p.TextMuted))
-					}
-				})
+	ui.For(tabs, func(tab ThreadTab) ThreadTab { return tab }, v.inlineThreadTab)
+}
+
+func (v *view) inlineThreadTab(tab ThreadTab) {
+	cb, p := v.cb, v.p
+	active := func() bool { return tab.Active && workspaceVisible(cb) }
+	ui.Row().Group().Style(fillWidth, style.PaddingLeft(22), style.PaddingRight(5), style.Align(style.Center)).Children(func() {
+		ui.ButtonBase().Label("Open tab: "+tab.Title).Selected(active).Tooltip(tab.Title).
+			Style(grow, style.Height(theme.ControlMD), style.Radius(theme.RadiusMD), style.PaddingLeft(8), style.PaddingRight(28), pointer, hoverFill(p.BgHover), chosen(active, p)).
+			OnClick(func() {
+				if cb.OnOpenThreadTab != nil {
+					cb.OnOpenThreadTab(tab)
+				}
+			}).Children(func() {
+			ui.Row().Style(fillWidth, style.Align(style.Center), style.Gap(7)).Children(func() {
+				splittree.TabIcon{
+					Palette: p, Active: active,
+					Tab: func() splittree.Tab {
+						return splittree.Tab{Kind: tab.Kind, FilePath: tab.FilePath, Shell: tab.Shell}
+					},
+					Ink: func() style.Color { return p.TextMuted }, Opacity: func() float32 { return 1 },
+				}.Render()
+				ui.Text(tab.Title).Style(grow, oneLine, style.FontSize(13), style.TextColor(p.TextPrimary))
+				if tab.Dirty {
+					ui.Box().Style(size(6, 6), style.Radius(3), style.Background(p.TextMuted))
+				}
 			})
-			if cb.OnCloseThreadTab != nil {
-				uikit.ActionIcon(icons.Close, p, uikit.ActionIconProps{Title: "Close tab: " + tab.Title, Tooltip: "Close tab", BoxSize: 22, GlyphSize: 14}).
-					Style(style.Position(style.Absolute), style.Right(9), style.Opacity(0), style.GroupHover(style.Opacity(1)), style.Focused(style.Opacity(1))).
-					OnClick(func() { cb.OnCloseThreadTab(tab) })
-			}
 		})
+		if cb.OnCloseThreadTab != nil {
+			uikit.ActionIcon(icons.Close, p, uikit.ActionIconProps{Title: "Close tab: " + tab.Title, Tooltip: "Close tab", BoxSize: 22, GlyphSize: 14}).
+				Style(style.Position(style.Absolute), style.Right(9), style.Opacity(0), style.GroupHover(style.Opacity(1)), style.Focused(style.Opacity(1))).
+				OnClick(func() { cb.OnCloseThreadTab(tab) })
+		}
 	})
 }
