@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.37.0](https://github.com/dacsang97/gorca/compare/v0.36.0...v0.37.0) (2026-12-30)
+
+
+### Features
+
+* open projects and workspaces on any connected machine ([#419](https://github.com/dacsang97/gorca/issues/419)) ([d4d13e8](https://github.com/dacsang97/gorca/commit/d4d13e8a2e480c58607fb662c1a24110bdc2326d))
+
 ## [0.36.0](https://github.com/dacsang97/gorca/compare/v0.35.1...v0.36.0) (2026-12-29)
 
 
