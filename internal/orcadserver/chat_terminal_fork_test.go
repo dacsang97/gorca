@@ -1,12 +1,14 @@
 package orcadserver
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
 
 func TestChatTerminalForkGuards(t *testing.T) {
 	r := &persistedAgentSession{SessionID: "session", WorktreeID: "work", Epoch: "epoch", TabID: "opening", Agent: "codex", ProviderSessionID: "thread-9",
+		Items:          []*agentRenderItem{{Kind: rowUser, Text: "saved"}},
 		QueuedMessages: []queuedUserMessage{{MessageID: "waiting"}}}
 	m := &agentSessionManager{sessions: map[string]*persistedAgentSession{"session": r}}
 	for agent, command := range map[string]string{
@@ -28,6 +30,8 @@ func TestChatTerminalForkGuards(t *testing.T) {
 	f, _ := m.terminalForkSource("session")
 	for _, mutate := range []func(*persistedAgentSession){
 		func(s *persistedAgentSession) { s.TabClosed = true },
+		func(s *persistedAgentSession) { s.Items = nil },
+		func(s *persistedAgentSession) { s.RewoundProviderID = s.ProviderSessionID },
 		func(s *persistedAgentSession) { s.TabID = "reopened" },
 		func(s *persistedAgentSession) { s.WorkspaceRemoved = true },
 		func(s *persistedAgentSession) { s.Epoch = "rewound" },
@@ -50,6 +54,22 @@ func TestChatTerminalForkGuards(t *testing.T) {
 	}
 	r.Agent = "pi"
 	r.ProviderSessionID = filepath.Join(t.TempDir(), "a'b $(echo bad).jsonl")
+	if _, err := m.terminalForkSource("session"); err == nil {
+		t.Fatal("missing Pi transcript accepted")
+	}
+	writeTranscript := func(data string) {
+		t.Helper()
+		if err := os.WriteFile(r.ProviderSessionID, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, data := range []string{"", "not json", `{"type":"message","id":"wrong"}`} {
+		writeTranscript(data)
+		if _, err := m.terminalForkSource("session"); err == nil {
+			t.Fatal("invalid Pi transcript accepted")
+		}
+	}
+	writeTranscript(`{"type":"session","id":"original"}`)
 	pi, err := m.terminalForkSource("session")
 	if err != nil {
 		t.Fatal(err)
@@ -58,6 +78,10 @@ func TestChatTerminalForkGuards(t *testing.T) {
 	_, kind := ResolvePTYStartupShell("")
 	if err != nil || launch.Command != "pi --fork "+QuoteStartupArg(r.ProviderSessionID, kind) {
 		t.Fatalf("unsafe Pi launch: %+v %v", launch, err)
+	}
+	writeTranscript(`{"type":"session","id":"different"}`)
+	if _, err := m.terminalForkLaunch("id:work", pi); err == nil {
+		t.Fatal("launched a replaced Pi transcript")
 	}
 	for _, id := range []string{"--last", "relative.jsonl", "/file\nx.jsonl", "/bad.txt"} {
 		if validTerminalForkID("pi", id) {

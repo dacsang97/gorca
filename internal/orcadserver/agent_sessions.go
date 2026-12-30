@@ -507,6 +507,8 @@ type persistedAgentSession struct {
 	// ProviderSessionID is the agent's own conversation, which a new
 	// process resumes.
 	ProviderSessionID string `json:"providerSessionId,omitempty"`
+	// A journal rewind does not truncate the provider's transcript.
+	RewoundProviderID string `json:"rewoundProviderId,omitempty"`
 	// DriverState is the protocol state of the live provider process.
 	DriverState json.RawMessage `json:"driverState,omitempty"`
 	// Catalog is what the live conversation last reported of its models.
@@ -2293,6 +2295,9 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 		if rec.AwaitingTurnEnd {
 			m.mu.Unlock()
 			return mutationRefusal("agent_session_conflict", "Stop the running turn before rewinding", nil), nil, true
+		}
+		if cutIdx < len(rec.Items) && orcarpc.TerminalForkPrefix(rec.Agent) != "" {
+			rec.RewoundProviderID = rec.ProviderSessionID
 		}
 		rec.Items = rec.Items[:cutIdx]
 		epID, _ := orcad.NewUUIDv4()

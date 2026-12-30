@@ -1,6 +1,9 @@
 package orcadserver
 
 import (
+	"bufio"
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -23,11 +26,47 @@ func (m *agentSessionManager) terminalForkSource(id string) (*orcarpc.ChatTermin
 		return nil, rpcError("runtime_error", "Chat host unavailable")
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	f, err := m.terminalForkSnapshotLocked(id)
+	m.mu.Unlock()
+	if err != nil || f.Agent != "pi" {
+		return f, err
+	}
+	f.TranscriptID = piForkTranscriptID(f.ProviderSessionID)
+	if f.TranscriptID == "" {
+		return nil, rpcError("invalid_argument", "The saved Pi conversation is missing or invalid")
+	}
+	return f, nil
+}
+
+func piForkTranscriptID(path string) string {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return ""
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	lines := bufio.NewScanner(file)
+	var header struct{ Type, ID string }
+	if !lines.Scan() || json.Unmarshal(lines.Bytes(), &header) != nil || header.Type != "session" || !isValidSafeIdentifier(header.ID) {
+		return ""
+	}
+	return header.ID
+}
+
+func (m *agentSessionManager) terminalForkSnapshotLocked(id string) (*orcarpc.ChatTerminalFork, *orcarpc.RPCError) {
 	r := m.sessions[id]
 	if r == nil || r.TabClosed || r.threadWorkspaceID() == "" || r.Bot != nil || r.Handoff != nil || r.StagedTarget != nil ||
 		r.Epoch == "" || orcarpc.TerminalForkPrefix(r.Agent) == "" || !validTerminalForkID(r.Agent, r.ProviderSessionID) {
 		return nil, rpcError("invalid_argument", "This chat does not have an open, copyable agent conversation")
+	}
+	if r.RewoundProviderID == r.ProviderSessionID {
+		return nil, rpcError("invalid_argument", "The terminal copy would include messages removed by rewind")
+	}
+	if !hasAnyUserTurnLocked(r) {
+		return nil, rpcError("invalid_argument", "This chat has no saved user messages to copy")
 	}
 	f := &orcarpc.ChatTerminalFork{SessionID: r.SessionID, TabID: r.tabID(), WorktreeID: r.WorktreeID,
 		Agent: r.Agent, ProviderSessionID: r.ProviderSessionID, Epoch: r.Epoch}
@@ -45,7 +84,7 @@ func (m *agentSessionManager) terminalForkLaunch(wt string, want *orcarpc.ChatTe
 	}
 	if f.SessionID != want.SessionID || f.TabID != want.TabID || f.WorktreeID != want.WorktreeID ||
 		strings.TrimPrefix(wt, "id:") != f.WorktreeID || f.Agent != want.Agent || f.Epoch != want.Epoch ||
-		f.ProviderSessionID != want.ProviderSessionID || !slices.Equal(f.Queue, want.Queue) {
+		f.ProviderSessionID != want.ProviderSessionID || f.TranscriptID != want.TranscriptID || !slices.Equal(f.Queue, want.Queue) {
 		return orcarpc.TerminalCreateParams{}, rpcError("invalid_argument", "The source chat or its queue changed; try again")
 	}
 	shell, kind := ResolvePTYStartupShell("")

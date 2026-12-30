@@ -13,6 +13,7 @@ type ChatTerminalFork struct {
 	TabID             string   `json:"tabId"`
 	Agent             string   `json:"agent"`
 	ProviderSessionID string   `json:"providerSessionId"`
+	TranscriptID      string   `json:"transcriptId,omitempty"`
 	Epoch             string   `json:"epoch"`
 	Queue             []string `json:"queue"`
 }
