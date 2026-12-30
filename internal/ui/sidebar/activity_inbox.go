@@ -21,12 +21,31 @@ type BotMark struct {
 	Face func(size float32)
 }
 
+// BotItemActivity identifies an item on its host, separately from its chat's agent.
+// OthersLast is the event the user actually saw, never a newer, unseen one.
+type BotItemActivity struct {
+	MachineID, BotID, ProjectID, UID, Title string
+	Bot                                     *BotMark
+	At, OthersLast                          int64
+	Number                                  int
+	Unread                                  bool
+}
+
+type BotItemAction int
+
+const (
+	ReadBotItem BotItemAction = iota
+	UnreadBotItem
+	ClearBotItem
+)
+
 // inboxEntry is one row of the Activity inbox. The inbox lists what is addressed to the owner: an
 // agent that waits on them, and each finished turn until they clear it. Work that merely runs, or
 // sits idle, stays on its workspace.
 type inboxEntry struct {
 	key    string
 	agent  *state.AgentItem
+	item   *BotItemActivity
 	bot    *BotMark
 	todo   bool // blocked on the owner now: it stays until it is answered
 	failed bool
@@ -71,6 +90,35 @@ func inboxEntries(agents []*state.AgentItem, cleared map[string]int64, botOf fun
 		out = append(out, e)
 	}
 	return out
+}
+
+func (v *view) appendBotItems(entries []inboxEntry) []inboxEntry {
+	if v.cb.BotItems == nil || v.s.Status == "Done" || v.s.Status == "Failed" {
+		return entries
+	}
+	all := v.machines()
+	machines := scopedMachines(v.s.ActivityMachines, all)
+	scope := v.s.ActivityScope.resolved(all)
+	query := newProjectFilter(v.s.activityQuery, false, false)
+	items := v.cb.BotItems()
+	for i := range items {
+		it := &items[i]
+		if v.s.UnreadOnly && !it.Unread {
+			continue
+		}
+		m := slices.IndexFunc(machines, func(m MachineCatalog) bool { return m.ID == it.MachineID })
+		if m < 0 || !scope.includes(machines[m].key(), it.ProjectID) {
+			continue
+		}
+		if len(query.terms) != 0 && !query.textMatch(it.Bot.Name, it.Title, strconv.Itoa(it.Number), machines[m].Name) {
+			continue
+		}
+		entries = append(entries, inboxEntry{
+			key:  "item:" + it.MachineID + "\x00" + it.BotID + "\x00" + it.UID,
+			item: it, bot: it.Bot, unread: it.Unread, at: time.UnixMilli(it.At).UnixNano(),
+		})
+	}
+	return entries
 }
 
 // inboxRank is the group a row was first listed in, and the time it had then.
@@ -132,6 +180,7 @@ func (v *view) newInboxList(searching func() bool, shown func() state.Snapshot) 
 	l.model = ui.NewMemoFunc(func() inboxModel {
 		v.s.Rev.Track()
 		entries := inboxEntries(shown().Agents, v.s.ActivityCleared, v.cb.BotOf)
+		entries = v.appendBotItems(entries)
 		l.ranks = orderInbox(l.ranks, entries)
 		m := inboxModel{rows: make(map[string]inboxEntry, len(entries)), machine: activeMachineID(v.machines())}
 		for _, e := range entries {
@@ -152,11 +201,29 @@ func (v *view) newInboxList(searching func() bool, shown func() state.Snapshot) 
 	return l
 }
 
-func (l *inboxList) agent(key string) *state.AgentItem { return l.model.Peek().rows[key].agent }
-
 func (l *inboxList) open(key string) {
-	if a := l.agent(key); a != nil && l.cb.OnJumpToAgent != nil {
-		l.cb.OnJumpToAgent(a)
+	e := l.model.Peek().rows[key]
+	if e.item != nil && l.cb.OnOpenBotItem != nil {
+		l.cb.OnOpenBotItem(*e.item)
+	} else if e.agent != nil && l.cb.OnJumpToAgent != nil {
+		l.cb.OnJumpToAgent(e.agent)
+	}
+}
+
+func (l *inboxList) toggleRead(key string) {
+	e := l.model.Peek().rows[key]
+	if e.item != nil {
+		action := ReadBotItem
+		if !e.unread {
+			action = UnreadBotItem
+		}
+		l.cb.OnMarkBotItems([]BotItemActivity{*e.item}, action)
+	} else if e.agent != nil {
+		if e.unread {
+			l.markRead(e.agent)
+		} else {
+			l.cb.OnSetAgentUnread(e.agent, true)
+		}
 	}
 }
 
@@ -171,6 +238,10 @@ func (l *inboxList) openTarget() {
 func (l *inboxList) clear(key string) {
 	e, ok := l.model.Peek().rows[key]
 	if !ok || e.todo {
+		return
+	}
+	if e.item != nil {
+		l.cb.OnMarkBotItems([]BotItemActivity{*e.item}, ClearBotItem)
 		return
 	}
 	st := l.s
@@ -200,10 +271,18 @@ func (l *inboxList) markRead(a *state.AgentItem) {
 
 func (l *inboxList) markAllRead() {
 	m := l.model.Peek()
+	var items []BotItemActivity
 	for _, key := range m.order {
 		if e := m.rows[key]; e.unread && !e.todo {
-			l.markRead(e.agent)
+			if e.item != nil {
+				items = append(items, *e.item)
+			} else {
+				l.markRead(e.agent)
+			}
 		}
+	}
+	if len(items) > 0 && l.cb.OnMarkBotItems != nil {
+		l.cb.OnMarkBotItems(items, ReadBotItem)
 	}
 }
 
@@ -304,6 +383,7 @@ type inboxView struct {
 	urgency                                     state.Urgency
 	bot                                         *BotMark
 	todo, failed, unread, active                bool
+	item, markable                              bool
 }
 
 func (l *inboxList) rowView(key string) inboxView {
@@ -311,6 +391,20 @@ func (l *inboxList) rowView(key string) inboxView {
 	e, ok := m.rows[key]
 	if !ok {
 		return inboxView{}
+	}
+	if it := e.item; it != nil {
+		context := "Needs you · #" + strconv.Itoa(it.Number)
+		description := context + " · " + it.Title
+		if e.unread {
+			description += " · Unread"
+		} else {
+			description += " · Read"
+		}
+		return inboxView{
+			title: it.Bot.Name, line: it.Title, context: context, description: description,
+			bot: it.Bot, item: true, markable: it.OthersLast > 0 && l.cb.OnMarkBotItems != nil,
+			since: e.at, urgency: state.UrgencyBlocked, unread: e.unread,
+		}
 	}
 	cb, a := l.cb, e.agent
 	v := inboxView{
@@ -375,7 +469,7 @@ func (l *inboxList) row(key string) {
 	now := ui.NewMemo(func() inboxView { return l.rowView(key) })
 	title := func() string { return now.Get().title }
 	read := func() bool { v := now.Get(); return !v.unread && !v.todo }
-	news := func() bool { return !now.Get().todo }
+	news := func() bool { v := now.Get(); return !v.todo && (!v.item || v.markable) }
 	ink := style.Of(style.TextColor(p.TextPrimary), style.When(read, style.TextColor(p.TextSecondary)))
 	outer := ui.Box().Style(fillWidth, style.PaddingBottom(2), style.Position(style.Relative))
 	hovered := hot(outer)
@@ -443,7 +537,7 @@ func (l *inboxList) row(key string) {
 		ui.Show(acting, func() {
 			ui.Row().Style(style.Position(style.Absolute), style.Top(4), style.Right(6), style.Padding(1), style.Gap(2), style.Align(style.Center),
 				style.Radius(theme.RadiusMD), style.Background(p.BgSurface), style.BorderWidth(1), style.BorderColor(p.Border)).Children(func() {
-				ui.Show(func() bool { return cb.OnSetAgentUnread != nil }, func() {
+				ui.Show(func() bool { return now.Get().item || cb.OnSetAgentUnread != nil }, func() {
 					uikit.ActionIcon(nil, p, uikit.ActionIconProps{
 						BoxSize: 20, GlyphSize: 12,
 						Glyph: func() *ui.SVG {
@@ -458,15 +552,7 @@ func (l *inboxList) row(key string) {
 							}
 							return "Mark as unread"
 						},
-					}).OnClick(func() {
-						switch a := l.agent(key); {
-						case a == nil:
-						case ui.Untrack(now.Get).unread:
-							l.markRead(a)
-						default:
-							cb.OnSetAgentUnread(a, true)
-						}
-					})
+					}).OnClick(func() { l.toggleRead(key) })
 				})
 				uikit.ActionIcon(icons.Close, p, uikit.ActionIconProps{BoxSize: 20, GlyphSize: 12, Title: "Clear"}).OnClick(func() { l.clear(key) })
 			})

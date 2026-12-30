@@ -1404,6 +1404,21 @@ func (svc *AutomationService) handleRunNow(ctx context.Context, principal *paire
 	return map[string]any{"run": run, "ok": true}, nil
 }
 
+// Older bot runs stored raw answers. Clean only the returned rows, before preview truncation.
+// A finished one-shot wait can outlive its automation; its chat still identifies the bot.
+func (svc *AutomationService) projectRunOutput(autos []Automation, run *AutomationRun) {
+	if run.OutputSnapshot == nil || !strings.Contains(run.OutputSnapshot.Content, orcarpc.BotQuietMarker) {
+		return
+	}
+	if a := automationByID(autos, run.AutomationID); a != nil {
+		if a.isBotAutomation() {
+			run.cleanBotOutput()
+		}
+	} else if run.ChatSessionID != nil && svc.s.botOfChat(*run.ChatSessionID) != "" {
+		run.cleanBotOutput()
+	}
+}
+
 func (svc *AutomationService) handleRuns(ctx context.Context, principal *paired.Principal, rawParams json.RawMessage) (any, *orcarpc.RPCError) {
 	var rawFields map[string]json.RawMessage
 	if len(bytes.TrimSpace(rawParams)) > 0 && string(bytes.TrimSpace(rawParams)) != "null" {
@@ -1449,6 +1464,7 @@ func (svc *AutomationService) handleRuns(ctx context.Context, principal *paired.
 		wantRunID := strings.TrimSpace(*p.RunID)
 		for _, r := range runs {
 			if r.AutomationID == autoID && r.ID == wantRunID {
+				svc.projectRunOutput(autos, &r)
 				return map[string]any{"run": r}, nil
 			}
 		}
@@ -1478,9 +1494,15 @@ func (svc *AutomationService) handleRuns(ctx context.Context, principal *paired.
 		cursorVal = *p.Cursor
 	}
 
-	// Mode 2: Preview page (`preview: true`)
-	if p.Preview {
+	// Modes 2 and 3: Preview or full page.
+	if p.Preview || p.Limit != nil || p.Cursor != nil {
 		page := PaginateAutomationRuns(filtered, limitVal, cursorVal)
+		for i := range page.Runs {
+			svc.projectRunOutput(autos, &page.Runs[i])
+		}
+		if !p.Preview {
+			return page, nil
+		}
 		previewed, pErr := PreviewAutomationRunsPage(page, AutomationPreviewReplyMaxBytes)
 		if pErr != nil {
 			return nil, rpcError("runtime_error", pErr.Error())
@@ -1488,12 +1510,10 @@ func (svc *AutomationService) handleRuns(ctx context.Context, principal *paired.
 		return previewed, nil
 	}
 
-	// Mode 3: Paginated (`limit` or `cursor` provided)
-	if p.Limit != nil || p.Cursor != nil {
-		return PaginateAutomationRuns(filtered, limitVal, cursorVal), nil
-	}
-
 	// Mode 4: Legacy unscoped/full `{ runs }`
+	for i := range filtered {
+		svc.projectRunOutput(autos, &filtered[i])
+	}
 	if filtered == nil {
 		filtered = []AutomationRun{}
 	}
@@ -1554,6 +1574,7 @@ func (svc *AutomationService) handleCancelRun(ctx context.Context, principal *pa
 		return nil, rpcError("not_found", "Automation run not found")
 	}
 	if IsFinalAutomationRunStatus(targetRun.Status) {
+		svc.projectRunOutput(autos, targetRun)
 		return map[string]any{"run": *targetRun, "ok": true, "canceled": false}, nil
 	}
 

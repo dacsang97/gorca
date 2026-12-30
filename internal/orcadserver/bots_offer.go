@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/bottemplates"
+	"github.com/dacsang97/gorca/internal/orcadserver/paired"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
@@ -59,11 +60,6 @@ type botProposalSeed struct {
 	Reports     string   `json:"reports,omitempty"`
 	Automations []string `json:"automations,omitempty"`
 	TemplateID  string   `json:"templateId,omitempty"`
-}
-
-type botFromOfferRef struct {
-	BotID   string `json:"botId"`
-	OfferID string `json:"offerId"`
 }
 
 const proposalReadOnlyRule = "- Change anything (comments, labels, pull requests, posts anywhere but here) until my owner says I can. I start by reading and reporting only."
@@ -141,10 +137,13 @@ func botCreateOfferWireText(offer *orcarpc.ChatBotCreateOffer, proposerName stri
 	if setup := botCreateOfferRunText(p); setup != "" {
 		runs = " It would run on " + setup + "."
 	}
+	if d := p.Destination; d != nil {
+		return fmt.Sprintf("%s suggests a new bot, %s: %s%s Proposed computer: %s. Accepting this offer requires remote bot creation support.", who, p.Name, p.Purpose, runs, d.Label)
+	}
 	return fmt.Sprintf("%s suggests a new bot, %s: %s%s%s Create it from New bot in Orca.", who, p.Name, p.Purpose, takes, runs)
 }
 
-var defaultOfferMascots = []string{"cat", "owl", "fox", "otter", "bear", "rabbit", "duck", "koala"}
+var defaultOfferMascots = []string{"A1", "B1", "D1", "E1", "F1", "G1", "H1", "H2", "I1", "J1", "K2", "L2", "M1", "N1", "O1", "P3", "Q1", "R3", "T1"}
 
 // botsCreateOffer handles `bots.createOffer` (`gorca bot create --offer ...`), appending an
 // Orca-compatible `bot-create-offer` status card to the proposing bot's chat journal.
@@ -152,7 +151,7 @@ func (s *runtimeServer) botsCreateOffer(ctx context.Context, raw json.RawMessage
 	var p struct {
 		CallerToolToken string          `json:"callerToolToken"`
 		CallerSessionID string          `json:"callerSessionId"`
-		On              string          `json:"on"`
+		On              *string         `json:"on"`
 		Name            string          `json:"name"`
 		Purpose         string          `json:"purpose"`
 		Watches         string          `json:"watches"`
@@ -170,11 +169,18 @@ func (s *runtimeServer) botsCreateOffer(ctx context.Context, raw json.RawMessage
 	if len(raw) > 0 && json.Unmarshal(raw, &p) != nil {
 		return nil, botErr("invalid_argument", "Invalid bot offer payload")
 	}
-	if strings.TrimSpace(p.On) != "" {
-		return nil, botErr("not_supported_yet", "Remote bot offers (--on) are not supported in GOrca yet")
+	if principal, _ := ctx.Value(rpcPrincipalKey{}).(*paired.Principal); principal != nil {
+		return nil, botErr("forbidden", "Propose a bot from a chat on this computer.")
 	}
 	sid := s.sessionOfToolToken(p.CallerToolToken)
-	if sid == "" {
+	if p.On != nil {
+		if strings.TrimSpace(*p.On) == "" || p.Worktree != nil || len(p.Worktrees) > 0 && string(p.Worktrees) != "[]" {
+			return nil, botErr("invalid_argument", "--on needs a saved server and cannot be combined with --worktree.")
+		}
+		if sid == "" {
+			return nil, botErr("forbidden", "Run this from a bot's chat on this computer.")
+		}
+	} else if sid == "" && p.CallerToolToken == "" {
 		sid = strings.TrimSpace(p.CallerSessionID)
 	}
 	botID := s.botOfChat(sid)
@@ -227,13 +233,11 @@ func (s *runtimeServer) botsCreateOffer(ctx context.Context, raw json.RawMessage
 		return nil, botErr("not_found", "Proposing bot not found")
 	}
 	proposerName := firstNonempty(botString(proposer, "name"), botID)
-	for _, existing := range bots {
-		if strings.EqualFold(strings.TrimSpace(botString(existing, "name")), name) {
-			return map[string]any{
-				"offered": false,
-				"message": fmt.Sprintf("Your owner already has a bot named %s; no card was shown. Pick another name.", name),
-			}, nil
-		}
+	if p.On == nil && botNameTaken(bots, name, "") {
+		return map[string]any{
+			"offered": false,
+			"message": fmt.Sprintf("Your owner already has a bot named %s; no card was shown. Pick another name.", name),
+		}, nil
 	}
 
 	reqAgent := strings.TrimSpace(p.Agent)
@@ -251,9 +255,12 @@ func (s *runtimeServer) botsCreateOffer(ctx context.Context, raw json.RawMessage
 		if lErr != nil {
 			return nil, lErr
 		}
-		reconciled, lErr := reconcileBotLaunchCatalog(s.agentSessions, effectiveAgent, parsedLaunch, true)
-		if lErr != nil {
-			return nil, lErr
+		reconciled := parsedLaunch
+		if p.On == nil {
+			reconciled, lErr = reconcileBotLaunchCatalog(s.agentSessions, effectiveAgent, parsedLaunch, true)
+			if lErr != nil {
+				return nil, lErr
+			}
 		}
 		if !reconciled.empty() {
 			offerLaunch = &orcarpc.ChatBotLaunch{
@@ -267,11 +274,26 @@ func (s *runtimeServer) botsCreateOffer(ctx context.Context, raw json.RawMessage
 		proposalAgent = effectiveAgent
 	}
 
+	var destination *orcarpc.BotOfferDestination
+	if p.On != nil {
+		if name == "" {
+			return nil, botErr("invalid_argument", "Name the proposed bot.")
+		}
+		var taken bool
+		destination, taken, err = s.checkOfferDestination(ctx, *p.On, name, effectiveAgent)
+		if err != nil {
+			return nil, err
+		}
+		if taken {
+			return map[string]any{"offered": false, "message": fmt.Sprintf("%s already has a bot named %s; no offer was shown. Pick another name.", destination.Label, name)}, nil
+		}
+		proposalAgent = effectiveAgent
+	}
 	handed := s.resolveOfferWorktrees(ctx, p.Worktrees, p.Worktree)
 	now := time.Now().UnixMilli()
 	offerID := newBotID()
 	mascot := strings.TrimSpace(p.Mascot)
-	if mascot == "" {
+	if mascot == "" || destination != nil {
 		mascot = defaultOfferMascots[int(now%int64(len(defaultOfferMascots)))]
 	}
 	offer := &orcarpc.ChatBotCreateOffer{
@@ -289,16 +311,22 @@ func (s *runtimeServer) botsCreateOffer(ctx context.Context, raw json.RawMessage
 			Worktrees:   handed,
 			Agent:       proposalAgent,
 			Launch:      offerLaunch,
+			Destination: destination,
 		},
 		OfferedAt: now,
+	}
+	if destination != nil {
+		if payload, _ := json.Marshal(offer); len(payload) > 16<<10 {
+			return nil, botErr("invalid_argument", "This remote bot offer is too long to save.")
+		}
 	}
 	text := botCreateOfferWireText(offer, proposerName)
 	if m := s.agentSessions; m != nil {
 		m.mu.Lock()
 		rec := m.sessions[sid]
-		if rec == nil {
+		if rec == nil || rec.Bot == nil || rec.Bot.Retired || rec.Bot.BotID != botID || destination != nil && rec.ToolToken != strings.TrimSpace(p.CallerToolToken) {
 			m.mu.Unlock()
-			return nil, botErr("invalid_argument", "Run this from your chat in GOrca.")
+			return nil, botErr("invalid_argument", "Your asking chat changed before the offer could be shown.")
 		}
 		it := &agentRenderItem{
 			ID:             "bot-create-offer:" + offerID,
@@ -308,13 +336,23 @@ func (s *runtimeServer) botsCreateOffer(ctx context.Context, raw json.RawMessage
 			BotCreateOffer: offer,
 			ObservedAt:     now,
 		}
+		prev := rec.UpdatedAt
 		rec.Items = append(rec.Items, it)
 		rec.Sequence++
 		rec.UpdatedAt = now
+		if err := m.saveSessionLocked(rec); err != nil {
+			rec.Items = rec.Items[:len(rec.Items)-1]
+			rec.Sequence--
+			rec.UpdatedAt = prev
+			m.mu.Unlock()
+			return nil, err
+		}
 		m.markDirtyLocked(sid, it.ID)
 		m.publishSoonLocked(sid)
-		_ = m.saveSessionLocked(rec)
 		m.mu.Unlock()
+	}
+	if destination != nil {
+		return map[string]any{"offered": true, "offerId": offerID, "message": fmt.Sprintf("Your owner now sees an offer for %s on %s. Nothing is created until they accept it.", name, destination.Label)}, nil
 	}
 
 	setup := botCreateOfferRunText(offer.Proposal)
@@ -386,7 +424,7 @@ func (s *runtimeServer) resolveOfferWorktrees(ctx context.Context, rawList json.
 	return out
 }
 
-func lookupAcceptedOfferLocked(bots []botRecord, ref *botFromOfferRef) (proposer botRecord, existingBot botRecord, alreadyAccepted bool) {
+func lookupAcceptedOfferLocked(bots []botRecord, ref *orcarpc.BotOfferKey) (proposer botRecord, existingBot botRecord, alreadyAccepted bool) {
 	if ref == nil || strings.TrimSpace(ref.BotID) == "" || strings.TrimSpace(ref.OfferID) == "" {
 		return nil, nil, false
 	}
@@ -409,26 +447,7 @@ func lookupAcceptedOfferLocked(bots []botRecord, ref *botFromOfferRef) (proposer
 	return proposer, nil, false
 }
 
-func (s *runtimeServer) recordAcceptedOfferLocked(ctx context.Context, ref *botFromOfferRef, createdBotID string) {
-	if ref == nil || strings.TrimSpace(ref.BotID) == "" || strings.TrimSpace(ref.OfferID) == "" || createdBotID == "" {
-		return
-	}
-	_ = s.mutateBotDomains(ctx, func(d *botDomains) error {
-		idx, proposer := findBot(d.Bots, strings.TrimSpace(ref.BotID))
-		if idx < 0 || proposer == nil {
-			return nil
-		}
-		next := cloneBot(proposer)
-		var list []any
-		if cur, ok := next["acceptedOffers"].([]any); ok {
-			list = append(list, cur...)
-		}
-		list = append(list, map[string]any{
-			"offerId": strings.TrimSpace(ref.OfferID),
-			"botId":   createdBotID,
-		})
-		next["acceptedOffers"] = list
-		d.Bots[idx] = next
-		return nil
-	})
+func recordAcceptedOffer(proposer botRecord, offerID, botID string) {
+	list, _ := proposer["acceptedOffers"].([]any)
+	proposer["acceptedOffers"] = append(list, map[string]any{"offerId": offerID, "botId": botID})
 }

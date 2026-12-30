@@ -151,7 +151,7 @@ func TestBotAutomationReminderFiresIntoItsChatAndIsRemoved(t *testing.T) {
 		t.Fatalf("a reminder says its time came: %s", turn.text)
 	}
 	e.waitRunStatus(t, id, "dispatched")
-	e.claude(e.alphaHome, claudeInit, claudeResult("Time to call Nora.", "u1"))
+	e.claude(e.alphaHome, claudeInit, claudeResult("NO_REPLY\nTime to call Nora.", "u1"))
 	r := e.waitRunStatus(t, id, "completed")
 	if r.ChatSessionID == nil || *r.ChatSessionID != e.alphaHome || r.OutputSnapshot == nil || r.OutputSnapshot.Content != "Time to call Nora." {
 		t.Fatalf("run: %+v", r)
@@ -278,7 +278,7 @@ func TestBotAutomationInANewChatSendsItsResultToTheHomeChat(t *testing.T) {
 		"bot": map[string]any{"botId": e.alpha, "runsIn": "new", "resultsTo": "chat"},
 	})
 	id := out["automation"].(map[string]any)["id"].(string)
-	for i, reply := range []string{"Digest: all quiet.", botQuietMarker} {
+	for i, reply := range []string{"Digest: all quiet. **NO_REPLY**", botQuietMarker} {
 		e.runNow(t, id)
 		var sid string
 		waitFor(t, "a new chat's turn", func() bool {
@@ -301,10 +301,13 @@ func TestBotAutomationInANewChatSendsItsResultToTheHomeChat(t *testing.T) {
 			return len(runs) > 0 && runs[0].Status == "dispatched"
 		})
 		e.claude(sid, claudeInit, claudeResult(reply, "u"+reply))
-		waitFor(t, "completed", func() bool {
-			_, runs := e.savedAutomations(t)
-			return runs[0].Status == "completed"
-		})
+		run := e.waitRunStatus(t, id, "completed")
+		if i == 0 && (run.OutputSnapshot == nil || run.OutputSnapshot.Content != "Digest: all quiet.") {
+			t.Fatalf("mixed run output: %+v", run.OutputSnapshot)
+		}
+		if i == 1 && run.OutputSnapshot != nil {
+			t.Fatalf("quiet run output: %+v", run.OutputSnapshot)
+		}
 	}
 	h := e.srv.orchestration
 	h.mu.Lock()
@@ -328,6 +331,49 @@ func TestBotAutomationInANewChatSendsItsResultToTheHomeChat(t *testing.T) {
 	e.m.mu.Unlock()
 	if len(notes) != 1 || notes[0] != "Digest: all quiet." {
 		t.Fatalf("passive notes in the Home Chat (a quiet run leaves none): %q", notes)
+	}
+}
+
+func TestBotRunMissingAnswerIsNotQuiet(t *testing.T) {
+	e := newMailEnv(t)
+	target := automationBotTarget{BotID: e.alpha, RunsIn: "new", ResultsTo: "chat"}
+	run := e.srv.deliverBotRunResult(context.Background(), Automation{}, target, AutomationRun{Status: "completed"})
+	if run.Status != "dispatch_failed" || run.Error == nil || !strings.Contains(*run.Error, "without an answer") {
+		t.Fatalf("missing answer: %+v", run)
+	}
+}
+
+func TestBotRunHistoryProjectsOnlyBotAnswers(t *testing.T) {
+	e := newMailEnv(t)
+	id := e.mustAuto(t, "automation.create", map[string]any{
+		"name": "Digest", "prompt": "Write the digest.", "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+		"bot": map[string]any{"botId": e.alpha, "runsIn": "new", "resultsTo": "none"},
+	})["automation"].(map[string]any)["id"].(string)
+	const raw = "NO_REPLY\nDigest."
+	for _, r := range []AutomationRun{
+		{ID: "mixed", AutomationID: id, OutputSnapshot: &AutomationRunOutputSnapshot{Content: raw, CapturedAt: 42}},
+		{ID: "quiet", AutomationID: "removed-wait", ChatSessionID: &e.alphaHome, OutputSnapshot: &AutomationRunOutputSnapshot{Content: "**NO_REPLY**"}},
+		{ID: "project", AutomationID: "removed-project", OutputSnapshot: &AutomationRunOutputSnapshot{Content: raw}},
+	} {
+		r.SessionKind, r.Status = "chat", "completed"
+		e.saveRun(t, r)
+	}
+	page := e.mustAuto(t, "automation.runs", map[string]any{"preview": true})
+	outputs := make(map[string]any)
+	for _, row := range page["runs"].([]any) {
+		r := row.(map[string]any)
+		outputs[r["id"].(string)] = r["outputSnapshot"]
+	}
+	if quiet, ok := outputs["quiet"]; !ok || quiet != nil {
+		t.Fatalf("quiet wait in preview: %v", outputs)
+	}
+	if outputs["mixed"].(map[string]any)["content"] != "Digest." || outputs["project"].(map[string]any)["content"] != raw {
+		t.Fatalf("preview: %v", outputs)
+	}
+	single := e.mustAuto(t, "automation.runs", map[string]any{"automationId": id, "runId": "mixed"})
+	snap := single["run"].(map[string]any)["outputSnapshot"].(map[string]any)
+	if snap["content"] != "Digest." || snap["capturedAt"] != float64(42) {
+		t.Fatalf("single run: %v", snap)
 	}
 }
 
@@ -868,10 +914,22 @@ func TestBotAutomationResultReachesACappedHomeChat(t *testing.T) {
 		return false
 	})
 	e.waitRunStatus(t, id, "dispatched")
-	e.claude(sid, claudeInit, claudeResult("Digest: quiet.", "u1"))
+	e.claude(sid, claudeInit, claudeResult("Digest: quiet.\nNO_REPLY", "u1"))
 	e.waitRunStatus(t, id, "completed")
 	// Exempt from the cap, like item mail: it reaches the Home Chat as a turn.
 	e.waitTurnIn(t, e.alphaHome, "Digest: quiet.")
+	h := e.srv.orchestration
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, m := range h.state.Messages {
+		if m.Type == "automation_result" && m.To == sessionMailbox(e.alphaHome) {
+			if m.Body != "Digest: quiet." {
+				t.Fatalf("automation mail body: %q", m.Body)
+			}
+			return
+		}
+	}
+	t.Fatal("missing automation result mail")
 }
 
 // A run whose message is already a turn in the chat, behind a lane another run holds, is followed

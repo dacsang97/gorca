@@ -138,10 +138,7 @@ func (m *agentSessionManager) releaseForkSourceLocked(sourceID string) {
 	if src == nil || src.AwaitingTurnEnd || len(src.QueuedMessages) == 0 || (src.Bot != nil && src.Bot.Stopping) || m.forkCopyPendingLocked(sourceID) {
 		return
 	}
-	head := src.QueuedMessages[0]
-	src.QueuedMessages = src.QueuedMessages[1:]
-	src.queuedDispatches++
-	head.session = src
+	head := takeQueuedTurnLocked(src)
 	m.markQueueDirtyLocked(sourceID)
 	m.dispatchNextQueuedTurnAsync(sourceID, head)
 }

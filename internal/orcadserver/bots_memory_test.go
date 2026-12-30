@@ -176,7 +176,6 @@ func TestClosingAnItemWritesItsJournalLine(t *testing.T) {
 
 func TestTidyUpAppliesCheckedOpsAndCanBeUndone(t *testing.T) {
 	e := newMailEnv(t)
-	ctx := context.Background()
 	start := "# Memory\n" +
 		"- 2026-11-01: Releases go out on Thursdays.\n" + // L2
 		"- 2026-11-20: Releases ship on Thursday.\n" + // L3
@@ -191,7 +190,7 @@ func TestTidyUpAppliesCheckedOpsAndCanBeUndone(t *testing.T) {
 	ref := func(n int) string { return fmt.Sprintf("L%d#%s", n, shortHash(lines[n-1])) }
 	var prompt string
 	old := tidyUpAgentRun
-	tidyUpAgentRun = func(_ context.Context, _ *runtimeServer, agent, p string) (string, error) {
+	tidyUpAgentRun = func(_ context.Context, _, _ string, _ *botLaunch, p string) (string, error) {
 		prompt = p
 		ops := []map[string]any{
 			{"op": "merge", "lines": []string{ref(2), ref(3)}, "keep": ref(3)},
@@ -208,8 +207,13 @@ func TestTidyUpAppliesCheckedOpsAndCanBeUndone(t *testing.T) {
 		return "Here you go:\n" + string(b), nil
 	}
 	t.Cleanup(func() { tidyUpAgentRun = old })
-	if err := e.srv.runTidyUp(ctx, e.alpha); err != nil {
-		t.Fatal(err)
+	out := e.mustCall(t, "bots.tidyUp.now", map[string]any{"botId": e.alpha})
+	e.srv.botWork.Wait()
+	if out["started"] != true {
+		t.Fatal(out)
+	}
+	if strings.Contains(prompt, "ghp_") {
+		t.Fatal("a secret-looking line was sent to the provider")
 	}
 	if !strings.Contains(prompt, "You have no tools in this run") || !strings.Contains(prompt, ref(4)+" - 2026-12-01: PR #412") || !strings.Contains(prompt, "(owner's: leave alone)") {
 		t.Fatalf("prompt:\n%s", prompt)
@@ -264,13 +268,9 @@ func TestTidyUpAppliesCheckedOpsAndCanBeUndone(t *testing.T) {
 	if v := e.mustCall(t, "bots.tidyUp.get", map[string]any{"botId": e.alpha})["tidyUp"].(map[string]any)["last"].(map[string]any); v["undone"] != true {
 		t.Fatalf("undone: %+v", v)
 	}
-	// Only the owner runs or undoes it; a codex bot's is refused.
+	// Only the owner runs or undoes it.
 	if _, err := e.call(t, "bots.tidyUp.now", map[string]any{"botId": e.alpha, "callerToolToken": "tt_alpha"}); err == nil || err.Code != "forbidden" {
 		t.Fatalf("a bot ran its own tidy-up: %v", err)
-	}
-	e.mustCall(t, "bots.update", map[string]any{"botId": e.beta, "updates": map[string]any{"agent": "codex"}})
-	if out := e.mustCall(t, "bots.tidyUp.now", map[string]any{"botId": e.beta}); out["refused"] != "unsupported" {
-		t.Fatalf("codex: %+v", out)
 	}
 }
 
@@ -278,11 +278,16 @@ func TestTidyUpRunsOncePerNightInItsWindow(t *testing.T) {
 	e := newMailEnv(t)
 	runs := 0
 	old := tidyUpAgentRun
-	tidyUpAgentRun = func(context.Context, *runtimeServer, string, string) (string, error) {
+	tidyUpAgentRun = func(_ context.Context, _, agent string, _ *botLaunch, _ string) (string, error) {
+		if agent != "omp" {
+			t.Fatalf("scheduled the wrong provider: %s", agent)
+		}
 		runs++
 		return "[]", nil
 	}
 	t.Cleanup(func() { tidyUpAgentRun = old })
+	fakeAgentBinary(t, "omp")
+	e.mustCall(t, "bots.update", map[string]any{"botId": e.alpha, "updates": map[string]any{"agent": "omp"}})
 	e.mustCall(t, "bots.update", map[string]any{"botId": e.beta, "updates": map[string]any{"tidyUp": map[string]any{"on": false}}})
 	ctx := context.Background()
 	day := time.Now().AddDate(0, 0, 1)

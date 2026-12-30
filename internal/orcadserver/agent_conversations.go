@@ -24,15 +24,11 @@ func chatConversationRow(rec *persistedAgentSession) map[string]any {
 	for i := len(rec.Items) - 1; i >= 0; i-- {
 		item := rec.Items[i]
 		if item != nil && item.Kind == rowAssistant && item.ParentID == "" && item.Text != "" {
-			if rec.Bot != nil {
-				cleaned := orcarpc.QuietBotResultText(item.Text)
-				if cleaned == "" {
-					continue
-				}
-				last = cleaned
-				break
+			text := visibleChatText(rec, item)
+			if text == "" {
+				continue
 			}
-			last = item.Text
+			last = text
 			break
 		}
 	}
@@ -97,7 +93,11 @@ func (m *agentSessionManager) chatConversation(req localrpc.Request) (any, *orca
 		}
 		switch item.Kind {
 		case rowUser, rowAssistant:
-			entries = append(entries, map[string]any{"kind": "message", "role": item.Kind, "text": orcarpc.PlainBotMentions(item.Text)})
+			text := visibleChatText(rec, item)
+			if item.Kind == rowAssistant && text == "" {
+				continue
+			}
+			entries = append(entries, map[string]any{"kind": "message", "role": item.Kind, "text": orcarpc.PlainBotMentions(text)})
 		case rowTool:
 			entries = append(entries, map[string]any{"kind": "tool", "name": item.ToolName, "state": item.ToolStatus})
 		case rowApproval, rowQuestion:

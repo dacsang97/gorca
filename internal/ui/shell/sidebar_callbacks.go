@@ -74,6 +74,7 @@ func (a *App) machineTerminalTitle(machineID, handle, provider string) string {
 }
 
 func (a *App) sidebarCallbacks(p theme.Palette) sidebar.Callbacks {
+	handoff := ui.NewSignal[*workspaceHandoff](nil)
 	renderBots := func() {
 		cb := a.botsCallbacks(p)
 		cb.RailVisible = rx.Const(false)
@@ -105,7 +106,10 @@ func (a *App) sidebarCallbacks(p theme.Palette) sidebar.Callbacks {
 			bot := *b
 			return &sidebar.BotMark{Name: bot.Name, Face: func(size float32) { bots.RenderFace(a.Bots, bot, size, p) }}
 		},
-		RenderBots: renderBots,
+		BotItems:       func() []sidebar.BotItemActivity { return a.botItemActivity(p) },
+		OnOpenBotItem:  a.openActivityItem,
+		OnMarkBotItems: a.markBotItems,
+		RenderBots:     renderBots,
 		ShowBots: func() bool {
 			return true
 		},
@@ -161,6 +165,11 @@ func (a *App) sidebarCallbacks(p theme.Palette) sidebar.Callbacks {
 					a.RefreshInitialData(context.Background())
 				}
 			}()
+		},
+		CanHandToBot:    func() bool { return a.Bots != nil && a.botsMeta.enabled.Load() },
+		RenderHandToBot: func() { a.renderHandToBot(p, handoff) },
+		OnHandToBot: func(machineID string, wt state.Worktree) {
+			handoff.Set(a.newWorkspaceHandoff(machineID, wt))
 		},
 		OnUpdateWorkspace: func(machineID, wtID, field string, value any) {
 			go a.changeMachineCatalog(machineID, "Update workspace failed", func(ctx context.Context, c *orcarpc.Client) error {

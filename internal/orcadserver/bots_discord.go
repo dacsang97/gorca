@@ -1206,10 +1206,10 @@ func (s *runtimeServer) deliverDiscordAsk(ctx context.Context, b botRecord, thre
 			}
 		}
 		got, err := svc.awaitStructuredChatTurn(ctx, sid, turnID, botString(b, "agent"), AutomationRun{ID: msgID, Title: "Discord"})
-		if err != nil || got.OutputSnapshot == nil {
+		if err != nil {
 			return
 		}
-		if answer := strings.TrimSpace(got.OutputSnapshot.Content); answer != "" && !isQuietBotReply(answer) {
+		if answer, _ := got.cleanBotOutput(); answer != "" {
 			reply(answer)
 		}
 	}()

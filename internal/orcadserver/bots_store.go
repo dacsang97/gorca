@@ -34,9 +34,10 @@ var botAgents = []string{"claude", "codex", "antigravity", "pi", "omp"}
 type botRecord = map[string]any
 
 type botDomains struct {
-	Bots             []botRecord
-	FolderWorkspaces []map[string]any
-	ProjectGroups    []map[string]any
+	Bots              []botRecord
+	FolderWorkspaces  []map[string]any
+	ProjectGroups     []map[string]any
+	OfferDestinations botOfferDestinationRows
 }
 
 var errBotsStoreUnavailable = errors.New("profile store is not ready")
@@ -145,6 +146,13 @@ func (s *runtimeServer) mutateBotDomains(ctx context.Context, fn func(d *botDoma
 			return nil, err
 		}
 		out := map[string]json.RawMessage{}
+		if d.OfferDestinations != nil {
+			rows, err := json.Marshal(d.OfferDestinations)
+			if err != nil {
+				return nil, err
+			}
+			out[botOfferDestinationDomain] = rows
+		}
 		for k, v := range map[string]any{"bots": d.Bots, "folderWorkspaces": d.FolderWorkspaces, "projectGroups": d.ProjectGroups} {
 			if rv, ok := v.([]botRecord); ok && rv == nil {
 				v = []botRecord{}

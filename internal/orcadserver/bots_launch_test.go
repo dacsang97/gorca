@@ -297,10 +297,11 @@ func TestBotDeferredWorkerMailOrchestrationAskAndChatResetQueueCarryOver(t *test
 	// Simulate Beta spawning a live worker in this chat before ending its turn with a short acknowledgement / NO_REPLY.
 	e.srv.orchestration.mu.Lock()
 	e.srv.orchestration.state.Workers = append(e.srv.orchestration.state.Workers, &orchWorker{
-		DispatchID:     "disp_live_1",
-		TaskID:         "audit-auth",
-		Status:         "running",
-		TerminalHandle: "term_live_1",
+		DispatchID:          "disp_live_1",
+		TaskID:              "audit-auth",
+		Status:              "running",
+		TerminalHandle:      "term_live_1",
+		CoordinatorTerminal: sessionMailbox(e.betaHome),
 	})
 	e.srv.orchestration.mu.Unlock()
 	if err := e.srv.recordBotWorkStarting(ctx, e.beta, e.betaHome, "disp_live_1"); err != nil {
@@ -309,31 +310,42 @@ func TestBotDeferredWorkerMailOrchestrationAskAndChatResetQueueCarryOver(t *test
 	e.srv.markBotWorkRunning(ctx, "disp_live_1", "audit-auth")
 
 	e.claude(e.betaHome, claudeInit, claudeResult("NO_REPLY", "defer_1"))
-	waitFor(t, "beta turn 1 idle and deferred mail recorded", func() bool {
-		rec := e.session(e.betaHome)
-		return !rec.AwaitingTurnEnd && len(rec.Bot.DeferredMail) == 1
-	})
-
-	// Because disp_live_1 is still running, msgID MUST NOT be settled as unanswered yet; it waits in DeferredMail!
+	e.srv.botWork.Wait()
 	if got := e.msg(msgID).BotOutcome; got != "" {
 		t.Fatalf("expected BotOutcome empty while worker is live, got %q", got)
 	}
-	if e.session(e.betaHome).Bot.DeferredMail[0] != msgID {
-		t.Fatalf("expected msgID in DeferredMail, got %+v", e.session(e.betaHome).Bot.DeferredMail)
+	// An owner's turn and a status with the right subject are not the worker report.
+	turn := e.send(t, ctx, e.betaHome, "What time is it?")
+	e.claude(e.betaHome, claudeResult("It is noon.", "personal"))
+	e.waitOutcome(t, e.betaHome, turn)
+	if _, err := e.sendMail(t, map[string]any{"to": "bot:Beta", "type": "status", "subject": "Worker done", "body": "Auth is clean."}); err != nil {
+		t.Fatal(err)
+	}
+	e.claude(e.betaHome, claudeResult("Noted.", "status"))
+	e.srv.botWork.Wait()
+	if e.msg(msgID).BotOutcome != "" || len(e.sendsTo(e.alphaHome)) != 0 {
+		t.Fatal("a different turn answered the deferred question")
 	}
 
-	// Worker finishes -> follow-up turn runs in Beta's chat -> Beta answers -> DeferredMail settles as "answered"!
-	e.srv.orchestration.mu.Lock()
-	for _, w := range e.srv.orchestration.state.Workers {
-		if w != nil && w.DispatchID == "disp_live_1" {
-			w.Status = "done"
-		}
+	// Reload both stores before the worker reports. The report must remember
+	// which question it belongs to even with a fresh provider conversation.
+	send := e.m.relaySendForTest
+	e.srv.orchestration = newOrchestrationHub(e.srv.orchestration.root)
+	e.m = replaceSessionManager(t, e.srv)
+	e.m.relaySendForTest = send
+	e.srv.recoverBotMail()
+	if _, err := e.sendMail(t, map[string]any{"type": "worker_done", "body": "Auth is clean.", "dispatchId": "disp_live_1", "callerTerminal": "term_live_1", "callerTerminalToken": e.srv.terminalToken("term_live_1")}); err != nil {
+		t.Fatal(err)
 	}
-	e.srv.orchestration.mu.Unlock()
-	_, _ = e.sendMail(t, map[string]any{"to": sessionMailbox(e.betaHome), "type": "status", "subject": "Worker done", "body": "Auth is clean."})
-	waitFor(t, "beta follow-up turn", func() bool { return e.session(e.betaHome).AwaitingTurnEnd })
-	e.claude(e.betaHome, claudeResult("Auth audit passed with zero issues.", "defer_2"))
+	if got := e.lastSend(t).text; !strings.Contains(got, "Can you spawn a worker to audit auth?") || !strings.Contains(got, "Auth is clean.") {
+		t.Fatalf("report lost its opener after restart: %q", got)
+	}
+	e.claude(e.betaHome, claudeInit, claudeResult("Auth audit passed with zero issues.", "defer_2"))
 	waitFor(t, "deferred question settled as answered", func() bool { return e.msg(msgID).BotOutcome == "answered" })
+	e.srv.botWork.Wait()
+	if got := e.sendsTo(e.alphaHome); len(got) != 1 || !strings.Contains(got[0].text, "Auth audit passed with zero issues.") {
+		t.Fatalf("wrong answer: %+v", got)
+	}
 
 	// 2. bots.chat.reset carries waiting human queued messages to the new Home Chat and leaves retirement notice on old Home Chat!
 	oldAlpha := e.alphaHome
@@ -367,6 +379,67 @@ func TestBotDeferredWorkerMailOrchestrationAskAndChatResetQueueCarryOver(t *test
 		}
 		return false
 	})
+}
+
+func TestBotMailDeletedFromQueueTellsTheRequester(t *testing.T) {
+	e := newMailEnv(t)
+	e.send(t, context.Background(), e.betaHome, "owner turn")
+	out, rpcErr := e.sendMail(t, map[string]any{"to": "bot:Beta", "type": "question", "body": "Ready?", "callerToolToken": "tt_alpha"})
+	if rpcErr != nil || out["delivery"] != "queued" {
+		t.Fatalf("enqueue: %v %+v", out, rpcErr)
+	}
+	id := out["messageId"].(string)
+	q := e.session(e.betaHome).QueuedMessages[0]
+	params, _ := json.Marshal(map[string]any{"envelope": map[string]any{"sessionId": e.betaHome, "clientOperationId": "remove"}, "messageId": q.MessageID})
+	if _, err, _ := e.m.dispatch(t.Context(), nil, localrpc.Request{Method: "agentSession.queuedMessageDelete", Params: params}); err != nil {
+		t.Fatal(err)
+	}
+	if e.msg(id).BotOutcome != "cancelled" || len(e.sendsTo(e.alphaHome)) != 1 || !strings.Contains(e.lastSend(t).text, "cancelled") {
+		t.Fatal("requester left waiting after deleting queued mail")
+	}
+}
+
+func TestBotWorkerWaitsForFinalReportAndRetriesOnlyIt(t *testing.T) {
+	e := newMailEnv(t)
+	out, rpcErr := e.sendMail(t, map[string]any{"to": "bot:Beta", "type": "question", "body": "Is this ready?", "callerToolToken": "tt_alpha"})
+	if rpcErr != nil {
+		t.Fatal(rpcErr)
+	}
+	id := out["messageId"].(string)
+	if err := e.srv.recordBotWorkStarting(t.Context(), e.beta, e.betaHome, "dsp_check"); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.markBotWorkRunning(t.Context(), "dsp_check", "task_check")
+	e.addWorker("dsp_check", "running", "")
+	h := e.srv.orchestration
+	h.mu.Lock()
+	w := h.workerLocked("dsp_check")
+	w.CoordinatorTerminal = sessionMailbox(e.betaHome)
+	h.escalateLocked(w, "blocked", "Confirm this?", 1)
+	prompt := h.state.Messages[len(h.state.Messages)-1]
+	prompt.Woken, prompt.Read = true, true
+	h.mu.Unlock()
+	e.claude(e.betaHome, claudeInit, claudeResult("NO_REPLY", "started"))
+	e.srv.botWork.Wait()
+	e.srv.settleBotMail(e.betaHome, []string{prompt.ID}, "answered", "Approved.", false)
+	if e.msg(id).BotOutcome != "" || len(e.sendsTo(e.alphaHome)) != 0 {
+		t.Fatal("permission prompt was treated as a final answer")
+	}
+	h.mu.Lock()
+	h.stopRequestWorkerLocked(w, "stopped", 2)
+	w.Status = "stopped"
+	report := h.state.Messages[len(h.state.Messages)-1]
+	report.Woken, report.Read = true, true
+	h.mu.Unlock()
+	e.srv.settleBotMail(e.betaHome, []string{report.ID}, "could_not_finish", "", true)
+	if !e.msg(report.ID).BotRetried || e.msg(id).BotRetried || e.msg(id).BotOutcome != "" || !strings.Contains(e.lastSend(t).text, "The worker was stopped") {
+		t.Fatal("context loss replayed the request instead of the final report")
+	}
+	e.claude(e.betaHome, claudeResult("Stopped before validation.", "stopped"))
+	waitFor(t, "final report forwarded", func() bool { return len(e.sendsTo(e.alphaHome)) == 1 })
+	if e.msg(id).BotOutcome != "answered" || !strings.Contains(e.lastSend(t).text, "Stopped before validation.") {
+		t.Fatal("stop did not settle the right request")
+	}
 }
 
 func TestGroupOnlyMentionsBotDeleteCleanupAndToolsForAntigravityAndPi(t *testing.T) {

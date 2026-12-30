@@ -68,7 +68,7 @@ func (n *newBotDialog) render() {
 		}
 		available := n.available()
 		if n.cb.HostPermissions != nil {
-			if hp, ok := n.cb.HostPermissions(""); ok && hp.DefaultAgent != "" {
+			if hp, ok := n.cb.HostPermissions(d.TakeOverMachine); ok && hp.DefaultAgent != "" {
 				if idx := slices.Index(agents, hp.DefaultAgent); idx >= 0 && (available == nil || available[hp.DefaultAgent]) {
 					return idx
 				}
@@ -147,6 +147,9 @@ func (n *newBotDialog) submit() {
 func (n *newBotDialog) page(page string) {
 	s, d, p := n.s, n.d, n.p
 	title := choose(d.ImportApp != "", "Import bot", "New bot")
+	if d.OnTakeOver != nil {
+		title = "New bot for this workspace"
+	}
 	switch page {
 	case "import":
 		title = "Import a bot"
@@ -284,7 +287,7 @@ func (n *newBotDialog) permissionFields() {
 	curAgent := n.read(func() string { return agents[max(0, min(d.Agent, len(agents)-1))] })
 	hostPerms := func() orcarpc.AgentPermissions {
 		if cb.HostPermissions != nil {
-			hp, _ := cb.HostPermissions("")
+			hp, _ := cb.HostPermissions(d.TakeOverMachine)
 			return hp
 		}
 		return orcarpc.AgentPermissions{Default: orcarpc.PermAsk}

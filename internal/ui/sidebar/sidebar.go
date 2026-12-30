@@ -38,6 +38,9 @@ func RenderDialogs(s *State, cb Callbacks) {
 	v.renderNewSpaceDialog()
 	v.renderRemoveDialog()
 	v.renderRenameDialog()
+	if cb.RenderHandToBot != nil {
+		cb.RenderHandToBot()
+	}
 	uikit.MachineRenameDialog(s.machineRename, cb.Palette, cb.OnRenameMachine)
 }
 

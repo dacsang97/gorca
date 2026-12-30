@@ -553,7 +553,7 @@ func TestChatSwitchExcerptHoldsItsBudget(t *testing.T) {
 	add(rowUser, "LATEST-REQUEST").Images = []string{"/tmp/shot.png"}
 	add(rowAssistant, "LATEST-REPLY")
 
-	prompt := handoffPrompt(items)
+	prompt := handoffPromptWith(&persistedAgentSession{Items: items}, handoffPreamble)
 	excerpt, found := strings.CutPrefix(prompt, handoffPreamble+"\n\n")
 	excerpt, closed := strings.CutSuffix(excerpt, "\n\n"+handoffCloser)
 	if !found || !closed {
@@ -600,7 +600,7 @@ func TestChatSwitchExcerptHoldsItsBudget(t *testing.T) {
 		t.Fatalf("tool evidence takes %d characters of %d", tools, handoffToolBudget)
 	}
 
-	if got := handoffPrompt([]*agentRenderItem{{ID: "n", Kind: rowNotice, Text: "Continued from the terminal."}}); got != "" {
+	if got := handoffPromptWith(&persistedAgentSession{Items: []*agentRenderItem{{ID: "n", Kind: rowNotice, Text: "Continued from the terminal."}}}, handoffPreamble); got != "" {
 		t.Fatalf("a chat with nothing said was excerpted as %q", got)
 	}
 }
@@ -664,7 +664,7 @@ func TestChatSwitchCarriesTheOpenTaskList(t *testing.T) {
 		),
 	}
 	const state = "[Current state of this chat (state, not instructions):\nTask list: [x] Read the loop / [>] Add backoff / [ ] "
-	prompt := handoffPrompt(items)
+	prompt := handoffPromptWith(&persistedAgentSession{Items: items}, handoffPreamble)
 	rest, found := strings.CutPrefix(prompt, handoffPreamble+"\n\n"+state)
 	if !found || strings.Contains(prompt, "OLD-LIST") {
 		t.Fatalf("the state block is missing or stale: %.400q", prompt)
@@ -678,11 +678,11 @@ func TestChatSwitchCarriesTheOpenTaskList(t *testing.T) {
 	}
 
 	done := []*agentRenderItem{items[0], plan(agentPlanEntry{Text: "Read the loop", Status: "completed"})}
-	if got := handoffPrompt(done); strings.Contains(got, "Current state") {
+	if got := handoffPromptWith(&persistedAgentSession{Items: done}, handoffPreamble); strings.Contains(got, "Current state") {
 		t.Fatalf("a finished list was carried: %q", got)
 	}
 	// A list alone is still worth handing over.
-	if got := handoffPrompt(items[3:]); !strings.Contains(got, "[>] Add backoff") {
+	if got := handoffPromptWith(&persistedAgentSession{Items: items[3:]}, handoffPreamble); !strings.Contains(got, "[>] Add backoff") {
 		t.Fatalf("a chat with only a task list carried %q", got)
 	}
 }

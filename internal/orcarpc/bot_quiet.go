@@ -81,160 +81,135 @@ func IsQuietBotResult(message string) bool {
 // glued markers like `Done.NO_REPLY` or `Done. **NO_REPLY**`) from mixed prose replies, matching
 // Orca's stripQuietBotMarker. Code blocks and identifiers like `NO_REPLY_TOKEN` are preserved.
 func StripQuietBotMarker(message string) string {
-	if !strings.Contains(message, BotQuietMarker) || IsQuietBotResult(message) {
+	if !strings.Contains(message, BotQuietMarker) {
 		return message
 	}
-	lines := strings.Split(message, "\n")
+	cleaned := stripBotEdges(message, false)
+	if cleaned == "" || IsQuietBotResult(cleaned) {
+		return message
+	}
+	return cleaned
+}
 
-	// 1. Strip leading marker-only lines (when not inside a fence).
-	start := 0
-	for start < len(lines) {
-		w := strings.TrimSpace(lines[start])
-		if w == "" {
-			if start > 0 {
-				start++
-				continue
-			}
-			break
+// StreamingBotResultText projects the accumulated bot reply, not an individual delta.
+// A possible marker on the unfinished line stays hidden until it diverges. Settle
+// with QuietBotResultText so a final literal prefix such as "NO" is not lost.
+func StreamingBotResultText(message string) string {
+	end := strings.TrimRightFunc(message, unicode.IsSpace)
+	if end == "" {
+		return ""
+	}
+	if !strings.Contains(message[len(end):], "\n") {
+		// Only the last few bytes can be an unfinished marker. Avoid scanning
+		// the transcript for Markdown on each ordinary prose delta.
+		suffix := end[max(0, len(end)-len(BotQuietMarker)+1):]
+		if n := strings.LastIndexByte(suffix, 'N'); n >= 0 && strings.HasPrefix(BotQuietMarker, suffix[n:]) {
+			return stripBotEdges(message, true)
 		}
-		if isQuietMarkerToken(w) {
-			start++
-			for start < len(lines) && strings.TrimSpace(lines[start]) == "" {
-				start++
+		if strings.ContainsRune("`*_", rune(end[len(end)-1])) {
+			before := strings.TrimRight(end, "`*_")
+			if strings.TrimSpace(before) == "" {
+				return ""
 			}
+			if strings.HasSuffix(strings.TrimRight(before, " \t"), "\n") && len(end)-len(before) < 3 {
+				return stripBotEdges(message, true)
+			}
+		}
+	}
+	return QuietBotResultText(message)
+}
+
+// Strip only whole marker lines and bare inline prefixes. A leading code
+// sample like "`NO_REPLY` is broken" is prose, not an instruction.
+func withoutLeadingBotMarker(message string) string {
+	stripped := false
+	for rest := message; rest != ""; {
+		line, next, _ := strings.Cut(rest, "\n")
+		words := strings.TrimSpace(line)
+		switch {
+		case words == "":
+			// Drop blank lines only if they surround a leading marker.
+		case isQuietMarkerToken(words):
+			stripped = true
+		default:
+			if i := strings.IndexAny(words, " \t"); i > 0 && strings.HasPrefix(words, BotQuietMarker) && isQuietMarkerToken(words[:i]) {
+				after := strings.TrimLeftFunc(rest, unicode.IsSpace)[i:]
+				if !isQuietMarkerToken(strings.TrimSpace(words[i:])) {
+					return strings.TrimLeft(after, " \t")
+				}
+			}
+			if stripped {
+				return rest
+			}
+			return message
+		}
+		rest = next
+	}
+	return ""
+}
+
+// Track the last prose line instead of splitting and rejoining the transcript.
+// All returned text is a slice of the input, including after stacked markers.
+func stripBotEdges(message string, streaming bool) string {
+	message = withoutLeadingBotMarker(message)
+	if streaming && strings.HasPrefix(BotQuietMarker, strings.TrimLeft(strings.TrimSpace(message), "`*_")) {
+		return ""
+	}
+	var fenceChar byte
+	var fenceLen, lastStart, keep int
+	var lastCode bool
+	canIndent := true
+	for start := 0; start < len(message); {
+		line, rest, more := strings.Cut(message[start:], "\n")
+		next := len(message) - len(rest)
+		trimmed := strings.TrimRightFunc(line, unicode.IsSpace)
+		words := strings.TrimLeftFunc(trimmed, unicode.IsSpace)
+		if words == "" {
+			canIndent = true
+			start = next
 			continue
 		}
-		break
-	}
-	if start == 0 && len(lines) > 0 {
-		// Check inline leading marker on first line: `NO_REPLYgm Checked it.`
-		first := strings.TrimLeft(lines[0], " \t")
-		if idx := strings.IndexAny(first, " \t"); idx > 0 && isQuietMarkerToken(first[:idx]) {
-			rest := strings.TrimLeft(first[idx:], " \t")
-			if rest != "" && !isQuietMarkerToken(rest) {
-				lines[0] = rest
-			}
-		}
-	}
-	lines = lines[start:]
-	if len(lines) == 0 {
-		return message
-	}
-
-	// Track markdown fences to avoid stripping inside fenced code blocks.
-	inFence := make([]bool, len(lines))
-	var fenceChar byte
-	fenceLen := 0
-	for i, line := range lines {
-		trimmed := strings.TrimLeft(line, " \t")
-		if len(trimmed) >= 3 && (trimmed[0] == '`' || trimmed[0] == '~') {
-			ch := trimmed[0]
-			n := 0
-			for n < len(trimmed) && trimmed[n] == ch {
+		indent := trimmed[:len(trimmed)-len(words)]
+		code := fenceLen > 0 || canIndent && (len(indent) >= 4 || strings.ContainsRune(indent, '\t'))
+		canIndent = code
+		if len(words) >= 3 && (words[0] == '`' || words[0] == '~') {
+			ch := words[0]
+			n := 1
+			for n < len(words) && words[n] == ch {
 				n++
 			}
-			if fenceLen == 0 {
-				if ch != '`' || !strings.ContainsRune(trimmed[n:], '`') {
-					fenceChar, fenceLen = ch, n
-					inFence[i] = true
-					continue
-				}
-			} else if ch == fenceChar && n >= fenceLen && strings.TrimSpace(trimmed[n:]) == "" {
-				inFence[i] = true
-				fenceChar, fenceLen = 0, 0
-				continue
+			if n >= 3 && !code && (ch != '`' || !strings.ContainsRune(words[n:], '`')) {
+				fenceChar, fenceLen = ch, n
+			} else if ch == fenceChar && n >= fenceLen && n == len(words) {
+				fenceLen = 0
 			}
 		}
-		inFence[i] = fenceLen > 0
+		growing := streaming && !more
+		if code || !(isQuietMarkerToken(words) || growing && strings.HasPrefix(BotQuietMarker, strings.TrimLeft(words, "`*_"))) {
+			lastStart, keep, lastCode = start, start+len(trimmed), code
+		}
+		start = next
 	}
-
-	// 2. Strip trailing marker-only lines.
-	end := len(lines)
-	strippedLines := false
-	for end > 0 {
-		if inFence[end-1] {
-			break
-		}
-		w := strings.TrimSpace(lines[end-1])
-		if w == "" {
-			if strippedLines {
-				end--
-				continue
-			}
-			// Peek past trailing blank lines only if preceded by a marker.
-			k := end - 1
-			for k > 0 && strings.TrimSpace(lines[k-1]) == "" {
-				k--
-			}
-			if k > 0 && !inFence[k-1] && isQuietMarkerToken(strings.TrimSpace(lines[k-1])) {
-				end = k - 1
-				strippedLines = true
-				continue
-			}
-			break
-		}
-		if isQuietMarkerToken(w) {
-			end--
-			strippedLines = true
-			continue
-		}
-		break
+	if keep == 0 {
+		return ""
 	}
-	lines = lines[:end]
-	if len(lines) == 0 {
+	if !lastCode {
+		line := message[lastStart:keep]
+		if cut, ok := cutTrailingInlineMarker(line, streaming && !strings.Contains(message[keep:], "\n")); ok {
+			return message[:lastStart+len(cut)]
+		}
+	}
+	if strings.TrimSpace(message[keep:]) == "" {
 		return message
 	}
-
-	// 3. Check trailing inline marker on the last remaining line (e.g. `Done. **NO_REPLY**` or `Done.NO_REPLY`).
-	lastIdx := len(lines) - 1
-	if !inFence[lastIdx] && !isIndentedCode(lines, lastIdx) {
-		if cut, ok := cutTrailingInlineMarker(lines[lastIdx]); ok {
-			lines[lastIdx] = cut
-		}
-	}
-
-	cleaned := strings.TrimRight(strings.Join(lines, "\n"), " \t\r\n")
-	if strings.TrimSpace(cleaned) != "" && !IsQuietBotResult(cleaned) {
-		return cleaned
-	}
-	return message
+	return message[:keep]
 }
 
-func isIndentedCode(lines []string, idx int) bool {
-	hasIndent := func(s string) bool {
-		col := 0
-		for i := 0; i < len(s); i++ {
-			switch s[i] {
-			case ' ':
-				col++
-			case '\t':
-				col += 4 - col%4
-			default:
-				return false
-			}
-			if col >= 4 {
-				return true
-			}
-		}
-		return false
-	}
-	if !hasIndent(lines[idx]) {
-		return false
-	}
-	for i := idx - 1; i >= 0; i-- {
-		if strings.TrimSpace(lines[i]) == "" {
-			return true
-		}
-		if !hasIndent(lines[i]) {
-			return false
-		}
-	}
-	return true
-}
-
-func cutTrailingInlineMarker(line string) (string, bool) {
-	trimmed := strings.TrimRight(line, " \t\r")
+func cutTrailingInlineMarker(trimmed string, growing bool) (string, bool) {
 	idx := strings.LastIndex(trimmed, BotQuietMarker)
+	if growing {
+		idx = strings.LastIndexByte(trimmed, 'N')
+	}
 	if idx <= 0 {
 		return "", false
 	}
@@ -244,38 +219,57 @@ func cutTrailingInlineMarker(line string) (string, bool) {
 		tokStart--
 	}
 	tok := trimmed[tokStart:]
-	if !isQuietMarkerToken(tok) {
+	if !isQuietMarkerToken(tok) && !(growing && strings.HasPrefix(BotQuietMarker, trimmed[idx:])) {
 		return "", false
 	}
 	before := trimmed[:tokStart]
-	// Don't cut inside open inline backticks.
-	if strings.Count(before, "`")%2 == 1 {
+	prefix := strings.TrimRight(before, " \t")
+	lastRune, size := utf8.DecodeLastRuneInString(prefix)
+	if !strings.ContainsRune(".!?。！？", lastRune) {
 		return "", false
 	}
-	// Separated by whitespace after sentence punctuation (`Done. NO_REPLY`)
-	if strings.HasSuffix(before, " ") || strings.HasSuffix(before, "\t") {
-		prefix := strings.TrimRight(before, " \t")
-		if prefix == "" {
+	// An inline code span closes only on a run of the same width.
+	open := 0
+	for rest := before; ; {
+		_, ticks, found := strings.Cut(rest, "`")
+		if !found {
+			break
+		}
+		rest = strings.TrimLeft(ticks, "`")
+		width := len(ticks) - len(rest) + 1
+		if open == 0 {
+			open = width
+		} else if open == width {
+			open = 0
+		}
+	}
+	if open != 0 {
+		return "", false
+	}
+	if lastRune > unicode.MaxASCII {
+		for _, r := range tok {
+			if unicode.In(r, unicode.Han, unicode.Hangul, unicode.Hiragana, unicode.Katakana) {
+				return "", false
+			}
+		}
+	}
+	if prefix != before {
+		return prefix, true
+	}
+	// A glued file extension or closing delimiter belongs to the example.
+	if len(trimmed)-idx > len(BotQuietMarker) {
+		tail := strings.TrimRight(trimmed[idx+len(BotQuietMarker):], "`*_.!")
+		if strings.ContainsAny(tail, "./\\:()[]\"") {
 			return "", false
 		}
-		lastRune, _ := utf8.DecodeLastRuneInString(prefix)
-		if strings.ContainsRune(".!?\"')`*_]", lastRune) {
-			return prefix, true
-		}
-		return "", false
-	}
-	// Glued directly after sentence-ending punctuation (`Done.NO_REPLY`, `Done!NO_REPLY`, `Done.**NO_REPLY**`)
-	lastRune, _ := utf8.DecodeLastRuneInString(before)
-	if !strings.ContainsRune(".!?", lastRune) {
-		return "", false
 	}
 	// Reject path/member access like `foo.NO_REPLY`, `a.b.NO_REPLY`, `obj?.NO_REPLY`, `.NO_REPLY`.
-	withoutPunct := before[:len(before)-utf8.RuneLen(lastRune)]
-	if withoutPunct == "" {
-		return "", false
+	withoutPunct := before[:len(before)-size]
+	if lastRune == '.' {
+		withoutPunct = strings.TrimRight(withoutPunct, ".")
 	}
 	prevRune, _ := utf8.DecodeLastRuneInString(withoutPunct)
-	if prevRune == '?' || prevRune == '!' || prevRune == '/' || prevRune == '.' {
+	if prevRune == '?' || prevRune == '!' || prevRune == '/' || withoutPunct == "" {
 		return "", false
 	}
 	// Check token preceding `.`: if it looks like an identifier/filename/URL (`src/foo.`, `foo_bar.`, `getBot().`, `"foo.`), reject unless it's a normal word in a sentence or closed inline code `` `foo`. ``.
@@ -289,10 +283,11 @@ func cutTrailingInlineMarker(line string) (string, bool) {
 			wordStart -= sz
 		}
 		word := withoutPunct[wordStart:]
-		if strings.ContainsAny(word, "/_():") || strings.Count(word, ".") > 0 {
+		if strings.ContainsAny(word, "/_():.\\[]\"") {
 			return "", false
 		}
-		if wordStart == 0 && !unicode.IsUpper([]rune(word)[0]) {
+		first, _ := utf8.DecodeRuneInString(word)
+		if wordStart == 0 && !unicode.IsUpper(first) {
 			return "", false
 		}
 	}

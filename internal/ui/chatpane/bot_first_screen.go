@@ -37,7 +37,7 @@ func kickoffScreen(rows []*orcarpc.ChatItem, working bool) (firstScreen, bool) {
 	for _, it := range rows[at+1:] {
 		body := &it.Body
 		switch {
-		case body.Kind == "message" && body.Role == "user":
+		case body.Kind == "automation-run-not-started", body.Kind == "message" && body.Role == "user":
 			return firstScreen{}, false
 		case body.Kind == "message" && body.Role == "assistant":
 			if hasWords(body) {

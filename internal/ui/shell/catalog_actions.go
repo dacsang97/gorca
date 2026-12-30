@@ -786,6 +786,9 @@ func (a *App) HandleClientEvent(raw json.RawMessage) {
 		a.requestActiveCatalogRefresh()
 	case "agentListChanged":
 		a.requestAgentRefresh()
+	case "botsChanged":
+		a.botsMeta.lastPoll.Store(0)
+		a.InvalidateViews()
 	case "automationsChanged":
 		go a.refreshMachineAutomations(context.Background(), a.currentActiveMachineID())
 	}

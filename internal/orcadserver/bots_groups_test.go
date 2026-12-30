@@ -104,7 +104,7 @@ func TestGroupPostIsServedOneMemberAtATimeWithHandoffs(t *testing.T) {
 		t.Fatal("the room's words were passed off as the person's")
 	}
 	// Beta's turn starts only after Alpha's ended, and sees Alpha's reply.
-	bt := e.answer(t, beta, "Tests are green.", "Changelog is done.")
+	bt := e.answer(t, beta, "Tests are green.", "Changelog is done.\nNO_REPLY")
 	if !strings.Contains(bt.text, `"Alpha"`) {
 		t.Fatalf("Beta did not see Alpha's reply:\n%s", bt.text)
 	}

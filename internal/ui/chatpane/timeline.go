@@ -74,6 +74,8 @@ type timeline struct {
 	// so BotRequestCards display matched replies immediately, including in historical transcripts.
 	botAnswers  map[string]string
 	botOutcomes map[string]string
+	// A later message carrying the same run also settles a card from an older host.
+	runSentAgain map[string]bool
 	// asking says an approval or a question waits for the user.
 	asking bool
 	// closes marks, by row, the reply that ends the agent's answer to a
@@ -130,14 +132,26 @@ func buildTimeline(rows []*orcarpc.ChatItem, expanded map[string]bool, botChat b
 					reqByMsgID[id] = it.Body.BotRequest
 				}
 			}
-			if it.Body.Presentation == "bot-create-offer" && it.Body.BotCreateOfferOf() != nil && turnID != "" {
+			if it.Body.BotCreateOfferOf() != nil && turnID != "" {
 				turnHasBotAction[turnID] = true
 			}
+		case "automation-run-not-started":
+			if card := it.Body.ChatRunNotStarted; card != nil && card.Run != nil {
+				if t.runSentAgain == nil {
+					t.runSentAgain = make(map[string]bool)
+				}
+				t.runSentAgain[card.Run.RunID] = card.SentAgain
+			}
 		case "message":
+			if run := it.Body.AutomationRun; run != nil && it.Body.Role == "user" {
+				if _, hasCard := t.runSentAgain[run.RunID]; hasCard {
+					t.runSentAgain[run.RunID] = true
+				}
+			}
 			if it.Body.Role == "assistant" && it.Body.BotReply && turnID != "" {
 				turnHasBotAction[turnID] = true
 			}
-			if it.Body.Role == "user" && (botCreated(&it.Body) || orcarpc.IsAgentMailBody(&it.Body)) {
+			if it.Body.Role == "user" && (it.Body.Origin == "card-answer" || it.Body.AutomationRun != nil || botCreated(&it.Body) || orcarpc.IsAgentMailBody(&it.Body)) {
 				if turnID != "" {
 					turnHasNonHumanPrompt[turnID] = true
 				}
@@ -444,7 +458,7 @@ func buildTimeline(rows []*orcarpc.ChatItem, expanded map[string]bool, botChat b
 				continue
 			}
 		}
-		if it.Body.Kind == "message" && it.Body.Role == "user" && !botCreated(&it.Body) && !orcarpc.IsAgentMailBody(&it.Body) {
+		if it.Body.Kind == "message" && it.Body.Role == "user" && it.Body.AutomationRun == nil && !botCreated(&it.Body) && !orcarpc.IsAgentMailBody(&it.Body) {
 			t.prompts = append(t.prompts, it.ItemID)
 		}
 		t.rows = append(t.rows, it)
@@ -491,12 +505,12 @@ func keepsOutsideTurnFold(it *orcarpc.ChatItem, answers map[string]bool) bool {
 	switch body.Kind {
 	case "message":
 		return body.Role == "user" || (body.Role == "assistant" && body.BotReply)
-	case "question":
+	case "question", "automation-run-not-started":
 		return true
 	case "approval":
 		return promptState(body) == "pending"
 	case "status":
-		return body.Presentation == "plan-document" || body.Presentation == "bot-request" || body.Presentation == "bot-reply" || body.Presentation == "bot-create-offer" || body.Presentation == "automation-result" || body.Tone == "error" || switchesAgent(body)
+		return body.Presentation == "plan-document" || body.Presentation == "bot-request" || body.Presentation == "bot-reply" || body.BotCreateOfferOf() != nil || body.Presentation == "automation-result" || body.Tone == "error" || switchesAgent(body)
 	}
 	return false
 }
@@ -524,6 +538,9 @@ func blank(it *orcarpc.ChatItem) bool {
 	body := &it.Body
 	switch body.Kind {
 	case "message":
+		if body.Role == "user" && body.Origin == "card-answer" {
+			return true
+		}
 		if body.Role == "reasoning" || body.State == "running" {
 			return false
 		}
@@ -532,8 +549,10 @@ func blank(it *orcarpc.ChatItem) bool {
 		return strings.TrimSpace(body.Text) == "" && !switchesAgent(body) &&
 			!(body.Presentation == "bot-request" && body.BotRequest != nil) &&
 			!(body.Presentation == "bot-reply" && body.BotReplyCard != nil) &&
-			!(body.Presentation == "bot-create-offer" && body.BotCreateOfferOf() != nil) &&
+			body.BotCreateOfferOf() == nil &&
 			!(body.Presentation == "automation-result" && body.AutomationResult != nil)
+	case "automation-run-not-started":
+		return body.ChatRunNotStarted == nil || body.Run == nil
 	case "tool-call", "diff", "approval", "question":
 		return false
 	}

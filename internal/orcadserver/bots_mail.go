@@ -197,10 +197,7 @@ func (s *runtimeServer) deliverSessionMail(ctx context.Context, mailbox string) 
 	if s.botPaused(ctx, botID) {
 		return "held"
 	}
-	if len(msgs) > botMailPerTurn {
-		msgs = msgs[:botMailPerTurn] // the rest go in a later turn
-	}
-	status, err := m.deliverBotMailTurn(ctx, sid, msgs, m.server.cliCommandName())
+	status, admitted, err := m.deliverBotMailTurn(ctx, sid, msgs, m.server.cliCommandName())
 	if errors.Is(err, errBotMailCapped) {
 		s.noteBotMailCapped(sid)
 		return "held"
@@ -209,9 +206,12 @@ func (s *runtimeServer) deliverSessionMail(ctx context.Context, mailbox string) 
 		s.logDiag("bot_mail_delivery_failed", map[string]any{"sessionId": sid, "error": err.Error()})
 		return "queued"
 	}
+	if len(admitted) == 0 {
+		return status
+	}
 	h.mu.Lock()
-	for _, msg := range msgs {
-		if cur := h.messageLocked(msg.ID); cur != nil {
+	for _, msg := range admitted {
+		if cur := h.messageLocked(msg.ID); cur != nil && cur.To == mailbox {
 			cur.Woken, cur.Read = true, true
 		}
 	}
@@ -232,8 +232,9 @@ func (s *runtimeServer) botPaused(ctx context.Context, botID string) bool {
 
 // deliverBotMailTurn puts msgs into the chat as one turn, or queues that turn while the chat is
 // busy. The check and the submit (or queue) happen under the session's turn mutex, and the ids are
-// saved on the session first. Ids it already has are skipped; "already" means none were new.
-func (m *agentSessionManager) deliverBotMailTurn(ctx context.Context, sid string, msgs []orchMessage, cli string) (string, error) {
+// saved on the session first. Only admitted messages may be marked read in the hub;
+// overflow stays pending for the next delivery pass.
+func (m *agentSessionManager) deliverBotMailTurn(ctx context.Context, sid string, msgs []orchMessage, cli string) (string, []orchMessage, error) {
 	turnMu := m.sessionTurnMutex(sid)
 	turnMu.Lock()
 	defer turnMu.Unlock()
@@ -242,25 +243,34 @@ func (m *agentSessionManager) deliverBotMailTurn(ctx context.Context, sid string
 	rec := m.sessions[sid]
 	if rec == nil || rec.Bot == nil {
 		m.mu.Unlock()
-		return "", fmt.Errorf("session %s is not a bot chat", sid)
+		return "", nil, fmt.Errorf("session %s is not a bot chat", sid)
 	}
 	// The loop cap, checked under the turn mutex. A verified worker's report still goes: the bot
 	// started that work and must hear how it ended.
 	exempt := false
 	if len(recentBotMailTurns(rec.Bot.MailTurnTimes, time.Now())) >= botMailTurnsPerHour {
-		reports := msgs[:0:0]
+		reports := msgs[:0]
 		for _, msg := range msgs {
 			// A verified worker's report, and item mail from the owner or Orca, still go.
 			// An automation's result is Orca's report of a run the bot already took a turn for.
-			if (msg.Type == "worker_done" && msg.SenderTrusted) || msg.Type == "item" || msg.Type == "automation_result" {
+			if ((msg.Type == "worker_done" || msg.Type == "escalation" && msg.StopReason != "") && msg.SenderTrusted) || msg.Type == "item" || msg.Type == "automation_result" {
 				reports = append(reports, msg)
 			}
 		}
 		if len(reports) == 0 {
 			m.mu.Unlock()
-			return "", errBotMailCapped
+			return "", nil, errBotMailCapped
 		}
 		msgs, exempt = reports, true
+	}
+	msgs = msgs[:min(len(msgs), botMailPerTurn)]
+	// A turn has one final answer. Never forward it to unrelated requesters, or
+	// mix a worker's result with a question that arrived while the chat was busy.
+	for i, msg := range msgs {
+		if msg.Type == "question" || msg.Type == "handoff" || msg.Type == "worker_done" || msg.Type == "escalation" {
+			msgs = msgs[:max(i, 1)]
+			break
+		}
 	}
 	for _, msg := range msgs {
 		// Only an owner Orca knows (a paired device) restarts the loop cap. "owner (via local CLI)"
@@ -277,7 +287,13 @@ func (m *agentSessionManager) deliverBotMailTurn(ctx context.Context, sid string
 	}
 	if len(fresh) == 0 {
 		m.mu.Unlock()
-		return "already", nil
+		return "already", msgs, nil
+	}
+	// A mail turn already queued owns its own prompt and ids. Do not acknowledge
+	// new arrivals until they have a turn of their own, or race a dequeued turn.
+	if (!rec.AwaitingTurnEnd && rec.queuedDispatches > 0) || slices.ContainsFunc(rec.QueuedMessages, func(q queuedUserMessage) bool { return len(q.MailIDs) > 0 }) {
+		m.mu.Unlock()
+		return "queued", nil, nil
 	}
 	ids := make([]string, len(fresh))
 	for i, msg := range fresh {
@@ -293,7 +309,11 @@ func (m *agentSessionManager) deliverBotMailTurn(ctx context.Context, sid string
 		rec = m.sessions[sid]
 		if rec == nil || rec.Bot == nil {
 			m.mu.Unlock()
-			return "", fmt.Errorf("session %s is not a bot chat", sid)
+			return "", nil, fmt.Errorf("session %s is not a bot chat", sid)
+		}
+		if !rec.AwaitingTurnEnd && rec.queuedDispatches > 0 {
+			m.mu.Unlock()
+			return "queued", nil, nil
 		}
 	}
 	text := botMailTurnText(fresh, cli, senderNames)
@@ -313,23 +333,20 @@ func (m *agentSessionManager) deliverBotMailTurn(ctx context.Context, sid string
 	src = orcarpc.AttachAgentMailContentRanges(src, text)
 	rememberBotMailLocked(rec.Bot, ids)
 	if rec.Status == "running" || rec.AwaitingTurnEnd {
-		for _, q := range rec.QueuedMessages {
-			if len(q.MailIDs) > 0 {
-				// One mail turn waits at a time; the rest stay pending until it has run.
-				m.mu.Unlock()
-				return "queued", nil
-			}
-		}
 		rec.QueuedMessages = append(rec.QueuedMessages, queuedUserMessage{
-			MessageID: "mail_" + ids[0], Text: text, State: "waiting", Unattended: true, MailIDs: ids, From: src,
+			MessageID: "mail_" + ids[0], Text: text, State: "waiting", Unattended: true, MailIDs: ids, MailExempt: exempt, From: src,
 		})
 		rec.Sequence++
-		err := m.saveSessionLocked(rec)
-		m.mu.Unlock()
-		if err != nil {
-			return "", err
+		if err := m.saveSessionLocked(rec); err != nil {
+			rec.QueuedMessages = rec.QueuedMessages[:len(rec.QueuedMessages)-1]
+			forgetBotMailLocked(rec.Bot, ids)
+			m.mu.Unlock()
+			return "", nil, err
 		}
-		return "queued", nil
+		m.markQueueDirtyLocked(sid)
+		m.publishLocked(sid)
+		m.mu.Unlock()
+		return "queued", msgs, nil
 	}
 	// Saved with the ids: the turn about to carry them. If orcad stops before that turn starts, the
 	// load gives them back (reconcileBotMailLocked); once it starts they move to TurnMail.
@@ -338,7 +355,7 @@ func (m *agentSessionManager) deliverBotMailTurn(ctx context.Context, sid string
 		forgetBotMailLocked(rec.Bot, ids)
 		rec.Bot.PendingMailTurn = nil
 		m.mu.Unlock()
-		return "", err
+		return "", nil, err
 	}
 	m.mu.Unlock()
 
@@ -355,9 +372,9 @@ func (m *agentSessionManager) deliverBotMailTurn(ctx context.Context, sid string
 			m.saveSessionLocked(r)
 		}
 		m.mu.Unlock()
-		return "", fmt.Errorf("%s: %s", rpcErr.Code, rpcErr.Message)
+		return "", nil, fmt.Errorf("%s: %s", rpcErr.Code, rpcErr.Message)
 	}
-	return "woke", nil
+	return "woke", msgs, nil
 }
 
 // botMailTurnText is Orca's mail block: each message's words fenced as its sender's, with the
@@ -436,20 +453,28 @@ func (s *runtimeServer) botMailNotDelivered(sid string, ids []string) {
 // settleBotMail records how the turn that carried ids ended. A question or handoff answered only
 // in the chat goes back to its sender as the answer; a turn that could not finish tells the
 // sender. A turn that lost its conversation gets one more try in a fresh one.
-func (s *runtimeServer) settleBotMail(sid string, ids []string, outcome, replyText string, lostContext bool) {
+func (s *runtimeServer) settleBotMail(sid string, ids []string, outcome, replyText string, lostContext bool) bool {
 	h := s.orchestration
 	if h == nil {
-		return
+		return false
 	}
 	bot := sessionMailbox(sid)
-	hasLiveWorker := s.chatHasLiveWorker(context.Background(), sid)
 	now := time.Now().UnixMilli()
 	wake := map[string]bool{}
-	var deferred []string
 	h.mu.Lock()
+	if len(ids) == 1 {
+		report := h.messageLocked(ids[0])
+		if parent := h.reportRequestLocked(report); parent != nil && (!lostContext || report.BotRetried) {
+			lostContext = false
+			// Only the report itself is retried on a context loss. Replaying its
+			// opener could start the worker twice.
+			ids = []string{report.ID, parent.ID}
+			delete(h.state.WorkerRequests, report.DispatchID)
+		}
+	}
 	for _, id := range ids {
 		msg := h.messageLocked(id)
-		if msg == nil {
+		if msg == nil || msg.BotOutcome != "" {
 			continue
 		}
 		if lostContext && !msg.BotRetried {
@@ -458,17 +483,15 @@ func (s *runtimeServer) settleBotMail(sid string, ids []string, outcome, replyTe
 			continue
 		}
 		if h.hasReplyLocked(msg.ID, bot) {
-			if msg.BotOutcome == "" {
-				msg.BotOutcome = "answered"
-			}
+			msg.BotOutcome = "answered"
+			h.forgetWorkerRequestLocked(id)
 			continue
 		}
-		// When the bot spawned or is waiting on a live worker for this chat and ended quietly
-		// without answering yet, keep question/handoff requests open until the worker finishes.
-		// Direct non-empty prose answers (outcome == "answered" && replyText != "") settle immediately.
-		if hasLiveWorker && (msg.Type == "question" || msg.Type == "handoff") && (outcome == "quiet" || (outcome == "answered" && strings.TrimSpace(replyText) == "")) {
-			deferred = append(deferred, msg.ID)
-			continue
+		if msg.Type == "question" || msg.Type == "handoff" {
+			if (outcome == "quiet" || (outcome == "answered" && strings.TrimSpace(replyText) == "")) && h.awaitingWorkerLocked(id) {
+				continue
+			}
+			h.forgetWorkerRequestLocked(id)
 		}
 		msg.BotOutcome = outcome
 		if msg.From == "" || msg.From == bot {
@@ -504,19 +527,11 @@ func (s *runtimeServer) settleBotMail(sid string, ids []string, outcome, replyTe
 			wake[msg.From] = true
 		}
 	}
-	h.saveLocked()
+	err := h.saveLockedErr()
 	h.mu.Unlock()
-	if len(deferred) > 0 && s.agentSessions != nil {
-		s.agentSessions.mu.Lock()
-		if rec := s.agentSessions.sessions[sid]; rec != nil && rec.Bot != nil {
-			for _, id := range deferred {
-				if !slices.Contains(rec.Bot.DeferredMail, id) {
-					rec.Bot.DeferredMail = append(rec.Bot.DeferredMail, id)
-				}
-			}
-			_ = s.agentSessions.saveSessionLocked(rec)
-		}
-		s.agentSessions.mu.Unlock()
+	if err != nil {
+		s.logDiag("bot_mail_settlement_save_failed", map[string]any{"sessionId": sid, "error": err.Error()})
+		return false
 	}
 	for mb := range wake {
 		if strings.HasPrefix(mb, botMailboxPrefix) {
@@ -534,6 +549,7 @@ func (s *runtimeServer) settleBotMail(sid string, ids []string, outcome, replyTe
 		s.deliverSessionMail(context.Background(), mb)
 	}
 	s.remoteOrchestration().kick() // an answer may be for a worker or agent on a paired server
+	return true
 }
 
 func (h *orchestrationHub) hasReplyLocked(id, from string) bool {

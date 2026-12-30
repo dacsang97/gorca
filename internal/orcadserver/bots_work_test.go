@@ -518,7 +518,7 @@ func TestBotReplyPostsIntoItsChat(t *testing.T) {
 	if err := os.WriteFile(outside, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, rpcErr := call(map[string]any{"text": "Started the fix; CI next.", "file": []any{shot}, "callerToolToken": "tt_alpha"})
+	out, rpcErr := call(map[string]any{"text": "Started the fix; CI next.\nNO_REPLY", "file": []any{shot}, "callerToolToken": "tt_alpha"})
 	if rpcErr != nil {
 		t.Fatal(rpcErr)
 	}
@@ -527,12 +527,13 @@ func TestBotReplyPostsIntoItsChat(t *testing.T) {
 	}
 	items := e.session(e.alphaHome).Items
 	last := items[len(items)-1]
-	if last.ID != out["itemId"] || last.Kind != "assistant" || !strings.Contains(last.Text, "Started the fix") || !strings.Contains(last.Text, shot) {
+	if last.ID != out["itemId"] || last.Kind != "assistant" || !strings.Contains(last.Text, "Started the fix") || !strings.Contains(last.Text, shot) || strings.Contains(last.Text, botQuietMarker) {
 		t.Fatalf("posted item: %+v", last)
 	}
 	for _, bad := range []map[string]any{
 		{"text": "x"}, // no chat
 		{"text": "x", "callerToolToken": "tt_forged"},
+		{"text": "**NO_REPLY**", "callerToolToken": "tt_alpha"},
 		{"callerToolToken": "tt_alpha"},                                             // nothing to say
 		{"text": "x", "file": []any{"relative.png"}, "callerToolToken": "tt_alpha"}, // not absolute
 		{"text": "x", "file": []any{outside}, "callerToolToken": "tt_alpha"},        // not in its home

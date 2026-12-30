@@ -148,8 +148,11 @@ type persistedOrchState struct {
 	Workers      []*orchWorker   `json:"workers,omitempty"`
 	Approvals    []*orchApproval `json:"approvals,omitempty"`
 	Messages     []*orchMessage  `json:"messages,omitempty"`
-	Gates        []*orchGate     `json:"gates,omitempty"`
-	Federation   orchFederation  `json:"federation,omitzero"`
+	// WorkerRequests maps a dispatch to the unanswered request that started it.
+	// Persist alongside worker reports and answers, not in the current chat turn.
+	WorkerRequests map[string]string `json:"workerRequests,omitempty"`
+	Gates          []*orchGate       `json:"gates,omitempty"`
+	Federation     orchFederation    `json:"federation,omitzero"`
 }
 
 type orchSubscriber struct {
@@ -404,6 +407,7 @@ func (s *runtimeServer) dispatchOrchestration(ctx context.Context, principal *pa
 		h.mu.Lock()
 		for _, w := range h.state.Workers {
 			if w.ID == target || w.DispatchID == target {
+				h.stopRequestWorkerLocked(w, "stopped", now)
 				w.Status = "stopped"
 				w.UpdatedAt = now
 				if w.WorkerSessionID != "" {
@@ -744,6 +748,7 @@ func (s *runtimeServer) dispatchOrchestration(ctx context.Context, principal *pa
 			if w.ID == want || w.DispatchID == want {
 				switch req.Method {
 				case "orchestration.workerAbandon":
+					h.stopRequestWorkerLocked(w, "abandoned", now)
 					w.Status = "abandoned"
 				case "orchestration.workerRelease":
 					w.Retained = false

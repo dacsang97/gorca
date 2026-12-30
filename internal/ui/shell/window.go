@@ -97,6 +97,7 @@ func (a *App) setSidebarCollapsed(collapsed bool) {
 }
 
 func (a *App) renderRail(p theme.Palette) {
+	a.watchBotItemWakes()
 	showSidebar := func(activity bool) {
 		a.Sidebar.SetActivity(activity)
 		a.SetActiveSection(apprail.SectionWorkspaces)
@@ -114,7 +115,7 @@ func (a *App) renderRail(p theme.Palette) {
 		ActivityActive: func() bool { a.Sidebar.Rev.Track(); return a.Sidebar.Activity },
 		ActivityAttention: func() bool {
 			snap := a.snapshot()
-			return sidebar.HasAttention(snap, a.machineCatalogsForSidebar(snap), a.botHomeIDs())
+			return a.hasUnreadBotItems() || sidebar.HasAttention(snap, a.machineCatalogsForSidebar(snap), a.botHomeIDs())
 		},
 		OnSelectActivity: func() {
 			if a.Sidebar.Activity && a.currentSection() == apprail.SectionWorkspaces && !a.Layout.SidebarCollapsed {

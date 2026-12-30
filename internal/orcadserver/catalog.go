@@ -889,15 +889,19 @@ func applyWorktreeMeta(row *orcarpc.WorktreeInfo, ws profile.Workspace) {
 			}
 		}
 	}
-	if lin, ok := ws.WorktreeLineageByID[row.ID]; ok && lin.ParentWorktreeID != nil {
-		row.ParentWorktreeID = *lin.ParentWorktreeID
-	} else {
-		for k, lin := range ws.WorktreeLineageByID {
-			if workspace.WorktreeIDsEqual(k, row.ID) && lin.ParentWorktreeID != nil {
-				row.ParentWorktreeID = *lin.ParentWorktreeID
+	lin, ok := ws.WorktreeLineageByID[row.ID]
+	if !ok {
+		for k, edge := range ws.WorktreeLineageByID {
+			if workspace.WorktreeIDsEqual(k, row.ID) {
+				lin = edge
 				break
 			}
 		}
+	}
+	if lin.ParentWorktreeID != nil {
+		row.ParentWorktreeID = *lin.ParentWorktreeID
+	} else if len(lin.CrossStoreParent) > 0 {
+		_ = json.Unmarshal(lin.CrossStoreParent, &row.CrossStoreParent)
 	}
 }
 
@@ -1127,12 +1131,25 @@ func (c catalog) worktreeSetMeta(ctx context.Context, rawParams json.RawMessage)
 }
 
 func (c catalog) patchWorkspace(ctx context.Context, wtID string, fields map[string]json.RawMessage, creation bool) (any, *orcarpc.RPCError) {
+	change, rpcErr := c.workspaceParentChange(ctx, wtID, fields)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	return c.patchWorkspaceAndParent(ctx, wtID, fields, creation, change)
+}
+
+func (c catalog) patchWorkspaceAndParent(ctx context.Context, wtID string, fields map[string]json.RawMessage, creation bool, change *workspaceParentChange) (any, *orcarpc.RPCError) {
 	store := c.currentStore()
 	if store == nil {
 		return nil, rpcError("migration_required", "Complete profile migration before updating worktree metadata")
 	}
-	var linkedItemsErr *orcarpc.RPCError
-	_, err := store.MutateDomains(ctx, []string{"worktreeMeta"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+	domains := []string{"worktreeMeta"}
+	if change != nil {
+		wtID = change.child
+		domains = append(domains, "worktreeLineageById")
+	}
+	var mutationErr *orcarpc.RPCError
+	_, err := store.MutateDomains(ctx, domains, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
 		metaMap := make(map[string]map[string]json.RawMessage)
 		if len(cur["worktreeMeta"]) > 0 {
 			if err := json.Unmarshal(cur["worktreeMeta"], &metaMap); err != nil {
@@ -1170,7 +1187,7 @@ func (c catalog) patchWorkspace(ctx context.Context, wtID string, fields map[str
 		if _, hasLinkedItems := fields["linkedItems"]; hasLinkedItems || fields["linkedItemsBase"] != nil || fields["linkedItemsSelectionChanged"] != nil {
 			linkedItems, rpcErr := applyWorkspaceAttachmentMutation(entry, fields)
 			if rpcErr != nil {
-				linkedItemsErr = rpcErr
+				mutationErr = rpcErr
 				return nil, errors.New(rpcErr.Message)
 			}
 			entry["linkedItems"] = linkedItems
@@ -1190,16 +1207,24 @@ func (c catalog) patchWorkspace(ctx context.Context, wtID string, fields map[str
 		if v, ok := fields["firstAgentMessageRenameError"]; ok && string(v) == "null" {
 			entry["firstAgentMessageRenameError"] = v
 		}
+		updates := make(map[string]json.RawMessage, len(domains))
+		if change != nil {
+			mutationErr = change.apply(cur, entry, updates)
+			if mutationErr != nil {
+				return nil, mutationErr
+			}
+		}
 		metaMap[targetKey] = entry
 		encoded, mErr := json.Marshal(metaMap)
 		if mErr != nil {
 			return nil, mErr
 		}
-		return map[string]json.RawMessage{"worktreeMeta": encoded}, nil
+		updates["worktreeMeta"] = encoded
+		return updates, nil
 	})
 	if err != nil {
-		if linkedItemsErr != nil {
-			return nil, linkedItemsErr
+		if mutationErr != nil {
+			return nil, mutationErr
 		}
 		return nil, rpcError("runtime_error", err.Error())
 	}

@@ -478,10 +478,11 @@ func claimHandoffLocked(rec *persistedAgentSession, turnID, text string) string 
 	if !h.ExcerptOwed {
 		return ""
 	}
+	preamble := handoffPreamble
 	if h.Fork {
-		return handoffPromptWith(rec.Items, forkPreamble)
+		preamble = forkPreamble
 	}
-	return handoffPrompt(rec.Items)
+	return handoffPromptWith(rec, preamble)
 }
 
 // acceptHandoffLocked settles the hand-off once the new agent has taken the
@@ -522,21 +523,15 @@ type handoffEntry struct {
 	text      string
 }
 
-// handoffPrompt is the block that opens the first prompt after an agent
-// switch: the rows the earlier agent left, excerpted, between Orca's
-// preamble and closer. Empty when the rows hold nothing to carry.
-func handoffPrompt(items []*agentRenderItem) string {
-	return handoffPromptWith(items, handoffPreamble)
-}
-
-// handoffPromptWith is handoffPrompt opened by preamble.
-func handoffPromptWith(items []*agentRenderItem, preamble string) string {
-	state := handoffState(items)
+// handoffPromptWith quotes the previous agent's visible exchange between the
+// switch or fork preamble and closer. Empty when there is nothing to carry.
+func handoffPromptWith(rec *persistedAgentSession, preamble string) string {
+	state := handoffState(rec.Items)
 	reserved := 0
 	if state != "" {
 		reserved = utf8.RuneCountInString(state) + 2
 	}
-	excerpt := handoffExcerpt(items, reserved)
+	excerpt := handoffExcerpt(rec, reserved)
 	if excerpt == "" && state == "" {
 		return ""
 	}
@@ -606,7 +601,8 @@ func handoffState(items []*agentRenderItem) string {
 // takes its own share, then the first user message and the latest exchange,
 // then the other messages newest first, all put back in the chat's order.
 // Reasoning, notices and prompts are left out.
-func handoffExcerpt(items []*agentRenderItem, reserved int) string {
+func handoffExcerpt(rec *persistedAgentSession, reserved int) string {
+	items := rec.Items
 	if len(items) > handoffScanRows {
 		items = items[len(items)-handoffScanRows:]
 	}
@@ -619,7 +615,8 @@ func handoffExcerpt(items []*agentRenderItem, reserved int) string {
 	firstUser, latestUser, latestReply := -1, -1, -1
 	var rows []int
 	for row, it := range items {
-		if !handoffQuotes(it) {
+		if it.ParentID != "" || (it.Kind != rowUser && it.Kind != rowAssistant) ||
+			(len(it.Images) == 0 && strings.TrimSpace(visibleChatText(rec, it)) == "") {
 			continue
 		}
 		rows = append(rows, row)
@@ -650,7 +647,7 @@ func handoffExcerpt(items []*agentRenderItem, reserved int) string {
 			break
 		}
 		limit := min(handoffMessageLimit, remaining) - 2
-		text := handoffMessage(items[row])
+		text := handoffMessage(rec, items[row])
 		if cut := clipMiddle(text, limit, handoffMessageCut); len(cut) != len(text) {
 			text, omitted = cut, true
 		}
@@ -676,22 +673,13 @@ func handoffExcerpt(items []*agentRenderItem, reserved int) string {
 	return strings.TrimSpace(out.String())
 }
 
-// handoffQuotes says whether the excerpt quotes the row as a message: what
-// the user wrote or attached, and what the agent itself replied.
-func handoffQuotes(it *agentRenderItem) bool {
-	if it.ParentID != "" || (it.Kind != rowUser && it.Kind != rowAssistant) {
-		return false
-	}
-	return len(it.Images) > 0 || strings.TrimSpace(it.Text) != ""
-}
-
 // handoffMessage is a quoted row: its role, its text, then its attachments.
-func handoffMessage(it *agentRenderItem) string {
+func handoffMessage(rec *persistedAgentSession, it *agentRenderItem) string {
 	var out strings.Builder
 	out.WriteString("[" + it.Kind + "] ")
 	wrote := false
-	if strings.TrimSpace(it.Text) != "" {
-		out.WriteString(it.Text)
+	if text := visibleChatText(rec, it); strings.TrimSpace(text) != "" {
+		out.WriteString(text)
 		wrote = true
 	}
 	for _, path := range it.Images {

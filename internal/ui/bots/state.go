@@ -90,13 +90,14 @@ type Bot struct {
 	WeekdaysOnly                         bool
 	LookAroundOn                         bool
 	LookAroundAt                         string
-	LookUnavailable                      bool   // the bot's agent cannot look around
-	LookWhy                              string // why it cannot
-	LookNeedsTurningOn                   bool   // saved as on elsewhere: its owner turns it on here
-	ItemsStale                           string // days a planned item may sit untouched: "3", "7" (default), "14", "30" or "never"
-	WorkspaceID                          string // the bot home's folder workspace, as orcad names workspaces ("folder:<id>")
-	ProjectID                            string // the registered project the bot is bound to, "" for none
-	ProjectGrantCount                    int    // how many of that project's secrets the owner granted the bot
+	LookUnavailable                      bool          // the bot's agent cannot look around
+	LookWhy                              string        // why it cannot
+	LookNeedsTurningOn                   bool          // saved as on elsewhere: its owner turns it on here
+	ItemsStale                           string        // days a planned item may sit untouched: "3", "7" (default), "14", "30" or "never"
+	Activity                             *ItemActivity // nil when the host does not supply an Activity snapshot
+	WorkspaceID                          string        // the bot home's folder workspace, as orcad names workspaces ("folder:<id>")
+	ProjectID                            string        // the registered project the bot is bound to, "" for none
+	ProjectGrantCount                    int           // how many of that project's secrets the owner granted the bot
 	Members                              []Member
 	MachineID                            string // "" for this computer; remote machine ID for paired hosts
 	MachineName                          string
@@ -163,6 +164,9 @@ func BotFromRecord(r map[string]any) Bot {
 			b.Launch.ServiceTier = strOf(opts, "serviceTier")
 		}
 	}
+	if rows, ok := r["itemActivity"].([]any); ok {
+		b.Activity = readItemActivity(r, rows)
+	}
 	b.Notifications = map[string]bool{}
 	if n, ok := r["notifications"].(map[string]any); ok {
 		for k, v := range n {
@@ -213,27 +217,28 @@ type ItemLink struct {
 }
 
 type Item struct {
-	UID            string     `json:"uid"`
-	BotID          string     `json:"botId"`
-	ChatID         string     `json:"chatId"`
-	WaitingOn      string     `json:"waitingOn"`
-	CloseNote      string     `json:"closeNote"`
-	Version        int64      `json:"version"`
-	Number         int        `json:"number"`
-	Title          string     `json:"title"`
-	Status         string     `json:"status"`
-	Description    string     `json:"description"`
-	DoneMeans      string     `json:"doneMeans"`
-	Questions      []Question `json:"questions"`
-	QuestionEvent  int64      `json:"questionEvent"`
-	Links          []ItemLink `json:"links"`
-	Stale          bool       `json:"stale"`
-	LastActivityAt int64      `json:"lastActivityAt"`
-	CreatedAt      int64      `json:"createdAt"`
-	UpdatedAt      int64      `json:"updatedAt"`
-	ClosedAt       *int64     `json:"closedAt"`
-	SnoozedUntil   *int64     `json:"snoozedUntil"`
-	OpenedAt       *int64     `json:"openedAt"`
+	UID               string     `json:"uid"`
+	BotID             string     `json:"botId"`
+	ChatID            string     `json:"chatId"`
+	WaitingOn         string     `json:"waitingOn"`
+	CloseNote         string     `json:"closeNote"`
+	Version           int64      `json:"version"`
+	Number            int        `json:"number"`
+	Title             string     `json:"title"`
+	Status            string     `json:"status"`
+	Description       string     `json:"description"`
+	DoneMeans         string     `json:"doneMeans"`
+	Questions         []Question `json:"questions"`
+	QuestionEvent     int64      `json:"questionEvent"`
+	Links             []ItemLink `json:"links"`
+	Stale             bool       `json:"stale"`
+	LastActivityAt    int64      `json:"lastActivityAt"`
+	OthersLastEventID string     `json:"othersLastEventId"`
+	CreatedAt         int64      `json:"createdAt"`
+	UpdatedAt         int64      `json:"updatedAt"`
+	ClosedAt          *int64     `json:"closedAt"`
+	SnoozedUntil      *int64     `json:"snoozedUntil"`
+	OpenedAt          *int64     `json:"openedAt"`
 }
 
 type InheritedTool struct {

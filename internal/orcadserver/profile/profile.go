@@ -51,8 +51,9 @@ type Workspace struct {
 }
 
 type WorktreeLineage struct {
-	ParentWorktreeID *string `json:"parentWorktreeId,omitempty"`
-	RepoID           string  `json:"repoId,omitempty"`
+	ParentWorktreeID *string         `json:"parentWorktreeId,omitempty"`
+	CrossStoreParent json.RawMessage `json:"crossStoreParent,omitempty"`
+	RepoID           string          `json:"repoId,omitempty"`
 }
 
 type Repo struct {

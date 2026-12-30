@@ -141,8 +141,7 @@ func (v *view) settingsRoot() {
 	})
 }
 
-// scheduleRows are what the bot does by itself. Memory upkeep runs on claude only; Look around is
-// shown for every agent, with why it is off where the agent cannot look.
+// Every bot can tidy memory without tools. Look around separately checks read-only access.
 func (v *view) scheduleRows() {
 	model := v.lookModel()
 	look := func() {
@@ -171,7 +170,7 @@ func (v *view) scheduleRows() {
 			return choose(b.TidyUpOn, b.TidyAt, "")
 		}})
 	}
-	ui.Show(func() bool { return v.bot().Agent == "claude" }, func() { v.divided(look, upkeep) }, func() { v.divided(look) })
+	v.divided(look, upkeep)
 }
 
 func (v *view) lookSwitch() func() {

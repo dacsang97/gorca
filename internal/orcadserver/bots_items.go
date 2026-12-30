@@ -631,7 +631,9 @@ func (s *runtimeServer) itemOwnerCall(ctx context.Context, raw json.RawMessage) 
 		CallerTerminal       string `json:"callerTerminal"`
 		CallerTerminalToken  string `json:"callerTerminalToken"`
 	}
-	_ = json.Unmarshal(raw, &p)
+	if len(raw) > 0 && json.Unmarshal(raw, &p) != nil {
+		return "", botErr("invalid_argument", "Invalid owner request")
+	}
 	if strings.TrimSpace(p.CallerToolToken) != "" || p.CallerInAgentSession {
 		return "", botErr("forbidden", "Only the owner may do this, not an agent")
 	}
@@ -890,17 +892,6 @@ func (s *runtimeServer) itemShowView(ctx context.Context, ref string, events boo
 	return res, nil
 }
 
-func (s *runtimeServer) botItemsSeenEventID(ctx context.Context, botID string) string {
-	if bots, err := s.readBots(ctx); err == nil {
-		if _, b := findBot(bots, botID); b != nil {
-			if seen := botString(b, "itemsSeenEventId"); seen != "" {
-				return seen
-			}
-		}
-	}
-	return "0"
-}
-
 func (s *runtimeServer) itemsList(ctx context.Context, botID, chat string, p itemParams) (any, error) {
 	db, err := s.botItemsDB()
 	if err != nil {
@@ -954,11 +945,23 @@ func (s *runtimeServer) itemsList(ctx context.Context, botID, chat string, p ite
 		}
 		_ = crows.Close()
 	}
+	var seen int64
+	err = db.QueryRowContext(ctx, `SELECT seen FROM bot_item_activity WHERE bot_id = ?`, botID).Scan(&seen)
+	if errors.Is(err, sql.ErrNoRows) {
+		bots, err := s.readBots(ctx)
+		if err != nil {
+			return nil, err
+		}
+		_, b := findBot(bots, botID)
+		seen = legacyItemSeen(b)
+	} else if err != nil {
+		return nil, err
+	}
 	out := map[string]any{
 		"items":       []any{},
 		"nextCursor":  nil,
 		"counts":      counts,
-		"seenEventId": s.botItemsSeenEventID(ctx, botID),
+		"seenEventId": strconv.FormatInt(seen, 10),
 	}
 	if len(items) > limit {
 		items = items[:limit]
@@ -1435,12 +1438,9 @@ func (s *runtimeServer) ownerItemsList(ctx context.Context, raw json.RawMessage)
 		return nil, err
 	}
 	if p.ChatIDs != nil && len(p.ChatIDs) == 0 && p.ChatID == "" {
-		return map[string]any{
-			"items":       []any{},
-			"nextCursor":  nil,
-			"counts":      map[string]int{},
-			"seenEventId": s.botItemsSeenEventID(ctx, p.BotID),
-		}, nil
+		return s.withOwnerItemActivity(ctx, db, p.BotID, map[string]any{
+			"items": []any{}, "nextCursor": nil, "counts": map[string]int{},
+		})
 	}
 	query := `SELECT ` + itemColumns + ` FROM items WHERE owner_bot_id = ?`
 	args := []any{p.BotID}
@@ -1513,12 +1513,7 @@ func (s *runtimeServer) ownerItemsList(ctx context.Context, raw json.RawMessage)
 			_ = crows.Close()
 		}
 	}
-	out := map[string]any{
-		"items":       []any{},
-		"nextCursor":  nil,
-		"counts":      counts,
-		"seenEventId": s.botItemsSeenEventID(ctx, p.BotID),
-	}
+	out := map[string]any{"nextCursor": nil, "counts": counts}
 	if len(items) > limit {
 		items = items[:limit]
 		lastNum := items[len(items)-1].Number
@@ -1535,7 +1530,7 @@ func (s *runtimeServer) ownerItemsList(ctx context.Context, raw json.RawMessage)
 		views = append(views, v)
 	}
 	out["items"] = views
-	return out, nil
+	return s.withOwnerItemActivity(ctx, db, p.BotID, out)
 }
 
 func (s *runtimeServer) ownerItemsShow(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -1718,21 +1713,8 @@ func (s *runtimeServer) ownerItemsOpened(ctx context.Context, raw json.RawMessag
 	if err != nil {
 		return nil, err
 	}
-	if p.ref() == "" && p.BotID != "" {
-		db, err := s.botItemsDB()
-		if err != nil {
-			return nil, err
-		}
-		var maxID int64
-		_ = db.QueryRowContext(ctx, `SELECT COALESCE(MAX(e.id), 0) FROM item_events e JOIN items i ON i.uid = e.item_uid WHERE i.owner_bot_id = ?`, p.BotID).Scan(&maxID)
-		seen := strconv.FormatInt(maxID, 10)
-		_ = s.mutateBotDomains(ctx, func(d *botDomains) error {
-			if _, b := findBot(d.Bots, p.BotID); b != nil {
-				b["itemsSeenEventId"] = seen
-			}
-			return nil
-		})
-		return map[string]any{"opened": true, "seenEventId": seen}, nil
+	if p.ref() == "" {
+		return s.openBotItemActivity(ctx, p.BotID, raw)
 	}
 	var uid string
 	err = s.itemTx(ctx, func(tx *sql.Tx) error {
@@ -1837,6 +1819,8 @@ func (s *runtimeServer) dispatchBotItems(ctx context.Context, method string, raw
 		out, err = s.ownerItemsSnooze(ctx, raw)
 	case "bots.items.owner.opened":
 		out, err = s.ownerItemsOpened(ctx, raw)
+	case "bots.items.owner.mark":
+		out, err = s.ownerItemsMark(ctx, raw)
 	case "bots.items.owner.reassign":
 		out, err = s.ownerItemsReassign(ctx, raw)
 	default:
@@ -1844,6 +1828,11 @@ func (s *runtimeServer) dispatchBotItems(ctx context.Context, method string, raw
 	}
 	if err != nil {
 		return nil, botsRPCError(err), true
+	}
+	switch method {
+	case "bots.items.add", "bots.items.set", "bots.items.comment", "bots.items.done", "bots.items.cancel", "bots.items.link",
+		"bots.items.owner.comment", "bots.items.owner.status", "bots.items.owner.snooze", "bots.items.owner.reassign":
+		s.emitClientEvent(map[string]string{"type": "botsChanged"})
 	}
 	return out, nil, true
 }
@@ -1853,7 +1842,7 @@ var botItemMethods = func() map[string]bool {
 	m := map[string]bool{}
 	for _, k := range []string{
 		"add", "list", "show", "set", "comment", "done", "cancel", "link",
-		"owner.list", "owner.show", "owner.comment", "owner.status", "owner.snooze", "owner.opened", "owner.reassign",
+		"owner.list", "owner.show", "owner.comment", "owner.status", "owner.snooze", "owner.opened", "owner.mark", "owner.reassign",
 	} {
 		m["bots.items."+k] = true
 	}

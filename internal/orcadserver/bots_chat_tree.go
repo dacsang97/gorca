@@ -331,7 +331,7 @@ func (s *runtimeServer) botsChatsSearch(ctx context.Context, raw json.RawMessage
 				continue
 			}
 			for _, it := range rec.Items {
-				if it != nil && (it.Kind == "user" || it.Kind == "assistant") && hit(orcarpc.PlainBotMentions(it.Text)) {
+				if it != nil && (it.Kind == rowUser || it.Kind == rowAssistant) && hit(orcarpc.PlainBotMentions(visibleChatText(rec, it))) {
 					contentHit[sid] = true
 					break
 				}

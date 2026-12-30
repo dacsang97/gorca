@@ -88,6 +88,7 @@ func (a *App) localBotActions() bots.LocalActions {
 			})
 		},
 		OnItemOpened: func(b bots.Bot, it bots.Item) {
+			a.readOpenedBotItem(b, it)
 			now := time.Now().UnixMilli()
 			if d := s.Details[b.ID]; d != nil {
 				for i := range d.Items {
@@ -190,17 +191,28 @@ func (a *App) localBotActions() bots.LocalActions {
 		OnCreate: func(d bots.NewBotRequest) {
 			params := d.Params()
 			machineID := a.currentActiveMachineID()
+			var takeOver func(bots.Bot)
+			if draft := s.NewBot; draft != nil && draft.OnTakeOver != nil {
+				params["takingOver"] = true
+				machineID, takeOver = draft.TakeOverMachine, draft.OnTakeOver
+			}
 			run(machineID, "create", "bots.create", params, func(out map[string]any) {
-				var b bots.Bot
-				bots.DecodeInto(out["bot"], &b)
+				record, _ := out["bot"].(map[string]any)
+				b := bots.BotFromRecord(record)
 				b.MachineID = machineID
 				if len(d.PicturePNG) > 0 && b.ID != "" {
 					upload(b, d.PicturePNG)
 				}
 				s.NewBot = nil
-				a.showNewBot(b.ID)
+				if takeOver != nil {
+					takeOver(b)
+				} else {
+					a.showNewBot(b.ID)
+				}
 				if d.Template != nil {
-					s.Asks[b.ID] = "Help me get started. " + d.Template.First
+					if takeOver == nil {
+						s.Asks[b.ID] = "Help me get started. " + d.Template.First
+					}
 					for i, schedule := range d.Schedules {
 						key := fmt.Sprintf("schedule-%s-%d", b.ID, i)
 						a.botsDoFor(machineID, "Creating schedule for "+b.Name, b.ID, key, botsCallTimeout, "automation.create", map[string]any{

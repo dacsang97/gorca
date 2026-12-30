@@ -108,6 +108,9 @@ func messageLine(body *orcarpc.ChatBody) string {
 }
 
 func messagePreview(body *orcarpc.ChatBody) (text string, mail bool) {
+	if body.AutomationRun != nil {
+		return automationRunHeading(body), false
+	}
 	if orcarpc.IsAgentMailBody(body) {
 		if summary := orcarpc.AgentMailChipSummary(body); summary != "" {
 			return summary, true
@@ -142,11 +145,14 @@ func (v *view) renderWaiting() {
 		if len(s.f.queued) == 0 {
 			return nil
 		}
-		out := make([]queuedLine, len(s.f.queued))
+		out := make([]queuedLine, 0, len(s.f.queued))
 		for i := range s.f.queued {
 			q := &s.f.queued[i]
-			out[i].id = q.MessageID
-			out[i].text, out[i].mail = messagePreview(&q.Body)
+			if q.Body.Origin == "card-answer" {
+				continue
+			}
+			text, mail := messagePreview(&q.Body)
+			out = append(out, queuedLine{id: q.MessageID, text: text, mail: mail})
 		}
 		return out
 	}, slices.Equal)

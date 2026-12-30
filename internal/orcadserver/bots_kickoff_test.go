@@ -95,11 +95,11 @@ func TestSilentKickoffIsRetried(t *testing.T) {
 	if e.srv.agentSessions.kickoffNeedsRetry(sid, true) {
 		t.Fatal("a kickoff still running needs no retry")
 	}
-	// The first turn fails before the bot says a word.
+	// A completed turn with only a control marker isn't a greeting.
 	turn := e.session(sid).ActiveTurnID
-	e.claude(sid, claudeInit, `{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"prov-1","uuid":"u1"}`)
+	e.claude(sid, claudeInit, claudeResult("NO_REPLY", "u1"))
 	e.waitOutcome(t, sid, turn)
-	waitFor(t, "the failed turn to settle", func() bool { return !e.session(sid).AwaitingTurnEnd })
+	waitFor(t, "the quiet turn to settle", func() bool { return !e.session(sid).AwaitingTurnEnd })
 
 	// Opening the chat resends it once; after that only the owner's Try again does.
 	e.mustCall(t, "bots.chat.open", map[string]any{"botId": id})

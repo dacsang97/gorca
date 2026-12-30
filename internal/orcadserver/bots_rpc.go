@@ -6,6 +6,7 @@ package orcadserver
 // gorcaBotsEnabled setting (on by default) gates every write with bots_disabled.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -48,8 +49,6 @@ var botsMobileReadStubs = map[string]func() map[string]any{
 	"bots.access.list":          emptyReadStub(map[string]any{"ok": true, "value": []any{}}),
 	"bots.share.status":         emptyReadStub(map[string]any{"shares": []any{}}),
 	"bots.composio.apps":        emptyReadStub(map[string]any{"apps": []any{}}),
-	"bots.offer.lookup":         emptyReadStub(map[string]any{"offer": nil}),
-	"bots.offer.reservation":    emptyReadStub(map[string]any{"reservation": nil}),
 	"bots.composio.connections": emptyReadStub(map[string]any{"connections": []any{}}),
 	"bots.github.users":         emptyReadStub(map[string]any{"users": []any{}}),
 	"bots.linear.members":       emptyReadStub(map[string]any{"members": []any{}}),
@@ -63,12 +62,7 @@ var botsMobileNotFoundReads = map[string]bool{
 
 // botsMobileWriteStubs: write methods Orca Mobile calls that later phases build. Never {"ok":true}.
 var botsMobileWriteStubs = map[string]bool{
-	"bots.sendRunAgain":     true,
-	"bots.items.owner.mark": true,
-	"bots.takeOver":         true, "bots.offer.answer": true, "bots.connect.start": true,
-	"bots.access.decide": true, "bots.access.redeem": true,
-	"bots.offer.reserve": true, "bots.offer.create": true, "bots.offer.abandon": true,
-	"bots.offer.settle": true,
+	"bots.connect.start": true, "bots.access.decide": true, "bots.access.redeem": true,
 	// Mobile-allowed methods of connectors and features GOrca has not built (or dropped): sign-ins,
 	// setup and status reads with no honest empty answer refuse too.
 	"bots.connect.cancel": true, "bots.connect.redeem": true, "bots.connect.wait": true,
@@ -91,6 +85,8 @@ var botsMobileWriteStubs = map[string]bool{
 // botsBuiltWrites are the writes P1 implements; they too need the switch on.
 var botsBuiltWrites = map[string]bool{
 	"bots.avatar.upload": true, "bots.chats.seen": true,
+	"bots.takeOver": true, "bots.sendRunAgain": true, "bots.offer.answer": true,
+	"bots.offer.reserve": true, "bots.offer.create": true, "bots.offer.abandon": true, "bots.offer.settle": true,
 	"bots.create": true, "bots.createOffer": true, "bots.update": true, "bots.set": true, "bots.delete": true,
 	"bots.import.orca": true, "bots.import.bundle": true, "bots.export.start": true, "bots.export.read": true, "bots.chat.open": true, "bots.home.restore": true,
 	"bots.chat.reset": true, "bots.chats.open": true, "bots.session.start": true,
@@ -126,6 +122,8 @@ func (e *botRPCErr) Error() string { return e.code + ": " + e.msg }
 func botErr(code, msg string) error { return &botRPCErr{code: code, msg: msg} }
 
 func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	// Parameterless mobile reads can arrive with a whitespace-only body.
+	req.Params = bytes.TrimSpace(req.Params)
 	m := req.Method
 	enabled := s.botsEnabled(ctx)
 	if botItemMethods[m] {
@@ -170,7 +168,13 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 	}
 	switch m {
 	case "bots.list":
-		return s.botsList(ctx, enabled)
+		return s.botsList(ctx, enabled, req.Params)
+	case "bots.takeOver":
+		return wrapBots(s.botsTakeOver(ctx, req.Params))
+	case "bots.sendRunAgain":
+		return wrapBots(s.botsSendRunAgain(ctx, req.Params))
+	case "bots.offer.lookup", "bots.offer.reservation", "bots.offer.reserve", "bots.offer.create", "bots.offer.answer", "bots.offer.abandon", "bots.offer.settle":
+		return wrapBots(s.botsRemoteOffer(ctx, m, req.Params))
 	case "bots.roster":
 		return s.botsRoster(ctx, enabled)
 	case "bots.agentChoices":
@@ -195,18 +199,39 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 		if !slices.Contains(agentsList, defAgent) {
 			defAgent = agentsList[0]
 		}
-		return map[string]any{
+		out := map[string]any{
 			"agents":        agentsList,
 			"defaultAgent":  defAgent,
 			"newChatAgents": choices,
 			"unavailable":   unavailable,
-		}, nil, true
+		}
+		var query struct {
+			ProposedName string `json:"proposedName"`
+		}
+		if json.Unmarshal(req.Params, &query) == nil && query.ProposedName != "" {
+			bots, err := s.readBots(ctx)
+			if err != nil {
+				return nil, botsRPCError(err), true
+			}
+			// Local bot creation in GOrca does not depend on a cloud account.
+			out["offer"] = orcarpc.BotOfferReadiness{BotsEnabled: enabled, NameTaken: botNameTaken(bots, query.ProposedName, ""), AccountReady: true}
+			for agent := range unavailable {
+				unavailable[agent] = "not_installed"
+			}
+		}
+		return out, nil, true
 	case "bots.create":
 		out, err := s.botsCreate(ctx, req.Params)
 		if err == nil {
 			if mOut, _ := out.(map[string]any); mOut == nil || mOut["_existingOffer"] != true {
-				// The bot speaks first: its first-run rules turn Orca's kickoff into a greeting.
-				s.kickoffNewBot(out)
+				// A handover supplies the first turn itself, not a second greeting.
+				var create struct {
+					TakingOver bool `json:"takingOver"`
+				}
+				_ = json.Unmarshal(req.Params, &create)
+				if !create.TakingOver {
+					s.kickoffNewBot(out)
+				}
 			} else {
 				delete(mOut, "_existingOffer")
 			}
@@ -568,7 +593,7 @@ func cloneBot(b botRecord) botRecord {
 	return c
 }
 
-func (s *runtimeServer) botsList(ctx context.Context, enabled bool) (any, *orcarpc.RPCError, bool) {
+func (s *runtimeServer) botsList(ctx context.Context, enabled bool, raw json.RawMessage) (any, *orcarpc.RPCError, bool) {
 	isDesktop := s.isDesktopPeer(ctx)
 	isOwnerApp := s.isBotPermissionPersonCaller(ctx)
 	cleanup := s.botWorkspaceCleanupOn(ctx)
@@ -598,6 +623,9 @@ func (s *runtimeServer) botsList(ctx context.Context, enabled bool) (any, *orcar
 			}
 		}
 		out[i] = redacted
+	}
+	if err := s.projectBotItemActivity(ctx, out, raw); err != nil {
+		return nil, botsRPCError(err), true
 	}
 	return map[string]any{"bots": out, "roster": out, "botsEnabled": true, "workspaceCleanup": cleanup, "hideBotCreatedWorkspaces": true, "hasDesktop": s.hasDesktop(), "isDesktop": isDesktop, "isOwnerApp": isOwnerApp}, nil, true
 }
@@ -636,22 +664,23 @@ func (s *runtimeServer) botsRoster(ctx context.Context, enabled bool) (any, *orc
 // ---------- create / update / delete ----------
 
 type botCreateParams struct {
-	TemplateID           string           `json:"templateId"`
-	OmitSkill            bool             `json:"omitSkill"`
-	Name                 string           `json:"name"`
-	Agent                string           `json:"agent"`
-	Launch               json.RawMessage  `json:"launch"`
-	Purpose              string           `json:"purpose"`
-	Seed                 *botProposalSeed `json:"seed"`
-	FromOffer            *botFromOfferRef `json:"fromOffer"`
-	PermissionMode       string           `json:"permissionMode"`
-	Avatar               json.RawMessage  `json:"avatar"`
-	AvatarOutfit         string           `json:"avatarOutfit"`
-	AvatarColor          json.RawMessage  `json:"avatarColor"`
-	Offer                json.RawMessage  `json:"offer"`
-	ImportedFrom         json.RawMessage  `json:"importedFrom"`
-	CallerToolToken      string           `json:"callerToolToken"`
-	CallerInAgentSession bool             `json:"callerInAgentSession"`
+	TemplateID           string               `json:"templateId"`
+	OmitSkill            bool                 `json:"omitSkill"`
+	Name                 string               `json:"name"`
+	Agent                string               `json:"agent"`
+	Launch               json.RawMessage      `json:"launch"`
+	Purpose              string               `json:"purpose"`
+	Seed                 *botProposalSeed     `json:"seed"`
+	FromOffer            *orcarpc.BotOfferKey `json:"fromOffer"`
+	ProjectID            string               `json:"projectId"`
+	PermissionMode       string               `json:"permissionMode"`
+	Avatar               json.RawMessage      `json:"avatar"`
+	AvatarOutfit         string               `json:"avatarOutfit"`
+	AvatarColor          json.RawMessage      `json:"avatarColor"`
+	Offer                json.RawMessage      `json:"offer"`
+	ImportedFrom         json.RawMessage      `json:"importedFrom"`
+	CallerToolToken      string               `json:"callerToolToken"`
+	CallerInAgentSession bool                 `json:"callerInAgentSession"`
 }
 
 func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -695,8 +724,19 @@ func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (an
 	if !isBotAgent(agent) {
 		return nil, botErr("invalid_argument", "Bots run on "+botAgentsText()+" in GOrca")
 	}
+	if orcarpc.ChatAsksNoApprovals(agent) {
+		if _, err := s.itemOwnerCall(ctx, raw); err != nil {
+			return nil, err
+		}
+	}
 	s.botsMu.Lock()
 	defer s.botsMu.Unlock()
+	p.Name, p.Agent = name, agent
+	return s.createBotLocked(ctx, p, from, nil)
+}
+
+func (s *runtimeServer) createBotLocked(ctx context.Context, p botCreateParams, from map[string]any, commit *botOfferCommit) (any, error) {
+	name, agent := p.Name, p.Agent
 	bots, err := s.normalizedBotsLocked(ctx)
 	if err != nil {
 		return nil, err
@@ -736,10 +776,12 @@ func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (an
 	if from != nil {
 		b["importedFrom"] = from
 	}
-	if orcarpc.ChatAsksNoApprovals(agent) {
-		if _, err := s.itemOwnerCall(ctx, raw); err != nil {
-			return nil, err
+	if commit != nil && p.ProjectID != "" {
+		repo, found := namedBotSkillRepo(s.catalog.currentRepos(), strings.TrimSpace(p.ProjectID))
+		if !found || !localBotSkillRepo(repo) {
+			return nil, botErr("invalid_argument", "Pick a project registered on this computer")
 		}
+		b["projectId"] = repo.ID
 	}
 	if pm := strings.TrimSpace(p.PermissionMode); pm != "" {
 		if !validBotPermissionMode(pm) {
@@ -844,11 +886,13 @@ func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (an
 		next["SOUL.md"] = []byte(soul)
 		seeded = next
 	}
-	if err := s.homeAndSaveBotLocked(ctx, root, b, seeded, true); err != nil {
-		return nil, err
+	if commit != nil {
+		b["remoteOfferKickoff"] = true
+		r := commit.reservation
+		commit.rows[offerDestinationKey(r)] = botOfferDestinationRow{Reservation: r, State: "created", BotID: botString(b, "id"), KickoffPending: true}
 	}
-	if p.FromOffer != nil {
-		s.recordAcceptedOfferLocked(ctx, p.FromOffer, botString(b, "id"))
+	if err := s.homeAndSaveOfferLocked(ctx, root, b, seeded, true, p.FromOffer, commit); err != nil {
+		return nil, err
 	}
 	if refreshed, rErr := s.readBots(ctx); rErr == nil {
 		s.refreshBotSenderCache(refreshed)
@@ -897,6 +941,10 @@ func dropSoulHeading(soul []byte) []byte {
 // its folder workspace and the Bots group in one store write. appendRecord adds b; otherwise the
 // record with b's id is replaced.
 func (s *runtimeServer) homeAndSaveBotLocked(ctx context.Context, root string, b botRecord, seeded map[string][]byte, appendRecord bool) error {
+	return s.homeAndSaveOfferLocked(ctx, root, b, seeded, appendRecord, nil, nil)
+}
+
+func (s *runtimeServer) homeAndSaveOfferLocked(ctx context.Context, root string, b botRecord, seeded map[string][]byte, appendRecord bool, ref *orcarpc.BotOfferKey, commit *botOfferCommit) error {
 	folder, home, err := reserveBotHome(root, botString(b, "name"))
 	if err != nil {
 		return err
@@ -909,6 +957,16 @@ func (s *runtimeServer) homeAndSaveBotLocked(ctx context.Context, root string, b
 		return err
 	}
 	err = s.mutateBotDomains(ctx, func(d *botDomains) error {
+		if ref != nil {
+			proposer, _, accepted := lookupAcceptedOfferLocked(d.Bots, ref)
+			if proposer == nil || accepted {
+				return botErr("invalid_argument", "This offer is no longer available.")
+			}
+			recordAcceptedOffer(proposer, strings.TrimSpace(ref.OfferID), botString(b, "id"))
+		}
+		if commit != nil {
+			d.OfferDestinations = commit.rows
+		}
 		d.addBotWorkspace(root, home, fwID, b)
 		if appendRecord {
 			d.Bots = append(d.Bots, b)
