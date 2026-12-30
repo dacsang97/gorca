@@ -272,6 +272,9 @@ func putThread(rows map[sidebar.ThreadKey]sidebar.Thread, m sidebar.MachineCatal
 		if row.HostTabID == "" {
 			row.HostTabID = previous.HostTabID
 		}
+		if ag.ChatTabID == "" && row.HostTabID == previous.HostTabID && ag.Provider == previous.Agent.Provider {
+			row.Agent.CanForkTerminal = previous.Agent.CanForkTerminal
+		}
 		if previous.Latest.After(row.Latest) {
 			row.Latest = previous.Latest
 		}

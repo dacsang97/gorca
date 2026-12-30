@@ -16,12 +16,13 @@ type WorktreeAgentActivity struct {
 }
 
 type WorktreeAgentRow struct {
-	PaneKey       string `json:"paneKey"`
-	Address       string `json:"address,omitempty"`
-	OrcaSessionID string `json:"orcaSessionId,omitempty"`
-	ChatTabID     string `json:"chatTabId,omitempty"`
-	ParentPaneKey string `json:"parentPaneKey"`
-	State         string `json:"state"`
+	PaneKey         string `json:"paneKey"`
+	Address         string `json:"address,omitempty"`
+	OrcaSessionID   string `json:"orcaSessionId,omitempty"`
+	ChatTabID       string `json:"chatTabId,omitempty"`
+	CanForkTerminal bool   `json:"canForkTerminal,omitempty"`
+	ParentPaneKey   string `json:"parentPaneKey"`
+	State           string `json:"state"`
 	// WorkingMode is "monitoring" while a working agent only waits on background tasks.
 	WorkingMode          string                 `json:"workingMode,omitempty"`
 	AgentType            string                 `json:"agentType"`
@@ -78,6 +79,9 @@ func (r WorktreeAgentRow) MarshalJSON() ([]byte, error) {
 	}
 	if r.ChatTabID != "" {
 		m["chatTabId"] = r.ChatTabID
+	}
+	if r.CanForkTerminal {
+		m["canForkTerminal"] = true
 	}
 	if r.ConversationName != "" {
 		m["conversationName"] = r.ConversationName
@@ -146,21 +150,22 @@ type WorktreeBot struct {
 
 // WorktreeProcess is a flattened agent/session view derived from worktree.ps.
 type WorktreeProcess struct {
-	ID             string `json:"id"`
-	WorktreeID     string `json:"worktreeId"`
-	WorktreeName   string `json:"worktreeName,omitempty"`
-	HostKind       string `json:"hostKind,omitempty"`
-	TerminalHandle string `json:"terminalHandle,omitempty"`
-	SessionID      string `json:"sessionId,omitempty"`
-	ChatTabID      string `json:"chatTabId,omitempty"`
-	Agent          string `json:"agent,omitempty"`
-	Name           string `json:"name,omitempty"`
-	Status         string `json:"status"` // "blocked" | "done" | "working" | "idle"
-	Summary        string `json:"summary,omitempty"`
-	ParentID       string `json:"parentId,omitempty"`
-	Role           string `json:"role,omitempty"`
-	StateStartedAt int64  `json:"stateStartedAt,omitempty"`
-	UpdatedAt      int64  `json:"updatedAt,omitempty"`
+	ID              string `json:"id"`
+	WorktreeID      string `json:"worktreeId"`
+	WorktreeName    string `json:"worktreeName,omitempty"`
+	HostKind        string `json:"hostKind,omitempty"`
+	TerminalHandle  string `json:"terminalHandle,omitempty"`
+	SessionID       string `json:"sessionId,omitempty"`
+	ChatTabID       string `json:"chatTabId,omitempty"`
+	CanForkTerminal bool   `json:"canForkTerminal,omitempty"`
+	Agent           string `json:"agent,omitempty"`
+	Name            string `json:"name,omitempty"`
+	Status          string `json:"status"` // "blocked" | "done" | "working" | "idle"
+	Summary         string `json:"summary,omitempty"`
+	ParentID        string `json:"parentId,omitempty"`
+	Role            string `json:"role,omitempty"`
+	StateStartedAt  int64  `json:"stateStartedAt,omitempty"`
+	UpdatedAt       int64  `json:"updatedAt,omitempty"`
 }
 
 func (c *Client) WorktreePSSummaries(ctx context.Context) ([]WorktreePSSummary, error) {
@@ -234,20 +239,21 @@ func WorkspaceProcesses(summaries []WorktreePSSummary, worktreeID string) []Work
 				summary = string(r[:72]) + "…"
 			}
 			out = append(out, WorktreeProcess{
-				ID:             id,
-				WorktreeID:     wt.WorktreeID,
-				WorktreeName:   wtName,
-				HostKind:       hostKind,
-				TerminalHandle: termHandle,
-				SessionID:      sessID,
-				ChatTabID:      ag.ChatTabID,
-				Agent:          ag.AgentType,
-				Name:           name,
-				Status:         ag.State,
-				Summary:        summary,
-				ParentID:       ag.ParentPaneKey,
-				StateStartedAt: ag.StateStartedAt,
-				UpdatedAt:      ag.UpdatedAt,
+				ID:              id,
+				WorktreeID:      wt.WorktreeID,
+				WorktreeName:    wtName,
+				HostKind:        hostKind,
+				TerminalHandle:  termHandle,
+				SessionID:       sessID,
+				ChatTabID:       ag.ChatTabID,
+				CanForkTerminal: ag.CanForkTerminal,
+				Agent:           ag.AgentType,
+				Name:            name,
+				Status:          ag.State,
+				Summary:         summary,
+				ParentID:        ag.ParentPaneKey,
+				StateStartedAt:  ag.StateStartedAt,
+				UpdatedAt:       ag.UpdatedAt,
 			})
 		}
 	}

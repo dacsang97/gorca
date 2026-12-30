@@ -852,11 +852,11 @@ func (l *threadList) threadRow(ref threadRef) {
 				}
 				if !l.s.LegacySidebar && cb.OnForkThreadTerminal != nil {
 					source := l.model.Peek().rows[ref]
-					if source.Agent.WorktreeID != "" && source.Agent.TerminalHandle == "" && threadTabReference(source) != "" &&
+					if source.Agent.CanForkTerminal && source.Agent.WorktreeID != "" && source.Agent.TerminalHandle == "" && threadTabReference(source) != "" &&
 						orcarpc.TerminalForkPrefix(source.Agent.Provider) != "" {
 						m.Item("Continue with Terminal Agent").OnClick(func() {
 							act(func(row Thread) {
-								if row.Key() == source.Key() && row.Agent.Provider == source.Agent.Provider &&
+								if row.Agent.CanForkTerminal && row.Key() == source.Key() && row.Agent.Provider == source.Agent.Provider &&
 									threadTabReference(row) == threadTabReference(source) {
 									cb.OnForkThreadTerminal(row)
 								}

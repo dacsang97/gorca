@@ -119,26 +119,27 @@ type Worktree struct {
 }
 
 type AgentItem struct {
-	ID             string
-	MachineID      string
-	Name           string
-	Provider       string
-	Role           string
-	WorktreeID     string
-	WorktreeName   string
-	HostKind       string
-	TerminalHandle string
-	SessionID      string
-	ChatTabID      string // Host tab opening; the conversation can outlive it.
-	ParentID       string
-	Status         string
-	Summary        string
-	Urgency        Urgency
-	RolledUrgency  Urgency
-	Unread         bool
-	RolledUnread   bool
-	Children       []*AgentItem
-	UpdatedAt      time.Time
+	ID              string
+	MachineID       string
+	Name            string
+	Provider        string
+	Role            string
+	WorktreeID      string
+	WorktreeName    string
+	HostKind        string
+	TerminalHandle  string
+	SessionID       string
+	ChatTabID       string // Host tab opening; the conversation can outlive it.
+	CanForkTerminal bool
+	ParentID        string
+	Status          string
+	Summary         string
+	Urgency         Urgency
+	RolledUrgency   Urgency
+	Unread          bool
+	RolledUnread    bool
+	Children        []*AgentItem
+	UpdatedAt       time.Time
 	// StateSince is when the agent entered its current status. Ordering by it
 	// keeps a running agent in place while its summary or title keeps changing.
 	StateSince time.Time

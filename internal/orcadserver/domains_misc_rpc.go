@@ -1361,12 +1361,14 @@ func (s *runtimeServer) buildWorktreePSUncoalesced(ctx context.Context, filterWT
 				}
 			}
 			emittedSessions[rec.SessionID] = true
+			canFork := terminalForkRefusal(rec) == ""
 			extraRows = append(extraRows, agentRow{
 				wtID: rec.WorktreeID,
 				row: orcarpc.WorktreeAgentRow{
 					PaneKey:             rec.SessionID,
 					OrcaSessionID:       rec.SessionID,
 					ChatTabID:           rec.TabID,
+					CanForkTerminal:     canFork,
 					State:               st,
 					AgentType:           rec.Agent,
 					ConversationName:    convName,
@@ -1375,14 +1377,15 @@ func (s *runtimeServer) buildWorktreePSUncoalesced(ctx context.Context, filterWT
 					StructuredHostOwned: true,
 				},
 				proc: orcarpc.WorktreeProcess{
-					ID:         rec.SessionID,
-					WorktreeID: rec.WorktreeID,
-					SessionID:  rec.SessionID,
-					ChatTabID:  rec.TabID,
-					Agent:      rec.Agent,
-					Name:       firstNonempty(convName, rec.Agent, "Agent"),
-					Status:     st,
-					UpdatedAt:  updAt,
+					ID:              rec.SessionID,
+					WorktreeID:      rec.WorktreeID,
+					SessionID:       rec.SessionID,
+					ChatTabID:       rec.TabID,
+					CanForkTerminal: canFork,
+					Agent:           rec.Agent,
+					Name:            firstNonempty(convName, rec.Agent, "Agent"),
+					Status:          st,
+					UpdatedAt:       updAt,
 				},
 			})
 		}

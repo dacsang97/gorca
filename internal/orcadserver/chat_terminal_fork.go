@@ -56,17 +56,24 @@ func piForkTranscriptID(path string) string {
 	return header.ID
 }
 
-func (m *agentSessionManager) terminalForkSnapshotLocked(id string) (*orcarpc.ChatTerminalFork, *orcarpc.RPCError) {
-	r := m.sessions[id]
+func terminalForkRefusal(r *persistedAgentSession) string {
 	if r == nil || r.TabClosed || r.threadWorkspaceID() == "" || r.Bot != nil || r.Handoff != nil || r.StagedTarget != nil ||
 		r.Epoch == "" || orcarpc.TerminalForkPrefix(r.Agent) == "" || !validTerminalForkID(r.Agent, r.ProviderSessionID) {
-		return nil, rpcError("invalid_argument", "This chat does not have an open, copyable agent conversation")
+		return "This chat does not have an open, copyable agent conversation"
 	}
 	if r.RewoundProviderID == r.ProviderSessionID {
-		return nil, rpcError("invalid_argument", "The terminal copy would include messages removed by rewind")
+		return "The terminal copy would include messages removed by rewind"
 	}
 	if !hasAnyUserTurnLocked(r) {
-		return nil, rpcError("invalid_argument", "This chat has no saved user messages to copy")
+		return "This chat has no saved user messages to copy"
+	}
+	return ""
+}
+
+func (m *agentSessionManager) terminalForkSnapshotLocked(id string) (*orcarpc.ChatTerminalFork, *orcarpc.RPCError) {
+	r := m.sessions[id]
+	if reason := terminalForkRefusal(r); reason != "" {
+		return nil, rpcError("invalid_argument", reason)
 	}
 	f := &orcarpc.ChatTerminalFork{SessionID: r.SessionID, TabID: r.tabID(), WorktreeID: r.WorktreeID,
 		Agent: r.Agent, ProviderSessionID: r.ProviderSessionID, Epoch: r.Epoch}

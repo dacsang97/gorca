@@ -53,8 +53,8 @@ func TestThreadUnifiedSwitchAndCustomWake(t *testing.T) {
 	s := NewState()
 	const title = "Fix the failing totals in the checkout summary"
 	rows := []Thread{
-		{ThreadHome: true, HostTabID: "tab-a", Agent: state.AgentItem{Name: title, WorktreeID: "home", SessionID: "a", Provider: "codex", Urgency: state.UrgencyDone}},
-		{ThreadHome: true, Agent: state.AgentItem{Name: "Audio prototype", SessionID: "b", Provider: "omp", Urgency: state.UrgencyWorking}},
+		{ThreadHome: true, HostTabID: "tab-a", Agent: state.AgentItem{Name: title, WorktreeID: "home", SessionID: "a", Provider: "codex", CanForkTerminal: true, Urgency: state.UrgencyDone}},
+		{ThreadHome: true, HostTabID: "tab-b", Agent: state.AgentItem{Name: "Audio prototype", WorktreeID: "home", SessionID: "b", Provider: "omp", Urgency: state.UrgencyWorking}},
 		{Agent: state.AgentItem{Name: "Release checklist", SessionID: "c", WorktreeID: "wt", Provider: "omp", Urgency: state.UrgencyBlocked}, WorkspaceName: "Website"},
 	}
 	var opened string
@@ -104,6 +104,15 @@ func TestThreadUnifiedSwitchAndCustomWake(t *testing.T) {
 	tt.Advance(time.Second)
 	tt.Frame()
 	capture("unified")
+	if err := tt.RightClick("Open thread: Audio prototype"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if slices.Contains(tt.Menu(), "Continue with Terminal Agent") {
+		t.Fatal("offered a terminal copy without a saved conversation")
+	}
+	tt.CloseMenu()
+	tt.Frame()
 	for _, row := range rows[1:] {
 		click("Mark as done: " + row.Agent.Name)
 		if s.ThreadChoiceFor(row, time.Now()).Done || opened != "launch::" {
