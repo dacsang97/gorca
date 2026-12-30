@@ -70,6 +70,7 @@ type timeline struct {
 	foldCounts map[string]foldCount
 	// activity maps each member of a bot's work run to its disclosure.
 	activity map[string]*workRun
+	updates  map[string]botUpdate
 	// botAnswers and botOutcomes index incoming ReplyTo answers/statuses by request MessageID
 	// so BotRequestCards display matched replies immediately, including in historical transcripts.
 	botAnswers  map[string]string
@@ -415,6 +416,10 @@ func buildTimeline(rows []*orcarpc.ChatItem, expanded map[string]bool, botChat b
 		}
 	}
 
+	if botChat {
+		t.collectUpdates(top, foldedItem, expanded)
+	}
+
 	// Emit visible rows. A foldable settled turn places its bar right before
 	// its first folded row (under the prompt, above the final answer); other
 	// turns keep their bar after their rows.
@@ -455,6 +460,16 @@ func buildTimeline(rows []*orcarpc.ChatItem, expanded map[string]bool, botChat b
 				emittedTurn[turnID] = true
 			}
 			if !expanded[turnID] {
+				if botChat {
+					if _, ok := t.updates[it.ItemID]; ok || it.Body.Kind == "diff" {
+						t.rows = append(t.rows, it)
+					}
+					for _, child := range t.children[it.ItemID] {
+						if child.Body.Kind == "diff" {
+							t.rows = append(t.rows, child)
+						}
+					}
+				}
 				continue
 			}
 		}

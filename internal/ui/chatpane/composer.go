@@ -20,7 +20,8 @@ import (
 const attachmentLimit = 20
 
 func (v *view) renderComposer() {
-	ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Padding(4, 16, 14, 16), style.Justify(style.Center)).Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Padding(4, 16, 14, 16), style.Justify(style.Center),
+		style.When(func() bool { return v.post == nil && v.bot.Get() != "" }, style.Padding(4, 20, 16, 20))).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.MaxWidth(contentWidth), style.Gap(8)).Children(func() {
 			v.renderComposerState()
 			v.renderWaiting()
@@ -254,7 +255,8 @@ func (v *view) renderComposerCard() (bar ui.Reader[ui.Size]) {
 	p := v.p
 	// The card's edge stays as it is with the focus in it: the caret says
 	// where the keys go.
-	ui.Column().Style(style.Width(style.Fill), style.Padding(10, 12, 8, 12), style.Gap(6), style.Radius(theme.RadiusXL), style.Background(p.ChatComposer), style.BorderWidth(1), style.BorderColor(p.ChatComposerBorder), p.Elevate(theme.ElevationCard)).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Padding(10, 12, 8, 12), style.Gap(6), style.Radius(theme.RadiusXL), style.Background(p.ChatComposer), style.BorderWidth(1), style.BorderColor(p.ChatComposerBorder), p.Elevate(theme.ElevationCard),
+		style.When(func() bool { return v.post == nil && v.bot.Get() != "" }, style.Padding(10, 6, 6, 8), style.Gap(16), style.Background(p.ChatCanvas.Mix(p.TextPrimary, .105)), style.BorderColor(p.TextPrimary.Alpha(.14)))).Children(func() {
 		v.renderReplyStrip()
 		v.renderAttachments()
 		v.renderMessageField()

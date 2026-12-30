@@ -5,7 +5,6 @@ import (
 	"net/url"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -252,7 +251,7 @@ func (v *view) itemPage(number int) {
 		return maxY > 72 && maxY-y > 72
 	}
 
-	ui.Column().Style(fill, style.Height(style.Fill), style.MinHeight(0), style.Background(p.BgPanel)).
+	ui.Column().Style(fill, style.Height(style.Fill), style.MinHeight(0), style.Background(p.BgBase)).
 		OnScroll(func(ui.ScrollEvent) bool {
 			if closeMentionPicker != nil {
 				closeMentionPicker()
@@ -269,10 +268,21 @@ func (v *view) itemPage(number int) {
 					TrackScroll(scroll).
 					Style(fill, style.Grow(1), style.MinHeight(0)).
 					Children(func() {
-						ui.Column().Style(fill, style.Padding(12, 16, 26, 16), style.Gap(12)).Children(func() {
+						ui.Column().Style(fill, style.Padding(4, 16, 16, 16), style.Gap(8)).Children(func() {
 							v.itemDescriptionBlock(item, number, func() { following.Set(false) })
 							v.itemStatusCallout(item, v.cb.LoadItemEvents != nil)
-							v.itemMetadataGrid(item)
+							details := ui.NewSignal(false)
+							compact := func() bool { return item().Status == "needs_you" && len(item().Questions) > 0 }
+							ui.Show(compact, func() {
+								ui.ButtonBase().Label("Item details").Style(fill, style.Cursor(style.CursorPointer), style.Radius(theme.RadiusSM), v.hoverFill()).
+									OnClick(func() { details.Set(!details.Peek()) }).Children(func() {
+									ui.Row().Style(style.Align(style.Center), style.Gap(4), style.Padding(2, 4)).Children(func() {
+										ui.Icon(func() *ui.SVG { return choose(details.Get(), icons.ChevronDown, icons.ChevronRight) }).Style(square(12), style.TextColor(p.TextMuted))
+										ui.Text("Details").Style(v.small(p.TextMuted))
+									})
+								})
+							})
+							ui.Show(func() bool { return !compact() || details.Get() }, func() { v.itemMetadataGrid(item) })
 							if v.cb.LoadItemEvents != nil {
 								v.itemActivitySection(item, number, &focusOtherInput)
 							} else {
@@ -585,7 +595,7 @@ func (v *view) itemDescriptionBlock(item func() Item, number int, onToggle func(
 	hasDesc := func() bool { return strings.TrimSpace(item().Description) != "" }
 	ui.Show(hasDesc, func() {
 		expanded := v.read(func() bool { return d.descOpen != nil && d.descOpen[number] })
-		ui.Column().Style(fill, style.Gap(4)).Children(func() {
+		ui.Column().Style(fill, style.Gap(4), style.Padding(10, 12), style.Radius(theme.RadiusMD), style.Background(p.BgSurfaceAlt)).Children(func() {
 			ui.DynamicOn(func() string {
 				shown, _ := clampDescriptionText(orcarpc.PlainBotMentions(item().Description), expanded())
 				return shown
@@ -816,13 +826,6 @@ func (v *view) itemActivitySection(item func() Item, number int, focusOther *fun
 	loading := func() bool { return activity().loading }
 
 	ui.Column().Style(fill, style.Gap(8), style.PaddingTop(4)).Children(func() {
-		ui.Row().Style(fill, style.Align(style.Center), style.Gap(6)).Children(func() {
-			ui.Text("Activity").Style(style.FontSize(theme.FontXS), semibold, style.TextColor(p.TextMuted))
-			ui.Show(func() bool { return !loading() && len(activity().events) > 0 }, func() {
-				ui.Text(func() string { return strconv.Itoa(len(activity().events)) }).
-					Style(style.FontSize(theme.FontXS), style.FontFeatures("tnum"), style.TextColor(p.TextMuted))
-			})
-		})
 		ui.Show(loading, func() {
 			ui.Row().Style(fill, style.Padding(8, 4), style.Gap(8), style.Align(style.Center)).Children(func() {
 				uikit.Spinner(12, p.TextMuted)
@@ -1365,7 +1368,7 @@ func (v *view) renderTimelineCommentCard(item func() Item, number int, e timelin
 		})
 	}
 
-	cardBg := p.BgSurface
+	cardBg := p.BgSurfaceAlt
 	if e.isAnsweredAsk {
 		cardBg = p.FillQuaternary
 	}

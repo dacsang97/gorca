@@ -72,7 +72,7 @@ func (d *BundleDraft) face() face {
 		return faceOf(d.Bot)
 	}
 	b := d.open.Bot
-	return face{b.Avatar, b.AvatarColor, b.AvatarOutfit, b.Agent}
+	return face{b.Avatar, b.AvatarColor, b.AvatarOutfit, b.Agent, b.Name}
 }
 
 // purpose is the first words of the soul that are not a heading.

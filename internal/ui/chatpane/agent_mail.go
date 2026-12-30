@@ -241,11 +241,19 @@ func (v *view) renderSenderBadge(addr string, getInfo func() SenderInfo) {
 		return info.BotID != "" || info.ChatID != "" || strings.HasPrefix(addr, "term_")
 	}
 	content := func() {
-		ui.DynamicOn(func() string {
+		type avatar struct {
+			id, agent, name string
+			size            float32
+		}
+		ui.DynamicOn(func() avatar {
 			info := getInfo()
-			return info.BotID + "|" + info.Agent + "|" + info.Name
-		}, func(string) {
-			renderSenderAvatar(ui.Untrack(getInfo), 18, p)
+			size := float32(18)
+			if v.post == nil && v.bot.Get() != "" {
+				size = 14
+			}
+			return avatar{info.BotID, info.Agent, info.Name, size}
+		}, func(a avatar) {
+			renderSenderAvatar(ui.Untrack(getInfo), a.size, p)
 		})
 		ui.Show(func() bool { return getInfo().Working }, func() {
 			uikit.Spinner(10, p.UrgencyWorking)
@@ -328,11 +336,22 @@ func (r item) renderSingleAgentMail(parsed *ui.Memo[parsedAgentMail]) {
 
 	ui.Column().Style(style.Width(style.Fill), style.Padding(5, 0, 5, 0), style.Gap(4)).Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.MinHeight(theme.ControlSM), style.Gap(6), style.Align(style.Center)).Children(func() {
-			ui.Text(verb).Style(style.FontSize(theme.FontBase), style.TextColor(p.TextMuted), style.SingleLine(true), style.NoShrink(true))
+			compact := func() bool {
+				typ := msgMemo.Get().Type
+				return r.post == nil && r.bot.Get() != "" && senderInfo().Bot && (typ == "note" || typ == "handoff" || typ == "item")
+			}
+			ui.Show(func() bool { return !compact() }, func() {
+				ui.Text(verb).Style(style.FontSize(theme.FontBase), style.TextColor(p.TextMuted), style.SingleLine(true), style.NoShrink(true))
+			})
 			r.renderSenderBadge(addr, senderInfo)
-			ui.DynamicOn(func() string { return msgMemo.Get().Type }, func(typ string) {
+			ui.DynamicOn(func() string {
+				if compact() {
+					return ""
+				}
+				return msgMemo.Get().Type
+			}, func(typ string) {
 				chip := mailTypeChip(typ)
-				if chip == "Note" || chip == "" {
+				if typ == "" || chip == "Note" || chip == "" {
 					return
 				}
 				accent := mailTypeAccented(typ)
@@ -360,8 +379,10 @@ func (r item) renderSingleAgentMail(parsed *ui.Memo[parsedAgentMail]) {
 				line.Children(func() {
 					ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center), style.MinWidth(0)).Children(func() {
 						ui.Show(func() bool { return preview.Get() != "" }, func() {
-							ui.Text("·").Style(style.FontSize(theme.FontBase), style.TextColor(p.TextMuted), style.NoShrink(true))
-							ui.Text(preview).Style(style.FontSize(theme.FontBase), style.SingleLine(true), style.Shrink(1), style.MinWidth(0), style.Ellipsis("…"), rowInk(p.TextSecondary, p.TextPrimary))
+							ui.Show(func() bool { return !compact() }, func() {
+								ui.Text("·").Style(style.FontSize(theme.FontBase), style.TextColor(p.TextMuted), style.NoShrink(true))
+							})
+							ui.Text(preview).Style(style.FontSize(theme.FontBase), style.SingleLine(true), style.Shrink(1), style.MinWidth(0), style.Ellipsis("…"), rowInk(p.TextSecondary, p.TextPrimary), style.When(compact, style.FontSize(theme.FontMD), rowInk(p.TextMuted, p.TextPrimary)))
 						})
 						ui.Box().Style(style.Grow(1))
 						r.renderCame("")

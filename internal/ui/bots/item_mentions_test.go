@@ -133,9 +133,6 @@ func TestItemMentionListNeedsTheFocus(t *testing.T) {
 	if !tt.HasText("Ada") {
 		t.Fatalf("no list in the focused box: %q", tt.Texts())
 	}
-	if err := tt.Click("Activity"); err != nil {
-		t.Log(err)
-	}
 	tt.ClickAt(ui.Point{X: 10, Y: 450})
 	frames()
 	if tt.HasText("Ada") {

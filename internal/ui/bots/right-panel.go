@@ -206,7 +206,7 @@ func (v *view) rightPanel() {
 	ui.Column().Style(fill, style.Height(style.Fill), style.MinWidth(0), style.Background(p.BgSidebar), style.Overflow(style.Clip)).Children(func() {
 		header := ui.Row().Style(fill, style.Height(theme.HeaderH), style.PaddingLeft(6), style.PaddingRight(func() float32 { return 6 + titleBar.Get().Right }), style.Gap(2), style.NoShrink(true), style.Align(style.Center)).DragWindow()
 		size := header.Size()
-		wide := func() bool { return size.Get().Width-titleBar.Get().Right >= 400 }
+		wide := func() bool { return size.Get().Width-titleBar.Get().Right >= 388 }
 		header.Children(func() {
 			v.panelTab(panelHome, "Home", icons.House, wide)
 			v.panelTab(panelChats, "Chats", icons.MessageSquare, wide)

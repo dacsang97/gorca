@@ -83,7 +83,7 @@ func (v *view) previewCard(anchor ui.Element, id string, get func() botPreview, 
 			delete(d.folded, "Needs you")
 		}
 		ui.OnCleanup(func() { overPanel = false })
-		panel.Key("bot-preview-"+id).OnHover(func(in bool) { overPanel = in; hover() }).Style(style.Padding(12), style.Gap(10))
+		panel.Key("bot-preview-"+id).OnHover(func(in bool) { overPanel = in; hover() }).Style(style.Padding(12), style.Gap(7), style.Background(p.BgPanel))
 		ui.Row().Style(fill, style.Align(style.Center), style.Gap(9)).Children(func() {
 			v.botFace(func() face { return get().face }, 40).Style(style.Radius(theme.RadiusMD))
 			ui.Column().Style(grow, style.Gap(3)).Children(func() {
@@ -117,7 +117,7 @@ func (v *view) previewCard(anchor ui.Element, id string, get func() botPreview, 
 			}
 			return line
 		})
-		ui.Show(func() bool { return activity.Get() != "" }, func() {
+		ui.Show(func() bool { return get().waiting == 0 && activity.Get() != "" }, func() {
 			ui.Text(activity.Get).Style(fill, oneLine, v.small(p.TextSecondary))
 		})
 		ui.Show(func() bool { return get().waiting > 0 }, func() {
@@ -183,7 +183,7 @@ func (v *view) pendingPreview(showHome func(bool), closeCard func()) {
 		icon *ui.SVG
 	}
 	ui.ForStore(rows, func(r previewRequest) requestKey { return requestKey{r.key, r.icon} }, func(row *ui.Store[previewRequest]) {
-		v.panelRow("preview-"+row.Peek().key, func() string { return row.Get().title }, func() string { return row.Get().hint }, row.Peek().icon, func() {
+		open := func() {
 			r := row.Peek()
 			switch {
 			case r.tools:
@@ -203,6 +203,18 @@ func (v *view) pendingPreview(showHome func(bool), closeCard func()) {
 					}
 				}
 			}
-		}).Style(theme.MenuItemTransition)
+		}
+		title := func() string { return row.Get().title }
+		ui.ButtonBase().Key("preview-"+row.Peek().key).Label(title).
+			Style(fill, style.Cursor(style.CursorPointer), theme.MenuItemTransition, style.Radius(theme.RadiusSM), v.hoverFill()).
+			OnClick(func() { v.change(open) }).Children(func() {
+			ui.Row().Style(fill, style.Gap(6), style.Padding(3, 2), style.Align(style.Center)).Children(func() {
+				ui.Icon(row.Peek().icon).Style(square(12), style.TextColor(v.p.TextMuted))
+				ui.Text(title).Style(grow, oneLine, v.small(v.p.TextSecondary))
+			})
+			ui.Show(func() bool { return row.Get().hint != "" }, func() {
+				ui.Text(func() string { return row.Get().hint }).Style(fill, style.PaddingLeft(20), oneLine, v.small(v.p.TextMuted))
+			})
+		})
 	})
 }
