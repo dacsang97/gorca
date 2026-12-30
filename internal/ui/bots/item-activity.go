@@ -252,7 +252,7 @@ func (v *view) itemPage(number int) {
 		return maxY > 72 && maxY-y > 72
 	}
 
-	ui.Column().Style(fill, style.Height(style.Fill), style.MinHeight(0)).
+	ui.Column().Style(fill, style.Height(style.Fill), style.MinHeight(0), style.Background(p.BgPanel)).
 		OnScroll(func(ui.ScrollEvent) bool {
 			if closeMentionPicker != nil {
 				closeMentionPicker()
@@ -312,9 +312,9 @@ func (v *view) itemNavBar(number int, reload func()) {
 	home := d.home
 
 	ui.Row().Style(fill, style.Padding(6, 12, 4, 10), style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-		back, title := "Back to bot home", fmt.Sprintf("Item #%d", number)
+		back, title := "Back to bot home", "Home"
 		if v.s.GroupID != "" && d.member == "" {
-			back, title = "Back to group", ui.Untrack(v.bot).Name+" · "+title
+			back, title = "Back to group", fmt.Sprintf("%s · Item #%d", ui.Untrack(v.bot).Name, number)
 		}
 		v.panelIcon(back, icons.ArrowLeft, home)
 		ui.Text(title).Style(grow, oneLine, style.FontSize(theme.FontSM), medium, style.FontFeatures("tnum"), style.TextColor(p.TextSecondary)).Tooltip(title)
@@ -334,8 +334,12 @@ func (v *view) itemStickyHeader(item func() Item, number int) {
 	statusMenuOpen := ui.NewSignal(false)
 
 	ui.Column().Style(fill, style.Padding(2, 16, 8, 16), style.Gap(5), style.NoShrink(true)).Children(func() {
-		ui.Text(func() string { return orcarpc.PlainBotMentions(item().Title) }).
-			Style(fill, style.FontSize(15), semibold, style.TextColor(p.TextPrimary)).Selectable()
+		ui.Row().Style(fill, style.Gap(5), style.Align(style.Start)).Children(func() {
+			ui.Text(fmt.Sprintf("#%d", number)).Label(fmt.Sprintf("Item #%d", number)).
+				Style(style.NoShrink(true), style.FontSize(theme.FontLG), style.TextColor(p.TextMuted))
+			ui.Text(func() string { return orcarpc.PlainBotMentions(item().Title) }).
+				Style(grow, style.Shrink(1), style.FontSize(theme.FontLG), semibold, style.TextColor(p.TextPrimary)).Selectable()
+		})
 
 		ui.Row().Style(fill, style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
 			menu := ui.MenuBase(statusMenuOpen)

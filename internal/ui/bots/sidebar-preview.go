@@ -70,7 +70,7 @@ func (v *view) previewCard(anchor ui.Element, id string, get func() botPreview, 
 		}
 	})
 	ui.PopoverBase(anchor, open, func(panel ui.Element) {
-		uikit.StyleMenuPopup(panel, 332, p)
+		uikit.StyleMenuPopup(panel, 372, p)
 		bot := v.aboutID(id)
 		showHome := func(needs bool) {
 			closeCard()
@@ -86,8 +86,11 @@ func (v *view) previewCard(anchor ui.Element, id string, get func() botPreview, 
 		panel.Key("bot-preview-"+id).OnHover(func(in bool) { overPanel = in; hover() }).Style(style.Padding(12), style.Gap(10))
 		ui.Row().Style(fill, style.Align(style.Center), style.Gap(9)).Children(func() {
 			v.botFace(func() face { return get().face }, 40).Style(style.Radius(theme.RadiusMD))
-			ui.Column().Style(grow, style.Gap(2)).Children(func() {
-				ui.Text(func() string { return get().name }).Style(oneLine, medium, style.FontSize(theme.FontBase), style.TextColor(p.TextPrimary))
+			ui.Column().Style(grow, style.Gap(3)).Children(func() {
+				ui.Row().Style(fill, style.Gap(5), style.Align(style.Center)).Children(func() {
+					ui.Icon(func() *ui.SVG { return choose(bot.bot().MachineID == "", icons.Desktop, icons.Server) }).Style(square(12), style.TextColor(p.TextMuted))
+					ui.Text(func() string { return get().name }).Style(grow, oneLine, semibold, style.FontSize(theme.FontBase), style.TextColor(p.TextPrimary))
+				})
 				ui.Text(func() string { return get().status }).Style(v.small(p.TextMuted), style.When(func() bool { return get().attention }, style.TextColor(p.Warning)))
 			})
 			ui.Show(func() bool { return get().pinned }, func() { ui.Icon(icons.Pin).Style(square(14), style.TextColor(p.TextMuted)) })

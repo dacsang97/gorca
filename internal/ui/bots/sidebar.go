@@ -198,6 +198,11 @@ func (v *view) listing(on bool) listing {
 			found[groupKey(g.ID)] = listRow{key: groupKey(g.ID), room: s.groupRow(g, on, v.cb)}
 		}
 	}
+	if len(s.pins) > 0 {
+		slices.SortStableFunc(out.at.root, func(a, b string) int {
+			return choose(found[b].bot.pinned, 1, 0) - choose(found[a].bot.pinned, 1, 0)
+		})
+	}
 	for _, key := range out.at.root {
 		id, isFolder := strings.CutPrefix(key, folderKeyPrefix)
 		if !isFolder {
@@ -236,6 +241,12 @@ func (v *view) list(active func() bool) {
 	ui.Column().Style(fill, style.Padding(0, uikit.SidebarInset, 4, uikit.SidebarInset), style.Gap(2)).Children(func() {
 		ui.Show(func() bool { s.Rev.Track(); return s.SearchOpen || !rx.On(cb.Embedded) }, func() {
 			v.input(func() string { return s.Search }, func(q string) { s.Search = q }, uikit.InputProps{Label: "Search bots and chats", Placeholder: "Search bots and chats", Clearable: true, Variant: uikit.FieldSidebarSearch}).Key("bot-search")
+		})
+		ui.Show(func() bool {
+			list := rows.Get()
+			return len(list) > 0 && list[0].bot.pinned
+		}, func() {
+			ui.Text("Pinned").Style(v.small(v.p.TextMuted), medium, style.Padding(5, 8))
 		})
 		ui.ForStore(rows, func(r listRow) string { return r.key }, func(row *ui.Store[listRow]) {
 			key := row.Peek().key

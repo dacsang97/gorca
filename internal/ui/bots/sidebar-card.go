@@ -125,7 +125,15 @@ func (v *view) cardControls(c sidebarCard) {
 	over := ui.Row().Style(style.Position(style.Absolute), style.Right(sidebarRowEnd-5), style.Top(4), style.Height(sidebarCardH-8),
 		style.PaddingLeft(4), style.Align(style.Center), under(p.FillTertiary), style.When(c.current, under(p.BgActive)))
 	var buttons []ui.Element
-	over.Children(func() { buttons = c.controls() })
+	over.Children(func() {
+		buttons = c.controls()
+		if c.waiting != nil {
+			ui.Show(func() bool { return c.waiting() > 0 }, func() {
+				ui.Text(countText(c.waiting)).Style(style.FontSize(theme.FontXS), semibold, style.TextColor(p.Warning),
+					style.Background(p.WarningSoft), style.Padding(2, 5), style.Radius(theme.RadiusXS))
+			})
+		}
+	})
 	over.Style(uikit.HeaderReveal(func() bool { return slices.ContainsFunc(buttons, ui.Element.FocusVisible) }))
 }
 

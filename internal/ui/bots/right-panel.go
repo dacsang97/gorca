@@ -204,12 +204,15 @@ func (v *view) rightPanel() {
 	p, d := v.p, &v.s.Panel
 	titleBar := ui.Current().TitleBar()
 	ui.Column().Style(fill, style.Height(style.Fill), style.MinWidth(0), style.Background(p.BgSidebar), style.Overflow(style.Clip)).Children(func() {
-		ui.Row().Style(fill, style.Height(theme.HeaderH), style.PaddingLeft(6), style.PaddingRight(func() float32 { return 6 + titleBar.Get().Right }), style.Gap(2), style.NoShrink(true), style.Align(style.Center)).DragWindow().Children(func() {
-			v.panelTab(panelHome, "Home", icons.House)
-			v.panelTab(panelConnectors, "Connectors", icons.Plug)
-			v.panelTab(panelChats, "Chats", icons.MessageSquare)
-			v.panelTab(panelPeople, "People", icons.Users)
-			v.panelTab(panelFiles, "Files", icons.Folder)
+		header := ui.Row().Style(fill, style.Height(theme.HeaderH), style.PaddingLeft(6), style.PaddingRight(func() float32 { return 6 + titleBar.Get().Right }), style.Gap(2), style.NoShrink(true), style.Align(style.Center)).DragWindow()
+		size := header.Size()
+		wide := func() bool { return size.Get().Width-titleBar.Get().Right >= 400 }
+		header.Children(func() {
+			v.panelTab(panelHome, "Home", icons.House, wide)
+			v.panelTab(panelChats, "Chats", icons.MessageSquare, wide)
+			v.panelTab(panelFiles, "Files", icons.Folder, wide)
+			v.panelTab(panelPeople, "People", icons.Users, wide)
+			v.panelTab(panelConnectors, "Connectors", icons.Plug, wide)
 			ui.Box().Style(style.Grow(1))
 			v.panelToggle()
 		})
@@ -301,9 +304,8 @@ func (v *view) panelAsks() {
 	})
 }
 
-// panelTab opens a tab of the panel. Only the open tab carries its title; the others are
-// their glyph, with the title as tooltip and name. Home's count of what waits shows either way.
-func (v *view) panelTab(tab int, label string, icon *ui.SVG) {
+// Narrow panels retain the active label and Home count.
+func (v *view) panelTab(tab int, label string, icon *ui.SVG, wide func() bool) {
 	s, d := v.s, &v.s.Panel
 	open := v.read(func() bool { return d.tab == tab })
 	waiting := func() int {
@@ -315,7 +317,7 @@ func (v *view) panelTab(tab int, label string, icon *ui.SVG) {
 	v.styleGhost(ui.ButtonBase(), ghost{
 		icon: rx.Const(icon), active: open,
 		text: func() string {
-			return strings.TrimSpace(choose(open(), label, "") + " " + countText(waiting)())
+			return strings.TrimSpace(choose(open() || wide(), label, "") + " " + countText(waiting)())
 		},
 	}).Label("Bot " + label).Tooltip(func() string {
 		if n := waiting(); n > 0 {
