@@ -52,7 +52,7 @@ func TestSidebarPinOrder(t *testing.T) {
 }
 
 func TestSidebarHoverNeedsYou(t *testing.T) {
-	for _, mode := range []string{"row", "face", "item", "chat", "items-only"} {
+	for _, mode := range []string{"row", "face", "item", "chat", "items-only", "worker"} {
 		t.Run(mode, func(t *testing.T) {
 			s := NewState()
 			s.SetBots([]Bot{{ID: "a", Name: "Atlas", Avatar: "mascot:E1"}, {ID: "b", Name: "Scout", Avatar: "mascot:A1"}})
@@ -84,6 +84,32 @@ func TestSidebarHoverNeedsYou(t *testing.T) {
 			settle(tt)
 			if active || !tt.HasText("2 things need you") || !tt.HasText(choose(mode == "items-only", "Idle", "Working")) || !tt.HasText("Scout") {
 				t.Fatal(tt.Texts())
+			}
+			if mode == "worker" {
+				d := s.Details["b"]
+				d.Tools = []Tool{{Name: "Payments", SignIn: true}, {Name: "Deploy", Pending: true}, {Name: "Already signed in", SignIn: true, SignedIn: true}}
+				d.Work = []Work{{DispatchID: "job", SessionID: "worker", Title: "Check invoice", WorkerStatus: "needs-you"}, {DispatchID: "dup", SessionID: "chat", Title: "Duplicate", WorkerStatus: "blocked"}}
+				s.Rev.Touch()
+				settle(tt)
+				if !tt.HasText("5 things need you") || !tt.HasText("Check invoice") || !tt.HasText("Needs you to sign in") || tt.HasText("Duplicate") || tt.HasText("+1 more ask") {
+					t.Fatal(tt.Texts())
+				}
+				d.Tools = append(d.Tools, Tool{Name: "Deploy 2", Pending: true})
+				s.Rev.Touch()
+				settle(tt)
+				if !tt.HasText("+2 more asks") || !tt.HasText("6 things need you") {
+					t.Fatal(tt.Texts())
+				}
+				clicker(t, tt)("Review")
+				if !tt.Focused("Bot Home items") || !tt.HasText("Check invoice") {
+					t.Fatal("review failed to focus worker inbox", tt.Texts())
+				}
+				clicker(t, tt)("Check invoice")
+				if s.ChatID != "worker" || !s.Collapsed["b"] {
+					t.Fatal("wrong chat or changed fold state", s.ChatID)
+				}
+				checkReactive(t, tt)
+				return
 			}
 			if mode == "items-only" {
 				if dir := os.Getenv("GORCA_RENDER_SNAPSHOT_DIR"); dir != "" {

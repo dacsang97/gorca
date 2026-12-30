@@ -7,11 +7,14 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
+	"github.com/dacsang97/gorca/internal/ui/bots"
 	"github.com/dacsang97/gorca/internal/ui/sidebar"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 )
 
 // appPreferences are this GOrca app's own choices on this computer. They are
@@ -29,7 +32,44 @@ type appPreferences struct {
 	HideAutomationWorkspaces *bool             `json:"hideAutomationWorkspaces,omitempty"`
 	HideBotWorkspaces        *bool             `json:"hideBotCreatedWorkspaces,omitempty"`
 	// SkipBotAgentSwitchConfirm: switching a bot's agent is not confirmed.
-	SkipBotAgentSwitchConfirm bool `json:"skipBotAgentSwitchConfirm,omitempty"`
+	SkipBotAgentSwitchConfirm bool              `json:"skipBotAgentSwitchConfirm,omitempty"`
+	BotItemKeys               map[string]string `json:"botItemKeys,omitempty"`
+}
+
+var botItemActions = [...]string{bots.ItemBack: "back", bots.ItemPrevious: "previous", bots.ItemNext: "next"}
+
+func botItemOverrides(keys bots.ItemKeys) map[string]string {
+	defaults := bots.DefaultItemKeys()
+	var overrides map[string]string
+	for i, key := range keys {
+		if key != defaults[i] {
+			if overrides == nil {
+				overrides = make(map[string]string)
+			}
+			overrides[botItemActions[i]] = key.Accelerator()
+		}
+	}
+	return overrides
+}
+
+func loadBotItemKeys(overrides map[string]string) bots.ItemKeys {
+	keys := bots.DefaultItemKeys()
+	for i, name := range botItemActions {
+		if text, ok := overrides[name]; ok {
+			key, err := ui.ParseKeyShortcut(text)
+			if err != nil || workspaceShortcut(key) || !key.IsZero() && key.Mods&^ui.Shift == 0 && (key.Key < ui.KeyF1 || key.Key > ui.KeyF12) {
+				continue
+			}
+			keys[i] = key
+		}
+	}
+	// Validate after applying all overrides so swapping two keys works.
+	for i, key := range keys {
+		if !key.IsZero() && slices.Contains(keys[:i], key) {
+			return bots.DefaultItemKeys()
+		}
+	}
+	return keys
 }
 
 // LoadAppPreferences applies the saved theme and font size from
@@ -56,6 +96,7 @@ func (a *App) LoadAppPreferences() {
 	}
 	a.setMachineNames(prefs.MachineNames)
 	a.settings.AskBotAgentSwitch = !prefs.SkipBotAgentSwitchConfirm
+	a.settings.BotItemKeys = loadBotItemKeys(prefs.BotItemKeys)
 	if prefs.ShowAppRail != nil {
 		a.settings.ShowAppRail = *prefs.ShowAppRail
 		if !*prefs.ShowAppRail && a.currentSection() == "automations" {
@@ -107,6 +148,7 @@ func (a *App) saveAppPreferences() {
 		HideBotWorkspaces:        &hideBots,
 
 		SkipBotAgentSwitchConfirm: !a.settings.AskBotAgentSwitch,
+		BotItemKeys:               botItemOverrides(a.settings.BotItemKeys),
 	}, "", "  ")
 	if err != nil {
 		return

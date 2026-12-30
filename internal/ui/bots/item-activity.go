@@ -233,36 +233,37 @@ func (v *view) itemPage(number int) {
 	stepItem := func(delta int) {
 		v.change(func() { v.stepItem(number, delta) })
 	}
+	keys := v.itemKeys()
+	back := func() { v.change(d.backFromItem) }
+	run := func(action int) {
+		if action == ItemBack {
+			back()
+			return
+		}
+		stepItem(choose(action == ItemNext, 1, -1))
+	}
+	ui.Shortcut(0, ui.KeyEscape, back)
+	for action, chord := range keys {
+		if !chord.IsZero() {
+			ui.Shortcut(chord.Mods, chord.Key, func() { run(action) })
+		}
+	}
 	v.itemTextKey = func(k ui.TextKey) bool {
 		if k.Mods == 0 && k.Key == ui.KeyEscape {
-			v.change(d.backFromItem)
+			back()
 			return true
 		}
-		if ui.Cmd == ui.Super && k.Mods == ui.Cmd && k.Key == ui.KeyBracketLeft ||
-			ui.Cmd != ui.Super && k.Mods == ui.Alt && k.Key == ui.KeyLeft {
-			v.change(d.backFromItem)
-			return true
+		for action, chord := range keys {
+			if !chord.IsZero() && chord.Mods == k.Mods && chord.Key == k.Key {
+				run(action)
+				if action != ItemBack && d.item != number && d.walk != nil {
+					d.walk.focus = "editor"
+				}
+				return true
+			}
 		}
-		if k.Mods != ui.Cmd|ui.Alt || k.Key != ui.KeyUp && k.Key != ui.KeyDown {
-			return false
-		}
-		stepItem(choose(k.Key == ui.KeyDown, 1, -1))
-		if d.item != number && d.walk != nil {
-			d.walk.focus = "editor"
-		}
-		return true
+		return false
 	}
-
-	// Keyboard shortcuts matching Orca's BotItemPane & BotItemQuickReplyRows:
-	// Esc / Cmd+[ returns to Bot Home; Alt+Cmd+Up/Down steps items; 1..9 picks quick replies or focuses Other…
-	ui.Shortcut(0, ui.KeyEscape, func() { v.change(d.backFromItem) })
-	if ui.Cmd == ui.Super {
-		ui.Shortcut(ui.Cmd, ui.KeyBracketLeft, func() { v.change(d.backFromItem) })
-	} else {
-		ui.Shortcut(ui.Alt, ui.KeyLeft, func() { v.change(d.backFromItem) })
-	}
-	ui.Shortcut(ui.Cmd|ui.Alt, ui.KeyUp, func() { stepItem(-1) })
-	ui.Shortcut(ui.Cmd|ui.Alt, ui.KeyDown, func() { stepItem(1) })
 	readFailed := v.read(func() bool { return d.activity != nil && d.activity.number == number && d.activity.err != nil })
 	digitKeys := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9}
 	for idx, dk := range digitKeys {
@@ -314,6 +315,7 @@ func (v *view) itemPage(number int) {
 		Children(func() {
 			details := ui.NewSignal(false)
 			compact := func() bool { return item().Status == "needs_you" && len(item().Questions) > 0 }
+			v.announceItem(number,item)
 			v.itemNavBar(number, loadEvents, compact, details)
 			ui.Show(func() bool {
 				pages := v.detail().closedPages
@@ -407,7 +409,7 @@ func (v *view) itemNavBar(number int, reload func(), compact func() bool, detail
 		if v.s.GroupID != "" && d.member == "" {
 			back, title = "Back to group", fmt.Sprintf("%s · Item #%d", ui.Untrack(v.bot).Name, number)
 		}
-		v.panelIcon(back, icons.ArrowLeft, home)
+		v.panelIcon(back, icons.ArrowLeft, home).Tooltip(itemKeyTip(back, v.itemKeys()[ItemBack]))
 		ui.Text(title).Style(grow, oneLine, style.FontSize(theme.FontSM), medium, style.FontFeatures("tnum"), style.TextColor(p.TextSecondary)).Tooltip(title)
 		ui.Show(func() bool { return compact() && (over.Get() || details.Get()) }, func() {
 			uikit.ActionIcon(icons.ListFilter, p, uikit.ActionIconProps{Title: "Item details", Tooltip: "Item details", Active: details.Get, BoxSize: theme.ControlSM, GlyphSize: 15}).
@@ -1659,7 +1661,10 @@ func (v *view) itemStepper(number int, step func(int)) {
 		var cancel func()
 		ui.Watch(pending, func(loading, _ bool) {
 			if loading {
-				cancel = ctx.After(400*time.Millisecond, func() { slow.Set(true) })
+				cancel = ctx.After(400*time.Millisecond, func() {
+					slow.Set(true)
+					ctx.Announce("Loading item…")
+				})
 			} else if cancel != nil {
 				cancel()
 				cancel = nil
@@ -1684,7 +1689,8 @@ func (v *view) itemStepper(number int, step func(int)) {
 					ui.Text(counter).Style(oneLine, style.FontSize(theme.FontXS), style.FontFeatures("tnum"), style.TextColor(v.p.TextSecondary))
 				})
 			})
-			arrow := func(delta int, icon *ui.SVG, key, title, symbol string) {
+			keys := v.itemKeys()
+			arrow := func(delta int, icon *ui.SVG, key, title string, chord ui.KeyShortcut) {
 				disabled := func() bool {
 					pos := position.Get()
 					return pending() || pos[0]+delta < 1 || pos[0]+delta > pos[1]
@@ -1697,7 +1703,7 @@ func (v *view) itemStepper(number int, step func(int)) {
 						pos := position.Get()
 						label += fmt.Sprintf(" · %d of %d", pos[0], pos[1])
 					}
-					return label + choose(ui.Cmd == ui.Super, "  ⌥⌘", "  Ctrl+Alt+") + symbol
+					return itemKeyTip(label, chord)
 				}).OnClick(func() {
 					step(delta)
 					if v.s.Panel.item != number {
@@ -1711,11 +1717,11 @@ func (v *view) itemStepper(number int, step func(int)) {
 					}
 				}
 			}
-			arrow(-1, icons.ChevronUp, "item-prev", "Previous item", "↑")
+			arrow(-1, icons.ChevronUp, "item-prev", "Previous item", keys[ItemPrevious])
 			ui.Show(func() bool { return slow.Get() && !fits() }, func() {
 				ui.Row().Label("Loading next item").Style(square(28), centered).Children(func() { uikit.Spinner(16, v.p.TextMuted) })
 			}, func() {
-				arrow(1, icons.ChevronDown, "item-next", "Next item", "↓")
+				arrow(1, icons.ChevronDown, "item-next", "Next item", keys[ItemNext])
 			})
 			ui.Show(func() bool { return size.Get().Width > 90 }, func() {
 				ui.Box().Style(style.MarginLeft(6), style.Width(1), style.Height(16), style.Background(v.p.BorderSubtle))

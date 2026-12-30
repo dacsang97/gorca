@@ -6,6 +6,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/orcaskills"
+	"github.com/dacsang97/gorca/internal/ui/bots"
 	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
@@ -120,6 +121,7 @@ type State struct {
 	BotWorkTarget string
 	// AskBotAgentSwitch: moving a bot with a chat to another agent is confirmed first.
 	AskBotAgentSwitch bool
+	BotItemKeys       bots.ItemKeys
 	botsFolded        map[string]*ui.Signal[bool]
 
 	AgentHooks             *agenthooks.SetupStatus
@@ -178,6 +180,7 @@ func NewState() *State {
 		ShowAppRail: true,
 
 		AskBotAgentSwitch: true,
+		BotItemKeys:       bots.DefaultItemKeys(),
 		botsFolded:        map[string]*ui.Signal[bool]{},
 
 		RemoteLinkDraft:        ui.NewSignal(""),
@@ -278,6 +281,9 @@ type Callbacks struct {
 	OnSetBotCleanup   func(machineID string, on bool)
 	OnSetBotWorkers   func(machineID string, on bool)
 	OnSetBotQuestions func(machineID string, on bool)
+	OnBotItemKeys     func(bots.ItemKeys)
+	WorkspaceShortcut func(ui.KeyShortcut) bool
+
 	// OnAskBotAgentSwitch sets whether switching a bot's agent is confirmed.
 	OnAskBotAgentSwitch func(ask bool)
 	// OnOpenBot opens a bot's settings, on its Connectors page when connectors is set.

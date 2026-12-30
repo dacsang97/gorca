@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/bots"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
 )
@@ -37,6 +38,41 @@ func botsTester(t *testing.T, s *State, cb Callbacks) (*ui.Tester, func(string))
 			t.Fatalf("%v: %v", err, tester.Texts())
 		}
 		tester.Frame()
+	}
+}
+
+func TestBotItemKeysRecordConflictAndReset(t *testing.T) {
+	s := NewState()
+	s.ActiveTab = TabKeybindings
+	defaults := s.BotItemKeys
+	changes := 0
+	tt := newTester(t, true, func() {
+		Render(s, func() state.RuntimeStatus { return state.RuntimeStatus{} }, theme.Colors, Callbacks{
+			OnBotItemKeys: func(keys bots.ItemKeys) { changes++ },
+		})
+	}, 1000, 1100)
+	tt.Frame()
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	click("Next item shortcut")
+	tt.Key(ui.Cmd|ui.Alt, ui.KeyUp)
+	tt.Frame()
+	if changes != 0 || s.BotItemKeys != defaults {
+		t.Fatal("accepted the previous item shortcut for next")
+	}
+	tt.Key(ui.Cmd, ui.KeyJ)
+	tt.Frame()
+	if changes != 1 || s.BotItemKeys[bots.ItemNext] != (ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyJ}) {
+		t.Fatalf("recording did not apply: %v", s.BotItemKeys)
+	}
+	click("Reset bot shortcuts")
+	if changes != 2 || s.BotItemKeys != defaults {
+		t.Fatal("reset did not restore the defaults")
 	}
 }
 

@@ -269,7 +269,15 @@ func (v *view) rightPanel() {
 
 // waiting counts what waits on the owner.
 func (v *view) waiting() int {
-	return v.s.NeedsYou(v.botID) + v.s.PendingTools(v.botID) + len(v.askingChats())
+	d := v.detail()
+	chats := liveChats(d.Chats, v.cb)
+	count := v.s.NeedsYou(v.botID) + v.s.PendingTools(v.botID) + d.extraNeeds(chats, nil)
+	for _, ch := range chats {
+		if ch.NeedsReply && !ch.Closed {
+			count++
+		}
+	}
+	return count
 }
 
 // askingChats are the bot's chats that wait for the owner, those with something to approve first.
@@ -423,7 +431,17 @@ func (v *view) panelHome() {
 			})
 		})
 	})
-	ui.ScrollView().Key("bot-activity").Style(fill, style.Height(style.Fill)).Children(func() {
+	home := ui.ScrollView().Key("bot-activity").Label("Bot Home items").Focusable().Style(fill, style.Height(style.Fill))
+	ui.Watch(v.read(func() bool { return d.focusHome }), func(focus, _ bool) {
+		if focus {
+			ui.OnCleanup(ui.Current().After(0, func() {
+				d.focusHome = false
+				home.Focus()
+				v.s.Rev.Touch()
+			}))
+		}
+	})
+	home.Children(func() {
 		ui.Column().Style(fill, style.Padding(0, 8, 14, 10), style.Gap(4)).Children(v.panelSections)
 	})
 }
@@ -603,7 +621,24 @@ func (v *view) panelSections() {
 			ui.Show(func() bool { return query() == "" && tools() > 0 }, func() {
 				v.panelRow("pending-tools", func() string { return fmt.Sprintf("Approvals (%d)", tools()) }, rx.Const("Review pending tools"), icons.Shield, v.openPreferences("Tools"))
 			})
-			ui.Show(func() bool { return query() == "" }, v.panelAsks)
+			ui.Show(func() bool { return query() == "" }, func() {
+				v.panelAsks()
+				extra := rx.DeriveDeep(func() []previewRequest {
+					var asks []previewRequest
+					detail := v.detail()
+					detail.extraNeeds(liveChats(detail.Chats, cb), func(r previewRequest) { asks = append(asks, r) })
+					return asks
+				})
+				ui.ForStore(extra, func(r previewRequest) string { return r.key }, func(row *ui.Store[previewRequest]) {
+					v.panelRow(row.Peek().key, func() string { return row.Get().title }, func() string { return row.Get().hint }, row.Peek().icon, func() {
+						if row.Peek().tools {
+							v.openPreferences("Tools")()
+						} else {
+							v.openPendingWorker(row.Peek().worker)
+						}
+					})
+				})
+			})
 			v.panelItemGroup("needs_you", ago, maxNumWidth)
 			ui.Show(func() bool { return v.waiting() == 0 }, func() { v.panelNote("Nothing needs your attention.") })
 		})

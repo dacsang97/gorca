@@ -317,6 +317,11 @@ func (a *App) botsSettingsCallbacks(cb *settings.Callbacks, p theme.Palette) {
 	cb.OnSetBotQuestions = func(id string, on bool) {
 		a.setBotsOption(id, settings.BotsQuestionsSwitch, settings.BotsQuestionsSwitch, on, "Track tasks and questions")
 	}
+	cb.WorkspaceShortcut = workspaceShortcut
+	cb.OnBotItemKeys = func(keys bots.ItemKeys) {
+		a.settings.BotItemKeys = keys
+		a.saveAppPreferences()
+	}
 	cb.OnAskBotAgentSwitch = func(ask bool) {
 		a.settings.AskBotAgentSwitch = ask
 		a.saveAppPreferences()

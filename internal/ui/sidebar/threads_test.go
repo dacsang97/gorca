@@ -53,7 +53,7 @@ func TestThreadUnifiedSwitchAndCustomWake(t *testing.T) {
 	s := NewState()
 	const title = "Fix the failing totals in the checkout summary"
 	rows := []Thread{
-		{ThreadHome: true, HostTabID: "tab-a", Agent: state.AgentItem{Name: title, SessionID: "a", Provider: "codex", Urgency: state.UrgencyDone}},
+		{ThreadHome: true, HostTabID: "tab-a", Agent: state.AgentItem{Name: title, WorktreeID: "home", SessionID: "a", Provider: "codex", Urgency: state.UrgencyDone}},
 		{ThreadHome: true, Agent: state.AgentItem{Name: "Audio prototype", SessionID: "b", Provider: "omp", Urgency: state.UrgencyWorking}},
 		{Agent: state.AgentItem{Name: "Release checklist", SessionID: "c", WorktreeID: "wt", Provider: "omp", Urgency: state.UrgencyBlocked}, WorkspaceName: "Website"},
 	}
@@ -65,6 +65,7 @@ func TestThreadUnifiedSwitchAndCustomWake(t *testing.T) {
 				Render(s, nil, withSnap(state.Snapshot{}, Callbacks{Palette: theme.Dark,
 					LoadThreads:    func([]MachineCatalog) ([]Thread, bool) { return rows, false },
 					OnOpenThread:   func(r Thread) { opened = r.Agent.SessionID },
+					OnForkThreadTerminal: func(r Thread) { opened = "fork:" + r.HostTabID },
 					OnLaunchThread: func(machine, wt string) { opened = "launch:" + machine + ":" + wt },
 				}))
 			})
@@ -119,6 +120,17 @@ func TestThreadUnifiedSwitchAndCustomWake(t *testing.T) {
 	tt.Frame()
 	if got := tt.Clipboard(); got != "orcaTabId: tab-a\ntabKind: chat\norcaSessionId: a" {
 		t.Fatalf("wrong thread reference: %q", got)
+	}
+	if err := tt.RightClick("Open thread: " + title); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.ChooseMenuItem("Continue with Terminal Agent"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if opened != "fork:tab-a" {
+		t.Fatalf("wrong copy target: %q", opened)
 	}
 	click("Snooze: " + title)
 	for _, label := range []string{"15 minutes", "1 hour", "3 hours", "Tomorrow"} {

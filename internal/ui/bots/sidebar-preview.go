@@ -1,7 +1,9 @@
 package bots
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/dacsang97/gorca/internal/ui/icons"
@@ -79,6 +81,7 @@ func (v *view) previewCard(anchor ui.Element, id string, get func() botPreview, 
 			d.own(id)
 			d.home()
 			d.Hidden, d.tab, d.needsOnly = false, panelHome, needs
+			d.focusHome = !needs
 			d.itemSearch, d.itemSearchOpen = "", false
 			delete(d.folded, "Needs you")
 		}
@@ -89,7 +92,12 @@ func (v *view) previewCard(anchor ui.Element, id string, get func() botPreview, 
 			ui.Column().Style(grow, style.Gap(3)).Children(func() {
 				ui.Row().Style(fill, style.Gap(5), style.Align(style.Center)).Children(func() {
 					ui.Icon(func() *ui.SVG { return choose(bot.bot().MachineID == "", icons.Desktop, icons.Server) }).Style(square(12), style.TextColor(p.TextMuted))
-					ui.Text(func() string { return get().name }).Style(grow, oneLine, semibold, style.FontSize(theme.FontBase), style.TextColor(p.TextPrimary))
+					ui.Text(func() string { return get().name }).Style(grow, oneLine, semibold, style.FontSize(theme.FontBase), style.TextColor(p.TextPrimary)).Tooltip(func() string {
+						if desc := bot.bot().Specialty; desc != "" {
+							return get().name + "\n" + desc
+						}
+						return get().name
+					})
 				})
 				ui.Row().Style(style.Align(style.Center), style.Gap(5)).Children(func() {
 					ui.Box().Style(square(8), style.Radius(4), style.BorderWidth(1), style.BorderColor(p.TextMuted))
@@ -147,13 +155,9 @@ func (v *view) previewCard(anchor ui.Element, id string, get func() botPreview, 
 				})
 				count := ui.NewMemo(v.read(func() int { return v.s.NeedsYou(id) }))
 				bot.pendingPreview(showHome, closeCard, false)
-				ui.Show(func() bool { return get().waiting-count.Get() > 3 }, func() {
+				ui.Show(func() bool { return get().waiting-count.Get() > 4 }, func() {
 					ui.Text(func() string {
-						more := get().waiting - count.Get() - 3
-						if more == 1 {
-							return "+1 more ask"
-						}
-						return fmt.Sprintf("+%d more asks", more)
+						return fmt.Sprintf("+%d more asks", get().waiting-count.Get()-3)
 					}).Style(style.PaddingLeft(18), v.small(p.TextMuted))
 				})
 				ui.Show(func() bool { return count.Get() > 0 }, func() {
@@ -185,6 +189,47 @@ type previewRequest struct {
 	item             int
 	chat             string
 	tools            bool
+	worker           string
+}
+
+func (d *Detail) extraNeeds(chats []Chat, emit func(previewRequest)) int {
+	n := 0
+	for _, tool := range d.Tools {
+		if tool.Pending || !tool.SignIn || tool.SignedIn || tool.Problem != "" {
+			continue
+		}
+		n++
+		if emit != nil {
+			emit(previewRequest{key: "sign-in-" + tool.Name, title: tool.Name, hint: "Needs you to sign in", icon: icons.Shield, tools: true})
+		}
+	}
+	for _, w := range d.Work {
+		if w.WorkerStatus != "needs-you" && w.WorkerStatus != "blocked" && w.WorkerStatus != "waiting" {
+			continue
+		}
+		if w.DispatchID == "" || w.SessionID != "" && slices.ContainsFunc(chats, func(ch Chat) bool { return ch.ID == w.SessionID && !ch.Closed && ch.NeedsReply }) {
+			continue
+		}
+		n++
+		if emit != nil {
+			emit(previewRequest{key: "work-" + w.DispatchID, worker: w.DispatchID, title: cmp.Or(w.Title, w.TaskID, w.DispatchID), hint: "Waiting for your answer", icon: icons.ChatQuestion})
+		}
+	}
+	return n
+}
+
+func (v *view) openPendingWorker(id string) {
+	for _, w := range v.detail().Work {
+		if w.DispatchID != id {
+			continue
+		}
+		if target := cmp.Or(w.SessionID, w.ChatID); target != "" {
+			v.openChat(v.botID, target, target == v.bot().ChatSessionID)
+		} else {
+			v.s.Panel.tab = panelChats
+		}
+		return
+	}
 }
 
 // Collect only while the popover is mounted. Keep the same order as the Needs you panel.
@@ -193,8 +238,10 @@ func (v *view) previewRequests(items bool) []previewRequest {
 	v.s.Rev.Track()
 	var rows []previewRequest
 	if !items {
-		if n := v.s.PendingTools(v.botID); n > 0 {
-			rows = append(rows, previewRequest{key: "tools", title: fmt.Sprintf("Approvals (%d)", n), hint: "Review pending tools", icon: icons.Shield, tools: true})
+		for _, tool := range v.detail().Tools {
+			if tool.Pending {
+				rows = append(rows, previewRequest{key: "approval-" + tool.Name, title: tool.Name, hint: "Wants your approval", icon: icons.Shield, tools: true})
+			}
 		}
 		for _, ch := range v.askingChats() {
 			title := chatLabel(v.bot(), ch)
@@ -202,9 +249,10 @@ func (v *view) previewRequests(items bool) []previewRequest {
 				title = "Your chat with " + v.bot().Name
 			}
 			rows = append(rows, previewRequest{key: "chat-" + ch.ID, chat: ch.ID, title: title, hint: choose(ch.Ask.Approval, "Wants your approval", "Waiting for your answer"), icon: choose(ch.Ask.Approval, icons.Shield, icons.ChatQuestion)})
-			if len(rows) == limit {
-				return rows
-			}
+		}
+		v.detail().extraNeeds(liveChats(v.detail().Chats, v.cb), func(r previewRequest) { rows = append(rows, r) })
+		if len(rows) > limit+1 {
+			return rows[:limit]
 		}
 		return rows
 	}
@@ -237,6 +285,9 @@ func (v *view) pendingPreview(showHome func(bool), closeCard func(), items bool)
 			case r.tools:
 				showHome(true)
 				v.openPreferences("Tools")()
+			case r.worker != "":
+				showHome(true)
+				v.openPendingWorker(r.worker)
 			case r.item != 0:
 				if it := findItem(v.detail(), r.item); it != nil && it.Status == "needs_you" {
 					showHome(true)
@@ -254,6 +305,13 @@ func (v *view) pendingPreview(showHome func(bool), closeCard func(), items bool)
 		}
 		title := func() string { return row.Get().title }
 		ui.ButtonBase().Key("preview-"+row.Peek().key).Label(title).
+			Tooltip(func() string {
+				r := row.Get()
+				if r.hint == "" {
+					return r.title
+				}
+				return r.title + " · " + r.hint
+			}).
 			Style(fill, style.Cursor(style.CursorPointer), theme.MenuItemTransition, style.Radius(theme.RadiusSM), v.hoverFill()).
 			OnClick(func() { v.change(open) }).Children(func() {
 			ui.Row().Style(fill, style.Gap(6), style.Padding(3, 2), style.Align(style.Center)).Children(func() {

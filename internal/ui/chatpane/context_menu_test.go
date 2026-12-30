@@ -54,7 +54,7 @@ func TestChatContextMenuActionsAndIDs(t *testing.T) {
 		"Find in chat",
 		"Hand off to agent",
 		"Copy Context",
-		"Continue in terminal",
+		"Continue with Terminal Agent",
 		"Split Right",
 		"Split Down",
 		"Copy Session ID",
@@ -110,7 +110,7 @@ func TestChatContextMenuActionsAndIDs(t *testing.T) {
 		check func() bool
 	}{
 		{"Hand off to agent", func() bool { return strings.Contains(handoffCtx, "Review PR #42") }},
-		{"Continue in terminal", func() bool { return contSession == "sess-1" && contAgent == "omp" && contProv == "prov-abc-123" }},
+		{"Continue with Terminal Agent", func() bool { return contSession == "sess-1" && contAgent == "omp" && contProv == "prov-abc-123" }},
 		{"Split Right", func() bool { return splitRight == 1 }},
 		{"Split Down", func() bool { return splitDown == 1 }},
 	} {
@@ -149,7 +149,7 @@ func TestChatContextMenuHidesProviderItemsWhenMissing(t *testing.T) {
 	tester.Frame()
 	tester.RightClickAt(ui.Point{X: 200, Y: 180})
 	tester.Frame()
-	if tester.HasText("Copy Session ID") || tester.HasText("Continue in terminal") {
+	if tester.HasText("Copy Session ID") || tester.HasText("Continue in terminal") || tester.HasText("Continue with Terminal Agent") {
 		t.Fatalf("menu offered provider actions without provider session id: %v", tester.Texts())
 	}
 	if !tester.HasText("Copy GOrca Session ID") || !tester.HasText("Copy Context") || !tester.HasText("Find in chat") {

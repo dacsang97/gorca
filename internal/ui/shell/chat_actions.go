@@ -446,8 +446,26 @@ func (a *App) renderChatTab(paneID string, tab splittree.Tab, p theme.Palette) {
 	ui.DynamicOn(func() *chatpane.SessionState { a.rev.Track(); return a.chatSession(tab.SessionID) }, func(sess *chatpane.SessionState) {
 		cb := a.chatCallbacks(tab.WorktreeID, p)
 		cb.OnHandOff = func(_, ctx string) { a.handOffChat(paneID, tab.WorktreeID, ctx) }
-		cb.OnContinueInTerminal = func(_, agent, provID string) {
-			a.continueChatInTerminal(paneID, tab.WorktreeID, agent, provID)
+		if sess != nil && !tab.SavedOnly {
+			machine := a.chatMachineID(tab.SessionID)
+			cb.OnContinueInTerminal = func(id, agent, provID string) {
+				if id != tab.SessionID || a.chatSession(id) != sess || machine != a.chatMachineID(id) || provID != sess.ProviderSessionID() {
+					return
+				}
+				if agent == "claude" {
+					a.continueChatInTerminal(paneID, tab.WorktreeID, agent, provID)
+					return
+				}
+				hostTab := tab.RemoteTabID
+				if hostTab == "" {
+					hostTab = id
+				}
+				row := sidebar.Thread{HostTabID: hostTab, Agent: state.AgentItem{
+					MachineID: machine, WorktreeID: tab.WorktreeID, SessionID: id, Provider: agent,
+				}}
+				a.prepareThreadTerminal(row, orcarpc.ChatTerminalFork{TabID: hostTab, SessionID: id,
+					WorktreeID: tab.WorktreeID, Agent: agent, ProviderSessionID: provID})
+			}
 		}
 		cb.OnSplitRight = func() { a.splitPane(paneID, splittree.AxisHorizontal, tab.WorktreeID) }
 		cb.OnSplitDown = func() { a.splitPane(paneID, splittree.AxisVertical, tab.WorktreeID) }
@@ -474,21 +492,7 @@ func chatTerminalResumeCommand(agent, providerSessionID string) string {
 	}
 	q := "'" + strings.ReplaceAll(sid, "'", `'\''`) + "'"
 	switch agent {
-	case "codex", "muse":
-		return agent + " resume " + q
-	case "antigravity":
-		return "agy --conversation " + q
-	case "opencode", "kimi", "pi":
-		return agent + " --session " + q
-	case "copilot":
-		return "copilot --resume=" + q
-	case "kiro":
-		return "kiro --resume-id " + q
-	case "cline":
-		return "cline --id " + q
-	case "rovo":
-		return "rovo --restore " + q
-	case "claude", "omp", "cursor", "gemini", "droid", "grok", "devin", "qwen", "codebuddy", "hermes", "prime-agent", "jcode", "zcode":
+	case "claude":
 		return agent + " --resume " + q
 	default:
 		return ""

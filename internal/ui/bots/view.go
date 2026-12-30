@@ -52,6 +52,8 @@ type Callbacks struct {
 	OnRename      func(bot Bot, name string)
 	OnSetAgent    func(bot Bot, agent string)
 	OnSetBotSetup func(bot Bot, agent string, launch *BotLaunch)
+	ItemKeys      *ItemKeys
+
 	// SkipAgentSwitchConfirm: the owner turned off the question before a bot's agent is switched.
 	SkipAgentSwitchConfirm func() bool
 	OnSetPermMode          func(bot Bot, mode string)

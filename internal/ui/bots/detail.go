@@ -34,6 +34,7 @@ type DetailPanel struct {
 	itemSearchOpen         bool
 	tab, item              int
 	settings, needsOnly    bool
+	focusHome              bool
 	folded                 map[string]bool
 	groupRows              map[string]int
 	descOpen               map[int]bool

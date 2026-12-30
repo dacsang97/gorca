@@ -378,28 +378,42 @@ func (a *App) renderPairing(p theme.Palette) {
 	})
 }
 
+type workspaceKey struct {
+	mods ui.Modifiers
+	key  ui.Key
+}
+
+var workspaceKeys = [...]workspaceKey{
+	{ui.Cmd, ui.KeyO},
+	{ui.Cmd, ui.KeyK},
+	{ui.Cmd | ui.Shift, ui.KeyP},
+	{ui.Cmd, ui.KeyP},
+	{ui.Cmd | ui.Shift, ui.KeyF},
+	{ui.Cmd | ui.Alt, ui.KeyF},
+	{ui.Cmd, ui.KeyT},
+	{ui.Cmd | ui.Shift, ui.KeyT},
+	{ui.Cmd, ui.KeyW},
+	{ui.Cmd, ui.KeyD},
+	{ui.Cmd | ui.Shift, ui.KeyD},
+	{ui.Cmd, ui.KeyB},
+	{ui.Cmd, ui.KeyBackslash},
+	{ui.Cmd, ui.KeyComma},
+}
+
+func workspaceShortcut(k ui.KeyShortcut) bool {
+	for _, key := range workspaceKeys {
+		if key.mods == k.Mods && key.key == k.Key {
+			return true
+		}
+	}
+	return k.Mods == ui.Ctrl|ui.Shift && k.Key == ui.KeyT ||
+		k.Mods == ui.Cmd|ui.Shift && k.Key == ui.KeyEnter
+}
+
 // workspaceShortcuts are the keys of the workspace while the focus is outside
 // a terminal; HandleAppShortcut takes the same keys from inside one.
 func (a *App) workspaceShortcuts() {
-	for _, key := range []struct {
-		mods ui.Modifiers
-		key  ui.Key
-	}{
-		{ui.Cmd, ui.KeyO},
-		{ui.Cmd, ui.KeyK},
-		{ui.Cmd | ui.Shift, ui.KeyP},
-		{ui.Cmd, ui.KeyP},
-		{ui.Cmd | ui.Shift, ui.KeyF},
-		{ui.Cmd | ui.Alt, ui.KeyF},
-		{ui.Cmd, ui.KeyT},
-		{ui.Cmd | ui.Shift, ui.KeyT},
-		{ui.Cmd, ui.KeyW},
-		{ui.Cmd, ui.KeyD},
-		{ui.Cmd | ui.Shift, ui.KeyD},
-		{ui.Cmd, ui.KeyB},
-		{ui.Cmd, ui.KeyBackslash},
-		{ui.Cmd, ui.KeyComma},
-	} {
+	for _, key := range workspaceKeys {
 		ui.Shortcut(key.mods, key.key, func() { a.HandleAppShortcut(key.mods, key.key) })
 	}
 	if ui.Cmd != ui.Ctrl {

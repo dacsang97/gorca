@@ -328,7 +328,7 @@ func TestStructuredWorkerRowOpensWorkerSessionInsideBotTabStrip(t *testing.T) {
 	}
 	checkReactive(t, sb)
 
-	// Once its agent rests, the worker keeps its row but no longer has its bot at work.
+	// The worker and the active item independently keep the bot at work.
 	working := func() bool {
 		for _, entry := range s.sidebarEntries(cb, true) {
 			if entry.bot.ID == "a" {
@@ -337,11 +337,19 @@ func TestStructuredWorkerRowOpensWorkerSessionInsideBotTabStrip(t *testing.T) {
 		}
 		return false
 	}
+	s.Details["a"].Items[1].Status = "done"
 	if !working() {
 		t.Fatal("a running worker does not have its bot at work")
 	}
+	s.Details["a"].Items[1].Status = "working"
 	s.ChatID = ""
 	s.Details["a"].Work[0].WorkerStatus = "idle"
+	s.Rev.Touch()
+	settle(sb)
+	if !working() {
+		t.Fatal("a resting worker hid the active item")
+	}
+	s.Details["a"].Items[1].Status = "done"
 	s.Rev.Touch()
 	settle(sb)
 	if working() || !sb.HasText("Audit CozyMotion curves") {

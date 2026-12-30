@@ -74,6 +74,7 @@ func (s *State) sidebarEntries(cb Callbacks, active bool) []sidebarEntry {
 		}
 		d := s.Detail(b.ID)
 		entry := sidebarEntry{bot: b, chats: liveChats(d.Chats, cb), waiting: s.NeedsYou(b.ID) + s.PendingTools(b.ID), pin: slices.Index(s.pins, b.ID)}
+		entry.waiting += d.extraNeeds(entry.chats, nil)
 		for _, it := range d.Items {
 			entry.unread = entry.unread || itemIsUnseen(it)
 			entry.running = entry.running || it.Status == "working" || it.Status == "doing" || it.Status == "in-progress"

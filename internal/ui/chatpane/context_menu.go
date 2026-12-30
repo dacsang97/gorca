@@ -153,9 +153,11 @@ func (v *view) renderContextMenu(open *ui.Signal[bool], at *ui.Signal[ui.Point])
 		style.Left(func() float32 { return at.Get().X }), style.Top(func() float32 { return at.Get().Y }))
 	menu := ui.ContextMenuBase(anchor, open)
 	menu.Popup(func(panel ui.Element) {
-		// Text keycaps (Ctrl + Shift + D) need more room than Mac symbols.
+		agent, provID := s.Agent(), s.ProviderSessionID()
+		canFork := cb.OnContinueInTerminal != nil && provID != "" && orcarpc.TerminalForkPrefix(agent) != ""
+		// Text keycaps and the fork label need more room than Mac symbols.
 		width := float32(248)
-		if runtime.GOOS == "darwin" {
+		if runtime.GOOS == "darwin" && !canFork {
 			width = 216
 		}
 		uikit.StyleMenuPopup(panel, width, p)
@@ -166,7 +168,6 @@ func (v *view) renderContextMenu(open *ui.Signal[bool], at *ui.Signal[ui.Point])
 
 		// Group 1: chat actions (Find in chat, Hand off, Copy Context, Continue in terminal).
 		// Copy Context is always shown, so subsequent groups always need a leading divider.
-		provID := s.ProviderSessionID()
 		if v.post == nil {
 			hasRows := func() bool {
 				s.shown.Track()
@@ -194,9 +195,15 @@ func (v *view) renderContextMenu(open *ui.Signal[bool], at *ui.Signal[ui.Point])
 			}
 			v.copyWithToast(ctx, "Context copied")
 		})
-		if cb.OnContinueInTerminal != nil && provID != "" {
-			uikit.MenuRow(menu, icons.Terminal, "Continue in terminal", "", false, nil, p).OnClick(func() {
-				cb.OnContinueInTerminal(s.SessionID, s.Agent(), provID)
+		if canFork || cb.OnContinueInTerminal != nil && provID != "" && agent == "claude" {
+			label := "Continue in terminal"
+			if canFork {
+				label = "Continue with Terminal Agent"
+			}
+			uikit.MenuRow(menu, icons.Terminal, label, "", false, nil, p).OnClick(func() {
+				if s.Agent() == agent && s.ProviderSessionID() == provID {
+					cb.OnContinueInTerminal(s.SessionID, agent, provID)
+				}
 			})
 		}
 

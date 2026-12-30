@@ -415,7 +415,11 @@ func renderRecentThreadProjects(choices func() threadProjectChoices, workspace *
 	projects := func() []uikit.Option[string] { return choices().all }
 	row := ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(6), s.MarginBottom(8))
 	width := row.Size()
-	stacked := func() bool { return width.Get().Width < 388 && len(projects()) > 1 }
+	reserved, slot := 328, 140
+	if runtime.GOOS == "darwin" {
+		reserved, slot = 268, 120
+	}
+	stacked := func() bool { return int(width.Get().Width) < reserved+slot && len(projects()) > 1 }
 	row.Style(s.When(stacked, s.Direction(s.Vertical))).Children(func() {
 		mod := ui.Ctrl
 		if runtime.GOOS == "darwin" {
@@ -426,24 +430,25 @@ func renderRecentThreadProjects(choices func() threadProjectChoices, workspace *
 				pick("")
 			}
 		})
-		uikit.Button("Chat", p, uikit.ButtonProps{
+		chat := uikit.Button("Chat", p, uikit.ButtonProps{
 			Icon: icons.MessageSquare, Tooltip: "No project", Variant: uikit.BtnGhost, Size: theme.SizeSM, Hotkey: "mod+shift+n",
 			Active: func() bool { return workspace.Get() == "" }, Disabled: busy,
 		}).OnClick(func() { pick("") })
 		ui.Show(func() bool { return len(projects()) > 1 && !stacked() }, func() {
 			ui.Box().Style(s.Width(1), s.Height(16), s.Background(p.BorderSubtle))
 		})
-		capacity := func() int { return max(1, (int(width.Get().Width)-268)/120) }
-		renderThreadProjectSlots(choices, workspace, capacity, busy, p, pick, explicit, add, mod)
+		capacity := func() int { return max(1, (int(width.Get().Width)-reserved)/slot) }
+		renderThreadProjectSlots(choices, workspace, capacity, busy, p, pick, explicit, add, mod, chat, stacked)
 	})
 }
 
-func renderThreadProjectSlots(choices func() threadProjectChoices, workspace *ui.Signal[string], capacity func() int, busy func() bool, p theme.Palette, pick, explicit func(string), add func(), mod ui.Modifiers) {
+func renderThreadProjectSlots(choices func() threadProjectChoices, workspace *ui.Signal[string], capacity func() int, busy func() bool, p theme.Palette, pick, explicit func(string), add func(), mod ui.Modifiers, chat ui.Element, stacked func() bool) {
 	projects := func() []uikit.Option[string] { return choices().all }
 	ui.Row().Style(s.MinWidth(0), s.MaxWidth(s.Percent(100)), s.Gap(6), s.Align(s.Center)).Children(func() {
+		keys := [...]ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5}
 		recent := func() []uikit.Option[string] {
 			items := choices().recent
-			slots := items[:min(capacity(), len(items))]
+			slots := items[:min(capacity(), len(items), len(keys))]
 			for _, other := range items[len(slots):] {
 				if other.Value == workspace.Get() {
 					slots = slices.Clone(slots)
@@ -453,6 +458,41 @@ func renderThreadProjectSlots(choices func() threadProjectChoices, workspace *ui
 			}
 			return slots
 		}
+		buttons := make(map[string]ui.Element)
+		var more ui.Element
+		navigate := func(ev ui.KeyEvent) bool {
+			if ev.Mods != 0 || busy() {
+				return false
+			}
+			var targets [len(keys) + 2]ui.Element
+			targets[0] = chat
+			n := 1
+			for _, o := range recent() {
+				targets[n] = buttons[o.Value]
+				n++
+			}
+			targets[n] = more
+			for i, target := range targets[:n+1] {
+				if !target.Focused() {
+					continue
+				}
+				switch {
+				case ev.Key == ui.KeyRight:
+					targets[(i+1)%(n+1)].Focus()
+				case ev.Key == ui.KeyLeft:
+					targets[(i+n)%(n+1)].Focus()
+				case stacked() && i > 0 && ev.Key == ui.KeyUp:
+					chat.Focus()
+				case stacked() && i == 0 && ev.Key == ui.KeyDown:
+					targets[1].Focus()
+				default:
+					return false
+				}
+				return true
+			}
+			return false
+		}
+		chat.OnKey(navigate)
 		toggle := func(id string) {
 			if busy() {
 				return
@@ -463,12 +503,11 @@ func renderThreadProjectSlots(choices func() threadProjectChoices, workspace *ui
 				pick(id)
 			}
 		}
-		keys := [...]ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9}
-		ui.DynamicOn(func() int { return min(len(recent()), len(keys)) }, func(n int) {
+		ui.DynamicOn(func() int { return min(len(choices().recent), len(keys)) }, func(n int) {
 			for i, key := range keys[:n] {
 				ui.Shortcut(mod, key, func() {
-					if slots := recent(); i < len(slots) {
-						toggle(slots[i].Value)
+					if ranked := choices().recent; !busy() && i < len(ranked) && workspace.Peek() != ranked[i].Value {
+						pick(ranked[i].Value)
 					}
 				})
 			}
@@ -476,9 +515,10 @@ func renderThreadProjectSlots(choices func() threadProjectChoices, workspace *ui
 		ui.For(recent, func(o uikit.Option[string]) string { return o.Value + "\x00" + o.Label }, func(o uikit.Option[string]) {
 			active := func() bool { return workspace.Get() == o.Value }
 			index := func() int {
-				return slices.IndexFunc(recent(), func(item uikit.Option[string]) bool { return item.Value == o.Value })
+				return slices.IndexFunc(choices().recent, func(item uikit.Option[string]) bool { return item.Value == o.Value })
 			}
-			ui.ButtonBase().Label(o.Label).Tooltip(o.Label).Selected(active).Disabled(busy).
+			ui.OnCleanup(func() { delete(buttons, o.Value) })
+			buttons[o.Value] = ui.ButtonBase().Label(o.Label).Tooltip(o.Label).Selected(active).Disabled(busy).OnKey(navigate).
 				Style(s.Height(28), s.MinWidth(0), s.MaxWidth(154), s.Shrink(1), s.PaddingX(8), s.Gap(8), s.Radius(theme.RadiusMD), s.BorderWidth(1), s.BorderColor(p.BorderSubtle), s.Cursor(s.CursorPointer), s.Align(s.Center), s.Hover(s.Background(p.BgHover)), s.Checked(s.Background(p.BgSidebarActive), s.TextColor(p.TextPrimary), s.BorderColor(p.InputBorder))).
 				OnClick(func() { toggle(o.Value) }).Children(func() {
 				letters := []rune(strings.ToUpper(o.Label))
@@ -493,7 +533,7 @@ func renderThreadProjectSlots(choices func() threadProjectChoices, workspace *ui
 					ui.Icon(icons.Close).Style(s.Width(13), s.Height(13), s.NoShrink(true), s.TextColor(p.TextPrimary))
 				}, func() {
 					ui.DynamicOn(index, func(i int) {
-						if i >= 0 && i < 9 {
+						if i >= 0 && i < len(keys) {
 							uikit.Hotkey("mod+"+strconv.Itoa(i+1), true, p)
 						}
 					})
@@ -501,15 +541,15 @@ func renderThreadProjectSlots(choices func() threadProjectChoices, workspace *ui
 			})
 		})
 		ui.Show(func() bool { return len(projects()) > 1 }, func() {
-			uikit.Select(workspace, projects, p, uikit.SelectProps[string]{Label: "Recent projects", Size: theme.SizeSM, Disabled: busy, OnChange: explicit, Text: func() string {
-				if hidden := len(choices().recent) - capacity(); hidden > 0 {
+			more = uikit.Select(workspace, projects, p, uikit.SelectProps[string]{Label: "Recent projects", Size: theme.SizeSM, Disabled: busy, OnChange: explicit, Text: func() string {
+				if hidden := len(choices().recent) - min(capacity(), len(keys)); hidden > 0 {
 					return "+" + strconv.Itoa(hidden) + " more"
 				}
 				return "More"
-			}}).Style(s.BorderWidth(0), s.Background(s.Transparent))
+			}}).Style(s.BorderWidth(0), s.Background(s.Transparent)).OnKey(navigate)
 		})
 		ui.Show(func() bool { return len(projects()) <= 1 }, func() {
-			uikit.Button("Add project", p, uikit.ButtonProps{Icon: icons.Plus, Variant: uikit.BtnGhost, Size: theme.SizeSM, Disabled: busy}).OnClick(add)
+			more = uikit.Button("Add project", p, uikit.ButtonProps{Icon: icons.Plus, Variant: uikit.BtnGhost, Size: theme.SizeSM, Disabled: busy}).OnClick(add).OnKey(navigate)
 		})
 	})
 }

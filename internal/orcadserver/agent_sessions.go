@@ -1609,6 +1609,7 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 
 	case "agentSession.history":
 		var p struct {
+			TerminalFork bool           `json:"terminalFork"`
 			SessionID    string         `json:"sessionId"`
 			Worktree     string         `json:"worktree"`
 			Direction    string         `json:"direction"`
@@ -1617,6 +1618,13 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			FromSequence int            `json:"fromSequence"`
 		}
 		_ = json.Unmarshal(req.Params, &p)
+		if p.TerminalFork {
+			fork, err := m.terminalForkSource(p.SessionID)
+			if err != nil {
+				return nil, err, true
+			}
+			return map[string]any{"ok": true, "terminalFork": fork}, nil, true
+		}
 		if p.SessionID == "" {
 			m.mu.Lock()
 			summaries := m.statusSummariesLocked()

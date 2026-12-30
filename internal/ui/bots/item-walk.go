@@ -2,6 +2,7 @@ package bots
 
 import (
 	"cmp"
+	"fmt"
 	"slices"
 	"time"
 
@@ -75,9 +76,10 @@ func (f *itemRowFocus) move(group string, number int, key ui.Key, search bool) b
 
 // The list may reorder or change status while the owner is answering.
 type itemWalk struct {
-	numbers []int
-	total   int
-	focus   string
+	numbers  []int
+	total    int
+	focus    string
+	announce int
 }
 
 func (d *Detail) orderedItems(group, query string, now int64) []Item {
@@ -132,7 +134,14 @@ func (v *view) stepItem(number, delta int) {
 	w := d.walk
 	pos := w.position(number)
 	at := pos[0] - 1 + delta
-	if pos[0] == 0 || at < 0 || at >= pos[1] || v.walkPending(w) {
+	if pos[0] == 0 || d.item != number {
+		return
+	}
+	if at < 0 || at >= pos[1] {
+		ui.Current().Announce(choose(at < 0, "First item", "Last item"))
+		return
+	}
+	if v.walkPending(w) {
 		return
 	}
 	if at == len(w.numbers) {
@@ -143,6 +152,21 @@ func (v *view) stepItem(number, delta int) {
 		p.failed = false
 	}
 	d.item, d.activity = w.numbers[at], nil
+	w.announce = d.item
+}
+
+// Announce only committed steps, not the first open or a background refresh.
+func (v *view) announceItem(number int, item func() Item) {
+	w := v.s.Panel.walk
+	if w == nil {
+		return
+	}
+	ctx := ui.Current()
+	if w.announce == number {
+		w.announce = 0
+		pos := w.position(number)
+		ctx.Announce(fmt.Sprintf("Item %d of %d: %s", pos[0], pos[1], ui.Untrack(item).Title))
+	}
 }
 
 func (v *view) walkPending(w *itemWalk) bool {

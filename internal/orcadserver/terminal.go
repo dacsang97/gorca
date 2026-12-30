@@ -94,6 +94,7 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 	}
 	var p struct {
 		orcarpc.TerminalCreateParams
+		TerminalFork   *orcarpc.ChatTerminalFork `json:"terminalFork"`
 		Terminal       string `json:"terminal"`
 		Text           string `json:"text"`
 		Enter          bool   `json:"enter"`
@@ -116,6 +117,17 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 	}
 	if len(req.Params) > 0 && json.Unmarshal(req.Params, &p) != nil {
 		return nil, rpcError("invalid_argument", "Invalid terminal parameters")
+	}
+
+	if req.Method == "terminal.create" && p.TerminalFork != nil {
+		if t.server == nil {
+			return nil, rpcError("runtime_error", "Chat host unavailable")
+		}
+		launch, err := t.server.agentSessions.terminalForkLaunch(p.Worktree, p.TerminalFork)
+		if err != nil {
+			return nil, err
+		}
+		p.TerminalCreateParams = launch
 	}
 
 	if req.Method == "terminal.wait" {

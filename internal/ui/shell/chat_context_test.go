@@ -54,9 +54,9 @@ func TestChatTerminalResumeCommand(t *testing.T) {
 		agent, sid, want string
 	}{
 		{"claude", "abc-123", "claude --resume 'abc-123'"},
-		{"omp", "01a297eb-b235", "omp --resume '01a297eb-b235'"},
-		{"codex", "thr_9", "codex resume 'thr_9'"},
-		{"pi", "/tmp/s.jsonl", "pi --session '/tmp/s.jsonl'"},
+		{"omp", "01a297eb-b235", ""},
+		{"codex", "thr_9", ""},
+		{"pi", "/tmp/s.jsonl", ""},
 		{"claude", "a'b", `claude --resume 'a'\''b'`},
 		{"unknown", "x", ""},
 		{"claude", "", ""},

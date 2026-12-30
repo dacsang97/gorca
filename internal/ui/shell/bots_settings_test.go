@@ -164,6 +164,26 @@ func TestBotConnectorSummaryNamesTheBotsThatUseEach(t *testing.T) {
 	}
 }
 
+func TestBotItemKeysRememberSwapsAndClears(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	app.PreferencesPath = filepath.Join(t.TempDir(), "preferences.json")
+	var cb settings.Callbacks
+	app.botsSettingsCallbacks(&cb, theme.Dark)
+	keys := bots.DefaultItemKeys()
+	keys[bots.ItemBack] = ui.KeyShortcut{}
+	keys[bots.ItemNext], keys[bots.ItemPrevious] = keys[bots.ItemPrevious], keys[bots.ItemNext]
+	cb.OnBotItemKeys(keys)
+	next := NewApp(state.NewStore(nil), nil, "")
+	next.PreferencesPath = app.PreferencesPath
+	next.LoadAppPreferences()
+	if got := *next.botsCallbacks(theme.Dark).ItemKeys; got != keys {
+		t.Fatalf("restored %v, want %v", got, keys)
+	}
+	if got := loadBotItemKeys(map[string]string{"next": "A", "back": "CmdOrCtrl+P", "previous": "bad key"}); got != bots.DefaultItemKeys() {
+		t.Fatalf("loaded typing, workspace or invalid shortcut: %v", got)
+	}
+}
+
 func TestBotAgentSwitchQuestionIsRemembered(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "preferences.json")
 	app := NewApp(state.NewStore(nil), nil, "")

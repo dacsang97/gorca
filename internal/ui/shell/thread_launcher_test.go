@@ -521,6 +521,19 @@ func TestThreadLauncherCompactProject(t *testing.T) {
 			t.Fatalf("missing or clipped %q: %+v %v", label, r, tt.Texts())
 		}
 	}
+	if err := tt.Focus("Chat"); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		key   ui.Key
+		label string
+	}{{ui.KeyDown, "Customer platform frontend worker"}, {ui.KeyRight, "Recent projects"}, {ui.KeyRight, "Chat"}, {ui.KeyLeft, "Recent projects"}, {ui.KeyUp, "Chat"}} {
+		tt.Key(0, step.key)
+		tt.Frame()
+		if !tt.Focused(step.label) {
+			t.Fatalf("project row key %v failed to focus %s", step.key, step.label)
+		}
+	}
 	if err := tt.Click("Customer platform frontend worker"); err != nil || app.threads.launcher.workspace != "" {
 		t.Fatalf("failed to clear selected project: %v", err)
 	}
@@ -533,6 +546,17 @@ func TestThreadLauncherCompactProject(t *testing.T) {
 	tt.Frame()
 	if app.threads.launcher.workspace != "one" {
 		t.Fatal("first shortcut did not target visible project")
+	}
+	for _, key := range []ui.Key{ui.Key2, ui.Key2, ui.Key1} {
+		tt.Key(mod, key)
+		tt.Frame()
+		want := "two"
+		if key == ui.Key1 {
+			want = "one"
+		}
+		if app.threads.launcher.workspace != want {
+			t.Fatalf("compact project shortcut selected %q, want %q", app.threads.launcher.workspace, want)
+		}
 	}
 	tt.Key(mod|ui.Shift, ui.KeyN)
 	tt.Frame()
