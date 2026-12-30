@@ -33,6 +33,7 @@ func TestBotItemKeysInPanelAndReply(t *testing.T) {
 	press(keys[ItemNext], 2)
 	click("Reply to item")
 	tt.Type("pending reply")
+	press(ui.KeyShortcut{Key: ui.KeyEscape}, 2)
 	press(DefaultItemKeys()[ItemBack], 2)
 	press(keys[ItemPrevious], 1)
 	press(keys[ItemBack], 0)

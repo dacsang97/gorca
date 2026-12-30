@@ -112,7 +112,7 @@ func (v *view) holdDecision(it Item, index int, answer heldDecision) {
 
 func (v *view) sendDecisions(it Item) {
 	scope := v.decisionScope(it)
-	if v.s.Busy[scope.key] {
+	if v.s.Busy[scope.key] || v.itemOffline() {
 		return
 	}
 	if i := v.openDecision(it); i >= 0 {
@@ -271,7 +271,7 @@ func (v *view) decisionFooter(item func() Item) {
 				return fmt.Sprintf("%d / %d answered · %d skipped", answered, len(it.Questions), skipped)
 			})).Style(grow, v.small(p.TextMuted))
 			uikit.Button("Send", p, uikit.ButtonProps{Size: theme.SizeSM, Disabled: v.read(func() bool {
-				if busy() {
+				if busy() || v.itemOffline() {
 					return true
 				}
 				it := item()

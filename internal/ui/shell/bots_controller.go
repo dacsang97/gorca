@@ -1097,6 +1097,9 @@ func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 			if machineID == a.activeMachineID && a.client != nil {
 				return ""
 			}
+			if a.ConnectMachine == nil && a.botClients[machineID] == nil {
+				return "Offline"
+			}
 			status := a.machineCatalogs[machineID].Status
 			if status == "Connected" {
 				return ""

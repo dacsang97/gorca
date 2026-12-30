@@ -81,7 +81,7 @@ func (s *State) ClearItemFiles(key string, sent []ItemAttachment) {
 	s.Rev.Touch()
 }
 
-func (v *view) itemFileTransfers(dock ui.Element, field *ui.TextInputElement, scope func() itemFileScope) {
+func (v *view) itemFileTransfers(dock ui.Element, field *ui.TextAreaElement, scope func() itemFileScope) {
 	c := ui.Current()
 	paths := func(paths []string) {
 		files := make([]ItemAttachment, min(len(paths), maxItemFiles))

@@ -124,7 +124,7 @@ func (v *view) itemCard(item func() Item) {
 		key := fmt.Sprintf("item-%s-%d", v.botID, number)
 		draft := v.read(func() string { return s.Drafts[key] })
 		busy := v.busy(key)
-		unready := func() bool { return busy() || strings.TrimSpace(draft()) == "" }
+		unready := func() bool { return busy() || v.itemOffline() || strings.TrimSpace(draft()) == "" }
 		reply := func() {
 			if !unready() {
 				text := draft()
@@ -211,9 +211,13 @@ func renderItemKeycap(label string, p theme.Palette) ui.Element {
 	})
 }
 
+func (v *view) itemOffline() bool {
+	return v.cb.HostUnavailable != nil && v.cb.HostUnavailable(v.bot().MachineID) != ""
+}
+
 func (v *view) submitQuestionAnswer(it Item, askIdx int, words, busyKey string) {
 	words = strings.TrimSpace(words)
-	if words == "" || v.s.Busy[busyKey] {
+	if words == "" || v.s.Busy[busyKey] || v.itemOffline() {
 		return
 	}
 	if len(it.Questions) > 1 && v.cb.OnDecisionReply != nil {
@@ -271,10 +275,11 @@ func (v *view) questionsWithOtherFocus(item func() Item, number int, focusOther 
 			current := ui.Untrack(item)
 			otherKey := v.otherAnswerKey(current, q.index)
 			commentKey := fmt.Sprintf("item-%s-%d", v.botID, number)
-			busy := v.busy(key)
+			pendingKey := key
 			if len(current.Questions) > 1 && v.cb.OnDecisionReply != nil {
-				busy = v.busy(commentKey)
+				pendingKey = commentKey
 			}
+			busy := v.read(func() bool { return v.s.Busy[pendingKey] || v.itemOffline() })
 			ordered := orderedQuestionOptions(q.Question)
 			checked := v.read(func() uint16 { return d.checkedDrafts[otherKey] })
 			toggle := func(index int) {
@@ -592,7 +597,7 @@ func (v *view) itemReply(key string, draft func() string, post func()) {
 	v.itemReplyWithOpts(key, draft, nil, uikit.FieldOutlined, post, nil)
 }
 
-func (v *view) itemReplyWithOpts(key string, draft func() string, placeholder func() string, variant uikit.FieldVariant, post func(), closeFn *func()) *ui.TextInputElement {
+func (v *view) itemReplyWithOpts(key string, draft func() string, placeholder func() string, variant uikit.FieldVariant, post func(), closeFn *func()) *ui.TextAreaElement {
 	s, p := v.s, v.p
 	value, changed := control(v, draft, func(text string) { s.Drafts[key] = text })
 	picks := s.picks[key]
@@ -610,12 +615,16 @@ func (v *view) itemReplyWithOpts(key string, draft func() string, placeholder fu
 		return v.cb.Mentions(v.botID)
 	}
 	var picker *uikit.MentionPicker
-	field := uikit.Input(value, p, uikit.InputProps{
-		Variant:     variant,
-		Label:       "Reply to item",
-		Placeholder: "Add a comment…",
-		Size:        theme.SizeSM,
-	})
+	field := ui.TextAreaBase(value).Lines(1, 8).Placeholder("Add a comment…")
+	win := ui.Current().Size()
+	field.Label("Reply to item").Style(fill, style.MinWidth(0), style.Padding(6, 8),
+		style.FontSize(theme.FontBase), style.TextColor(p.TextPrimary), style.PlaceholderColor(p.TextMuted),
+		style.MaxHeight(func() float32 { return max(32, win.Get().Height/4) }))
+	if variant == uikit.FieldBorderless {
+		field.FocusRing(false)
+	} else {
+		field.Style(style.Background(p.BgInput), style.BorderWidth(1), style.BorderColor(p.Border), style.Radius(theme.RadiusMD))
+	}
 	if placeholder != nil {
 		field.Placeholder(placeholder)
 	}
@@ -660,10 +669,20 @@ func (v *view) itemReplyWithOpts(key string, draft func() string, placeholder fu
 	field.OnChange(func() { changed(value.Peek()) })
 	// Before the input takes a key, so that Enter picks rather than posts.
 	field.OnTextKey(func(k ui.TextKey) bool {
+		if field.Composing() {
+			return false
+		}
 		if picker.Key(k.Key, k.Mods) {
 			return true
 		}
-		if !field.Composing() && v.itemTextKey != nil && v.itemTextKey(k) {
+		if k.Mods == 0 && k.Key == ui.KeyEscape && (strings.TrimSpace(value.Peek()) != "" || s.itemFiles[itemFileScope{machine: v.bot().MachineID, key: key}] != nil) {
+			return true
+		}
+		if k.Mods == 0 && k.Key == ui.KeyEnter {
+			post()
+			return true
+		}
+		if v.itemTextKey != nil && v.itemTextKey(k) {
 			return true
 		}
 		picks.Key(k.Key, k.Mods)

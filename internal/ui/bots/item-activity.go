@@ -315,7 +315,7 @@ func (v *view) itemPage(number int) {
 		Children(func() {
 			details := ui.NewSignal(false)
 			compact := func() bool { return item().Status == "needs_you" && len(item().Questions) > 0 }
-			v.announceItem(number,item)
+			v.announceItem(number, item)
 			v.itemNavBar(number, loadEvents, compact, details)
 			ui.Show(func() bool {
 				pages := v.detail().closedPages
@@ -1739,7 +1739,7 @@ func (v *view) itemCommentDock(item func() Item, number int, closePicker *func()
 	busy := v.busy(key)
 	scope := func() itemFileScope { return itemFileScope{machine: v.bot().MachineID, key: key} }
 	files := v.read(func() *itemFileDraft { return s.itemFiles[scope()] })
-	unready := func() bool { return busy() || (files() == nil && strings.TrimSpace(draft()) == "") }
+	unready := func() bool { return busy() || v.itemOffline() || (files() == nil && strings.TrimSpace(draft()) == "") }
 	reply := func() {
 		if !unready() {
 			text := draft()

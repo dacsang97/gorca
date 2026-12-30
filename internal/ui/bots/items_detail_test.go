@@ -398,6 +398,11 @@ func TestItemWalkFilteredNeedsYou(t *testing.T) {
 	if !tt.HasText("1 / 2") {
 		t.Fatalf("expected filtered activity order: %v", tt.Texts())
 	}
+	click("Reply to item")
+	tt.Type("Chọn tiếng mưa.")
+	tt.Key(ui.Shift, ui.KeyEnter)
+	tt.Type("Giữ âm lượng thấp và gửi lại bản thử dài hơn nhé.")
+	settle(tt)
 	if dir := os.Getenv("GORCA_RENDER_SNAPSHOT_DIR"); dir != "" {
 		f, err := os.Create(filepath.Join(dir, "item-239.png"))
 		if err != nil {
@@ -411,6 +416,10 @@ func TestItemWalkFilteredNeedsYou(t *testing.T) {
 	click("Next item")
 	if s.Panel.item != 200 || !tt.HasText("2 / 2") {
 		t.Fatalf("walk ignored filter: %v", tt.Texts())
+	}
+	click("Previous item")
+	if s.Panel.item != 239 || !tt.HasText("Chọn tiếng mưa.\nGiữ âm lượng thấp và gửi lại bản thử dài hơn nhé.") {
+		t.Fatal("returning to the item lost its multiline reply", tt.Texts())
 	}
 }
 

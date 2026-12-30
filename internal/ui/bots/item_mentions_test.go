@@ -14,6 +14,7 @@ import (
 // is taken, and an item's text reads by name.
 func TestItemCommentPicksABotAndKeepsItUntilPosted(t *testing.T) {
 	var posted []string
+	offline := ui.NewSignal(false)
 	s := NewState()
 	s.SetBots([]Bot{{ID: "b", Name: "Scout"}})
 	s.Details["b"] = &Detail{Items: []Item{{Number: 3, Title: "Ship", Status: "doing", Description: "owner [Bot: Ada](bot:a1) reviews"}}}
@@ -26,6 +27,7 @@ func TestItemCommentPicksABotAndKeepsItUntilPosted(t *testing.T) {
 			done([]ItemEvent{e}, false, nil)
 		},
 	}
+	cb.HostUnavailable = func(string) string { return choose(offline.Get(), "Offline", "") }
 	cb.OnItemChange = func(_ Bot, _ Item, _, text string) { posted = append(posted, text) }
 	tt := mountBot(t, s, cb, "b", func(v *view) { v.itemPage(3) }, 420, 700)
 	frames := func() { tt.Frame(); tt.Frame() }
@@ -44,12 +46,29 @@ func TestItemCommentPicksABotAndKeepsItUntilPosted(t *testing.T) {
 	if len(posted) != 0 || s.Drafts[key] != "hỏi @Ada " {
 		t.Fatalf("Enter with the list open: posted %q, draft %q", posted, s.Drafts[key])
 	}
+	before, _ := tt.Find("Reply to item")
+	tt.Key(ui.Shift, ui.KeyEnter)
+	tt.Type("Dòng thứ hai")
+	frames()
+	after, _ := tt.Find("Reply to item")
+	if len(posted) != 0 || s.Drafts[key] != "hỏi @Ada \nDòng thứ hai" || after.H <= before.H {
+		t.Fatalf("multiline draft %q, height %v to %v, posted %v", s.Drafts[key], before.H, after.H, posted)
+	}
+	offline.Set(true)
+	tt.Key(0, ui.KeyEnter)
+	tt.Key(0, ui.KeyEscape)
+	frames()
+	if len(posted) != 0 || !tt.Focused("Reply to item") || s.Drafts[key] != "hỏi @Ada \nDòng thứ hai" {
+		t.Fatal("offline reply lost or sent", posted, s.Drafts[key])
+	}
+	offline.Set(false)
+	frames()
 	// A post that fails leaves the draft: the next one carries the same pick.
 	for range 2 {
 		tt.Key(0, ui.KeyEnter)
 		frames()
 	}
-	if want := "hỏi [Bot: Ada](bot:a1) "; len(posted) != 2 || posted[0] != want || posted[1] != want {
+	if want := "hỏi [Bot: Ada](bot:a1) \nDòng thứ hai"; len(posted) != 2 || posted[0] != want || posted[1] != want {
 		t.Fatalf("posted %q", posted)
 	}
 	// Once taken, the same words typed by hand are only words.
