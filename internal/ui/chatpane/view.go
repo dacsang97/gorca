@@ -205,9 +205,8 @@ func textOf(fn func() string) string {
 	return fn()
 }
 
-// contentWidth bounds the column of the timeline and the composer, so
-// prose stays readable in a wide pane.
-const contentWidth = 736
+// Keep transcript wrapping independent of the composer's comfortable width.
+const contentWidth = 820
 
 // Render makes the chat pane of s: the timeline over the composer. It runs
 // once for as long as the pane shows s.

@@ -16,14 +16,16 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// attachmentLimit is how many files one message carries.
-const attachmentLimit = 20
+const (
+	attachmentLimit = 20
+	composerWidth   = 736 // Orca's comfortable 46rem column.
+)
 
 func (v *view) renderComposer() {
 	window := v.c.Size()
 	ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Padding(8, 16, 16, 16), style.Justify(style.Center),
 		style.When(func() bool { return window.Get().Width < 640 }, style.PaddingX(12))).Children(func() {
-		ui.Column().Style(style.Width(style.Fill), style.MaxWidth(contentWidth), style.Gap(8)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.MaxWidth(composerWidth), style.Gap(8)).Children(func() {
 			v.renderComposerState()
 			v.renderWaiting()
 			// The context line sits under the card, close enough to read as its caption.
