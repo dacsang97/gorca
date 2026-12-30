@@ -315,19 +315,20 @@ func runWorkspace(run orcarpc.AutomationRunItem) string {
 
 func (v *view) runOutput() {
 	p, run := v.p, v.currentRun
-	content := func() string {
+	content := ui.NewMemo(func() string {
 		if out := run().OutputSnapshot; out != nil {
 			return orcarpc.PlainItemLinks(out.Content) // no item opens from here
 		}
 		return ""
-	}
+	})
 	ui.DynamicOn(func() outputKind {
-		switch {
-		case strings.TrimSpace(content()) != "" && runWorkspace(run()) != "" && v.cb.OnOpenRunLink != nil:
-			return outputMarkdown
-		case strings.TrimSpace(content()) != "":
+		if strings.TrimSpace(content.Get()) != "" {
+			if v.cb.OnOpenRunLink != nil && runWorkspace(run()) != "" {
+				return outputMarkdown
+			}
 			return outputText
-		case IsActiveRunStatus(run().Status):
+		}
+		if IsActiveRunStatus(run().Status) {
 			return outputRunning
 		}
 		return outputNone
@@ -335,7 +336,7 @@ func (v *view) runOutput() {
 		muted := style.Of(style.FontSize(theme.FontBase), style.TextColor(p.TextMuted))
 		switch kind {
 		case outputMarkdown:
-			markdown.View(content, &markdown.Options{
+			markdown.View(content.Get, &markdown.Options{
 				Theme:    theme.MarkdownTheme,
 				WrapCode: true,
 				OnLink: func(link string) bool {
@@ -344,7 +345,7 @@ func (v *view) runOutput() {
 				},
 			}).Style(style.Width(style.Fill))
 		case outputText:
-			ui.Text(content).Style(style.FontSize(theme.FontBase), style.TextColor(p.TextPrimary))
+			ui.Text(content.Get).Style(style.FontSize(theme.FontBase), style.TextColor(p.TextPrimary))
 		case outputRunning:
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 				uikit.Spinner(14, p.Accent)

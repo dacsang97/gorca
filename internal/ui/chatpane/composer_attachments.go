@@ -270,10 +270,9 @@ func (v *view) renderContextRing() {
 	})
 	ui.Show(func() bool { return usage.Get().WindowTokens > 0 }, func() {
 		summary := ui.NewMemo(func() string { u := usage.Get(); return contextSummary(&u) })
+		var pct int
 		ring := ui.Box().Style(style.Width(contextRingSize), style.Height(contextRingSize), style.NoShrink(true)).
 			Tooltip(summary).Label(summary).Draw(func(painter *ui.Painter, r ui.Rect) {
-			u := usage.Peek()
-			pct := contextPercent(&u)
 			ink := p.TextSecondary
 			if pct >= contextCritical {
 				ink = p.Danger
@@ -286,7 +285,10 @@ func (v *view) renderContextRing() {
 				painter.StrokePolyline(ringArc(cx, cy, radius, fill), width, ink)
 			}
 		})
-		ui.Watch(usage.Get, func(_, _ orcarpc.ChatContextUsage) { ring.Repaint() })
+		ui.Watch(func() int { u := usage.Get(); return contextPercent(&u) }, func(next, _ int) {
+			pct = next
+			ring.Repaint()
+		})
 	})
 }
 

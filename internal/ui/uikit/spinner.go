@@ -26,11 +26,15 @@ func AnimationsActive() bool { return animationsActive.Get() }
 // turns, and spinners share the clock, so they turn together and share frames.
 func Spinner(size float32, col s.Color) ui.Element {
 	c := ui.Current()
-	turning := func() bool { return animationsActive.Get() && !c.Preferences().ReduceMotion }
 	el := ui.Box().Style(s.Width(size), s.Height(size), s.NoShrink(true))
+	var turning bool
+	ui.Watch(func() bool { return animationsActive.Get() && !c.Preferences().ReduceMotion }, func(active, _ bool) {
+		turning = active
+		el.Repaint()
+	})
 	var path ui.Path
-	el.Draw(func(p *ui.Painter, r ui.Rect) {
-		if !turning() {
+	return el.Draw(func(p *ui.Painter, r ui.Rect) {
+		if !turning {
 			p.Icon(icons.LoaderCircle, r, col)
 			return
 		}
@@ -39,11 +43,6 @@ func Spinner(size float32, col s.Color) ui.Element {
 		loaderArc(&path, r, float32(turn*2*math.Pi))
 		p.StrokePath(&path, min(r.W, r.H)*2/24, col)
 	})
-	ui.Effect(func() {
-		turning()
-		el.Repaint()
-	})
-	return el
 }
 
 // loaderArc lays LoaderCircle's 288° round-capped arc in r, turned by start

@@ -231,7 +231,9 @@ func TestItemLinksAreWordsOutsideBotChats(t *testing.T) {
 	if !l.chatSession("sess_alpha").ItemLinks() || l.chatSession("sess_project").ItemLinks() {
 		t.Fatal("item links belong in the bot's chat alone")
 	}
-	l.chatSession("sess_project").MDOpts.OnLink("item:1")
+	if !l.chatSession("sess_project").MDOpts.OnLink("item:1") {
+		t.Fatal("ignored item link fell through to the Markdown view")
+	}
 	if l.shown.Load() != 0 || len(toasts(l.App)) != 0 {
 		t.Fatalf("asked %d, said %q", l.shown.Load(), toasts(l.App))
 	}
