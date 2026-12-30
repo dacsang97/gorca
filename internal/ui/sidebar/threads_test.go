@@ -119,6 +119,14 @@ func TestThreadUnifiedSwitchAndCustomWake(t *testing.T) {
 	tt.Advance(time.Second)
 	tt.Frame()
 	capture("custom-wake")
+	tt.Resize(400, 460)
+	tt.Frame()
+	capture("compact-wake")
+	if r, ok := tt.Find("Snooze"); !ok || r.Y+r.H > 460 || r.Y < 0 {
+		t.Fatalf("snooze action clipped on short screen: %+v", r)
+	}
+	tt.Resize(1280, 900)
+	tt.Frame()
 	tomorrow := threadMorning(time.Now(), false)
 	if !threadWakeTime(s.threadSnooze.day.Peek(), s.threadSnooze.clock.Peek().Format("15:04"), time.Now()).Equal(tomorrow) {
 		t.Fatal("expected tomorrow morning")

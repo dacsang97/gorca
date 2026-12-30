@@ -110,13 +110,13 @@ func (v *view) threadSnoozeDialog() {
 			ui.Text("Snooze until").Style(style.FontSize(theme.FontMD), weight(theme.WeightSemibold), style.TextColor(p.TextPrimary))
 			ui.Text(theme.CleanDisplayText(f.row.Agent.Name)).Style(fillWidth, oneLine, style.FontSize(theme.FontBase), style.TextColor(p.TextMuted))
 		})
-		ui.Column().Style(fillWidth, style.Gap(4)).Children(func() {
+		ui.Column().Style(fillWidth, style.Gap(4), style.When(compact, style.Gap(2))).Children(func() {
 			ui.Row().Style(fillWidth, style.Align(style.Center), style.Height(32), style.MarginTop(4), style.MarginBottom(4), style.PaddingX(3), style.Gap(4)).Children(func() {
 				ui.Text(func() string { return f.month.Get().Format("January 2006") }).Style(grow, style.FontSize(theme.FontMD), style.TextColor(p.TextPrimary))
 				uikit.ActionIcon(icons.ChevronLeft, p, uikit.ActionIconProps{Title: "Previous month", Disabled: func() bool { return !f.month.Get().After(today.Get()) }}).OnClick(func() { f.month.Set(f.month.Peek().AddDate(0, -1, 0)) })
 				uikit.ActionIcon(icons.ChevronRight, p, uikit.ActionIconProps{Title: "Next month"}).OnClick(func() { f.month.Set(f.month.Peek().AddDate(0, 1, 0)) })
 			})
-			ui.Row().Style(fillWidth, style.Height(32), style.Align(style.Center)).Children(func() {
+			ui.Row().Style(fillWidth, style.Height(32), style.When(compact, style.Height(20)), style.Align(style.Center)).Children(func() {
 				for _, s := range []string{"S", "M", "T", "W", "T", "F", "S"} {
 					ui.Text(s).Style(grow, style.Basis(0), style.TextAlign(style.Center), style.FontSize(theme.FontXS), style.TextColor(p.TextMuted))
 				}
@@ -145,7 +145,7 @@ func (v *view) threadSnoozeDialog() {
 							past := func() bool { return day.Before(today.Get()) }
 							ui.Row().Style(grow, style.Basis(0), centered).Children(func() {
 								btn := ui.ButtonBase().Label(day.Format("2006-01-02")).Disabled(past).Selected(selected).Style(
-									size(32, 32), centered, style.Radius(theme.RadiusMD), pointer, hoverFill(p.BgHover),
+									size(32, 32), style.When(compact, style.Height(24)), centered, style.Radius(theme.RadiusMD), pointer, hoverFill(p.BgHover),
 									style.When(func() bool { return day.Equal(today.Get()) }, style.BorderColor(p.TextMuted.Alpha(.6)), style.BorderWidth(1)),
 									style.When(selected, fill(p.Solid)), style.Checked(style.Background(p.Solid), style.TextColor(p.SolidText)))
 								cells[day.Day()] = btn
