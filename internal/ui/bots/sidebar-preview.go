@@ -13,10 +13,10 @@ import (
 )
 
 type botPreview struct {
-	id, name, status  string
-	face              face
-	pinned, attention bool
-	waiting           int
+	id, name, status           string
+	face                       face
+	pinned, attention, running bool
+	waiting                    int
 }
 
 func (e sidebarEntry) preview() botPreview {
@@ -31,7 +31,7 @@ func (e sidebarEntry) preview() botPreview {
 	case e.bot.Paused:
 		status = "Paused"
 	}
-	return botPreview{id: e.bot.ID, name: e.bot.Name, status: status, face: faceOf(e.bot), pinned: e.pin >= 0, attention: e.attention, waiting: e.waiting}
+	return botPreview{id: e.bot.ID, name: e.bot.Name, status: status, face: faceOf(e.bot), pinned: e.pin >= 0, attention: e.attention, running: e.running, waiting: e.waiting}
 }
 
 // The anchor and the popup are separate hit targets. Allow enough time to
@@ -83,7 +83,7 @@ func (v *view) previewCard(anchor ui.Element, id string, get func() botPreview, 
 			delete(d.folded, "Needs you")
 		}
 		ui.OnCleanup(func() { overPanel = false })
-		panel.Key("bot-preview-"+id).OnHover(func(in bool) { overPanel = in; hover() }).Style(style.Padding(12), style.Gap(7), style.Background(p.BgPanel))
+		panel.Key("bot-preview-"+id).OnHover(func(in bool) { overPanel = in; hover() }).Style(style.Padding(12), style.Gap(9), style.Background(p.BgPanel))
 		ui.Row().Style(fill, style.Align(style.Center), style.Gap(9)).Children(func() {
 			v.botFace(func() face { return get().face }, 40).Style(style.Radius(theme.RadiusMD))
 			ui.Column().Style(grow, style.Gap(3)).Children(func() {
@@ -91,7 +91,18 @@ func (v *view) previewCard(anchor ui.Element, id string, get func() botPreview, 
 					ui.Icon(func() *ui.SVG { return choose(bot.bot().MachineID == "", icons.Desktop, icons.Server) }).Style(square(12), style.TextColor(p.TextMuted))
 					ui.Text(func() string { return get().name }).Style(grow, oneLine, semibold, style.FontSize(theme.FontBase), style.TextColor(p.TextPrimary))
 				})
-				ui.Text(func() string { return get().status }).Style(v.small(p.TextMuted), style.When(func() bool { return get().attention }, style.TextColor(p.Warning)))
+				ui.Row().Style(style.Align(style.Center), style.Gap(5)).Children(func() {
+					ui.Box().Style(square(8), style.Radius(4), style.BorderWidth(1), style.BorderColor(p.TextMuted))
+					ui.Text(func() string {
+						if bot.bot().Paused {
+							return "Paused"
+						}
+						if get().running {
+							return "Working"
+						}
+						return "Idle"
+					}).Style(v.small(p.TextMuted))
+				})
 			})
 			ui.Show(func() bool { return get().pinned }, func() { ui.Icon(icons.Pin).Style(square(14), style.TextColor(p.TextMuted)) })
 			v.panelIcon("Open bot home", icons.House, func() { showHome(false) })
@@ -128,7 +139,23 @@ func (v *view) previewCard(anchor ui.Element, id string, get func() botPreview, 
 					uikit.Button("View", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, TrailingIcon: icons.ArrowRight}).
 						Key("bot-preview-view-" + id).OnClick(func() { v.change(func() { showHome(true) }) })
 				})
-				bot.pendingPreview(showHome, closeCard)
+				itemsOnly := func() bool {
+					v.s.Rev.Track()
+					return get().waiting > 1 && get().waiting == v.s.NeedsYou(id)
+				}
+				expanded := ui.NewSignal(false)
+				ui.Show(itemsOnly, func() {
+					summary := func() string { return fmt.Sprintf("%d items flagged for you", get().waiting) }
+					ui.ButtonBase().Label(summary).Style(fill, style.Cursor(style.CursorPointer), v.hoverFill(), style.Radius(theme.RadiusSM)).
+						OnClick(func() { expanded.Set(!expanded.Peek()) }).Children(func() {
+						ui.Row().Style(fill, style.Gap(6), style.Align(style.Center), style.Padding(3, 0)).Children(func() {
+							ui.Icon(icons.Layers).Style(square(12), style.TextColor(p.TextSecondary))
+							ui.Text(summary).Style(grow, oneLine, v.small(p.TextSecondary))
+							ui.Icon(chevron(expanded.Get)).Style(square(12), style.TextColor(p.TextMuted))
+						})
+					})
+				})
+				ui.Show(func() bool { return !itemsOnly() || expanded.Get() }, func() { bot.pendingPreview(showHome, closeCard) })
 			})
 		})
 	}, place)

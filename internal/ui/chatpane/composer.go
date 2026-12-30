@@ -305,6 +305,10 @@ func (v *view) renderMessageField() {
 		return s.agentLabel(s.f.agentID)
 	})
 	var picker *uikit.MentionPicker
+	minLines := 2
+	if v.post == nil && ui.Untrack(v.bot.Get) != "" {
+		minLines = 5
+	}
 	field := ui.TextAreaBufferBase(s.composer).Placeholder(func() string {
 		bot := v.bot.Get()
 		switch {
@@ -313,12 +317,14 @@ func (v *view) renderMessageField() {
 		case v.working.Get():
 			return "Send a message to run after this turn…"
 		case bot != "":
-			// Orca's bot placeholder also offers "@ or /"; this composer has neither menu.
+			if cb.Mentions != nil {
+				return "Ask anything or @mention a bot"
+			}
 			return "Ask anything"
 		}
 		return "Ask " + name.Get() + " anything"
 	}).
-		Lines(2, 10).
+		Lines(minLines, 10).
 		OnTextKey(func(k ui.TextKey) bool {
 			if picker != nil && picker.Key(k.Key, k.Mods) {
 				return true

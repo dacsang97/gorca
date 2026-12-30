@@ -73,7 +73,7 @@ func (v *view) sidebarCard(c sidebarCard, ago clock) ui.Element {
 					ui.Column().Style(grow).Children(func() {
 						ui.Row().Style(fill, style.Height(20), style.Align(style.Center), style.Gap(6)).Children(func() {
 							if c.pinned != nil {
-								ui.Show(c.pinned, func() { ui.Icon(icons.Pin).Style(square(12), style.TextColor(p.TextMuted)) })
+								ui.Show(c.pinned, func() { ui.Icon(icons.Pin).Style(square(11), style.TextColor(p.TextMuted)) })
 							}
 							ui.Text(c.name).Style(grow, oneLine, style.FontSize(theme.FontBase), medium, style.TextColor(p.TextSecondary),
 								style.When(c.current, semibold, style.TextColor(p.TextPrimary)), style.GroupHover(style.TextColor(p.TextPrimary)))

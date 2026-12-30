@@ -246,7 +246,7 @@ func (v *view) list(active func() bool) {
 			list := rows.Get()
 			return len(list) > 0 && list[0].bot.pinned
 		}, func() {
-			ui.Text("Pinned").Style(v.small(v.p.TextMuted), medium, style.Padding(5, 8))
+			ui.Text("Pinned").Style(v.small(v.p.TextMuted), medium, style.Padding(10, 10, 6, 10))
 		})
 		ui.ForStore(rows, func(r listRow) string { return r.key }, func(row *ui.Store[listRow]) {
 			key := row.Peek().key

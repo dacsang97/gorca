@@ -52,11 +52,15 @@ func TestSidebarPinOrder(t *testing.T) {
 }
 
 func TestSidebarHoverNeedsYou(t *testing.T) {
-	for _, mode := range []string{"row", "face", "item", "chat"} {
+	for _, mode := range []string{"row", "face", "item", "chat", "items-only"} {
 		t.Run(mode, func(t *testing.T) {
 			s := NewState()
 			s.SetBots([]Bot{{ID: "a", Name: "Atlas", Avatar: "mascot:E1"}, {ID: "b", Name: "Scout", Avatar: "mascot:A1"}})
 			s.Details["b"] = &Detail{Chats: []Chat{{ID: "chat", Title: "Release checklist", NeedsReply: true, Ask: ChatAsk{Text: "Ship today?"}}}, Items: []Item{{Number: 1, Title: "Review notes", Status: "needs_you"}, {Number: 2, Title: "Background work", Status: "working"}}}
+			if mode == "items-only" {
+				s.Details["b"].Chats = nil
+				s.Details["b"].Items[1].Status = "needs_you"
+			}
 			s.Folded = mode == "face"
 			s.Collapsed = map[string]bool{"a": true, "b": true}
 			s.Panel.own(choose(s.Folded, "b", "a"))
@@ -78,8 +82,17 @@ func TestSidebarHoverNeedsYou(t *testing.T) {
 				t.Fatal(err, tt.Texts())
 			}
 			settle(tt)
-			if active || !tt.HasText("2 pending") || !tt.HasText("Needs you") || !tt.HasText("Scout") {
+			if active || !tt.HasText("2 pending") || !tt.HasText(choose(mode == "items-only", "Idle", "Working")) || !tt.HasText("Scout") {
 				t.Fatal(tt.Texts())
+			}
+			if mode == "items-only" {
+				clicker(t, tt)("2 items flagged for you")
+				clicker(t, tt)("#2 Background work")
+				if s.SelectedID != "b" || s.Panel.item != 2 || !s.Collapsed["b"] {
+					t.Fatal(tt.Texts())
+				}
+				checkReactive(t, tt)
+				return
 			}
 			if mode == "item" || mode == "chat" {
 				s.Details["b"].Items[0].Title = "Updated notes"

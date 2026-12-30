@@ -259,7 +259,9 @@ func (v *view) itemPage(number int) {
 			return false
 		}).
 		Children(func() {
-			v.itemNavBar(number, loadEvents)
+			details := ui.NewSignal(false)
+			compact := func() bool { return item().Status == "needs_you" && len(item().Questions) > 0 }
+			v.itemNavBar(number, loadEvents, compact, details)
 			v.itemStickyHeader(item, number)
 			theme.HDivider(p.BorderSubtle)
 
@@ -271,17 +273,6 @@ func (v *view) itemPage(number int) {
 						ui.Column().Style(fill, style.Padding(4, 16, 16, 16), style.Gap(8)).Children(func() {
 							v.itemDescriptionBlock(item, number, func() { following.Set(false) })
 							v.itemStatusCallout(item, v.cb.LoadItemEvents != nil)
-							details := ui.NewSignal(false)
-							compact := func() bool { return item().Status == "needs_you" && len(item().Questions) > 0 }
-							ui.Show(compact, func() {
-								ui.ButtonBase().Label("Item details").Style(fill, style.Cursor(style.CursorPointer), style.Radius(theme.RadiusSM), v.hoverFill()).
-									OnClick(func() { details.Set(!details.Peek()) }).Children(func() {
-									ui.Row().Style(style.Align(style.Center), style.Gap(4), style.Padding(2, 4)).Children(func() {
-										ui.Icon(func() *ui.SVG { return choose(details.Get(), icons.ChevronDown, icons.ChevronRight) }).Style(square(12), style.TextColor(p.TextMuted))
-										ui.Text("Details").Style(v.small(p.TextMuted))
-									})
-								})
-							})
 							ui.Show(func() bool { return !compact() || details.Get() }, func() { v.itemMetadataGrid(item) })
 							if v.cb.LoadItemEvents != nil {
 								v.itemActivitySection(item, number, &focusOtherInput)
@@ -317,7 +308,7 @@ func (v *view) itemPage(number int) {
 		})
 }
 
-func (v *view) itemNavBar(number int, reload func()) {
+func (v *view) itemNavBar(number int, reload func(), compact func() bool, details *ui.Signal[bool]) {
 	p, d := v.p, &v.s.Panel
 	home := d.home
 
@@ -328,6 +319,10 @@ func (v *view) itemNavBar(number int, reload func()) {
 		}
 		v.panelIcon(back, icons.ArrowLeft, home)
 		ui.Text(title).Style(grow, oneLine, style.FontSize(theme.FontSM), medium, style.FontFeatures("tnum"), style.TextColor(p.TextSecondary)).Tooltip(title)
+		ui.Show(compact, func() {
+			uikit.ActionIcon(icons.ListFilter, p, uikit.ActionIconProps{Title: "Item details", Tooltip: "Item details", Active: details.Get, BoxSize: theme.ControlSM, GlyphSize: 15}).
+				OnClick(func() { details.Set(!details.Peek()) })
+		})
 
 		if v.cb.LoadItemEvents != nil {
 			loading := v.read(func() bool { return d.activity != nil && d.activity.loading })
@@ -782,10 +777,10 @@ func (v *view) renderNeedsYouTag() {
 		style.Align(style.Center),
 		style.NoShrink(true),
 		style.Radius(9),
-		style.Background(p.Warning.Alpha(0.14)),
+		style.Background(p.AgentQuestion.Alpha(0.12)),
 	).Children(func() {
-		ui.Box().Style(square(6), style.Radius(3), style.Background(p.Warning))
-		ui.Text("Needs you").Style(style.FontSize(10), semibold, style.TextColor(p.Warning), style.SingleLine(true))
+		ui.Box().Style(square(6), style.Radius(3), style.Background(p.AgentQuestion))
+		ui.Text("Needs you").Style(style.FontSize(theme.FontXS), medium, style.TextColor(p.TextPrimary), style.SingleLine(true))
 	})
 }
 

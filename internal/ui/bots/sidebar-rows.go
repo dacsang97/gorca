@@ -106,7 +106,7 @@ func (s *State) sidebarActivity(entry sidebarEntry) (string, int64, standing) {
 			}
 		}
 	}
-	if entry.waiting > 0 {
+	if entry.waiting > 0 && at == 0 {
 		var title string
 		var latest int64
 		for _, it := range s.Detail(b.ID).Items {

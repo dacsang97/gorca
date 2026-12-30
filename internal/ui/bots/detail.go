@@ -47,7 +47,7 @@ type DetailPanel struct {
 }
 
 func newDetailPanel() DetailPanel {
-	return DetailPanel{split: ui.NewSignal[float32](32), strip: tabstrip.NewState()}
+	return DetailPanel{split: ui.NewSignal[float32](33.5), strip: tabstrip.NewState()}
 }
 
 // own makes the panel owner's: a bot's id, or "group:" and a group's. Another owner starts afresh.
