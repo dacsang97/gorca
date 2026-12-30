@@ -34,7 +34,7 @@ func RenderFull(s *State, cb Callbacks) {
 // RenderDialogs makes the dialogs the sidebar opens, once for a window: they
 // stay while it collapses.
 func RenderDialogs(s *State, cb Callbacks) {
-	v := &view{s: s, cb: cb, p: cb.Palette}
+	v := newDialogView(s, cb, true)
 	v.renderNewSpaceDialog()
 	v.renderRemoveDialog()
 	v.renderRenameDialog()

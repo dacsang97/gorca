@@ -179,7 +179,7 @@ func (d *projectMembersDialog) renderRepositoryPicker(p theme.Palette, browse, r
 					Disabled:    d.isBusy,
 					Grow:        true,
 				}).OnSubmit(confirm)
-				if d.canBrowse && browse != nil {
+				if browse != nil {
 					uikit.Button("Browse…", p, uikit.ButtonProps{Variant: uikit.BtnDefault, Disabled: d.isBusy}).OnClick(func() {
 						if !d.busy {
 							browse()

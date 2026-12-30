@@ -22,6 +22,7 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/editorpane"
 	"github.com/dacsang97/gorca/internal/ui/explorer"
 	"github.com/dacsang97/gorca/internal/ui/gitpane"
+	"github.com/dacsang97/gorca/internal/ui/hostbrowser"
 	"github.com/dacsang97/gorca/internal/ui/pairing"
 	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/settings"
@@ -186,8 +187,8 @@ type App struct {
 	projectDialog    *projectMembersDialog
 	discovery        projectDiscovery
 	discoveryRunning atomic.Bool
-	AddPathModalOpen *ui.Signal[bool]
-	AddPathInput     *ui.Signal[string]
+	addProject       *addProjectDialog
+	hostBrowser      *hostbrowser.Browser
 	sshHosts         *sshHostsState
 	terminalRename   terminalRenameState
 
@@ -281,48 +282,48 @@ func NewApp(store *state.Store, sup *orcad.Supervisor, layoutPath string) *App {
 		layout = splittree.NewDefaultLayout()
 	}
 	return &App{
-		Store:            store,
-		Supervisor:       sup,
-		Layout:           layout,
-		LayoutPath:       layoutPath,
-		BaseLayoutPath:   layoutPath,
-		Sidebar:          sidebar.NewState(),
-		Automations:      automations.NewState(),
-		Bots:             bots.NewState(),
-		activeSection:    apprail.SectionWorkspaces,
-		Explorer:         explorer.NewTreeState(),
-		Search:           explorer.NewSearchState(),
-		GitPanel:         gitpane.NewPanelState(),
-		settings:         settings.NewState(),
-		Pairing:          pairing.NewState(),
-		RightTab:         RightTabFiles,
-		Palette:          command.NewState(),
-		workspaceTabs:    tabstrip.NewState(),
-		workbenchFocus:   ui.NewSignal(false),
-		peek:             newPeekState(),
-		botsMeta:         botsMeta{files: newBotFilesPanel()},
-		chatStatuses:     make(map[string]chatStatus),
-		AddPathModalOpen: ui.NewSignal(false),
-		AddPathInput:     ui.NewSignal(""),
-		sshHosts:         newSSHHostsState(),
-		terminalRename:   terminalRenameState{name: ui.NewSignal(""), open: ui.NewSignal(false)},
-		Migration:        &MigrationModalState{},
-		Browsers:         make(map[string]*browserpane.State),
-		Chats:            make(map[string]*chatpane.SessionState),
-		Docs:             make(map[string]*editorpane.DocState),
-		docLoads:         make(map[string]*editorDocLoad),
-		Diffs:            make(map[string]*gitpane.DiffReviewState),
-		Comments:         make(map[string][]gitpane.ReviewComment),
-		chatCancels:      make(map[string]context.CancelFunc),
-		chatClients:      make(map[string]*orcarpc.Client),
-		chatMachines:     make(map[string]string),
-		editorMachines:   make(map[*editorpane.DocState]string),
-		botClients:       make(map[string]*orcarpc.Client),
-		botDialWait:      make(map[string]*sync.Mutex),
-		remoteLaunchers:  make(map[*orcarpc.Client]*launcherHost),
-		availStreams:     make(map[*orcarpc.Client]context.CancelFunc),
-		wakingTabs:       make(map[string]bool),
-		machineRefresh:   make(chan struct{}, 1),
+		Store:           store,
+		Supervisor:      sup,
+		Layout:          layout,
+		LayoutPath:      layoutPath,
+		BaseLayoutPath:  layoutPath,
+		Sidebar:         sidebar.NewState(),
+		Automations:     automations.NewState(),
+		Bots:            bots.NewState(),
+		activeSection:   apprail.SectionWorkspaces,
+		Explorer:        explorer.NewTreeState(),
+		Search:          explorer.NewSearchState(),
+		GitPanel:        gitpane.NewPanelState(),
+		settings:        settings.NewState(),
+		Pairing:         pairing.NewState(),
+		RightTab:        RightTabFiles,
+		Palette:         command.NewState(),
+		workspaceTabs:   tabstrip.NewState(),
+		workbenchFocus:  ui.NewSignal(false),
+		peek:            newPeekState(),
+		botsMeta:        botsMeta{files: newBotFilesPanel()},
+		chatStatuses:    make(map[string]chatStatus),
+		addProject:      newAddProjectDialog(),
+		hostBrowser:     hostbrowser.New(),
+		sshHosts:        newSSHHostsState(),
+		terminalRename:  terminalRenameState{name: ui.NewSignal(""), open: ui.NewSignal(false)},
+		Migration:       &MigrationModalState{},
+		Browsers:        make(map[string]*browserpane.State),
+		Chats:           make(map[string]*chatpane.SessionState),
+		Docs:            make(map[string]*editorpane.DocState),
+		docLoads:        make(map[string]*editorDocLoad),
+		Diffs:           make(map[string]*gitpane.DiffReviewState),
+		Comments:        make(map[string][]gitpane.ReviewComment),
+		chatCancels:     make(map[string]context.CancelFunc),
+		chatClients:     make(map[string]*orcarpc.Client),
+		chatMachines:    make(map[string]string),
+		editorMachines:  make(map[*editorpane.DocState]string),
+		botClients:      make(map[string]*orcarpc.Client),
+		botDialWait:     make(map[string]*sync.Mutex),
+		remoteLaunchers: make(map[*orcarpc.Client]*launcherHost),
+		availStreams:    make(map[*orcarpc.Client]context.CancelFunc),
+		wakingTabs:      make(map[string]bool),
+		machineRefresh:  make(chan struct{}, 1),
 	}
 }
 

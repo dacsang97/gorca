@@ -1,14 +1,11 @@
 package shell
 
 import (
-	"strings"
-
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/ui/apprail"
 	"github.com/dacsang97/gorca/internal/ui/automations"
 	"github.com/dacsang97/gorca/internal/ui/bots"
 	"github.com/dacsang97/gorca/internal/ui/explorer"
-	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/pairing"
 	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/settings"
@@ -295,8 +292,9 @@ func (a *App) renderOverlays(p theme.Palette) {
 	ui.Show(func() bool { a.Bots.Rev.Track(); return a.Bots.Bundle != nil }, func() { bots.RenderBundle(a.Bots, a.botsCallbacks(p)) })
 	items := ui.NewMemoFunc(func() []command.Item { return a.commandPaletteItems(a.snapshot()) }, sameSlice[command.Item])
 	command.Palette(a.Palette, items, func(id string) { a.dispatchCommand(id, a.Store.Snapshot()) })
-	a.renderAddPathModal(p)
 	a.renderProjectMembers(p)
+	a.renderAddProject(p)
+	a.hostBrowser.Render(p)
 	a.renderMigrationModal(p)
 	a.renderUpdateNotices(p)
 	a.renderTerminalRename(p)
@@ -376,34 +374,5 @@ func (a *App) workspaceShortcuts() {
 	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyEnter, func() {
 		a.Layout.ToggleZoom(a.Layout.FocusedPaneID)
 		a.layoutChanged()
-	})
-}
-
-func (a *App) renderAddPathModal(p theme.Palette) {
-	path := func() string { return strings.TrimSpace(a.AddPathInput.Get()) }
-	submit := func() {
-		dir := strings.TrimSpace(a.AddPathInput.Peek())
-		if dir == "" {
-			return
-		}
-		a.AddPathModalOpen.Set(false)
-		a.AddPathInput.Set("")
-		go a.addProjectFolder(dir)
-	}
-	uikit.Modal(a.AddPathModalOpen, p, uikit.ModalProps{
-		Title:      "Open Project Folder",
-		Subtitle:   "Enter an absolute path to a local git repository or directory.",
-		Width:      460,
-		OkText:     "Open Folder",
-		OkDisabled: func() bool { return path() == "" },
-		OnOk:       submit,
-	}, func() {
-		uikit.Field("Directory path", "", nil, p, func() {
-			uikit.Input(a.AddPathInput, p, uikit.InputProps{
-				Label:       "Directory path",
-				Placeholder: "/Users/you/code/my-project",
-				Prefix:      icons.Folder,
-			}).OnSubmit(submit)
-		})
 	})
 }

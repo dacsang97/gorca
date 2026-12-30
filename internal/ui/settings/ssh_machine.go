@@ -24,7 +24,7 @@ func (v *view) sshMachine(t orcarpc.SSHTarget) machine {
 	}
 	switch t.ConnectionStatus {
 	case orcarpc.SSHConnecting:
-		m.status = sshPhase(t)
+		m.status = SSHPhase(t)
 	case orcarpc.SSHReconnecting:
 		m.status = "Reconnecting…"
 	case orcarpc.SSHConnected:
@@ -47,7 +47,8 @@ func (v *view) sshMachine(t orcarpc.SSHTarget) machine {
 	return m
 }
 
-func sshPhase(t orcarpc.SSHTarget) string {
+// SSHPhase words how far connecting a host is.
+func SSHPhase(t orcarpc.SSHTarget) string {
 	switch t.Phase {
 	case orcarpc.SSHPhaseDeploying:
 		return "Setting up GOrca on the host… " + strconv.Itoa(t.Progress) + "%"

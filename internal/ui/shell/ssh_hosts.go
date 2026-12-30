@@ -141,16 +141,20 @@ func (a *App) readSSHHosts() (targets []orcarpc.SSHTarget, err error) {
 }
 
 func (a *App) showSSHHosts(targets []orcarpc.SSHTarget, connected []string) {
-	mygo.RunOnMain(func() {
+	a.postUI(func() {
 		if !reflect.DeepEqual(a.settings.SSHTargets, targets) {
 			a.settings.SSHTargets = targets
-			a.invalidateSettings()
+			a.InvalidateViews() // Settings and the host pickers show them.
 		}
 		a.showSSHPrompt(targets)
 		if len(connected) > 0 {
 			go a.refreshRemoteServers()
 			for _, id := range connected {
-				a.retryMachineConnection(id)
+				// Each watch first finds the hosts that were connected all along. Connecting
+				// again to the one in use would drop its terminals.
+				if !a.isActiveMachine(id) || !a.Store.Snapshot().Runtime.Connected {
+					a.retryMachineConnection(id)
+				}
 			}
 		}
 	})

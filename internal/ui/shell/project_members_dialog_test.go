@@ -158,7 +158,6 @@ func TestProjectMembersDialogFormRequirementsAndDetachCopy(t *testing.T) {
 
 func TestProjectMembersDialogBrowseRescanAndCancel(t *testing.T) {
 	d := newProjectMembersDialog("add", state.Project{Name: "Parent", Path: "/repos/parent"})
-	d.canBrowse = true
 	d.selected = map[string]bool{}
 	var browses, rescans, submits int
 	tester := ui.NewTester(func() {

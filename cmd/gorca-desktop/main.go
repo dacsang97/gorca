@@ -773,7 +773,7 @@ func main() {
 		}
 	}
 	app.OnActivateMachine = func(request shell.MachineActivation) {
-		targetID, spaceID, project := request.MachineID, request.SpaceID, request.Project
+		targetID, spaceID := request.MachineID, request.SpaceID
 		if pending != nil {
 			// More clicks in the same destination only change the final tab.
 			if pending.request.Agent != nil && request.Agent != nil && pending.request.MachineID == targetID && pending.request.SpaceID == spaceID {
@@ -801,25 +801,6 @@ func main() {
 				target, err = next.client.WorktreeShow(swCtx, spaceID)
 				if err == nil && (target == nil || target.ID == "" || target.ArchivedFlag()) {
 					err = errors.New("Space is no longer available on that machine")
-				}
-			}
-			if err == nil && project != nil {
-				repos, listErr := next.client.RepoList(swCtx)
-				if listErr != nil {
-					err = listErr
-				} else {
-					var found bool
-					for _, repo := range repos {
-						if repo.ID == project.ID {
-							fresh := *project
-							fresh.Name, fresh.Path, fresh.Kind = repo.Label(), repo.Path, repo.Kind
-							project, found = &fresh, true
-							break
-						}
-					}
-					if !found {
-						err = errors.New("Project is no longer available on that machine")
-					}
 				}
 			}
 			mygo.RunOnMain(func() {
@@ -862,9 +843,7 @@ func main() {
 				app.SetSettingsRemote(targetID)
 				next.status.Connected = true
 				store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: next.status})
-				request := switching.request
-				request.Project = project
-				app.SetMachineClient(next.activate(), request, target)
+				app.SetMachineClient(next.activate(), switching.request, target)
 				if next.stopEvents == nil {
 					subscribeRuntime(next)
 				}

@@ -307,7 +307,9 @@ func (l *projectList) header() {
 		},
 		Actions: func() {
 			l.activityBell()
-			l.newWorkspaceMenu()
+			if l.cb.OnOpenMachineProject != nil || l.cb.OnCreateSpace != nil {
+				uikit.HeaderIcon(icons.Plus, p, uikit.ActionIconProps{Title: "New workspace"}).OnClick(l.startNewSpace)
+			}
 		},
 	})
 }
@@ -335,41 +337,12 @@ func (l *projectList) collapseAllProjects() {
 	})
 }
 
-// newWorkspaceMenu picks the project a new workspace starts in.
-func (l *projectList) newWorkspaceMenu() {
-	st, p, cb := l.s, l.p, l.cb
-	if cb.OnOpenMachineProject == nil && cb.OnCreateSpace == nil {
-		return
-	}
-	btn := uikit.HeaderIcon(icons.Plus, p, uikit.ActionIconProps{Title: "New workspace", Active: st.newWorkspaceMenu.Get})
-	btn.OnClick(func() { st.newWorkspaceMenu.Set(!st.newWorkspaceMenu.Peek()) })
-	ui.PopoverBase(btn, st.newWorkspaceMenu, func(panel ui.Element) {
-		uikit.StyleMenuPopup(panel, 240, p)
-		ui.ScrollView().Style(fillWidth, style.Height(220)).Children(func() {
-			ui.For(l.projectChoices, func(c projectChoice) string { return c.key }, func(c projectChoice) {
-				scopeRow(c.label, c.label, icons.Folder, nil, false, p).OnClick(func() {
-					st.newWorkspaceMenu.Set(false)
-					if project, ok := l.project(c.machineID, c.projectID); ok {
-						l.openNewSpace(c.machineID, project)
-					}
-				})
-			})
-			if cb.OnBrowseProject != nil {
-				scopeRow("Add project", "Add project folder", icons.FolderPlus, nil, false, p).OnClick(func() {
-					st.newWorkspaceMenu.Set(false)
-					cb.OnBrowseProject()
-				})
-			}
-		})
-	})
-}
-
 // openNewSpace starts a workspace in project, in the shell's form where it has one.
 func (v *view) openNewSpace(machineID string, project state.Project) {
 	if v.cb.OnOpenMachineProject != nil {
 		v.cb.OnOpenMachineProject(machineID, project)
 	} else {
-		v.s.OpenNewSpace(project)
+		v.s.OpenNewSpace(machineID, project)
 	}
 }
 

@@ -49,6 +49,6 @@ func renderSidebarFooter(s *State, snap state.Snapshot, cb Callbacks) {
 	newView(s, withSnap(snap, cb), false).footer()
 }
 
-func renderNewSpaceDialog(s *State, cb Callbacks) { newView(s, cb, false).renderNewSpaceDialog() }
+func renderNewSpaceDialog(s *State, cb Callbacks) { RenderDialogs(s, cb) }
 
 func center(r ui.Rect) ui.Point { return ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2} }

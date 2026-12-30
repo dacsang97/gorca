@@ -870,54 +870,8 @@ func (c catalog) dispatchFilesExtra(ctx context.Context, principal *paired.Princ
 		return c.dispatchFileContentSearch(ctx, req)
 
 	case "files.browseServerDir":
-		var p struct {
-			Path         string `json:"path"`
-			MarkGitRepos bool   `json:"markGitRepos"`
-		}
-		_ = json.Unmarshal(req.Params, &p)
-		target := strings.TrimSpace(p.Path)
-		if target == "" {
-			if home, err := os.UserHomeDir(); err == nil {
-				target = home
-			} else {
-				target = "."
-			}
-		}
-		abs, err := filepath.Abs(target)
-		if err != nil {
-			return nil, rpcError("invalid_argument", "Invalid directory path"), true
-		}
-		ents, err := os.ReadDir(abs)
-		if err != nil {
-			return nil, fileFailure(err), true
-		}
-		type serverEntry struct {
-			Name        string `json:"name"`
-			Path        string `json:"path"`
-			IsDirectory bool   `json:"isDirectory"`
-			IsGitRepo   bool   `json:"isGitRepo,omitempty"`
-		}
-		out := make([]serverEntry, 0, min(len(ents), 500))
-		for i, e := range ents {
-			if i >= 500 {
-				break
-			}
-			full := filepath.Join(abs, e.Name())
-			isDir := e.IsDir()
-			if e.Type()&fs.ModeSymlink != 0 {
-				if st, sErr := os.Stat(full); sErr == nil {
-					isDir = st.IsDir()
-				}
-			}
-			isGit := false
-			if isDir && p.MarkGitRepos {
-				if _, gErr := os.Stat(filepath.Join(full, ".git")); gErr == nil {
-					isGit = true
-				}
-			}
-			out = append(out, serverEntry{Name: e.Name(), Path: full, IsDirectory: isDir, IsGitRepo: isGit})
-		}
-		return map[string]any{"path": abs, "entries": out}, nil, true
+		result, rpcErr := browseServerDir(req.Params)
+		return result, rpcErr, true
 
 	case "files.formatText":
 		var p struct {

@@ -26,7 +26,6 @@ type State struct {
 	threadDisplayOpen         *ui.Signal[bool]
 	threadPickerOpen          *ui.Signal[bool]
 	threadPickerQuery         *ui.Signal[string]
-	newWorkspaceMenu          *ui.Signal[bool]
 	optionsPage, projectQuery *ui.Signal[string]
 	// filterCursor is the row the filter field's arrows are on.
 	filterCursor *ui.Signal[int]
@@ -62,16 +61,7 @@ type State struct {
 	scopeOpen  *ui.Signal[bool]
 	resources  resourceManager
 
-	newSpaceOpen    *ui.Signal[bool]
-	newSpaceProject state.Project
-	newSpaceName    *ui.Signal[string]
-	newSpaceBase    *ui.Signal[string]
-	newSpaceMode    *ui.Signal[int]
-	createPending   bool
-	createError     string
-	draftID         uint64
-	branchMenu      *ui.Signal[bool]
-	baseBranches    []string
+	newSpace newSpaceForm
 
 	paths pathIndex
 
@@ -90,7 +80,6 @@ func NewState() *State {
 		threadDisplayOpen: ui.NewSignal(false),
 		threadPickerOpen:  ui.NewSignal(false),
 		threadPickerQuery: ui.NewSignal(""),
-		newWorkspaceMenu:  ui.NewSignal(false),
 		optionsPage:       ui.NewSignal(""),
 		projectQuery:      ui.NewSignal(""),
 		filterCursor:      ui.NewSignal(0),
@@ -101,43 +90,7 @@ func NewState() *State {
 		machineRename:     uikit.NewMachineRename(),
 		scopeOpen:         ui.NewSignal(false),
 		resources:         newResourceManager(),
-		newSpaceOpen:      ui.NewSignal(false),
-		newSpaceName:      ui.NewSignal(""),
-		newSpaceBase:      ui.NewSignal(""),
-		newSpaceMode:      ui.NewSignal(0),
-		branchMenu:        ui.NewSignal(false),
-	}
-}
-
-// OpenNewSpace opens a fresh form, defaulting to the shared project directory.
-func (s *State) OpenNewSpace(project state.Project) {
-	s.draftID++
-	s.newSpaceProject = project
-	s.newSpaceName.Set("")
-	s.newSpaceBase.Set("")
-	s.newSpaceMode.Set(0)
-	s.createPending = false
-	s.createError = ""
-	s.baseBranches = nil
-	s.branchMenu.Set(false)
-	s.Rev.Touch()
-	s.newSpaceOpen.Set(true)
-}
-
-// CloseNewSpace drops the form, also when switching projects or execution
-// hosts: what it was creating no longer answers to it. The form keeps what it
-// shows while it fades out, and OpenNewSpace starts the next one afresh.
-func (s *State) CloseNewSpace() {
-	s.draftID++
-	s.branchMenu.Set(false)
-	s.newSpaceOpen.Set(false)
-}
-
-// SetBaseBranches ignores results for a project whose form has closed.
-func (s *State) SetBaseBranches(repoID string, branches []string) {
-	if s.newSpaceOpen.Peek() && s.newSpaceProject.ID == repoID {
-		s.baseBranches = branches
-		s.Rev.Touch()
+		newSpace:          newNewSpaceForm(),
 	}
 }
 
@@ -152,7 +105,6 @@ func (s *State) FocusFilter() {
 
 func (s *State) SetActivity(on bool) {
 	s.Activity = on
-	s.newWorkspaceMenu.Set(false)
 	s.statusOpen.Set(false)
 	s.optionsOpen.Set(false)
 	s.threadDisplayOpen.Set(false)
