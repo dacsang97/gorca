@@ -1546,7 +1546,7 @@ func (v *view) itemStepper(number int, step func(int)) {
 			}).Key("item-next").OnClick(func() { step(1) })
 		})
 	}, func() {
-		ui.Text("@ to mention").Style(grow, oneLine, style.FontSize(theme.FontXS), style.TextColor(v.p.TextMuted))
+		ui.Box().Style(grow)
 	})
 }
 
@@ -1692,15 +1692,6 @@ func (v *view) itemCommentDock(item func() Item, number int, closePicker *func()
 					})
 				}
 				v.itemStepper(number, step)
-				ui.Show(func() bool {
-					st := item().Status
-					return st != "done" && st != "canceled" && st != "cancelled"
-				}, func() {
-					uikit.Button("Mark done", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, Icon: icons.Check, Disabled: busy}).
-						Key(key + "-done").Style(style.TextColor(p.TextPrimary)).OnClick(func() {
-						v.change(func() { v.setItemStatus(item(), "done", "") })
-					})
-				})
 				uikit.ActionIcon(icons.ArrowUp, p, uikit.ActionIconProps{
 					Variant:   uikit.IconFilled,
 					BoxSize:   30,

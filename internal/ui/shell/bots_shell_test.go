@@ -410,7 +410,7 @@ func TestBotDetailPanelNavigation(t *testing.T) {
 	click("Expand Waiting")
 	check("Watch the release checks")
 	click("Ship 1.2")
-	check("Item #1", "Retry or rewrite?", "Mark done", "Start a chat with Alpha")
+	check("Item #1", "Retry or rewrite?", "Reply to item", "Start a chat with Alpha")
 	snapshot(t, tt, "panel-item")
 	click("Back to bot home")
 	click("Bot settings")

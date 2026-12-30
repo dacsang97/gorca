@@ -1,6 +1,9 @@
 package bots
 
 import (
+	"image/png"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -269,6 +272,16 @@ func TestItemDetailInlineNeedsYouQuickRepliesFoldingAndAutoScroll(t *testing.T) 
 		}
 	}
 
+	if dir := os.Getenv("GORCA_RENDER_SNAPSHOT_DIR"); dir != "" {
+		f, err := os.Create(filepath.Join(dir, "item-live-reply.png"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, tt.Image()); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// 2. Pressing key "1" picks the #1 displayed option (the recommended one!).
 	tt.Key(0, ui.Key1)
 	settle(tt)

@@ -294,6 +294,27 @@ func (v *view) questionsWithOtherFocus(item func() Item, number int, focusOther 
 					ui.OnCleanup(func() { v.toggleAnswer = nil })
 				}
 			}
+			ctx := ui.Current()
+			var stops []ui.Element
+			edit := func(opt orderedQuickReply) {
+				v.change(func() {
+					words := orcarpc.PlainItemLinks(orcarpc.PlainBotMentions(opt.label))
+					if q.Multi {
+						if checked()&(1<<opt.origIdx) == 0 {
+							toggle(opt.origIdx)
+						}
+						words = v.choiceDraft(current, q.index).words
+						delete(d.checkedDrafts, otherKey)
+						delete(d.otherDrafts, otherKey)
+					}
+					delete(d.hideReplyMark, number)
+					if v.answerInBox != nil {
+						v.answerInBox(words)
+						return
+					}
+					v.s.Drafts[commentKey] = strings.TrimSpace(v.s.Drafts[commentKey] + " " + words)
+				})
+			}
 			pick := func(opt orderedQuickReply) {
 				if q.Multi {
 					toggle(opt.origIdx)
@@ -350,11 +371,11 @@ func (v *view) questionsWithOtherFocus(item func() Item, number int, focusOther 
 								style.When(busy, style.Opacity(0.5), style.Cursor(style.CursorNotAllowed)),
 							)
 
-						if optCopy.recommended {
+						if q.Multi {
+							rowBtn.Style(style.When(func() bool { return checked()&(1<<optCopy.origIdx) != 0 }, style.Background(p.FillSecondary)), style.Hover(style.Background(p.FillTertiary)), style.Focused(style.Background(p.FillSecondary)))
+						} else if optCopy.recommended {
 							rowBtn.Style(
 								style.Background(p.BgElevated),
-								style.BorderWidth(1),
-								style.BorderColor(p.Accent.Alpha(0.32)),
 								style.Hover(style.Background(p.FillSecondary)),
 								style.Focused(style.Background(p.FillSecondary)),
 							)
@@ -367,23 +388,26 @@ func (v *view) questionsWithOtherFocus(item func() Item, number int, focusOther 
 							)
 						}
 
-						rowBtn.OnClick(func() { pick(optCopy) })
+						if focusOther != nil {
+							stops = append(stops, rowBtn)
+						}
+						rowBtn.OnClick(func() {
+							if ctx.Modifiers()&(ui.Shift|ui.Alt) != 0 {
+								edit(optCopy)
+								return
+							}
+							pick(optCopy)
+						})
 						rowBtn.ContextMenu(func(m *ui.Menu) {
 							m.Item("Select option").OnClick(func() { pick(optCopy) })
-							m.Item("Edit in comment box").OnClick(func() {
-								v.change(func() {
-									v.s.Drafts[commentKey] = plainLabel
-									if d.hideReplyMark != nil {
-										delete(d.hideReplyMark, number)
-									}
-								})
-							})
+							m.Item("Edit in comment box").OnClick(func() { edit(optCopy) })
 						})
 
 						rowBtn.Children(func() {
 							ui.Row().Style(fill, style.Gap(8), style.Align(style.Start)).Children(func() {
-								renderItemKeycap(keyNum, p)
-								if q.Multi {
+								if !q.Multi {
+									renderItemKeycap(keyNum, p)
+								} else {
 									ui.Row().Style(square(16), centered, style.Radius(4), style.BorderWidth(1), style.BorderColor(p.BorderStrong)).Children(func() {
 										ui.Show(func() bool { return checked()&(1<<optCopy.origIdx) != 0 }, func() {
 											ui.Icon(icons.Check).Style(square(13), style.TextColor(p.TextPrimary))
@@ -395,13 +419,13 @@ func (v *view) questionsWithOtherFocus(item func() Item, number int, focusOther 
 									if optCopy.detail != "" {
 										ui.Text(orcarpc.PlainItemLinks(orcarpc.PlainBotMentions(optCopy.detail))).Style(fill, style.FontSize(theme.FontSM), style.TextColor(p.TextSecondary))
 									}
-									if optCopy.recommended {
-										ui.Row().Style(style.Gap(3), style.Align(style.Center)).Children(func() {
-											ui.Icon(svgStarFilled).Style(square(11), style.TextColor(p.Accent))
-											ui.Text("Suggested").Style(style.FontSize(theme.FontXS), medium, style.TextColor(p.Accent))
-										})
-									}
 								})
+								if optCopy.recommended {
+									ui.Icon(svgStarFilled).Label("Suggested").Tooltip("Suggested").Style(square(14), style.NoShrink(true), style.TextColor(p.Accent))
+								}
+								if q.Multi {
+									renderItemKeycap(keyNum, p)
+								}
 							})
 						})
 					}
@@ -465,7 +489,17 @@ func (v *view) questionsWithOtherFocus(item func() Item, number int, focusOther 
 							Grow:        true,
 						})
 						otherField.OnSubmit(submitOther).Key(otherKey)
+						var navigate func(ui.TextKey) bool
+						if (q.index == 0 || v.cb.OnDecisionReply != nil) && focusOther != nil {
+							*focusOther = func() { otherField.Focus() }
+							if len(stops) > 0 {
+								navigate = quickReplyNavigation(ctx, stops, otherField, otherGetter, busy)
+							}
+						}
 						otherField.OnTextKey(func(k ui.TextKey) bool {
+							if navigate != nil && navigate(k) {
+								return true
+							}
 							if k.Key != ui.KeyEnter || k.Mods&(ui.Shift|ui.Alt) == 0 || otherField.Composing() || v.answerInBox == nil {
 								return false
 							}
@@ -480,9 +514,6 @@ func (v *view) questionsWithOtherFocus(item func() Item, number int, focusOther 
 							})
 							return true
 						})
-						if (q.index == 0 || v.cb.OnDecisionReply != nil) && focusOther != nil {
-							*focusOther = func() { otherField.Focus() }
-						}
 						hasOtherText := v.read(func() bool { return strings.TrimSpace(otherGetter()) != "" })
 						if q.Multi {
 							if len(current.Questions) > 1 && v.cb.OnDecisionReply != nil && len(v.s.decisions[v.decisionScope(current)]) == len(current.Questions)-1 {
@@ -508,6 +539,48 @@ func (v *view) questionsWithOtherFocus(item func() Item, number int, focusOther 
 			v.decisionFooter(item)
 		}
 	})
+}
+
+func quickReplyNavigation(ctx *ui.Context, options []ui.Element, other *ui.TextInputElement, text func() string, busy func() bool) func(ui.TextKey) bool {
+	step := func(dir int) {
+		if busy() || other.Composing() || ctx.FocusTakesText() && !other.Focused() {
+			return
+		}
+		index := slices.IndexFunc(options, func(row ui.Element) bool { return row.Focused() })
+		if other.Focused() {
+			index = len(options)
+		}
+		if index < 0 && dir < 0 {
+			index = 0
+		}
+		next := (index + dir + len(options) + 1) % (len(options) + 1)
+		if next == len(options) {
+			other.Focus()
+			end := utf8.RuneCountInString(text())
+			other.SetTextSelection(end, end)
+			other.ScrollIntoView(ui.ScrollIntoViewOptions{})
+			return
+		}
+		options[next].Focus()
+		options[next].ScrollIntoView(ui.ScrollIntoViewOptions{})
+	}
+	ui.Shortcut(ui.Cmd, ui.KeyDown, func() { step(1) })
+	ui.Shortcut(ui.Cmd, ui.KeyUp, func() { step(-1) })
+	return func(k ui.TextKey) bool {
+		if k.Mods != ui.Cmd || k.Key != ui.KeyUp && k.Key != ui.KeyDown || other.Composing() {
+			return false
+		}
+		dir := choose(k.Key == ui.KeyUp, -1, 1)
+		if ui.Cmd == ui.Super {
+			a, b := other.TextSelection()
+			boundary := choose(dir < 0, 0, utf8.RuneCountInString(text()))
+			if a != boundary || b != boundary {
+				return false
+			}
+		}
+		step(dir)
+		return true
+	}
 }
 
 // itemReply is the owner's comment box, where "@" picks another bot. Its draft and picks stay
