@@ -29,6 +29,7 @@ func (i *botWorkIntro) UnmarshalJSON(data []byte) error {
 	*i = botWorkIntro{code: slices.Contains(topics, "codeWork"), questions: slices.Contains(topics, "questions")}
 	return nil
 }
+
 func (i botWorkIntro) value() any {
 	if i.card {
 		return "card"

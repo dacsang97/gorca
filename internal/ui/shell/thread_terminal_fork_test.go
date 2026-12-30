@@ -30,8 +30,10 @@ func TestThreadTerminalForkConfirmation(t *testing.T) {
 	a.client = newTestLocalClient(t, func(_ context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
 		switch req.Method {
 		case "agentSession.history":
-			return map[string]any{"terminalFork": orcarpc.ChatTerminalFork{SessionID: "s", TabID: "tab", WorktreeID: "wt", Agent: "codex",
-				ProviderSessionID: "thread", Epoch: "epoch", Queue: []string{"q"}}}, nil
+			return map[string]any{"terminalFork": orcarpc.ChatTerminalFork{
+				SessionID: "s", TabID: "tab", WorktreeID: "wt", Agent: "codex",
+				ProviderSessionID: "thread", Epoch: "epoch", Queue: []string{"q"},
+			}}, nil
 		case "terminal.create":
 			creates.Add(1)
 			var p struct {

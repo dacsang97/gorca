@@ -95,17 +95,17 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 	var p struct {
 		orcarpc.TerminalCreateParams
 		TerminalFork   *orcarpc.ChatTerminalFork `json:"terminalFork"`
-		Terminal       string `json:"terminal"`
-		Text           string `json:"text"`
-		Enter          bool   `json:"enter"`
-		Interrupt      bool   `json:"interrupt"`
-		Screen         bool   `json:"screen"`
-		ScrollbackRows int    `json:"scrollbackRows"`
-		Condition      string `json:"condition"`
-		For            string `json:"for"`
-		TimeoutMS      int    `json:"timeoutMs"`
-		Limit          int    `json:"limit"`
-		InputKind      string `json:"inputKind"`
+		Terminal       string                    `json:"terminal"`
+		Text           string                    `json:"text"`
+		Enter          bool                      `json:"enter"`
+		Interrupt      bool                      `json:"interrupt"`
+		Screen         bool                      `json:"screen"`
+		ScrollbackRows int                       `json:"scrollbackRows"`
+		Condition      string                    `json:"condition"`
+		For            string                    `json:"for"`
+		TimeoutMS      int                       `json:"timeoutMs"`
+		Limit          int                       `json:"limit"`
+		InputKind      string                    `json:"inputKind"`
 		InputSequence  *struct {
 			SessionID string `json:"sessionId"`
 			Seq       uint64 `json:"seq"`

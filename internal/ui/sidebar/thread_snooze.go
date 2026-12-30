@@ -156,7 +156,7 @@ func (v *view) threadSnoozeDialog() {
 									if ev.Mods != 0 {
 										return false
 									}
-									target := day
+									var target time.Time
 									switch ev.Key {
 									case ui.KeyLeft:
 										target = day.AddDate(0, 0, -1)

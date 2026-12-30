@@ -609,8 +609,10 @@ func (s *runtimeServer) botsList(ctx context.Context, enabled bool, raw json.Raw
 	code, questions := work.choices(nil)
 	defaults := map[string]string{"codeWork": code, "questions": questions}
 	out := make([]any, len(bots))
-	result := map[string]any{"bots": out, "roster": out, "botsEnabled": enabled, "workspaceCleanup": cleanup, "hideBotCreatedWorkspaces": true, "hasDesktop": s.hasDesktop(), "isDesktop": isDesktop, "isOwnerApp": isOwnerApp,
-		"botCodeWork": code, "botQuestions": questions, "botWorkIntro": s.botWorkIntro(ctx, work, bots)}
+	result := map[string]any{
+		"bots": out, "roster": out, "botsEnabled": enabled, "workspaceCleanup": cleanup, "hideBotCreatedWorkspaces": true, "hasDesktop": s.hasDesktop(), "isDesktop": isDesktop, "isOwnerApp": isOwnerApp,
+		"botCodeWork": code, "botQuestions": questions, "botWorkIntro": s.botWorkIntro(ctx, work, bots),
+	}
 	if !enabled {
 		return result, nil, true
 	}

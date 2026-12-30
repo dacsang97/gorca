@@ -62,11 +62,12 @@ func TestThreadUnifiedSwitchAndCustomWake(t *testing.T) {
 		ui.Current().SetTheme(theme.Dark.UITheme())
 		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.Dark.BgBase)).Children(func() {
 			ui.Column().Style(style.Width(320), style.Height(style.Fill)).Children(func() {
-				Render(s, nil, withSnap(state.Snapshot{}, Callbacks{Palette: theme.Dark,
-					LoadThreads:    func([]MachineCatalog) ([]Thread, bool) { return rows, false },
-					OnOpenThread:   func(r Thread) { opened = r.Agent.SessionID },
+				Render(s, nil, withSnap(state.Snapshot{}, Callbacks{
+					Palette:              theme.Dark,
+					LoadThreads:          func([]MachineCatalog) ([]Thread, bool) { return rows, false },
+					OnOpenThread:         func(r Thread) { opened = r.Agent.SessionID },
 					OnForkThreadTerminal: func(r Thread) { opened = "fork:" + r.HostTabID },
-					OnLaunchThread: func(machine, wt string) { opened = "launch:" + machine + ":" + wt },
+					OnLaunchThread:       func(machine, wt string) { opened = "launch:" + machine + ":" + wt },
 				}))
 			})
 		})

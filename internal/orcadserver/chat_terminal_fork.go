@@ -75,8 +75,10 @@ func (m *agentSessionManager) terminalForkSnapshotLocked(id string) (*orcarpc.Ch
 	if reason := terminalForkRefusal(r); reason != "" {
 		return nil, rpcError("invalid_argument", reason)
 	}
-	f := &orcarpc.ChatTerminalFork{SessionID: r.SessionID, TabID: r.tabID(), WorktreeID: r.WorktreeID,
-		Agent: r.Agent, ProviderSessionID: r.ProviderSessionID, Epoch: r.Epoch}
+	f := &orcarpc.ChatTerminalFork{
+		SessionID: r.SessionID, TabID: r.tabID(), WorktreeID: r.WorktreeID,
+		Agent: r.Agent, ProviderSessionID: r.ProviderSessionID, Epoch: r.Epoch,
+	}
 	for _, q := range r.QueuedMessages {
 		f.Queue = append(f.Queue, q.MessageID)
 	}
@@ -95,6 +97,8 @@ func (m *agentSessionManager) terminalForkLaunch(wt string, want *orcarpc.ChatTe
 		return orcarpc.TerminalCreateParams{}, rpcError("invalid_argument", "The source chat or its queue changed; try again")
 	}
 	shell, kind := ResolvePTYStartupShell("")
-	return orcarpc.TerminalCreateParams{Worktree: "id:" + f.WorktreeID, LaunchAgent: f.Agent, Title: f.Agent,
-		Shell: shell, Command: orcarpc.TerminalForkPrefix(f.Agent) + QuoteStartupArg(f.ProviderSessionID, kind)}, nil
+	return orcarpc.TerminalCreateParams{
+		Worktree: "id:" + f.WorktreeID, LaunchAgent: f.Agent, Title: f.Agent,
+		Shell: shell, Command: orcarpc.TerminalForkPrefix(f.Agent) + QuoteStartupArg(f.ProviderSessionID, kind),
+	}, nil
 }

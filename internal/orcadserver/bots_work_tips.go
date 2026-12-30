@@ -9,6 +9,7 @@ import (
 func liveBotOwnerTurn(rec *persistedAgentSession) bool {
 	return rec != nil && rec.Bot != nil && rec.AwaitingTurnEnd && !rec.Stopping && rec.ActiveTurnID != "" && rec.Bot.ownerWorkTurn == rec.ActiveTurnID
 }
+
 func (s *runtimeServer) activeBotOwnerTurn(sid, id, token string) bool {
 	m := s.agentSessions
 	if m == nil || sid == "" {

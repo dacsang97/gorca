@@ -463,8 +463,10 @@ func (a *App) renderChatTab(paneID string, tab splittree.Tab, p theme.Palette) {
 				row := sidebar.Thread{HostTabID: hostTab, Agent: state.AgentItem{
 					MachineID: machine, WorktreeID: tab.WorktreeID, SessionID: id, Provider: agent,
 				}}
-				a.prepareThreadTerminal(row, orcarpc.ChatTerminalFork{TabID: hostTab, SessionID: id,
-					WorktreeID: tab.WorktreeID, Agent: agent, ProviderSessionID: provID})
+				a.prepareThreadTerminal(row, orcarpc.ChatTerminalFork{
+					TabID: hostTab, SessionID: id,
+					WorktreeID: tab.WorktreeID, Agent: agent, ProviderSessionID: provID,
+				})
 			}
 		}
 		cb.OnSplitRight = func() { a.splitPane(paneID, splittree.AxisHorizontal, tab.WorktreeID) }

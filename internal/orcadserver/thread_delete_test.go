@@ -43,9 +43,13 @@ func TestDeleteHomeThreadGuardsSessionAndOpening(t *testing.T) {
 		sid, wt, tab  string
 		closed, allow bool
 	}{
-		{"bot", home, "", false, false}, {"other", other, "", false, false}, {"other", home, "", false, false},
-		{"live", home, "agent-session:live:old", false, false}, {"live", home, "", true, false},
-		{"history", home, "", true, true}, {"live", home, "agent-session:live:new", false, true},
+		{"bot", home, "", false, false},
+		{"other", other, "", false, false},
+		{"other", home, "", false, false},
+		{"live", home, "agent-session:live:old", false, false},
+		{"live", home, "", true, false},
+		{"history", home, "", true, true},
+		{"live", home, "agent-session:live:new", false, true},
 	} {
 		_, err := s.dispatchLocal(t.Context(), localrpc.Request{Method: "agentSession.delete", Params: mustJSON(map[string]any{"homeThread": map[string]any{"sessionId": tc.sid, "worktree": tc.wt, "tabId": tc.tab, "closed": tc.closed}})})
 		if (err == nil) != tc.allow || (m.sessions[tc.sid] == nil) != tc.allow {

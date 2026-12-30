@@ -415,7 +415,8 @@ func formatMobileItemEvent(e itemEventRow) map[string]any {
 // Fold replies over the original immutable ask. Never renumber the surviving slots.
 func pendingItemAsks(ctx context.Context, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
-}, it botItem) ([]itemAsk, error) {
+}, it botItem,
+) ([]itemAsk, error) {
 	var body, answered []byte
 	err := q.QueryRowContext(ctx, `SELECT question.body, (
 		SELECT json_group_array(json_extract(answer.value, '$.ask'))

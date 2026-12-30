@@ -14,8 +14,10 @@ import (
 
 func (a *App) forkThreadTerminal(row sidebar.Thread) {
 	ag := row.Agent
-	a.prepareThreadTerminal(row, orcarpc.ChatTerminalFork{SessionID: ag.SessionID, WorktreeID: ag.WorktreeID,
-		TabID: cmp.Or(row.HostTabID, ag.ChatTabID), Agent: ag.Provider})
+	a.prepareThreadTerminal(row, orcarpc.ChatTerminalFork{
+		SessionID: ag.SessionID, WorktreeID: ag.WorktreeID,
+		TabID: cmp.Or(row.HostTabID, ag.ChatTabID), Agent: ag.Provider,
+	})
 }
 
 func (a *App) prepareThreadTerminal(row sidebar.Thread, source orcarpc.ChatTerminalFork) {
@@ -52,9 +54,11 @@ func (a *App) prepareThreadTerminal(row sidebar.Thread, source orcarpc.ChatTermi
 				}
 			}
 			if n := len(fork.Queue); n > 0 {
-				a.notify(ui.Toast{Title: "Continue with Terminal Agent?", Timeout: 30 * time.Second,
+				a.notify(ui.Toast{
+					Title: "Continue with Terminal Agent?", Timeout: 30 * time.Second,
 					Description: fmt.Sprintf("Queued prompts (%d) stay in the original chat and may still run there. They won’t be copied.", n),
-					Action: "Continue", OnAction: launch})
+					Action:      "Continue", OnAction: launch,
+				})
 				return
 			}
 			launch()
@@ -85,7 +89,9 @@ func (a *App) launchThreadTerminal(key sidebar.ThreadKey, fork orcarpc.ChatTermi
 			a.PostToast("The host did not return a terminal in this workspace")
 			return
 		}
-		a.jumpToAgent(&state.AgentItem{MachineID: key.Machine, WorktreeID: key.Workspace, TerminalHandle: info.Handle,
-			ID: info.Handle, Name: cmp.Or(info.Title, fork.Agent), Provider: fork.Agent})
+		a.jumpToAgent(&state.AgentItem{
+			MachineID: key.Machine, WorktreeID: key.Workspace, TerminalHandle: info.Handle,
+			ID: info.Handle, Name: cmp.Or(info.Title, fork.Agent), Provider: fork.Agent,
+		})
 	})
 }

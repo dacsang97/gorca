@@ -84,18 +84,20 @@ func TestOnlyABotsReplyToTheChatsOwnRequestWakesIt(t *testing.T) {
 	id := e.askBeta(t)
 
 	// Not verified as Beta, not a reply, and a status of its own: none wake.
-	reply := func(p map[string]any) {
-		raw, _ := json.Marshal(p)
-		if _, rpcErr := e.srv.orchestrationSend(context.Background(), "orchestration.reply", raw); rpcErr != nil {
-			t.Fatalf("reply: %+v", rpcErr)
-		}
+	if _, rpcErr := e.srv.orchestrationSend(context.Background(), "orchestration.reply", mustJSON(map[string]any{
+		"id": id, "body": "forged", "from": sessionMailbox(e.betaHome),
+	})); rpcErr != nil {
+		t.Fatalf("unverified reply: %+v", rpcErr)
 	}
-	reply(map[string]any{"id": id, "body": "forged", "from": sessionMailbox(e.betaHome)})
 	if _, rpcErr := e.sendMail(t, map[string]any{"to": sessionMailbox(sid), "body": "just so you know", "callerToolToken": "tt_alpha"}); rpcErr != nil {
 		t.Fatalf("send: %+v", rpcErr)
 	}
 	// Alpha was not asked: its reply to Beta's request is not Beta's answer.
-	reply(map[string]any{"id": id, "body": "me instead", "callerToolToken": "tt_alpha"})
+	if _, rpcErr := e.srv.orchestrationSend(context.Background(), "orchestration.reply", mustJSON(map[string]any{
+		"id": id, "body": "me instead", "callerToolToken": "tt_alpha",
+	})); rpcErr == nil || rpcErr.Code != "forbidden" {
+		t.Fatalf("expected cross-chat reply to be forbidden, got %+v", rpcErr)
+	}
 	e.srv.orchestrationPass(context.Background())
 	if len(e.sendsTo(sid)) != 0 || e.pending(sid) != 0 {
 		t.Fatalf("woken by %d turns, %d pending", len(e.sendsTo(sid)), e.pending(sid))
@@ -235,7 +237,7 @@ func TestAForgedRequestWakesNoChat(t *testing.T) {
 			e.m.mu.Unlock()
 			victim := e.plainChat(t)
 			// Beta's chat has had bot mail, so a question to its mailbox is taken as Beta's.
-			if _, rpcErr := e.sendMail(t, map[string]any{"to": "bot:Beta", "body": "hello", "callerToolToken": "tt_alpha"}); rpcErr != nil {
+			if _, rpcErr := e.sendMail(t, map[string]any{"to": "bot:Beta", "type": "question", "body": "Ready?", "callerToolToken": "tt_alpha"}); rpcErr != nil {
 				t.Fatalf("send: %+v", rpcErr)
 			}
 			out, rpcErr := e.srv.orchestrationSend(context.Background(), "orchestration.ask", mustJSON(map[string]any{"to": sessionMailbox(e.betaHome), "from": sessionMailbox(victim), "question": "Green?"}))
@@ -260,7 +262,7 @@ func TestAForgedRequestWakesNoChat(t *testing.T) {
 func TestAChatsAskIsAnsweredAndWakesIt(t *testing.T) {
 	e := newMailEnv(t)
 	sid := e.plainChat(t)
-	if _, rpcErr := e.sendMail(t, map[string]any{"to": "bot:Beta", "body": "hello", "callerToolToken": "tt_alpha"}); rpcErr != nil {
+	if _, rpcErr := e.sendMail(t, map[string]any{"to": "bot:Beta", "type": "question", "body": "Ready?", "callerToolToken": "tt_alpha"}); rpcErr != nil {
 		t.Fatalf("send: %+v", rpcErr)
 	}
 	if _, rpcErr := e.srv.orchestrationSend(context.Background(), "orchestration.ask", mustJSON(map[string]any{"to": sessionMailbox(e.betaHome), "question": "Green?", "callerToolToken": "tt_plain"})); rpcErr != nil {

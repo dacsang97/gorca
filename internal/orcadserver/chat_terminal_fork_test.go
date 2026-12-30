@@ -7,9 +7,11 @@ import (
 )
 
 func TestChatTerminalForkGuards(t *testing.T) {
-	r := &persistedAgentSession{SessionID: "session", WorktreeID: "work", Epoch: "epoch", TabID: "opening", Agent: "codex", ProviderSessionID: "thread-9",
+	r := &persistedAgentSession{
+		SessionID: "session", WorktreeID: "work", Epoch: "epoch", TabID: "opening", Agent: "codex", ProviderSessionID: "thread-9",
 		Items:          []*agentRenderItem{{Kind: rowUser, Text: "saved"}},
-		QueuedMessages: []queuedUserMessage{{MessageID: "waiting"}}}
+		QueuedMessages: []queuedUserMessage{{MessageID: "waiting"}},
+	}
 	m := &agentSessionManager{sessions: map[string]*persistedAgentSession{"session": r}}
 	for agent, command := range map[string]string{
 		"codex": "codex fork 'thread-9'", "omp": "omp --fork='thread-9'",
@@ -59,7 +61,7 @@ func TestChatTerminalForkGuards(t *testing.T) {
 	}
 	writeTranscript := func(data string) {
 		t.Helper()
-		if err := os.WriteFile(r.ProviderSessionID, []byte(data), 0600); err != nil {
+		if err := os.WriteFile(r.ProviderSessionID, []byte(data), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}

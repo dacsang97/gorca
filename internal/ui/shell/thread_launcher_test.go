@@ -42,7 +42,8 @@ func TestThreadLauncherSelectAndSend(t *testing.T) {
 	app.LoadMachineCatalog = func(context.Context, string, func(sidebar.MachineCatalog)) error { return nil }
 	app.machineOrder = []string{"", "studio"}
 	app.machineCatalogs = map[string]sidebar.MachineCatalog{"studio": {Name: "Studio", Spaces: []state.Worktree{
-		{ID: "folder:old", Name: "Old", LastActivityAt: 1}, {ID: "folder:new", Name: "Recent", LastActivityAt: 10},
+		{ID: "folder:old", Name: "Old", LastActivityAt: 1},
+		{ID: "folder:new", Name: "Recent", LastActivityAt: 10},
 		{ID: "hidden", Name: "Hidden", LastActivityAt: 100, Archived: true},
 	}}}
 	app.showThreadLauncher("studio", "")

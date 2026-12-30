@@ -181,8 +181,10 @@ func (m *threadSourcePicker) renderAdd(p theme.Palette, busy func() bool) {
 					label, kind string
 					icon        *ui.SVG
 				}{
-					{"GitHub issues", "issue", icons.GitHub}, {"Pull requests", "pr", pullRequest},
-					{"Branches", "branch", icons.Branch}, {"Manual reference", "manual", icons.Plus},
+					{"GitHub issues", "issue", icons.GitHub},
+					{"Pull requests", "pr", pullRequest},
+					{"Branches", "branch", icons.Branch},
+					{"Manual reference", "manual", icons.Plus},
 				} {
 					open := func() {
 						if item.kind == "manual" {
@@ -249,8 +251,10 @@ type threadSourceRow struct {
 	label, url, token, state, kind, age string
 }
 
-var issueDot = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="1"/></svg>`))
-var pullRequest = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="18" r="3"/><path d="M6 9v6m12 0V9a3 3 0 0 0-3-3h-3m3-3-3 3 3 3"/></svg>`))
+var (
+	issueDot    = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="1"/></svg>`))
+	pullRequest = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="18" r="3"/><path d="M6 9v6m12 0V9a3 3 0 0 0-3-3h-3m3-3-3 3 3 3"/></svg>`))
+)
 
 func (r threadSourceRow) button(active, busy func() bool, p theme.Palette) ui.Element {
 	icon, tint := icons.Branch, p.TextMuted
@@ -285,10 +289,9 @@ func (m *threadSourcePicker) pick(row threadSourceRow, kind string) {
 		m.repo.Set(m.gitRepo())
 		m.branch.Set(row.label)
 	} else {
-		from, to := m.field.TextSelection()
-		if kind == "" {
-			from, to = m.from, m.to
-		} else {
+		from, to := m.from, m.to
+		if kind != "" {
+			_, to = m.field.TextSelection()
 			from = to
 		}
 		text := row.token + " "

@@ -27,8 +27,10 @@ type ItemAttachment struct {
 	pick *itemFileScope
 }
 
-type itemFileScope struct{ machine, key string }
-type itemFileDraft struct{ files []ItemAttachment }
+type (
+	itemFileScope struct{ machine, key string }
+	itemFileDraft struct{ files []ItemAttachment }
+)
 
 func (d *itemFileDraft) full() bool { return d != nil && len(d.files) >= maxItemFiles }
 

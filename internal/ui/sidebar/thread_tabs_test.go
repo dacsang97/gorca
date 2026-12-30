@@ -18,7 +18,8 @@ func TestInlineThreadTabsWorkspaceActions(t *testing.T) {
 		Render(s, nil, withSnap(state.Snapshot{}, Callbacks{
 			Palette: theme.Dark,
 			Machines: func() []MachineCatalog {
-				return []MachineCatalog{{ID: "local", Name: "Laptop", Active: true,
+				return []MachineCatalog{{
+					ID: "local", Name: "Laptop", Active: true,
 					Projects: []state.Project{{ID: "p", Name: "Orbit", Path: "/repos/orbit"}},
 					Spaces:   []state.Worktree{{ID: "docs", RepoID: "p", Name: "Documentation", Path: "/repos/orbit/docs", Active: true, PRState: "Merged"}},
 				}}

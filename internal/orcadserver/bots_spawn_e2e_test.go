@@ -206,11 +206,11 @@ func (r *e2eRuntime) openHome(t *testing.T, name string) string {
 func TestBotMailFromARealChatIsVerified(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "out")
 	t.Setenv("E2E_OUT", out)
-	// The first turn (Alpha's) sends mail; the next (Beta's mail turn) records what it got.
+	// Capture Beta's turn once: its automatic answer wakes Alpha again.
 	r := startE2ERuntime(t, `  if [ ! -e "$E2E_OUT.sent" ]; then
     : > "$E2E_OUT.sent"
-    "$ORCA_CLI_COMMAND" orchestration send --to bot:Beta --type status --subject 'Hello' --body 'from alpha' > "$E2E_OUT.send" 2>&1
-  else
+    "$ORCA_CLI_COMMAND" orchestration send --to bot:Beta --type question --subject 'Hello' --body 'Ready for work from alpha?' > "$E2E_OUT.send" 2>&1
+  elif [ ! -e "$E2E_OUT.mail" ]; then
     printf '%s' "$line" > "$E2E_OUT.mail.tmp"; mv "$E2E_OUT.mail.tmp" "$E2E_OUT.mail"
   fi`)
 	r.openHome(t, "Beta")
