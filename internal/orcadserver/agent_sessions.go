@@ -85,6 +85,11 @@ func RunAgentRelayWorker(relayDir string) error {
 	}
 	defer spoolFile.Close()
 	_ = orcad.RestrictPathOwnerOnly(spoolPath, false)
+	spoolStat, err := spoolFile.Stat()
+	if err != nil {
+		return err
+	}
+	spool := &relaySpool{file: spoolFile, size: spoolStat.Size(), wait: relayDiskFullWait, retry: relayDiskFullRetry}
 
 	childCmd := exec.Command(spec.Command, spec.Args...)
 	if spec.Cwd != "" {
@@ -114,8 +119,7 @@ func RunAgentRelayWorker(relayDir string) error {
 	// The session manager reads why the worker gave up here; this process
 	// has no other voice.
 	giveUp := func(err error) error {
-		exitBytes, _ := json.Marshal(relayExitRecord{ExitCode: 1, FinishedAt: time.Now().UnixMilli(), Error: err.Error()})
-		_ = orcad.WritePrivateFileAtomic(filepath.Join(relayDir, "exit.json"), exitBytes)
+		publishRelayExit(relayDir, relayExitRecord{ExitCode: 1, FinishedAt: time.Now().UnixMilli(), Error: chatStartError(err).Error()})
 		return err
 	}
 	ln, kind, err := localrpc.Listen(relayDir)
@@ -142,6 +146,20 @@ func RunAgentRelayWorker(relayDir string) error {
 		}
 	}
 
+	// Before the relay can be reached: orcad learns from this record that a relay is gone when it
+	// left no exit record, so a relay that cannot write it must not run.
+	wMeta, _ := json.Marshal(relayWorkerMeta{
+		SessionID:      spec.SessionID,
+		RelayPID:       relayPID,
+		RelayStartedAt: relayStarted,
+		ChildPID:       childPID,
+		ChildStartedAt: childStarted,
+	})
+	if err := orcad.WritePrivateFileAtomic(filepath.Join(relayDir, "relay-meta.json"), wMeta); err != nil {
+		_ = childCmd.Process.Kill()
+		return giveUp(err)
+	}
+
 	runtimeID := "relay_" + spec.SessionID
 	auth := "relay_" + hexHexRandom(16)
 	rtMeta := orcad.RuntimeMetadata{
@@ -163,15 +181,6 @@ func RunAgentRelayWorker(relayDir string) error {
 		removeRuntimeMetadataIfOwned(relayDir, runtimeID)
 	}()
 
-	wMeta, _ := json.Marshal(relayWorkerMeta{
-		SessionID:      spec.SessionID,
-		RelayPID:       relayPID,
-		RelayStartedAt: relayStarted,
-		ChildPID:       childPID,
-		ChildStartedAt: childStarted,
-	})
-	_ = orcad.WritePrivateFileAtomic(filepath.Join(relayDir, "relay-meta.json"), wMeta)
-
 	var stdinMu sync.Mutex
 	var stateMu sync.Mutex
 	alive := true
@@ -182,6 +191,8 @@ func RunAgentRelayWorker(relayDir string) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	exitRecorded := make(chan struct{})
+	stopSpool := make(chan struct{})
+	endSpool := sync.OnceFunc(func() { close(stopSpool) })
 
 	// Once its folder is deleted no orcad can reach this relay again: end the
 	// provider instead of leaving both running for good.
@@ -197,6 +208,7 @@ func RunAgentRelayWorker(relayDir string) error {
 			}
 			if _, err := os.Stat(relayDir); errors.Is(err, os.ErrNotExist) {
 				orphaned.Store(true)
+				endSpool()
 				_ = childCmd.Process.Kill()
 				_ = stdoutPipe.Close() // a grandchild may still hold the other end
 				return
@@ -254,6 +266,7 @@ func RunAgentRelayWorker(relayDir string) error {
 				}
 				return map[string]any{"ok": true}, nil
 			case "relay.kill":
+				endSpool()
 				stdinMu.Lock()
 				_ = stdinPipe.Close()
 				stdinMu.Unlock()
@@ -267,13 +280,19 @@ func RunAgentRelayWorker(relayDir string) error {
 		})
 	}()
 
+	var spoolErr error
 	reader := bufio.NewReaderSize(stdoutPipe, 256<<10)
 	for {
 		line, rErr := reader.ReadBytes('\n')
 		if len(line) > 0 {
 			trimmed := bytes.TrimRight(line, "\r\n")
 			if len(trimmed) > 0 {
-				_, _ = spoolFile.Write(append(trimmed, '\n'))
+				if spoolErr = spool.writeLine(append(trimmed, '\n'), stopSpool); spoolErr != nil {
+					// Nothing the provider says from here on would reach the chat.
+					_ = childCmd.Process.Kill()
+					_ = stdoutPipe.Close() // a grandchild may still hold the other end
+					break
+				}
 				stateMu.Lock()
 				lineCount++
 				stateMu.Unlock()
@@ -303,11 +322,11 @@ func RunAgentRelayWorker(relayDir string) error {
 	exitCode = ec
 	stateMu.Unlock()
 
-	exitBytes, _ := json.Marshal(relayExitRecord{
-		ExitCode:   ec,
-		FinishedAt: time.Now().UnixMilli(),
-	})
-	_ = orcad.WritePrivateFileAtomic(filepath.Join(relayDir, "exit.json"), exitBytes)
+	exit := relayExitRecord{ExitCode: ec, FinishedAt: time.Now().UnixMilli()}
+	if spoolErr != nil && !errors.Is(spoolErr, errRelaySpoolStopped) {
+		exit.Error = chatStartError(spoolErr).Error()
+	}
+	publishRelayExit(relayDir, exit)
 	close(exitRecorded)
 	time.Sleep(150 * time.Millisecond)
 	cancel()

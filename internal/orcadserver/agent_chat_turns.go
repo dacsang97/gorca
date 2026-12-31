@@ -580,6 +580,7 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 		if relayExited(filepath.Join(m.relayRoot, sessionID)) {
 			m.finalizeExitedRelay(sessionID)
 		}
+		err = chatStartError(err)
 		m.failTurn(sessionID, turnID, fmt.Sprintf("%s couldn't start: %s", spec.label, err.Error()))
 		if opts.BotMode != "" {
 			return nil, rpcError("provider_error", err.Error())
@@ -804,6 +805,9 @@ func (m *agentSessionManager) spawnRelay(
 		EnvExact:    exactEnv,
 	})
 	if err := orcad.WritePrivateFileAtomic(filepath.Join(relayDir, "launch.json"), specBytes); err != nil {
+		return err
+	}
+	if err := prepareRelayDiskFullExit(relayDir); err != nil {
 		return err
 	}
 	selfExe, err := m.server.resolveRelayExecutable()
@@ -1915,19 +1919,25 @@ func recordTurnReceiptLocked(rec *persistedAgentSession, receipt agentTurnComple
 // when the provider confirms; one that does not within cancelGrace loses
 // its process.
 func (m *agentSessionManager) cancelTurn(ctx context.Context, sessionID string) (turnID string, cancelled bool) {
+	return m.stopTurn(ctx, sessionID, "", false)
+}
+
+// stopTurn is cancelTurn for the turn named only, when only is set. keepQueue leaves the messages
+// waiting behind the turn to run after it.
+func (m *agentSessionManager) stopTurn(ctx context.Context, sessionID, only string, keepQueue bool) (turnID string, cancelled bool) {
 	m.mu.Lock()
 	rec := m.sessions[sessionID]
-	if rec == nil || !rec.AwaitingTurnEnd {
+	if rec == nil || !rec.AwaitingTurnEnd || (only != "" && rec.ActiveTurnID != only) {
 		m.mu.Unlock()
 		return "", false
 	}
 	turnID = rec.ActiveTurnID
 	rec.Stopping = true
 	var discarded []queuedUserMessage
-	if rec.Bot != nil {
+	if rec.Bot != nil && !keepQueue {
 		discarded = rec.QueuedMessages
 	}
-	if len(rec.QueuedMessages) > 0 {
+	if len(rec.QueuedMessages) > 0 && !keepQueue {
 		rec.QueuedMessages = nil
 		m.markQueueDirtyLocked(sessionID)
 	}

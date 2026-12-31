@@ -1342,6 +1342,7 @@ func (svc *AutomationService) finishBotRun(runCtx context.Context, store *profil
 	if errors.Is(execCtx.Err(), context.DeadlineExceeded) && runCtx.Err() == nil {
 		msg := fmt.Sprintf("Automation run timed out after %dm.", auto.EffectiveRunTimeoutMinutes())
 		final.Status, final.Error, final.ErrorCode = "dispatch_failed", &msg, "runTimedOut"
+		s.agentSessions.endBotRunTurn(runCtx, sid, msgID)
 	} else if execErr != nil && !IsFinalAutomationRunStatus(final.Status) {
 		if runCtx.Err() != nil {
 			return // cancelled: cancelRun wrote its outcome
@@ -1360,6 +1361,26 @@ func (svc *AutomationService) finishBotRun(runCtx context.Context, store *profil
 	s.emitAutomationsChanged(toChangeSelector(AutomationListItemSelector{Kind: "self"}), "run")
 	if final.Status == "dispatch_failed" && final.ErrorCode != "runCancelled" {
 		svc.notifyRunOutcome(auto, final)
+	}
+}
+
+// endBotRunTurn takes a run that is over its time out of its chat: its message leaves the queue, or
+// its turn is stopped. Messages waiting behind that turn stay, and run after it.
+func (m *agentSessionManager) endBotRunTurn(ctx context.Context, sid, msgID string) {
+	if m.dropQueuedMessage(sid, msgID) {
+		return
+	}
+	turnID, _ := m.botRunTurnID(sid, msgID)
+	if turnID == "" {
+		return
+	}
+	if _, stopped := m.stopTurn(ctx, sid, turnID, true); !stopped {
+		return
+	}
+	// A chat opened for the run is put away next, which a turn still ending would prevent.
+	deadline := time.Now().Add(cancelGrace + 2*time.Second)
+	for m.activeTurnCarries(sid, msgID) && ctx.Err() == nil && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 

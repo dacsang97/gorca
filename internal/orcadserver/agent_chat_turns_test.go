@@ -673,7 +673,7 @@ func startTestRelayWorker(t *testing.T, ctx context.Context, dir string, scriptA
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		if _, err := os.Stat(filepath.Join(dir, "relay-meta.json")); err == nil {
+		if _, err := os.Stat(orcad.RuntimeMetadataPath(dir)); err == nil {
 			return exited
 		}
 		select {
