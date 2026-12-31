@@ -13,22 +13,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { at: 227-6030, sha: 0dddc3696b7754f6fb4165a78e8134ec65a98bfd }
-          - { at: 228-5436, sha: 33f6a01d93d4b65697fae8eb4c17a75246f80217 }
-          - { at: 229-5464, sha: 53ca815816b49e62fbf220d8850b923adb21949b }
-          - { at: 235-5940, sha: 29ec416470dab20a758930311ddc8b665bfaea1f }
-          - { at: 236-5965, sha: d3f7f3dff226086c8d5e4076ea20f6495c764de5 }
-          - { at: 237-5967, sha: e3ce045bfa2b9f52e087e3ad5397278a9fcb6cd4 }
-          - { at: 238-5032, sha: b946294c1281c4dee1459d87095dfa706730c302 }
-          - { at: 240-5423, sha: 140895debca230c1e762641a6a5de65407d2e0fd }
-          - { at: 241-5614, sha: 6d057d1eba76f5cf1a3ec9b14d5c2854cdd88a40 }
-          - { at: 244-5845, sha: df231d0d443725fb48da1ad73b6ba06ba7e20931 }
-          - { at: 245-5966, sha: 94656520e8dab23dc8987c89380384b4aebcc229 }
-          - { at: 246-5110, sha: a242786e24c138c9c38b99829064802050b84fdc }
-          - { at: 247-5035, sha: 5edb0168d9cb4ffdc45deb375a75e82bcf99b7b4 }
-          - { at: 250-5549, sha: 4f9ca5b0eb0e2af559a89f56927426c229d76098 }
-          - { at: 253-6073, sha: 05713b12b521f60fa711c4a0c0a40e740b396bcd }
+          - { at: unchanged, sha: aa722c154de4c79551fe314e71c41caf3c6274f3 }
+          - { at: logged, sha: aa722c154de4c79551fe314e71c41caf3c6274f3 }
+          - { at: open-as-before, sha: aa722c154de4c79551fe314e71c41caf3c6274f3 }
+          - { at: spawn-as-before, sha: aa722c154de4c79551fe314e71c41caf3c6274f3 }
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Pin iDroid
         run: |
           set -euo pipefail
@@ -36,6 +28,8 @@ jobs:
           git init -q /tmp/idroid-work/iDroid
           git -C /tmp/idroid-work/iDroid fetch -q --depth 1 https://github.com/tiann/iDroid.git ${{ matrix.sha }}
           git -C /tmp/idroid-work/iDroid checkout -q --detach FETCH_HEAD
+          if [ '${{ matrix.at }}' != unchanged ]; then python3 patch.py '${{ matrix.at }}' /tmp/idroid-work/iDroid; fi
+          git -C /tmp/idroid-work/iDroid diff --stat
       - id: owngoal
         uses: owngoal-dev/xcodebuild-linux-action-arm64@0e217dab9b4aa8656b2f12c4d65c9d89686805cb # v1.3.0
         with:
@@ -48,6 +42,12 @@ jobs:
             if bash "${{ steps.owngoal.outputs.runner }}" --root "${{ steps.owngoal.outputs.root }}" --ikernel "${{ steps.owngoal.outputs.ikernel }}" --timeout 120 -- /usr/bin/sw_vers; then echo "BOOT $i ok"; else echo "BOOT $i failed"; bad=1; fi
           done
           exit $bad
+      - name: What was refused
+        if: ${{ !cancelled() }}
+        run: |
+          git -C /tmp/idroid-work/iDroid diff --stat -- kernel
+          sort /tmp/nofollow.log | sed -E 's/pid [0-9]+/pid N/' | uniq -c | sort -rn | head -60 || true
+          tail -n 40 /tmp/nofollow.log || true
       - name: Unmount
         if: ${{ always() && steps.owngoal.outputs.cleanup != '' }}
         run: bash "${{ steps.owngoal.outputs.cleanup }}"
