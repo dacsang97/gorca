@@ -19,11 +19,11 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Both guest toolkits run this iDroid. It has tiann/iDroid#5919, which ends a read of a
-  # socket that another thread closes, tiann/iDroid#5915 (proc_info), #5544 (Unix sockets
-  # with long paths) and #5363 (kern.proc.pid by name). The commit is the head of tiann/iDroid#6170, not
-  # merged yet: without it launchd restarts at boot, and owngoal-dev's guest runs nothing.
-  IDROID_COMMIT: f867dc7e4e00cd5634065963b9d50af04bfae399
+  # Both guest toolkits run this iDroid: the merge of tiann/iDroid#6170, without which launchd
+  # restarts at boot and owngoal-dev's guest runs nothing. It also has #5919, which ends a read of
+  # a socket that another thread closes, #5915 (proc_info), #5544 (Unix sockets with long paths)
+  # and #5363 (kern.proc.pid by name).
+  IDROID_COMMIT: 9c380aa656a07b1e0d5a5ee5b05faa0b1df419e0
   XCODE_ARCHIVE_SHA256: c04a30720cd197c880d288b67346fccc023b634e8106d0053c4f115c22db745d
   XCODE_EXTRAS_SHA256: d3fcf4389ee0edd6821f0884a521d584800cf27ec87fbd7c8c39c7f52e9a3576
 
@@ -311,7 +311,7 @@ jobs:
 
       - name: Set up the toolkit (ShintoKosei)
         if: matrix.toolkit == 'ShintoKosei'
-        uses: ShintoKosei/macos-cross-action/actions/setup@28b9257b7a1e3605aae98864d1dd5141203909a5 # v1.7.1
+        uses: ShintoKosei/apple-cross-action/actions/setup@24a6ee598d5a43208f02617834f648f48e046ad2 # v2.1.0
         with:
           accept-apple-sdk-license: 'true'
           deployment-target: '13.5'
@@ -340,7 +340,7 @@ jobs:
 
       - name: Sign and build the disk image (ShintoKosei)
         if: ${{ !cancelled() && steps.app.outcome == 'success' && matrix.toolkit == 'ShintoKosei' }}
-        uses: ShintoKosei/macos-cross-action/actions/package@28b9257b7a1e3605aae98864d1dd5141203909a5 # v1.7.1
+        uses: ShintoKosei/apple-cross-action/actions/package@24a6ee598d5a43208f02617834f648f48e046ad2 # v2.1.0
         with:
           app-name: GOrca
           bundle-id: io.gnas.gorca
