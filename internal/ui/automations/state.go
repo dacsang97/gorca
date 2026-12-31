@@ -17,15 +17,29 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
+type BotChatOption struct{ ID, Name string }
+
+type BotOption struct {
+	Agent, Model string
+	ChatsKnown   bool
+	ID, Name     string
+	Paused       bool
+	Chats        []BotChatOption
+	ProfileEpoch uint64
+	Events       *EventHealth
+}
+
 type MachineInfo struct {
 	ID       string // "" is local ("This computer")
 	Name     string
 	Online   bool
 	Projects []state.Project
 	Spaces   []state.Worktree
+	Bots     []BotOption
 }
 
 type HostAutomationRow struct {
+	WaitClaimed  bool
 	MachineID    string
 	MachineName  string
 	Automation   orcarpc.AutomationItem
@@ -66,6 +80,12 @@ func (r HostAutomationRow) ExpectedOwner() any {
 // Rev.Touch; the signals tell their own changes.
 type State struct {
 	Rev rx.Rev
+	HistoryState
+	CatalogErrors  map[string]string
+	CatalogLoading bool
+	PendingRecord  RunKey
+	ArchivedRun    *HostAutomationRow
+	fromRuns       bool
 
 	// PageView drives the Orca RailPage drill-down navigation:
 	// "" or "automations" = Automations list, "runs" = Runs table, "detail" = Automation Detail, "run" = Run Details.
@@ -74,20 +94,26 @@ type State struct {
 	PromptExpanded    *ui.Signal[bool]
 	FilterMenuOpen    *ui.Signal[bool]
 
-	SearchQuery   *ui.Signal[string]
-	FilterMachine string // "__all__" or "" = all; "__local__" = local; else paired machineID
-	FilterEnabled string // "" | "enabled" | "paused"
-	FilterOutcome string // "" | "completed" | "failed" | "active" | "skipped"
-	FilterAgent   string // "" or agent slug
+	SearchQuery *ui.Signal[string]
+	// Single selections stay in the singular fields (also the create host).
+	// The plural fields hold selections of two or more.
+	FilterMachine      string // "__all__" or "" = all; "__local__" = local
+	FilterMachines     []string
+	FilterAgent        string
+	FilterAgents       []string
+	FilterBotID        string
+	FilterBotMachineID string
+	FilterEnabled      string // "" | "enabled" | "paused" | "attention"
+	FilterOutcome      string // "" | "completed" | "failed" | "active" | "skipped" | "cancelled" | "never"
 
-	SortBy  string // "lastRun" (default) | "name"
+	SortBy  string // "lastRun" (default) | "nextRun" | "name"
 	SortAsc bool
 
 	Rows           []HostAutomationRow
 	SelectedRowKey string
 	RunsByRowKey   map[string][]orcarpc.AutomationRunItem
 	SelectedRunID  string
-	FullRunFetched map[string]bool
+	fullRuns       map[RunKey]*FullRunRequest
 	BusyByKey      map[string]bool
 
 	SplitX float32
@@ -103,7 +129,8 @@ func NewState() *State {
 		SortBy:            "lastRun",
 		SplitX:            0.52,
 		RunsByRowKey:      make(map[string][]orcarpc.AutomationRunItem),
-		FullRunFetched:    make(map[string]bool),
+		fullRuns:          make(map[RunKey]*FullRunRequest),
+		CatalogErrors:     make(map[string]string),
 		BusyByKey:         make(map[string]bool),
 		Editor:            NewEditorDraft(),
 		SearchQuery:       ui.NewSignal(""),
@@ -114,6 +141,9 @@ func NewState() *State {
 }
 
 func (s *State) EffectivePageView() string {
+	if s.PageView == "run" && s.ArchivedRun != nil {
+		return "archive"
+	}
 	switch s.PageView {
 	case "runs":
 		return "runs"
@@ -137,18 +167,26 @@ func (s *State) EffectivePageView() string {
 }
 
 func (s *State) ShowAutomationsList() {
+	s.ArchivedRun = nil
+	s.fromRuns = false
+	s.PendingRecord = RunKey{}
 	s.PageView = "automations"
 	s.RunsAutoFilterKey = ""
 	s.SelectedRunID = ""
 }
 
 func (s *State) ShowRunsList(filterRowKey string) {
+	s.ArchivedRun = nil
+	s.PendingRecord = RunKey{}
+	s.fromRuns = true
 	s.PageView = "runs"
 	s.RunsAutoFilterKey = filterRowKey
 	s.SelectedRunID = ""
 }
 
 func (s *State) OpenDetail(rowKey string) {
+	s.ArchivedRun = nil
+	s.PendingRecord = RunKey{}
 	s.SelectedRowKey = rowKey
 	s.SelectedRunID = ""
 	s.PageView = "detail"
@@ -156,6 +194,8 @@ func (s *State) OpenDetail(rowKey string) {
 }
 
 func (s *State) OpenRun(rowKey, runID string) {
+	s.ArchivedRun = nil
+	s.PendingRecord = RunKey{}
 	s.SelectedRowKey = rowKey
 	s.SelectedRunID = runID
 	s.PageView = "run"
@@ -171,27 +211,28 @@ func (s *State) FindRow(rowKey string) *HostAutomationRow {
 }
 
 func (s *State) ActiveFilterCount() int {
-	n := 0
-	if s.FilterMachine != "" && s.FilterMachine != "__all__" {
-		n++
-	}
+	n := len(s.machineFilters()) + len(s.agentFilters())
 	if s.FilterEnabled != "" {
 		n++
 	}
-	if s.FilterOutcome != "" {
+	if s.FilterOutcome != "" && !(s.FilterOutcome == "never" && s.PageView == "runs") {
 		n++
 	}
-	if s.FilterAgent != "" {
+	if s.FilterBotID != "" {
+		n++
+	}
+	if s.RunsAutoFilterKey != "" {
 		n++
 	}
 	return n
 }
 
 func (s *State) ClearFilters() {
-	s.FilterMachine = ""
+	s.FilterMachine, s.FilterMachines = "", nil
+	s.FilterAgent, s.FilterAgents = "", nil
+	s.FilterBotID, s.FilterBotMachineID = "", ""
 	s.FilterEnabled = ""
 	s.FilterOutcome = ""
-	s.FilterAgent = ""
 	s.RunsAutoFilterKey = ""
 }
 
@@ -214,24 +255,36 @@ func defaultIANATimezone() string {
 // ResetForProfileSwitch clears local profile-bound automations, run caches, and open dialogs
 // when `profile.setActive` switches the local authority to another profile.
 func (s *State) ResetForProfileSwitch() {
-	kept := make([]HostAutomationRow, 0, len(s.Rows))
-	for _, r := range s.Rows {
-		if r.MachineID != "" {
-			kept = append(kept, r)
-		} else {
-			delete(s.RunsByRowKey, r.Key())
+	s.RemoveMachine("")
+}
+
+func (s *State) RemoveMachine(machineID string) {
+	if s.ArchivedRun != nil && s.ArchivedRun.MachineID == machineID {
+		s.ShowAutomationsList()
+	}
+	s.ResetHistory(machineID)
+	delete(s.CatalogErrors, machineID)
+	prefix := RowKey(machineID, "")
+	for key := range s.BusyByKey {
+		if strings.HasPrefix(key, prefix) {
+			delete(s.BusyByKey, key)
 		}
 	}
-	s.Rows = kept
-	if strings.HasPrefix(s.SelectedRowKey, "::") {
+	if s.PendingRecord.MachineID == machineID {
+		s.PendingRecord = RunKey{}
+	}
+	if s.FilterBotID != "" && s.FilterBotMachineID == machineID {
+		s.ClearFilters()
+	}
+	s.Rows = slices.DeleteFunc(s.Rows, func(r HostAutomationRow) bool { return r.MachineID == machineID })
+	if strings.HasPrefix(s.SelectedRowKey, prefix) {
 		s.clearSelection()
 	}
-	if strings.HasPrefix(s.RunsAutoFilterKey, "::") {
-		s.RunsAutoFilterKey = ""
+	if s.ConfirmDeleteTarget != nil && s.ConfirmDeleteTarget.MachineID == machineID {
+		s.ConfirmDeleteOpen.Set(false)
+		s.ConfirmDeleteTarget = nil
 	}
-	s.ConfirmDeleteOpen.Set(false)
-	s.ConfirmDeleteTarget = nil
-	if s.Editor.Open.Peek() && s.Editor.MachineID.Peek() == "" {
+	if s.Editor.Open.Peek() && s.Editor.MachineID.Peek() == machineID {
 		s.Editor.Open.Set(false)
 	}
 }
@@ -276,6 +329,15 @@ func (s *State) UpsertMachineCatalog(machineID, machineName string, resp orcarpc
 	for _, existing := range s.Rows {
 		if existing.MachineID != machineID {
 			next = append(next, existing)
+			continue
+		}
+		// Retargeting an automation also changes the owner of its run reads.
+		selector := entryByID[existing.Automation.ID].Selector
+		if selector.Kind == "" {
+			selector.Kind = "self"
+		}
+		if existing.Selector != selector {
+			s.resetRowHistory(existing)
 		}
 	}
 	for _, id := range orderedIDs {
@@ -297,66 +359,40 @@ func (s *State) UpsertMachineCatalog(machineID, machineName string, resp orcarpc
 			MachineName:  machineName,
 			Automation:   autoItem,
 			Selector:     sel,
+			WaitClaimed:  entry.WaitClaimed != nil && *entry.WaitClaimed,
 			UsageSummary: usageSum,
 		}
 		if lr, ok := latestByAuto[id]; ok {
-			cp := lr
-			row.LatestRun = &cp
-			s.mergeRunIntoHistory(row.Key(), cp)
-		} else if hist := s.RunsByRowKey[row.Key()]; len(hist) > 0 {
-			cp := hist[0]
-			row.LatestRun = &cp
+			latest := s.mergeRunIntoHistory(row.Key(), lr)
+			row.LatestRun = &latest
 		} else if usageSum != nil && usageSum.LastRunStatus != nil && *usageSum.LastRunStatus != "" {
 			ts := autoItem.UpdatedAt
 			if usageSum.LastRunAt != nil && *usageSum.LastRunAt > 0 {
 				ts = *usageSum.LastRunAt
 			}
-			row.LatestRun = &orcarpc.AutomationRunItem{
-				AutomationID: id,
-				Status:       *usageSum.LastRunStatus,
-				CreatedAt:    ts,
+			latest := orcarpc.AutomationRunItem{ID: usageSum.LastRunID, AutomationID: id, CreatedAt: ts}
+			if hist := s.RunsByRowKey[row.Key()]; len(hist) > 0 && hist[0].ID == latest.ID {
+				latest = hist[0]
 			}
+			latest.Status, latest.ErrorCode = *usageSum.LastRunStatus, usageSum.LastRunErrorCode
+			row.LatestRun = &latest
+		} else if hist := s.RunsByRowKey[row.Key()]; len(hist) > 0 {
+			cp := hist[0]
+			row.LatestRun = &cp
 		}
 		next = append(next, row)
 	}
 	s.Rows = next
+	s.CatalogLoading = false
+	delete(s.CatalogErrors, machineID)
+	s.PruneHistory(machineID)
+	s.clearFullRuns(machineID, autoByID)
 	s.ensureValidSelection()
-}
-
-func (s *State) mergeRunIntoHistory(rowKey string, incoming orcarpc.AutomationRunItem) {
-	if incoming.ID == "" {
-		return
-	}
-	if s.RunsByRowKey == nil {
-		s.RunsByRowKey = make(map[string][]orcarpc.AutomationRunItem)
-	}
-	cur := s.RunsByRowKey[rowKey]
-	for i := range cur {
-		if cur[i].ID == incoming.ID {
-			// Preserve an already-fetched untruncated outputSnapshot if the list preview was truncated!
-			if incoming.OutputSnapshot != nil && incoming.OutputSnapshot.Truncated &&
-				cur[i].OutputSnapshot != nil && !cur[i].OutputSnapshot.Truncated &&
-				len(cur[i].OutputSnapshot.Content) >= len(incoming.OutputSnapshot.Content) {
-				incoming.OutputSnapshot = cur[i].OutputSnapshot
-			}
-			cur[i] = incoming
-			s.RunsByRowKey[rowKey] = cur
-			return
-		}
-	}
-	cur = append([]orcarpc.AutomationRunItem{incoming}, cur...)
-	sort.SliceStable(cur, func(i, j int) bool {
-		return cur[i].CreatedAt > cur[j].CreatedAt
-	})
-	s.RunsByRowKey[rowKey] = cur
 }
 
 func (s *State) UpsertRuns(machineID, automationID string, runs []orcarpc.AutomationRunItem) {
 	key := RowKey(machineID, automationID)
-	for _, r := range runs {
-		s.mergeRunIntoHistory(key, r)
-	}
-	hist := s.RunsByRowKey[key]
+	hist := s.mergeRunPage(key, runs, true)
 	if len(hist) > 0 {
 		latest := hist[0]
 		for i := range s.Rows {
@@ -371,16 +407,25 @@ func (s *State) UpsertRuns(machineID, automationID string, runs []orcarpc.Automa
 	}
 }
 
+type RunKey struct{ MachineID, AutomationID, RunID string }
+
+func (s *State) clearFullRuns(machineID string, kept map[string]orcarpc.AutomationItem) {
+	for key := range s.fullRuns {
+		if key.MachineID == machineID {
+			if _, ok := kept[key.AutomationID]; !ok {
+				delete(s.fullRuns, key)
+			}
+		}
+	}
+}
+
 func (s *State) UpsertSingleRun(machineID string, run orcarpc.AutomationRunItem) {
 	key := RowKey(machineID, run.AutomationID)
-	if s.FullRunFetched == nil {
-		s.FullRunFetched = make(map[string]bool)
-	}
-	s.FullRunFetched[run.ID] = true
-	s.mergeRunIntoHistory(key, run)
+	delete(s.fullRuns, RunKey{machineID, run.AutomationID, run.ID})
+	run = s.mergeRunIntoHistory(key, run)
 	for i := range s.Rows {
 		if s.Rows[i].Key() == key {
-			if s.Rows[i].LatestRun == nil || s.Rows[i].LatestRun.ID == run.ID || run.CreatedAt >= s.Rows[i].LatestRun.CreatedAt {
+			if latest := s.Rows[i].LatestRun; latest == nil || latest.ID == run.ID || compareHistoryRuns(run, *latest) < 0 {
 				cp := run
 				s.Rows[i].LatestRun = &cp
 			}
@@ -398,13 +443,17 @@ func (s *State) clearSelection() {
 }
 
 func (s *State) ensureValidSelection() {
+	if s.ArchivedRun != nil {
+		return
+	}
 	if s.SelectedRowKey != "" {
 		if row := s.FindRow(s.SelectedRowKey); row != nil {
-			if s.PageView == "run" {
+			if s.PageView == "run" && s.SelectedRunID == "" {
 				s.ensureValidRunSelection(*row)
 			}
 			return
 		}
+		s.clearSelection()
 	}
 	filtered := s.FilteredRows()
 	if len(filtered) == 0 {
@@ -439,6 +488,9 @@ func (s *State) ensureValidRunSelection(row HostAutomationRow) {
 }
 
 func (s *State) RowRuns(row HostAutomationRow) []orcarpc.AutomationRunItem {
+	if s.ArchivedRun != nil && s.ArchivedRun.Key() == row.Key() {
+		return []orcarpc.AutomationRunItem{*s.ArchivedRun.LatestRun}
+	}
 	runs := s.RunsByRowKey[row.Key()]
 	if len(runs) == 0 && row.LatestRun != nil && row.LatestRun.ID != "" {
 		return []orcarpc.AutomationRunItem{*row.LatestRun}
@@ -447,19 +499,25 @@ func (s *State) RowRuns(row HostAutomationRow) []orcarpc.AutomationRunItem {
 }
 
 func (s *State) matchesAutomationFilters(r *HostAutomationRow) bool {
-	if s.FilterMachine != "" && s.FilterMachine != "__all__" {
-		wantID := s.FilterMachine
-		if wantID == "__local__" {
-			wantID = ""
-		}
-		if r.MachineID != wantID {
-			return false
-		}
+	if hosts := s.machineFilters(); len(hosts) > 0 && !slices.Contains(hosts, machineFilterID(r.MachineID)) {
+		return false
+	}
+	if s.FilterBotID != "" && (r.MachineID != s.FilterBotMachineID || r.Automation.Bot == nil || r.Automation.Bot.BotID != s.FilterBotID) {
+		return false
 	}
 	if s.FilterEnabled == "enabled" && !r.Automation.Enabled || s.FilterEnabled == "paused" && r.Automation.Enabled {
 		return false
 	}
-	return s.FilterAgent == "" || strings.EqualFold(r.Automation.AgentID, s.FilterAgent)
+	agents := s.agentFilters()
+	return len(agents) == 0 || hasAgent(agents, r.Automation.AgentID)
+}
+
+func (s *State) matchesHealth(row *HostAutomationRow, machines []MachineInfo) bool {
+	if s.FilterEnabled != "attention" {
+		return true
+	}
+	group, _ := automationHealth(*row, machines)
+	return group == needsAttention
 }
 
 func containsAllTerms(hay string, terms []string) bool {
@@ -472,38 +530,26 @@ func containsAllTerms(hay string, terms []string) bool {
 }
 
 func (s *State) FilteredRows() []HostAutomationRow {
+	return s.filteredRows(nil)
+}
+
+func (s *State) filteredRows(machines []MachineInfo) []HostAutomationRow {
 	terms := strings.Fields(norm.NFC.String(strings.ToLower(s.SearchQuery.Get())))
 	out := make([]HostAutomationRow, 0, len(s.Rows))
 	for i := range s.Rows {
 		r := &s.Rows[i]
-		if !s.matchesAutomationFilters(r) {
+		if !s.matchesAutomationFilters(r) || !s.matchesHealth(r, machines) {
 			continue
 		}
-		if s.FilterOutcome != "" && !matchesOutcomeFilter(r.LatestRun, s.FilterOutcome) {
-			continue
-		}
-		if len(terms) > 0 {
-			workspaceID, workspaceName := "", ""
-			if r.Automation.WorkspaceID != nil {
-				workspaceID = *r.Automation.WorkspaceID
-			}
-			if r.LatestRun != nil && r.LatestRun.WorkspaceDisplayName != nil {
-				workspaceName = *r.LatestRun.WorkspaceDisplayName
-			}
-			hay := norm.NFC.String(strings.ToLower(strings.Join([]string{
-				r.Automation.Name,
-				r.MachineName,
-				r.Automation.AgentID,
-				AgentDisplayName(r.Automation.AgentID),
-				r.Automation.Prompt,
-				r.Automation.RRule,
-				FormatAutomationTriggerShort(r.Automation),
-				workspaceID,
-				workspaceName,
-			}, "\x00")))
-			if !containsAllTerms(hay, terms) {
+		if s.FilterOutcome == "never" {
+			if !neverRan(r) {
 				continue
 			}
+		} else if s.FilterOutcome != "" && !matchesOutcomeFilter(r.LatestRun, s.FilterOutcome) {
+			continue
+		}
+		if len(terms) > 0 && !matchesRowSearch(r, machines, terms) {
+			continue
 		}
 		out = append(out, *r)
 	}
@@ -519,8 +565,16 @@ func (s *State) FilteredRows() []HostAutomationRow {
 			}
 			return cmp > 0
 		}
-		ti := rowLastActivityMS(out[i])
-		tj := rowLastActivityMS(out[j])
+		var ti, tj int64
+		if s.SortBy == "nextRun" {
+			ti, tj = nextRunTime(&out[i]), nextRunTime(&out[j])
+			// Event-only and paused schedules have no date to order.
+			if (ti == 0) != (tj == 0) {
+				return ti != 0
+			}
+		} else {
+			ti, tj = lastRunTime(&out[i]), lastRunTime(&out[j])
+		}
 		if ti == tj {
 			// The key settles full ties, so a poll never swaps equal rows.
 			if a, b := strings.ToLower(out[i].Automation.Name), strings.ToLower(out[j].Automation.Name); a != b {
@@ -537,40 +591,37 @@ func (s *State) FilteredRows() []HostAutomationRow {
 }
 
 func (s *State) FilteredRunEntries() []CrossHostRunEntry {
-	terms := strings.Fields(strings.ToLower(strings.TrimSpace(s.SearchQuery.Get())))
+	return s.filteredRunEntries(nil)
+}
+
+func (s *State) filteredRunEntries(machines []MachineInfo) []CrossHostRunEntry {
+	terms := strings.Fields(norm.NFC.String(strings.ToLower(s.SearchQuery.Get())))
 	var entries []CrossHostRunEntry
 	for i := range s.Rows {
 		r := &s.Rows[i]
-		if s.RunsAutoFilterKey != "" && r.Key() != s.RunsAutoFilterKey {
+		if s.RunsAutoFilterKey != "" && r.Key() != s.RunsAutoFilterKey || !s.matchesAutomationFilters(r) || !s.matchesHealth(r, machines) {
 			continue
 		}
-		if !s.matchesAutomationFilters(r) {
-			continue
+		runs := s.RowRuns(*r)
+		// Check the shared automation fields once, not once per retained run.
+		var remaining []string
+		if len(terms) > 0 && len(runs) > 0 {
+			hay := automationSearchText(r, machines)
+			for _, term := range terms {
+				if !strings.Contains(hay, term) {
+					remaining = append(remaining, term)
+				}
+			}
 		}
-		for _, run := range s.RowRuns(*r) {
-			if s.FilterOutcome != "" && !matchesOutcomeFilter(&run, s.FilterOutcome) {
+		for j := range runs {
+			run := &runs[j]
+			if s.FilterOutcome != "" && s.FilterOutcome != "never" && !matchesOutcomeFilter(run, s.FilterOutcome) {
 				continue
 			}
-			if len(terms) > 0 {
-				wsName := ""
-				if run.WorkspaceDisplayName != nil {
-					wsName = *run.WorkspaceDisplayName
-				}
-				hay := strings.ToLower(strings.Join([]string{
-					r.Automation.Name,
-					r.MachineName,
-					r.Automation.AgentID,
-					AgentDisplayName(r.Automation.AgentID),
-					run.Title,
-					run.Status,
-					wsName,
-					fmt.Sprintf("#%d", run.RunNumber),
-				}, "\x00"))
-				if !containsAllTerms(hay, terms) {
-					continue
-				}
+			if len(remaining) > 0 && !containsAllTerms(runSearchText(run), remaining) {
+				continue
 			}
-			entries = append(entries, CrossHostRunEntry{Row: *r, Run: run})
+			entries = append(entries, CrossHostRunEntry{Row: *r, Run: *run})
 		}
 	}
 	sort.SliceStable(entries, func(i, j int) bool {
@@ -616,15 +667,24 @@ func rowLastActivityMS(r HostAutomationRow) int64 {
 	return r.Automation.UpdatedAt
 }
 
+func replyNeedsAttention(run *orcarpc.AutomationRunItem) bool {
+	return run != nil && (run.ErrorCode == "resultDeliveryFailed" || run.ErrorCode == "resultUnconfirmed")
+}
+
 func matchesOutcomeFilter(run *orcarpc.AutomationRunItem, filter string) bool {
+	if filter == "never" {
+		return run == nil
+	}
 	if run == nil {
-		return false
+		return filter == ""
 	}
 	switch filter {
 	case "completed":
-		return run.Status == "completed"
+		return run.Status == "completed" && !replyNeedsAttention(run)
 	case "failed":
-		return run.Status == "dispatch_failed"
+		return replyNeedsAttention(run) || run.Status == "dispatch_failed" && run.ErrorCode != "runCancelled"
+	case "cancelled":
+		return run.Status == "dispatch_failed" && run.ErrorCode == "runCancelled"
 	case "active":
 		return IsActiveRunStatus(run.Status)
 	case "skipped":
@@ -637,14 +697,10 @@ func IsActiveRunStatus(status string) bool {
 	return status == "pending" || status == "dispatching" || status == "dispatched"
 }
 
-// HasAttention reports whether any automation has an uncancelled failure or orphaned SSH selector,
-// driving the attention indicator dot on the Left App Rail's Automations icon.
+// The rail uses catalog evidence without launching connector probes off-page.
 func (s *State) HasAttention() bool {
 	for _, r := range s.Rows {
-		if r.Selector.Kind == "orphan" {
-			return true
-		}
-		if r.LatestRun != nil && r.LatestRun.Status == "dispatch_failed" && r.LatestRun.ErrorCode != "runCancelled" {
+		if group, _ := automationHealth(r, nil); group == needsAttention {
 			return true
 		}
 	}
@@ -692,6 +748,16 @@ func ResolveRowProjectAndWorkspace(row HostAutomationRow, machines []MachineInfo
 			mach = &machines[i]
 			break
 		}
+	}
+	if a.Bot != nil {
+		name := filterBotName(machines, row.MachineID, a.Bot.BotID)
+		chat := "Home chat"
+		if a.Bot.Chat != nil {
+			chat = firstNonEmptyStr(a.Bot.Chat.Title, a.Bot.Chat.SessionID)
+		} else if a.Bot.RunsIn == "new" {
+			chat = "New chat per run"
+		}
+		return name, chat
 	}
 	wantRepoID := a.ProjectID
 	if a.RunContext != nil && a.RunContext.RepoID != "" {

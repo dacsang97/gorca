@@ -37,10 +37,21 @@ func (v *view) panelTitle(text func() string) {
 func (v *view) automationPage(id string) {
 	p := v.p
 	a := v.automation(id)
-	v.panelBack("Automation")
+	v.panelBack(choose(ui.Untrack(a).Wait, "One-time wait", "Automation"))
 	v.panelScroll(id, func() {
 		v.panelTitle(func() string { return a().Name })
-		ui.Text(func() string { return automationDetail(a()) }).Style(v.small(p.TextMuted))
+		v.automationFacts(a, newClock())
+		ui.Show(func() bool { return a().Wait }, func() {
+			v.panelNote(func() string {
+				if a().Deadline == 0 {
+					return "Runs once on the first match or when the wait expires after seven days."
+				}
+				if a().Events == "" {
+					return "Runs once at the deadline."
+				}
+				return "Runs once on the first match or at the deadline, whichever comes first."
+			})
+		})
 		ui.Show(func() bool { return a().Prompt != "" }, func() {
 			ui.Text(func() string { return a().Prompt }).Style(style.FontSize(theme.FontBase), style.TextColor(p.TextPrimary)).Selectable()
 		})
@@ -49,7 +60,7 @@ func (v *view) automationPage(id string) {
 				ui.Text(func() string { return a().Precheck }).Style(style.Padding(theme.Space2), style.Font("monospace"), v.small(p.TextSecondary)).Selectable()
 			})
 		})
-		ui.Row().Style(fill, style.Wrap(true), style.Gap(theme.Space1)).Children(func() { v.automationActions(a) })
+		ui.Row().Style(fill, style.Wrap(true), style.Gap(theme.Space1)).Children(func() { v.automationActions(a, v.itemsByAutomation()) })
 		v.action("all-tasks", "All automations", nil, func() { v.cb.OnTab(TabSchedules) })
 	})
 }

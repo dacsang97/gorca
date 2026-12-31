@@ -320,9 +320,8 @@ func applyBotSetupEdit(m *agentSessionManager, cur botRecord, raw json.RawMessag
 	return agent, launch, agentGiven, nil
 }
 
-// seedBotSessionLaunchOptions applies b's launch (model, effort, fastMode, serviceTier) onto rec.
-func seedBotSessionLaunchOptions(rec *persistedAgentSession, b botRecord) bool {
-	l := readBotLaunch(b)
+// seedBotSessionLaunchOptions applies the chosen launch onto rec.
+func seedBotSessionLaunchOptions(rec *persistedAgentSession, l *botLaunch) bool {
 	if l.empty() {
 		return false
 	}

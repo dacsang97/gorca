@@ -13,6 +13,7 @@ package orcadserver
 // from= and except= apply on top. Each (automation, rule, event) runs at most once.
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcad"
+	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
 // Not someone asking: GitHub's report about the pull request, or a run.
@@ -33,27 +35,31 @@ var githubNoAskerEvents = map[string]bool{
 const (
 	githubOutsidersIgnore    = "ignore"
 	githubOutsidersTellOwner = "tell_owner"
-	// One automation's runs waiting for its lane: more events than this are dropped.
+	// Event capacity is independent of the lane's one pending scheduled slot.
 	githubPendingRunsMax = 3
 )
 
 // githubRunEvent is the event a run started from, saved on the run (Orca's AutomationRunEvent,
 // with GOrca's asker and notifyOnly).
 type githubRunEvent struct {
-	TriggerID  string `json:"triggerId"`
-	Source     string `json:"source"`
-	Event      string `json:"event"`
-	Key        string `json:"key"`
-	Subject    string `json:"subject,omitempty"`
-	OccurredAt int64  `json:"occurredAt"`
-	Actor      string `json:"actor,omitempty"`
-	FromOwner  bool   `json:"fromOwner,omitempty"`
-	Place      string `json:"place,omitempty"`
-	URL        string `json:"url,omitempty"`
-	Title      string `json:"title,omitempty"`
-	Text       string `json:"text,omitempty"`
-	Asker      string `json:"asker,omitempty"` // owner, member, collaborator, other; "" for GitHub's own
-	NotifyOnly bool   `json:"notifyOnly,omitempty"`
+	TriggerID    string `json:"triggerId"`
+	Source       string `json:"source"`
+	Event        string `json:"event"`
+	Key          string `json:"key"`
+	Subject      string `json:"subject,omitempty"`
+	OccurredAt   int64  `json:"occurredAt"`
+	Actor        string `json:"actor,omitempty"`
+	ActorID      string `json:"actorId,omitempty"`
+	OwnerLogin   string `json:"ownerLogin,omitempty"`
+	OwnerID      int64  `json:"ownerId,omitempty"`
+	ReviewRootID int64  `json:"reviewRootId,omitempty"`
+	FromOwner    bool   `json:"fromOwner,omitempty"`
+	Place        string `json:"place,omitempty"`
+	URL          string `json:"url,omitempty"`
+	Title        string `json:"title,omitempty"`
+	Text         string `json:"text,omitempty"`
+	Asker        string `json:"asker,omitempty"` // owner, member, collaborator, other; "" for GitHub's own
+	NotifyOnly   bool   `json:"notifyOnly,omitempty"`
 }
 
 func (r AutomationRun) githubEvent() *githubRunEvent {
@@ -136,7 +142,7 @@ func (s *runtimeServer) githubAsker(ctx context.Context, b botRecord, ev ghEvent
 
 // fireGithubEvent starts the runs ev calls for.
 func (s *runtimeServer) fireGithubEvent(ctx context.Context, rules []ghRule, ev ghEvent) {
-	owner, _ := s.githubLogin(ctx)
+	owner := ev.Owner.Login
 	bots, err := s.normalizedBots(ctx)
 	if err != nil {
 		return
@@ -371,7 +377,8 @@ func (s *runtimeServer) claimGithubEvent(ctx context.Context, r ghRule, ev ghEve
 func (s *runtimeServer) startGithubRun(ctx context.Context, r ghRule, ev ghEvent, asker string, notifyOnly bool) {
 	evt := githubRunEvent{
 		TriggerID: r.trig.ID, Source: "github", Event: ev.Kind, Key: ev.Key, Subject: ev.Subject,
-		OccurredAt: ev.OccurredAt, Actor: ev.Actor, FromOwner: asker == "owner", Place: ev.Repo,
+		OccurredAt: ev.OccurredAt, Actor: ev.Actor, ActorID: ev.ActorID, FromOwner: asker == "owner", Place: ev.Repo,
+		OwnerLogin: ev.Owner.Login, OwnerID: ev.Owner.ID, ReviewRootID: ev.ReviewRootID,
 		URL: ev.URL, Title: ev.Title, Text: ev.Text, Asker: asker, NotifyOnly: notifyOnly,
 	}
 	if len(evt.Text) > 4096 {
@@ -386,6 +393,37 @@ func (s *runtimeServer) startGithubRun(ctx context.Context, r ghRule, ev ghEvent
 // run is taken, or runs are already waiting for its lane.
 func (s *runtimeServer) startEventRun(ctx context.Context, target Automation, rawEvent json.RawMessage) string {
 	return s.startBoundEventRun(ctx, target, rawEvent, "", "")
+}
+
+// Normalized connector IDs encode their filters. Webhooks keep their ID and
+// bump the revision instead. Changes to other rules don't invalidate a match.
+func eventRuleStillCurrent(matched, current, event json.RawMessage) bool {
+	if bytes.Equal(matched, current) {
+		return true
+	}
+	var key struct {
+		TriggerID string `json:"triggerId"`
+	}
+	if json.Unmarshal(event, &key) != nil || key.TriggerID == "" {
+		return false
+	}
+	rev := func(raw json.RawMessage) (int, bool) {
+		var rules []struct {
+			ID  string `json:"id"`
+			Rev int    `json:"rev"`
+		}
+		if json.Unmarshal(raw, &rules) == nil {
+			for _, rule := range rules {
+				if rule.ID == key.TriggerID {
+					return rule.Rev, true
+				}
+			}
+		}
+		return 0, false
+	}
+	before, found := rev(matched)
+	after, kept := rev(current)
+	return found && kept && before == after
 }
 
 // Cloud retries use the call ID as the run ID. Check it in the same transaction
@@ -419,7 +457,9 @@ func (s *runtimeServer) startBoundEventRun(ctx context.Context, target Automatio
 				auto, found = a, true
 			}
 		}
-		if !found {
+		// A schedule edit does not invalidate a matched event, but an old
+		// match must not outlive the rules (including webhook filters) it used.
+		if !found || !eventRuleStillCurrent(target.On, auto.On, rawEvent) {
 			return autos, runs, false, false, nil
 		}
 		pending := 0
@@ -428,11 +468,11 @@ func (s *runtimeServer) startBoundEventRun(ctx context.Context, target Automatio
 			if x.AutomationID != auto.ID {
 				continue
 			}
-			if !IsFinalAutomationRunStatus(x.Status) {
+			if x.Trigger == "event" && !IsFinalAutomationRunStatus(x.Status) {
 				pending++
 			}
 			// A wait runs once: a run that started (not skipped, not cut off by a restart) took it.
-			if once && x.Trigger != "manual" && !IsSkippedAutomationRunStatus(x.Status) && x.ErrorCode != botRunInterrupted {
+			if once && x.claimsBotWait() {
 				return autos, runs, false, false, nil
 			}
 		}
@@ -447,6 +487,9 @@ func (s *runtimeServer) startBoundEventRun(ctx context.Context, target Automatio
 			ID: runID, AutomationID: auto.ID, Title: fmt.Sprintf("%s #%d", auto.Name, n),
 			ScheduledFor: now, Status: "pending", Trigger: "event", SessionKind: "chat", CreatedAt: now, RunNumber: n,
 			ExtraFields: map[string]json.RawMessage{"event": rawEvent},
+		}
+		if threadTarget(auto) && threadTarget(target) && auto.UpdatedAt == target.UpdatedAt && (run.githubEvent() != nil || run.discordEvent() != nil) {
+			run.Delivery = &orcarpc.AutomationResultDelivery{State: "requested", Revision: auto.UpdatedAt}
 		}
 		for i := range autos {
 			if autos[i].ID == auto.ID {

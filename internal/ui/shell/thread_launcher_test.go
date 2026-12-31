@@ -212,8 +212,16 @@ func TestThreadLauncherQuickActions(t *testing.T) {
 				}
 				return newTestLocalClient(t, serve), nil
 			}
+			var activated *state.AgentItem
 			app.OnActivateMachine = func(request MachineActivation) {
-				if request.MachineID != "studio" || request.SpaceID != "folder:shared" {
+				if tc.method == "agentSession.create" {
+					if request.MachineID != "studio" || request.Agent == nil || request.SpaceID != request.Agent.WorktreeID {
+						t.Fatalf("wrong chat activation: %+v", request)
+					}
+					activated = request.Agent
+					return
+				}
+				if request.MachineID != "studio" || request.SpaceID != "folder:shared" || request.After == nil {
 					t.Fatalf("wrong Home activation: %+v", request)
 				}
 				app.client = newTestLocalClient(t, serve)
@@ -434,6 +442,20 @@ func TestThreadLauncherQuickActions(t *testing.T) {
 						created = params.BotID == "review"
 					}
 					if req.Method == tc.method {
+						if req.Method == "agentSession.create" {
+							// The UI queue and the RPC log can be ready in either order.
+							for activated == nil {
+								select {
+								case fn := <-queued:
+									fn()
+								case <-deadline:
+									t.Fatal("created chat was not activated")
+								}
+							}
+							if activated.SessionID == "" || activated.SessionID != params.Envelope.SessionID || "id:"+activated.WorktreeID != params.Worktree {
+								t.Fatalf("activated a different chat: %+v for %s", activated, req.Params)
+							}
+						}
 						if tc.label == "SourcePR" || tc.label == "TypedIssue" || tc.label == "DeletedIssue" {
 							want := "Source: https://github.com/a/b/pull/21\n\n#21"
 							if tc.label == "TypedIssue" {

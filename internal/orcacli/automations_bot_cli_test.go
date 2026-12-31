@@ -63,7 +63,7 @@ func TestBotAutomationFlagsBecomeOrcasTarget(t *testing.T) {
 	for _, bad := range [][]string{
 		{"--bot", "A", "--name", "x", "--prompt", "x", "--trigger", "daily", "--repo", "r"},
 		{"--bot", "A", "--name", "x", "--prompt", "x", "--trigger", "daily", "--provider", "claude"},
-		{"--bot", "A", "--name", "x", "--prompt", "x", "--trigger", "daily", "--agent", "codex"},
+		{"--bot", "A", "--name", "x", "--prompt", "x", "--trigger", "daily", "--agent", "codex", "--runs-in", "chat"},
 		{"--bot", "A", "--name", "x", "--prompt", "x", "--trigger", "daily", "--results-to", "thread"},
 		{"--bot", "A", "--name", "x", "--prompt", "x", "--trigger", "daily", "--results-to", "channel:C1"},
 		{"--bot", "A", "--name", "x", "--prompt", "x", "--trigger", "daily", "--runs-in", "somewhere"},
@@ -71,7 +71,8 @@ func TestBotAutomationFlagsBecomeOrcasTarget(t *testing.T) {
 		{"--bot", "A", "--name", "x", "--prompt", "x", "--by", by},
 		{"--bot", "A", "--name", "x", "--prompt", "x", "--once", "--by", "tomorrow"},
 		{"--bot", "A", "--name", "x", "--prompt", "x", "--once", "--by", "2001-01-01T00:00:00Z"},
-		{"--bot", "A", "--name", "x", "--prompt", "x", "--on", "github.pr_merged in=o/r", "--trigger", "daily"},
+		{"--bot", "A", "--name", "x", "--prompt", "x", "--on", "webhook.call", "--results-to", "thread"},
+		{"--bot", "A", "--name", "x", "--prompt", "x", "--on", "discord.dm", "--results-to", "thread", "--runs-in", "chat"},
 		{"--name", "x", "--prompt", "x", "--provider", "claude", "--on", "github.pr_merged in=o/r"},
 		{"--name", "x", "--prompt", "x", "--provider", "claude", "--trigger", "daily", "--once"},
 	} {
@@ -132,6 +133,40 @@ func TestBotAutomationEditSendsTheWholeTarget(t *testing.T) {
 	}
 	if _, err := prepareAutomation(t, tr, "automations", "edit", "a1", "--name", "y"); err != nil {
 		t.Fatalf("a plain edit: %v", err)
+	}
+}
+
+func TestBotAutomationEditCombinesAndClearsTriggers(t *testing.T) {
+	created, createErr := prepareAutomation(t, nil, "automations", "create", "--bot", "Alpha", "--name", "Review", "--prompt", "Summarize", "--on", "github.pr_merged in=o/r", "--trigger", "daily", "--results-to", "thread")
+	if createErr != nil || created["rrule"] == nil || created["on"] == nil || created["bot"].(map[string]any)["resultsTo"] != "thread" || created["bot"].(map[string]any)["runsIn"] != "new" || created["runsInDefault"] != nil {
+		t.Fatalf("mixed creation: %+v %v", created, createErr)
+	}
+	edit := func(args ...string) map[string]any {
+		t.Helper()
+		pm, err := prepareAutomation(t, nil, append([]string{"automations", "edit", "a1"}, args...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pm["updates"].(map[string]any)
+	}
+	const event = "github.comment subject=o/r#5"
+	u := edit("--trigger", "daily", "--time", "00:00", "--on", event)
+	on, _ := u["on"].([]string)
+	if len(on) != 1 || on[0] != event || u["rrule"] != "FREQ=DAILY;BYHOUR=0;BYMINUTE=0" || u["dtstart"].(int64) >= 253370764800000 {
+		t.Fatalf("mixed midnight schedule: %+v", u)
+	}
+	u = edit("--trigger", "none")
+	if u["rrule"] != "FREQ=DAILY;BYHOUR=0;BYMINUTE=0" || u["dtstart"] != int64(253370764800000) || u["on"] != nil {
+		t.Fatalf("removing only the schedule: %+v", u)
+	}
+	u = edit("--on", "none")
+	if on, ok := u["on"].([]string); !ok || on == nil || len(on) != 0 || u["rrule"] != nil {
+		t.Fatalf("removing only events: %+v", u)
+	}
+	for _, flags := range [][]string{{"--on", "none", "--on", event}, {"--trigger", "none", "--time", "09:00"}} {
+		if _, err := prepareAutomation(t, nil, append([]string{"automations", "edit", "a1"}, flags...)...); err == nil {
+			t.Errorf("accepted contradictory edit %v", flags)
+		}
 	}
 }
 

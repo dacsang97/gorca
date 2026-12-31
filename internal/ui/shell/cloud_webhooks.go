@@ -289,6 +289,21 @@ func maskedCloudWebhookURL(raw string) string {
 	return u.Scheme + "://" + u.Host + strings.TrimRight(u.Path, "/") + "/••••••••"
 }
 
+func (a *App) sendCloudHookAction(d *cloudProfile, id, action string) {
+	if d.actions == nil {
+		a.PostToast("Orca Cloud webhook sync is unavailable.")
+		return
+	}
+	select {
+	case d.actions <- orcacloud.HookAction{LocalID: id, Action: action}:
+		d.busy = true
+		d.busyAction = action + "-" + id
+		d.confirm = ""
+	default:
+		a.PostToast("Wait for the current Cloud action.")
+	}
+}
+
 func (a *App) renderCloudWebhookView(id string, v cloudHookView) {
 	p := a.palette()
 	busy := func() bool { a.rev.Track(); return a.cloud != nil && a.cloud.busy }
@@ -308,20 +323,7 @@ func (a *App) renderCloudWebhookView(id string, v cloudHookView) {
 	}
 	confirm := func(what string) func() { return act(func(d *cloudProfile) { d.confirm = what }) }
 	send := func(action string) func() {
-		return act(func(d *cloudProfile) {
-			if d.actions == nil {
-				a.PostToast("Orca Cloud webhook sync is unavailable.")
-				return
-			}
-			select {
-			case d.actions <- orcacloud.HookAction{LocalID: id, Action: action}:
-				d.busy = true
-				d.busyAction = action + "-" + id
-				d.confirm = ""
-			default:
-				a.PostToast("Wait for the current Cloud action.")
-			}
-		})
+		return act(func(d *cloudProfile) { a.sendCloudHookAction(d, id, action) })
 	}
 	button := func(label string, variant uikit.ButtonVariant, loading func() bool, run func()) {
 		uikit.Button(label, p, uikit.ButtonProps{Variant: variant, Size: theme.SizeSM, Disabled: busy, Loading: loading}).OnClick(run)
@@ -330,7 +332,7 @@ func (a *App) renderCloudWebhookView(id string, v cloudHookView) {
 	switch v.mode {
 	case "signed-out":
 		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-			ui.Text("Sign in to Orca Cloud to get this webhook’s URL.").Style(s.FontSize(theme.FontSM), s.TextColor(p.TextSecondary))
+			ui.Text("Sign in to Orca Cloud for a public webhook URL.").Style(s.FontSize(theme.FontSM), s.TextColor(p.TextSecondary))
 			ui.Row().Style(s.Width(s.Fill)).Children(func() {
 				uikit.Button("Sign in to Orca Cloud", p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeSM}).OnClick(func() {
 					if d := a.cloud; d != nil {

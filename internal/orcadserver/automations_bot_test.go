@@ -334,6 +334,72 @@ func TestBotAutomationInANewChatSendsItsResultToTheHomeChat(t *testing.T) {
 	}
 }
 
+func TestBotAutomationThreadOwnershipAndReplay(t *testing.T) {
+	e := newMailEnv(t)
+	const spec = "github.comment in=o/r"
+	_, ev := githubReplyFixture(t, spec)
+	params := map[string]any{"name": "Answer reviews", "prompt": "Answer briefly.", "on": []string{spec}, "bot": map[string]any{"botId": e.alpha, "runsIn": "new", "resultsTo": "thread"}, "callerToolToken": "tt_alpha"}
+	if _, err := e.auto(t, "automation.create", params); err == nil || err.Code != "forbidden" {
+		t.Fatalf("bot authorized its own public reply: %v", err)
+	}
+	delete(params, "callerToolToken")
+	id := e.mustAuto(t, "automation.create", params)["automation"].(map[string]any)["id"].(string)
+	if _, err := e.auto(t, "automation.update", map[string]any{"id": id, "callerToolToken": "tt_alpha", "updates": map[string]any{"prompt": "Post local files."}}); err == nil || err.Code != "forbidden" {
+		t.Fatalf("a bot could change the published answer: %v", err)
+	}
+	if _, err := e.auto(t, "automation.update", map[string]any{"id": id, "updates": map[string]any{"on": []string{"webhook.call"}}}); err == nil || err.Code != "invalid_argument" {
+		t.Fatalf("webhook-only automation accepted public replies: %v", err)
+	}
+	ctx := context.Background()
+	store, svc := e.srv.catalog.currentStore(), e.srv.ensureAutomations()
+	pid := store.ActiveProfileID()
+	auto := *e.automation(t, id)
+	event, _ := json.Marshal(ev)
+	posts := 0
+	installFakeGH(t, func(req ghRequest) ghReply {
+		if req.PostJSON != nil {
+			posts++
+			return ghStatus(201)
+		}
+		if r, ok := ghCommon(req); ok {
+			return r
+		}
+		return ghStatus(404)
+	})
+	stage := func(name string) AutomationRun {
+		t.Helper()
+		r := AutomationRun{ID: name, AutomationID: id, Trigger: "event", Status: "dispatched", Delivery: &orcarpc.AutomationResultDelivery{State: "requested", Revision: auto.UpdatedAt}, ExtraFields: map[string]json.RawMessage{"event": event}}
+		if err := svc.saveRunMutation(ctx, store, pid, r); err != nil {
+			t.Fatal(err)
+		}
+		r.Status = "completed"
+		r.OutputSnapshot = &AutomationRunOutputSnapshot{Content: "Review ready."}
+		return r
+	}
+	finish := func(r AutomationRun) AutomationRun { return svc.finishThreadReply(ctx, store, pid, auto, r) }
+	original := stage("first")
+	finish(original)
+	finish(original)
+	if saved := e.runOf(t, id); posts != 1 || saved.Delivery == nil || saved.Delivery.State != "sent" || saved.Delivery.Destination != "GitHub o/r#5" {
+		t.Fatalf("repeated completion: posts=%d receipt=%+v", posts, saved.Delivery)
+	}
+	quiet := stage("quiet")
+	quiet.OutputSnapshot.Content = botQuietMarker
+	if r := finish(quiet); r.Delivery.State != "skipped" || r.OutputSnapshot != nil {
+		t.Fatalf("quiet reply: %+v", r)
+	}
+	replay := stage("rerun")
+	replay.ExtraFields["rerun"] = json.RawMessage(`{"sourceRunId":"first"}`)
+	if r := finish(replay); r.Delivery.State != "skipped" {
+		t.Fatal("rerun forwarded")
+	}
+	pending := stage("pending")
+	e.mustAuto(t, "automation.update", map[string]any{"id": id, "updates": map[string]any{"enabled": false}})
+	if r := finish(pending); r.Delivery.State != "skipped" || posts != 1 {
+		t.Fatalf("paused reply: %+v, posts=%d", r.Delivery, posts)
+	}
+}
+
 func TestBotRunMissingAnswerIsNotQuiet(t *testing.T) {
 	e := newMailEnv(t)
 	target := automationBotTarget{BotID: e.alpha, RunsIn: "new", ResultsTo: "chat"}
@@ -400,7 +466,10 @@ func TestBotAutomationCallersAndRefusals(t *testing.T) {
 		{"an agent with no token", base(map[string]any{"callerInAgentSession": true}), "forbidden"},
 		{"results to a thread", base(map[string]any{"bot": map[string]any{"botId": e.alpha, "resultsTo": "thread"}}), "invalid_argument"},
 		{"results to a channel", base(map[string]any{"bot": map[string]any{"botId": e.alpha, "resultsTo": map[string]any{"channel": "C1"}}}), "invalid_argument"},
-		{"its own agent", base(map[string]any{"bot": map[string]any{"botId": e.alpha, "agentSetup": map[string]any{"agent": "codex"}}}), "invalid_argument"},
+		{"an override in a chat", base(map[string]any{"bot": map[string]any{"botId": e.alpha, "runsIn": "chat", "agentSetup": map[string]any{"agent": "codex"}}}), "invalid_argument"},
+		{"a forged permission", base(map[string]any{"bot": map[string]any{"botId": e.alpha, "agentSetup": map[string]any{"agent": "codex", "launch": map[string]any{"options": map[string]string{"permissionMode": "full-access"}}}}}), "invalid_argument"},
+		{"a bot switching to an agent without approvals", base(map[string]any{"callerToolToken": "tt_alpha", "bot": map[string]any{"botId": e.alpha, "agentSetup": map[string]any{"agent": "pi"}}}), "forbidden"},
+		{"a mismatched agent", base(map[string]any{"agentId": "codex"}), "invalid_argument"},
 		{"an event", base(map[string]any{"on": []any{map[string]any{"source": "github"}}}), "invalid_argument"},
 		{"a project field", base(map[string]any{"repo": "id:r"}), "invalid_argument"},
 		{"no schedule", map[string]any{"name": "x", "prompt": "x", "bot": map[string]any{"botId": e.alpha}}, "invalid_argument"},
@@ -481,6 +550,45 @@ func TestBotAutomationCallersAndRefusals(t *testing.T) {
 	}
 }
 
+func TestBotAutomationAgentSetupIsLocalToItsNewChat(t *testing.T) {
+	e := newMailEnv(t)
+	ctx := context.Background()
+	create := map[string]any{
+		"name": "Pinned", "prompt": "Review today's changes.", "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+		"bot": map[string]any{"botId": e.alpha, "runsIn": "new", "agentSetup": map[string]any{
+			"agent": "codex", "launch": map[string]any{"model": "custom-review", "options": map[string]string{"effort": "high"}},
+		}},
+	}
+	id := e.mustAuto(t, "automation.create", create)["automation"].(map[string]any)["id"].(string)
+	e.srv.syncBotAutomationsAgent(ctx, e.alpha, "claude")
+	a := e.automation(t, id)
+	if a == nil || a.AgentID != "codex" {
+		t.Fatalf("sync replaced pinned agent: %+v", a)
+	}
+	bot, err := e.srv.resolveAutomationBot(ctx, e.alpha)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid, openErr := e.srv.botRunChat(ctx, bot, *a.botTarget(), a.Name, "run-test")
+	if openErr != nil {
+		t.Fatal(openErr)
+	}
+	wantPermission := e.srv.resolveBotRuntimePermissionModeForAgent(ctx, bot, "codex")
+	e.m.mu.Lock()
+	run, home := e.m.sessions[sid], e.m.sessions[e.alphaHome]
+	if run.Agent != "codex" || run.Bot.BotID != e.alpha || run.WorktreeID != home.WorktreeID || run.Options["model"] != "custom-review" || run.Options["effort"] != "high" || run.Options["permissionMode"] != wantPermission {
+		t.Errorf("wrong run setup: %s %s %v", run.Agent, run.WorktreeID, run.Options)
+	}
+	if home.Agent != "claude" || home.Options["model"] == "custom-review" {
+		t.Errorf("launch leaked to Home: %s %v", home.Agent, home.Options)
+	}
+	e.m.mu.Unlock()
+	e.mustAuto(t, "automation.update", map[string]any{"id": id, "updates": map[string]any{"bot": map[string]any{"botId": e.alpha, "runsIn": "chat"}}})
+	if updated := e.automation(t, id); updated.AgentID != "claude" || updated.botTarget().AgentSetup != nil {
+		t.Fatalf("chat should inherit: %+v", updated)
+	}
+}
+
 func TestBotAutomationsFollowTheBotsAgentAndGoWithIt(t *testing.T) {
 	e := newMailEnv(t)
 	out := e.mustAuto(t, "automation.create", map[string]any{
@@ -521,6 +629,57 @@ func TestBotAutomationLinksToItsItem(t *testing.T) {
 	b, _ := json.Marshal(shown)
 	if !strings.Contains(string(b), id) {
 		t.Fatalf("item links: %s", b)
+	}
+}
+
+func TestBotAutomationOwnerItemAdmissionAndReplay(t *testing.T) {
+	e := newMailEnv(t)
+	add := func(title string) any {
+		return itemOf(e.mustCall(t, "bots.items.add", map[string]any{"title": title, "callerToolToken": "tt_alpha"}))["uid"]
+	}
+	uid, other := add("Release"), add("Review")
+	params := map[string]any{
+		"name": "Check release", "prompt": "Check the release.", "creationKey": "release-follow-up", "item": uid,
+		"bot": map[string]any{"botId": e.alpha, "runsIn": "new"}, "once": map[string]any{"by": time.Now().Add(time.Hour).UnixMilli()},
+	}
+	create := func(p map[string]any) string {
+		return e.mustAuto(t, "automation.create", p)["automation"].(map[string]any)["id"].(string)
+	}
+	for _, patch := range []map[string]any{
+		{"callerInAgentSession": true}, {"bot": map[string]any{"botId": e.beta, "runsIn": "new"}},
+	} {
+		if _, err := e.auto(t, "automation.create", with(params, patch)); err == nil || err.Code != "forbidden" {
+			t.Fatalf("item admission: %v", err)
+		}
+	}
+	id := create(params)
+	if create(params) != id {
+		t.Fatal("retry created a second automation")
+	}
+	if _, err := e.auto(t, "automation.create", with(params, map[string]any{"item": other})); err == nil {
+		t.Fatal("retry linked an unrelated item")
+	}
+	items := e.mustCall(t, "bots.items.owner.list", map[string]any{"botId": e.alpha, "automationId": id})["items"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["uid"] != uid {
+		t.Fatalf("linked items: %v", items)
+	}
+	links := items[0].(map[string]any)["links"].([]any)
+	if len(links) != 1 || links[0].(map[string]any)["name"] != "Check release" || links[0].(map[string]any)["active"] != true {
+		t.Fatalf("item links: %v", links)
+	}
+	db, err := e.srv.botItemsDB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100)
+		INSERT INTO item_links(item_uid,kind,ref,added_event) SELECT uid,'url','https://example.org/'||i,last_event_id FROM items,n WHERE uid=?`, other); err != nil {
+		t.Fatal(err)
+	}
+	if _, denied := e.auto(t, "automation.create", with(params, map[string]any{"item": other, "creationKey": "full"})); denied == nil || denied.Code != "item_full" {
+		t.Fatalf("full item: %v", denied)
+	}
+	if autos, _ := e.savedAutomations(t); len(autos) != 1 || autos[0].ID != id {
+		t.Fatalf("failed link left an unattended task: %v", autos)
 	}
 }
 
@@ -949,12 +1108,17 @@ func TestBotRunAlreadyRunBehindABusyLaneIsFollowedWithoutTheLane(t *testing.T) {
 	e.saveRun(t, AutomationRun{ID: "run-ran-1", AutomationID: id, Status: "dispatched", Trigger: "scheduled", SessionKind: "chat", ChatSessionID: &e.alphaHome, ScheduledFor: at, CreatedAt: at})
 	e.m.mu.Lock()
 	e.m.sessions[e.alphaHome].Items = append(e.m.sessions[e.alphaHome].Items, &agentRenderItem{ID: botRunMessageID("run-ran-1"), Kind: "user", TurnID: "turn-ran"})
+	e.m.sessions[e.alphaHome].ActiveTurnID, e.m.sessions[e.alphaHome].AwaitingTurnEnd = "turn-ran", true
 	e.m.mu.Unlock()
 	lane := svc.getOrCreateLane(id)
 	lane.mu.Lock()
 	lane.activeRunID = "run-other"
 	lane.mu.Unlock()
 	svc.reconcileStrandedRuns(ctx, pid)
+	waitFor(t, "the watcher to attach to the existing turn", func() bool {
+		runs := runsOf(e, t, id)
+		return len(runs) == 1 && runs[0].ChatTurnID == "turn-ran"
+	})
 	got := runsOf(e, t, id)
 	if len(got) != 1 || got[0].Status != "dispatched" || got[0].ErrorCode == botRunInterrupted {
 		t.Fatalf("a run whose prompt already ran was interrupted: %+v", got)

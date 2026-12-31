@@ -295,6 +295,13 @@ func (svc *AutomationService) getOrCreateLane(automationID string) *automationLa
 	return l
 }
 
+type automationDispatch struct {
+	auto  Automation
+	run   AutomationRun
+	clock *AwakeClock
+	retry bool
+}
+
 // TickOnce evaluates all enabled automations on the active profile against `clock.Now()`,
 // folding missed runs outside grace, deduplicating scheduled occurrences, advancing `nextRunAt`,
 // and dispatching due runs on each automation's serialized lane.
@@ -332,11 +339,7 @@ func (svc *AutomationService) TickOnce(ctx context.Context, clock *AwakeClock, s
 	nowMS := now.UnixMilli()
 	pristineCutover := svc.isPristinePostCutover()
 
-	type dueDispatch struct {
-		auto Automation
-		run  AutomationRun
-	}
-	var toDispatch []dueDispatch
+	var toDispatch []automationDispatch
 
 	for _, auto := range autos {
 		if !auto.Enabled {
@@ -353,11 +356,11 @@ func (svc *AutomationService) TickOnce(ctx context.Context, clock *AwakeClock, s
 			}
 			if r := svc.tickBotWait(ctx, store, originProfileID, auto, runs, nowMS); r != nil {
 				svc.s.emitAutomationsChanged(toChangeSelector(sel), "run")
-				toDispatch = append(toDispatch, dueDispatch{auto: auto, run: *r})
+				toDispatch = append(toDispatch, automationDispatch{auto: auto, run: *r})
 			}
 			continue
 		}
-		if !IsRunnableAutomationSchedule(auto.RRule, auto.DTStart) {
+		if auto.DTStart > nowMS || !IsRunnableAutomationSchedule(auto.RRule, auto.DTStart) {
 			continue
 		}
 
@@ -367,54 +370,58 @@ func (svc *AutomationService) TickOnce(ctx context.Context, clock *AwakeClock, s
 		}
 
 		// Only scheduled history, including folded skips, can satisfy a scheduled slot.
-		if hasRecordedOccurrence(runs, auto.ID, latestOcc) {
+		retry := hasRecordedOccurrence(runs, auto.ID, latestOcc)
+		// A future cursor also fences slots removed by history retention or a
+		// schedule edit. Only a retained failed attempt can reopen such a slot.
+		if !retry && auto.NextRunAt > nowMS {
+			continue
+		}
+		if retry && !scheduledStartRetryDue(&auto, runs, latestOcc, nowMS, "") {
 			// Advance stale `nextRunAt` only if we are NOT on a pristine post-cutover DB without a live run to launch.
 			if auto.NextRunAt <= latestOcc && !pristineCutover {
 				if nextAt, nErr := NextAutomationOccurrenceAfter(auto.RRule, auto.DTStart, nowMS, auto.Timezone); nErr == nil {
-					_ = svc.advanceStoredNextRunAt(ctx, store, originProfileID, auto.ID, nextAt, nil)
+					_ = svc.advanceStoredNextRunAt(ctx, store, originProfileID, &auto, nextAt)
 				}
 			}
 			continue
 		}
 
-		graceMins := auto.MissedRunGraceMinutes
-		if graceMins <= 0 {
-			graceMins = DefaultAutomationMissedRunGraceMins
-		}
-		graceDeadlineMS := latestOcc + int64(graceMins)*60*1000 + automationDueToleranceMS
-		nextAt, nErr := NextAutomationOccurrenceAfter(auto.RRule, auto.DTStart, max(nowMS, latestOcc), auto.Timezone)
-		if nErr != nil {
-			continue
+		nextAt := auto.NextRunAt
+		if !retry || nextAt <= latestOcc {
+			nextAt, err = NextAutomationOccurrenceAfter(auto.RRule, auto.DTStart, nowMS, auto.Timezone)
+			if err != nil {
+				continue
+			}
 		}
 
-		if nowMS > graceDeadlineMS {
+		if !withinAutomationGrace(&auto, latestOcc, nowMS) {
 			// Missed outside grace window: if pristine post-cutover with zero user mutations, hold passive `skipped_missed`
 			// folding without tainting `cutover-journal.json` so instant rollback remains available!
 			if pristineCutover {
 				continue
 			}
-			missedMsg := fmt.Sprintf("Skipped missed scheduled run outside %dm grace window.", graceMins)
+			missedMsg := fmt.Sprintf("Skipped missed scheduled run outside %dm grace window.", automationGraceMinutes(&auto))
 			skipRun := AutomationRun{
-				ID:            newAutomationUUID(),
-				AutomationID:  auto.ID,
-				RunContext:    auto.RunContext,
-				SourceContext: auto.SourceContext,
-				ScheduledFor:  latestOcc,
-				Status:        "skipped_missed",
-				Trigger:       "scheduled",
-				WorkspaceID:   auto.WorkspaceID,
-				SessionKind:   firstNonempty(auto.Surface, "terminal"),
-				Error:         &missedMsg,
-				CreatedAt:     nowMS,
+				ID:                newAutomationUUID(),
+				AutomationID:      auto.ID,
+				RunContext:        auto.RunContext,
+				SourceContext:     auto.SourceContext,
+				ScheduledFor:      latestOcc,
+				ScheduledTimezone: auto.Timezone,
+				Status:            "skipped_missed",
+				Trigger:           "scheduled",
+				WorkspaceID:       auto.WorkspaceID,
+				SessionKind:       automationSessionKind(&auto),
+				Error:             &missedMsg,
+				CreatedAt:         nowMS,
 			}
-			_ = mutateAutomationsInStore(ctx, store, originProfileID, true, true, func(curAutos []Automation, curRuns []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
-				if hasRecordedOccurrence(curRuns, auto.ID, latestOcc) {
+			_ = mutateAutomationsInStore(ctx, store, originProfileID, false, true, func(curAutos []Automation, curRuns []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
+				current := automationByID(curAutos, auto.ID)
+				if !sameScheduledTrigger(current, &auto) || current.NextRunAt > nowMS || hasRecordedOccurrence(curRuns, auto.ID, latestOcc) {
 					return curAutos, curRuns, false, false, nil
 				}
-				if current := automationByID(curAutos, auto.ID); current != nil {
-					current.NextRunAt = nextAt
-					current.LastRunAt = &nowMS
-				}
+				current.NextRunAt = nextAt
+				current.LastRunAt = &nowMS
 				curRuns, _, _ = FoldOrAppendSkippedRun(curRuns, skipRun)
 				return curAutos, curRuns, true, true, nil
 			})
@@ -425,8 +432,7 @@ func (svc *AutomationService) TickOnce(ctx context.Context, clock *AwakeClock, s
 		// Genuinely due live run within grace! Check lane bound (max 1 pending scheduled run per automation).
 		lane := svc.getOrCreateLane(auto.ID)
 		lane.mu.Lock()
-		busyWithQueued := lane.activeRunID != "" && lane.pendingSched != 0
-		if busyWithQueued {
+		if lane.pendingSched != 0 || (retry && lane.activeRunID != "") {
 			lane.mu.Unlock()
 			continue
 		}
@@ -434,20 +440,31 @@ func (svc *AutomationService) TickOnce(ctx context.Context, clock *AwakeClock, s
 		lane.mu.Unlock()
 
 		var createdRun *AutomationRun
-		err := mutateAutomationsInStore(ctx, store, originProfileID, true, true, func(curAutos []Automation, curRuns []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
-			if hasRecordedOccurrence(curRuns, auto.ID, latestOcc) {
+		err := mutateAutomationsInStore(ctx, store, originProfileID, false, true, func(curAutos []Automation, curRuns []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
+			current := automationByID(curAutos, auto.ID)
+			if !sameScheduledTrigger(current, &auto) {
 				return curAutos, curRuns, false, false, nil
 			}
-			for _, r := range curRuns {
+			// The tick's snapshot is advisory. Claim this slot against current
+			// history in the same profile transaction that inserts the attempt.
+			if retry {
+				if !scheduledStartRetryDue(current, curRuns, latestOcc, nowMS, "") {
+					return curAutos, curRuns, false, false, nil
+				}
+			} else if current.NextRunAt > nowMS || hasRecordedOccurrence(curRuns, auto.ID, latestOcc) {
+				return curAutos, curRuns, false, false, nil
+			}
+			for i := range curRuns {
+				r := &curRuns[i]
 				if r.AutomationID == auto.ID && r.Trigger == "scheduled" && r.Status == "pending" {
 					return curAutos, curRuns, false, false, nil
 				}
 			}
-			r := newPendingAutomationRun(&auto, curRuns, "scheduled", latestOcc, nowMS)
-			if current := automationByID(curAutos, auto.ID); current != nil {
+			r := newPendingAutomationRun(current, curRuns, "scheduled", latestOcc, nowMS)
+			if !retry || current.NextRunAt <= latestOcc {
 				current.NextRunAt = nextAt
-				current.LastRunAt = &nowMS
 			}
+			current.LastRunAt = &nowMS
 			curRuns = append([]AutomationRun{r}, curRuns...)
 			createdRun = &r
 			return curAutos, curRuns, true, true, nil
@@ -461,29 +478,44 @@ func (svc *AutomationService) TickOnce(ctx context.Context, clock *AwakeClock, s
 			continue
 		}
 		svc.s.emitAutomationsChanged(toChangeSelector(sel), "run")
-		toDispatch = append(toDispatch, dueDispatch{auto: auto, run: *createdRun})
+		toDispatch = append(toDispatch, automationDispatch{auto: auto, run: *createdRun, clock: clock, retry: retry})
 	}
 
 	for _, item := range toDispatch {
-		svc.enqueueLaneExecution(ctx, sem, originProfileID, item.auto, item.run)
+		svc.enqueueDispatch(ctx, sem, originProfileID, item)
 	}
+}
+
+// An edit can land in the same millisecond as a tick. In particular, the
+// midnight rule can stay identical while its anchor switches to events only.
+func sameScheduledTrigger(current, snapshot *Automation) bool {
+	return current != nil && current.Enabled && current.UpdatedAt == snapshot.UpdatedAt &&
+		current.DTStart == snapshot.DTStart && current.RRule == snapshot.RRule && current.Timezone == snapshot.Timezone
+}
+
+func automationSessionKind(auto *Automation) string {
+	if auto.isBotAutomation() {
+		return "chat"
+	}
+	return firstNonempty(auto.Surface, "terminal")
 }
 
 func newPendingAutomationRun(auto *Automation, runs []AutomationRun, trigger string, scheduledFor, nowMS int64) AutomationRun {
 	runNum := nextAutomationRunNumber(runs, auto.ID)
 	return AutomationRun{
-		ID:            newAutomationUUID(),
-		AutomationID:  auto.ID,
-		RunContext:    auto.RunContext,
-		SourceContext: auto.SourceContext,
-		Title:         fmt.Sprintf("%s #%d", auto.Name, runNum),
-		ScheduledFor:  scheduledFor,
-		Status:        "pending",
-		Trigger:       trigger,
-		WorkspaceID:   auto.WorkspaceID,
-		SessionKind:   firstNonempty(auto.Surface, "terminal"),
-		CreatedAt:     nowMS,
-		RunNumber:     runNum,
+		ID:                newAutomationUUID(),
+		AutomationID:      auto.ID,
+		RunContext:        auto.RunContext,
+		SourceContext:     auto.SourceContext,
+		Title:             fmt.Sprintf("%s #%d", auto.Name, runNum),
+		ScheduledFor:      scheduledFor,
+		ScheduledTimezone: auto.Timezone,
+		Status:            "pending",
+		Trigger:           trigger,
+		WorkspaceID:       auto.WorkspaceID,
+		SessionKind:       automationSessionKind(auto),
+		CreatedAt:         nowMS,
+		RunNumber:         runNum,
 	}
 }
 
@@ -506,26 +538,16 @@ func (svc *AutomationService) advanceStoredNextRunAt(
 	ctx context.Context,
 	store *profile.Store,
 	profileID string,
-	automationID string,
+	snapshot *Automation,
 	nextRunAt int64,
-	lastRunAt *int64,
 ) error {
-	return mutateAutomationsInStore(ctx, store, profileID, true, false, func(autos []Automation, runs []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
-		changed := false
-		for i := range autos {
-			if autos[i].ID == automationID {
-				if autos[i].NextRunAt != nextRunAt {
-					autos[i].NextRunAt = nextRunAt
-					changed = true
-				}
-				if lastRunAt != nil {
-					autos[i].LastRunAt = lastRunAt
-					changed = true
-				}
-				break
-			}
+	return mutateAutomationsInStore(ctx, store, profileID, false, false, func(autos []Automation, runs []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
+		current := automationByID(autos, snapshot.ID)
+		if !sameScheduledTrigger(current, snapshot) || current.NextRunAt != snapshot.NextRunAt {
+			return autos, runs, false, false, nil
 		}
-		return autos, runs, changed, false, nil
+		current.NextRunAt = nextRunAt
+		return autos, runs, true, false, nil
 	})
 }
 
@@ -536,23 +558,27 @@ func (svc *AutomationService) enqueueLaneExecution(
 	auto Automation,
 	run AutomationRun,
 ) {
+	svc.enqueueDispatch(parentCtx, sem, profileID, automationDispatch{auto: auto, run: run})
+}
+
+func (svc *AutomationService) enqueueDispatch(parentCtx context.Context, sem chan struct{}, profileID string, item automationDispatch) {
 	if sem == nil {
 		sem = make(chan struct{}, maxConcurrentAutomationRuns)
 	}
 	go func() {
-		lane := svc.getOrCreateLane(auto.ID)
+		lane := svc.getOrCreateLane(item.auto.ID)
 		// Serialize per-automation execution!
 		for {
 			lane.mu.Lock()
 			if lane.activeRunID == "" {
 				runCtx, runCancel := context.WithCancel(parentCtx)
-				lane.activeRunID = run.ID
+				lane.activeRunID = item.run.ID
 				lane.activeCancel = runCancel
-				if run.Trigger == "scheduled" && lane.pendingSched == run.ScheduledFor {
+				if item.run.Trigger == "scheduled" && lane.pendingSched == item.run.ScheduledFor {
 					lane.pendingSched = 0
 				}
 				lane.mu.Unlock()
-				svc.executeSingleRunInLane(runCtx, runCancel, lane, sem, profileID, auto, run)
+				svc.executeSingleRunInLane(runCtx, runCancel, lane, sem, profileID, &item)
 				return
 			}
 			lane.mu.Unlock()
@@ -571,13 +597,12 @@ func (svc *AutomationService) executeSingleRunInLane(
 	lane *automationLane,
 	sem chan struct{},
 	profileID string,
-	auto Automation,
-	run AutomationRun,
+	item *automationDispatch,
 ) {
 	defer func() {
 		runCancel()
 		lane.mu.Lock()
-		if lane.activeRunID == run.ID {
+		if lane.activeRunID == item.run.ID {
 			lane.activeRunID = ""
 			lane.activeCancel = nil
 		}
@@ -617,33 +642,26 @@ func (svc *AutomationService) executeSingleRunInLane(
 		svc.schedMu.Unlock()
 	}()
 
-	// Re-read fresh automation definition & check if run was already cancelled while waiting for semaphore/lane.
-	autos, runs, err := loadAutomationSnapshotFromStore(runCtx, store)
-	if err != nil {
+	// Only a retained pending row can take the lane, once.
+	if !svc.claimAutomationDispatch(runCtx, store, profileID, item) {
 		return
 	}
-	for _, existingAuto := range autos {
-		if existingAuto.ID == auto.ID {
-			auto = existingAuto
-			break
-		}
-	}
-	for _, existingRun := range runs {
-		if existingRun.ID == run.ID {
-			if IsFinalAutomationRunStatus(existingRun.Status) {
-				return
-			}
-			run = existingRun
-			break
-		}
-	}
-
+	auto, run := item.auto, item.run
+	auto.Prompt = automationRerunPrompt(auto.Prompt, run)
 	sel := svc.projectItemSelector(runCtx, auto)
-	startedAt := time.Now().UnixMilli()
-	run.StartedAt = &startedAt
-	run.Status = "dispatching"
-	_ = svc.saveRunMutation(runCtx, store, profileID, run)
 	svc.s.emitAutomationsChanged(toChangeSelector(sel), "run")
+
+	if run.Trigger == "scheduled" && recurringAgent(&auto) {
+		if reason := svc.automationHostUnavailable(&auto); reason != "" {
+			run.Status, run.Error, run.ErrorCode = "dispatch_failed", &reason, automationHostUnavailableCode
+			markTransientAutomationStartFailure(&run, &auto)
+			if svc.saveRunMutation(runCtx, store, profileID, run) == nil {
+				svc.notifyRunOutcome(auto, run)
+				svc.s.emitAutomationsChanged(toChangeSelector(sel), "run")
+			}
+			return
+		}
+	}
 
 	// Step 1: Scheduled Precheck (runs BEFORE creating any `new_per_run` worktree; bypassed on manual `runNow`)
 	if run.Trigger == "scheduled" && auto.Precheck != nil && auto.Precheck.Command != "" {
@@ -727,7 +745,15 @@ func (svc *AutomationService) executeSingleRunInLane(
 		svc.s.emitAutomationsChanged(toChangeSelector(sel), "run")
 		return
 	}
-	_ = svc.saveRunMutation(runCtx, store, profileID, run)
+	if item.retry {
+		// A Run now, edit or newer slot may have arrived during preparation.
+		item.run = run
+		if !svc.claimAutomationDispatch(runCtx, store, profileID, item) {
+			return
+		}
+	} else if svc.saveRunMutation(runCtx, store, profileID, run) != nil {
+		return
+	}
 	svc.s.emitAutomationsChanged(toChangeSelector(sel), "run")
 
 	// Transition from precheck/provisioning into agent execution
@@ -739,23 +765,25 @@ func (svc *AutomationService) executeSingleRunInLane(
 	defer execCancel()
 
 	finalRun, execErr := svc.currentExecutor().ExecuteRun(execCtx, profileID, auto, run, prov.Worktree)
-	if errors.Is(execCtx.Err(), context.DeadlineExceeded) && runCtx.Err() == nil {
+	if runCtx.Err() != nil {
+		return
+	}
+	if errors.Is(execCtx.Err(), context.DeadlineExceeded) {
 		_ = svc.currentExecutor().CancelExecution(context.Background(), auto, finalRun)
 		timeoutMsg := fmt.Sprintf("Automation run timed out after %dm.", auto.EffectiveRunTimeoutMinutes())
 		finalRun.Status = "dispatch_failed"
 		finalRun.Error = &timeoutMsg
 		finalRun.ErrorCode = "runTimedOut"
+		finalRun.NotStarted, finalRun.RetryableStartFailure = false, false
 	} else if execErr != nil && !IsFinalAutomationRunStatus(finalRun.Status) {
-		if runCtx.Err() != nil {
-			// Cancelled via `cancelRun` or profile switch — preserve `runCancelled` if already written!
-			return
-		}
 		errMsg := execErr.Error()
 		finalRun.Status = "dispatch_failed"
 		finalRun.Error = &errMsg
 	}
 
-	_ = svc.saveRunMutation(context.Background(), store, profileID, finalRun)
+	if svc.saveRunMutation(runCtx, store, profileID, finalRun) != nil {
+		return
+	}
 	if finalRun.Status == "dispatch_failed" && finalRun.ErrorCode != "runCancelled" {
 		svc.notifyRunOutcome(auto, finalRun)
 	}
@@ -813,12 +841,20 @@ func (svc *AutomationService) saveRunMutation(ctx context.Context, store *profil
 // (if identical) or updates the current row to the final skipped status.
 func (svc *AutomationService) foldOrSaveCompletedSkip(ctx context.Context, store *profile.Store, profileID string, skipped AutomationRun) error {
 	return mutateAutomationsInStore(ctx, store, profileID, false, true, func(autos []Automation, runs []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
-		without := make([]AutomationRun, 0, len(runs))
-		for _, r := range runs {
-			if r.ID != skipped.ID {
-				without = append(without, r)
+		index := slices.IndexFunc(runs, func(r AutomationRun) bool { return r.ID == skipped.ID })
+		if index < 0 || IsFinalAutomationRunStatus(runs[index].Status) {
+			return autos, runs, false, false, nil
+		}
+		// Repeated refusals of one retrying slot must consume distinct
+		// attempts. Folding those would reset the cap and the last attempt time.
+		for i := range runs {
+			r := &runs[i]
+			if i != index && r.AutomationID == skipped.AutomationID && r.Trigger == "scheduled" && r.ScheduledFor == skipped.ScheduledFor {
+				runs[index] = skipped
+				return autos, runs, false, true, nil
 			}
 		}
+		without := slices.Delete(runs, index, index+1)
 		foldedRuns, _, _ := FoldOrAppendSkippedRun(without, skipped)
 		return autos, foldedRuns, false, true, nil
 	})

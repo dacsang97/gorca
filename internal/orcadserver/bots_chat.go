@@ -807,10 +807,10 @@ func (s *runtimeServer) botForLaunch(ctx context.Context, wtID, path, agent stri
 
 // createBotChatLocked makes a chat for b in its home. Callers hold s.botsMu.
 func (s *runtimeServer) createBotChatLocked(ctx context.Context, b botRecord, home bool, agent, title string) (string, error) {
-	return s.createBotSessionLocked(ctx, b, home, agent, title, home)
+	return s.createBotSessionLocked(ctx, b, home, agent, title, nil)
 }
 
-func (s *runtimeServer) createBotSessionLocked(ctx context.Context, b botRecord, home bool, agent, title string, interactive bool) (string, error) {
+func (s *runtimeServer) createBotSessionLocked(ctx context.Context, b botRecord, home bool, agent, title string, run *botAutomationSession) (string, error) {
 	m := s.agentSessions
 	if m == nil {
 		return "", botErr("runtime_unavailable", "Agent sessions are not running")
@@ -834,6 +834,15 @@ func (s *runtimeServer) createBotSessionLocked(ctx context.Context, b botRecord,
 	if len(skipped) > 0 {
 		s.logDiag("bot_skills_left_out", map[string]any{"botId": id, "skills": skipped})
 	}
+	var launch *botLaunch
+	permissionAgent := botString(b, "agent")
+	if run != nil && run.setup != nil {
+		agent = run.setup.Agent
+		permissionAgent = agent
+		launch = run.setup.Launch
+	} else {
+		launch = readBotLaunch(b)
+	}
 	if agent == "" {
 		agent = botString(b, "agent")
 	}
@@ -854,15 +863,19 @@ func (s *runtimeServer) createBotSessionLocked(ctx context.Context, b botRecord,
 	rec := &persistedAgentSession{
 		SessionID: sid, WorktreeID: wtID, WorktreePath: homePath, Agent: agent, Title: title, TitleFrom: "user",
 		Status: "idle", Fence: 1, Epoch: "ep_" + ep[:12], Sequence: 1,
-		Options:        map[string]string{"permissionMode": s.resolveBotRuntimePermissionMode(ctx, b)},
+		Options:        map[string]string{"permissionMode": s.resolveBotRuntimePermissionModeForAgent(ctx, b, permissionAgent)},
 		Items:          []*agentRenderItem{},
 		DetailByItemID: map[string]string{}, PendingPrompts: map[string]*pendingPromptState{},
 		Receipts: map[string]operationReceipt{}, CreatedAt: now, UpdatedAt: now,
 		Bot: &botSessionState{BotID: id, Home: home, AgentFollowed: botString(b, "agent")},
 	}
-	seededLaunch := seedBotSessionLaunchOptions(rec, b)
+	if run != nil {
+		rec.Bot.AutomationRun = true
+		rec.Bot.ActiveAutomationRunID = run.runID
+	}
+	seededLaunch := seedBotSessionLaunchOptions(rec, launch)
 	m.mu.Lock()
-	if !seededLaunch {
+	if !seededLaunch && (run == nil || run.setup == nil) {
 		for _, prev := range m.sessions {
 			if prev.Agent != agent || prev.Bot == nil || prev.Bot.BotID != id || prev.Bot.ModelPickedAt <= rec.Bot.ModelPickedAt {
 				continue
@@ -1554,7 +1567,7 @@ func (s *runtimeServer) botsSessionStart(ctx context.Context, raw json.RawMessag
 	if err != nil {
 		return nil, err
 	}
-	sid, err := s.createBotSessionLocked(ctx, b, false, p.Agent, p.Title, true)
+	sid, err := s.createBotSessionLocked(ctx, b, false, p.Agent, p.Title, nil)
 	if err != nil {
 		return nil, err
 	}

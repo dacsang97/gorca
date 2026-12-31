@@ -232,8 +232,9 @@ func (s *runtimeServer) discordCall(ctx context.Context, token, method, path str
 	case resp.StatusCode < 200 || resp.StatusCode >= 300:
 		return botErr("discord_refused", fmt.Sprintf("Discord answered %d", resp.StatusCode))
 	}
-	if out != nil && len(data) > 0 {
-		_ = json.Unmarshal(data, out)
+	if out != nil && json.Unmarshal(data, out) != nil {
+		// In particular, never authorize a role from a partially decoded member.
+		return botErr("discord_invalid_response", "Discord returned an unreadable response")
 	}
 	return nil
 }
@@ -1033,12 +1034,7 @@ func (s *runtimeServer) handleDiscordMessage(ctx context.Context, botID, token, 
 			if !s.discordMayPost(ctx, botID, token, msg.GuildID) {
 				return
 			}
-			body := map[string]any{
-				"content":           part,
-				"message_reference": map[string]any{"message_id": msg.ID, "channel_id": msg.ChannelID, "fail_if_not_exists": false},
-				"allowed_mentions":  map[string]any{"parse": []string{}},
-			}
-			if err := s.discordCall(ctx, token, http.MethodPost, "channels/"+msg.ChannelID+"/messages", body, nil); err != nil {
+			if err := s.postDiscordReply(ctx, token, msg, part, ""); err != nil {
 				s.logDiag("discord_reply_failed", map[string]any{"botId": botID, "error": redactDiscordText(err.Error(), token)})
 				return
 			}
@@ -1074,10 +1070,13 @@ func (s *runtimeServer) handleDiscordMessage(ctx context.Context, botID, token, 
 	if msg.GuildID == "" {
 		event = "dm"
 	}
-	s.fireDiscordEvent(work, botID, discordRunEvent{
+	if s.fireDiscordEvent(work, botID, discordRunEvent{
 		Source: connDiscord, Event: event, Key: "discord:" + msg.ID, OccurredAt: nowMillis(),
 		Actor: name, ActorID: msg.Author.ID, Place: place, GuildID: msg.GuildID, Text: text,
-	})
+		AccountID: self, ChannelID: msg.ChannelID, MessageID: msg.ID,
+	}) {
+		return // A thread automation owns the answer, including on a gateway replay.
+	}
 	key := "discord:" + msg.ChannelID + ":" + msg.Author.ID
 	if err := s.deliverDiscordAsk(ctx, b, key, place, name, text, reply); err != nil {
 		s.logDiag("discord_inbound_failed", map[string]any{"botId": botID, "error": redactDiscordText(err.Error(), token)})
@@ -1085,6 +1084,18 @@ func (s *runtimeServer) handleDiscordMessage(ctx context.Context, botID, token, 
 			reply("This bot has been asked a lot in the last hour. Try again later.")
 		}
 	}
+}
+
+func (s *runtimeServer) postDiscordReply(ctx context.Context, token string, msg discordMessage, part, nonce string) error {
+	body := map[string]any{
+		"content":           part,
+		"message_reference": map[string]any{"message_id": msg.ID, "channel_id": msg.ChannelID, "fail_if_not_exists": nonce != ""},
+		"allowed_mentions":  map[string]any{"parse": []string{}, "replied_user": false},
+	}
+	if nonce != "" {
+		body["nonce"], body["enforce_nonce"] = nonce, true
+	}
+	return s.discordCall(ctx, token, http.MethodPost, "channels/"+msg.ChannelID+"/messages", body, nil)
 }
 
 func boolOfAny(v any) bool { b, _ := v.(bool); return b }

@@ -13,6 +13,12 @@ import (
 func runOutcomeVisual(status, errorCode string, p theme.Palette) (label string, dotCol, textCol style.Color) {
 	switch status {
 	case "completed":
+		if errorCode == "resultDeliveryFailed" {
+			return "Reply failed", p.Warning, p.TextPrimary
+		}
+		if errorCode == "resultUnconfirmed" {
+			return "Reply unconfirmed", p.Warning, p.TextPrimary
+		}
 		return "Succeeded", p.Success, p.TextPrimary
 	case "pending":
 		return "Queued", p.Info, p.TextPrimary
@@ -33,6 +39,10 @@ func runOutcomeVisual(status, errorCode string, p theme.Palette) (label string, 
 		}
 	case "skipped_precheck":
 		return "Skipped", p.TextMuted, p.TextSecondary
+	case "skipped_missed":
+		return "Missed", p.Warning, p.TextSecondary
+	case "skipped_needs_interactive_auth":
+		return "Sign-in required", p.Warning, p.TextSecondary
 	case "skipped_busy", "skipped_offline", "skipped_unavailable":
 		return "Skipped", p.Warning, p.TextSecondary
 	default:
@@ -81,6 +91,12 @@ func RunSessionActionLabel(run orcarpc.AutomationRunItem, compact bool) string {
 func RunStatusBadge(status, errorCode string) (string, uikit.Tone) {
 	switch status {
 	case "completed":
+		if errorCode == "resultDeliveryFailed" {
+			return "Reply failed", uikit.ToneWarning
+		}
+		if errorCode == "resultUnconfirmed" {
+			return "Reply unconfirmed", uikit.ToneWarning
+		}
 		return "Succeeded", uikit.ToneSuccess
 	case "pending":
 		return "Queued", uikit.ToneInfo
@@ -107,6 +123,10 @@ func RunStatusBadge(status, errorCode string) (string, uikit.Tone) {
 		return "Skipped (Offline)", uikit.ToneWarning
 	case "skipped_unavailable":
 		return "Skipped", uikit.ToneWarning
+	case "skipped_missed":
+		return "Missed", uikit.ToneWarning
+	case "skipped_needs_interactive_auth":
+		return "Sign-in required", uikit.ToneWarning
 	default:
 		if status == "" {
 			return "Unknown", uikit.ToneNeutral
@@ -128,12 +148,32 @@ func IsEventOnlyAutomation(a orcarpc.AutomationItem) bool {
 	return a.DTStart >= eventOnlySentinelMS || strings.TrimSpace(a.RRule) == ""
 }
 
-func automationEventLabel(t orcarpc.AutomationEventTriggerWire) string {
+func eventKindLabel(t orcarpc.AutomationEventTriggerWire) string {
 	switch t.Source {
 	case "webhook":
 		return "When its webhook is called"
 	case "github":
 		switch t.Event {
+		case "ci_failed":
+			return "When CI fails"
+		case "ci_passed":
+			return "When CI passes"
+		case "ci_finished":
+			return "When CI finishes"
+		case "pr_conflicted":
+			return "When a pull request has conflicts"
+		case "pr_ready":
+			return "When a pull request is ready"
+		case "pr_closed":
+			return "When a pull request closes"
+		case "issue_closed":
+			return "When an issue closes"
+		case "labeled":
+			return "When a label is added"
+		case "assigned":
+			return "On assignment"
+		case "review_requested":
+			return "When a review is requested"
 		case "issue_opened":
 			return "When an issue is opened"
 		case "pr_opened":
@@ -151,6 +191,9 @@ func automationEventLabel(t orcarpc.AutomationEventTriggerWire) string {
 		case "mentioned":
 			return "When mentioned on GitHub"
 		default:
+			if t.Event != "" {
+				return "GitHub · " + strings.ReplaceAll(t.Event, "_", " ")
+			}
 			return "On a GitHub event"
 		}
 	case "discord":
@@ -186,6 +229,12 @@ func automationNextRunEventLabel(a orcarpc.AutomationItem) string {
 }
 
 func FormatAutomationTriggerShort(a orcarpc.AutomationItem) string {
+	if len(a.Once) > 0 && string(a.Once) != "null" {
+		if len(a.On) > 0 {
+			return "Once · " + automationNextRunEventLabel(a)
+		}
+		return "Once"
+	}
 	if IsEventOnlyAutomation(a) {
 		if len(a.On) == 1 {
 			return automationEventLabel(a.On[0])
@@ -201,12 +250,21 @@ func FormatAutomationTriggerShort(a orcarpc.AutomationItem) string {
 		}
 		return strings.Join(labels, " · ")
 	}
+	if len(a.On) != 0 {
+		return FormatScheduleShort(a.RRule) + " + events"
+	}
 	return FormatScheduleShort(a.RRule)
 }
 
 func FormatAutomationTriggerHuman(a orcarpc.AutomationItem) string {
+	if len(a.Once) > 0 && string(a.Once) != "null" {
+		return savedTriggerLabel(&a)
+	}
 	if IsEventOnlyAutomation(a) {
 		return FormatAutomationTriggerShort(a)
+	}
+	if len(a.On) != 0 {
+		return FormatScheduleHuman(a.RRule, a.Timezone) + " · also on events"
 	}
 	return FormatScheduleHuman(a.RRule, a.Timezone)
 }

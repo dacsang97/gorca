@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/ui/rx"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 )
 
 // KeyShownFor is how long a webhook key stays on screen.
@@ -314,14 +315,20 @@ type Listener struct {
 	Error     string `json:"error"`
 }
 
-// Automation is one of the bot's automations, as its precheck card shows it.
+// Automation keeps the list facts for a recurring task, event rule or pending wait.
 type Automation struct {
-	Prompt    string
-	Enabled   bool
-	NextRunAt int64
-	ID        string
-	Name      string
-	Precheck  string
+	Prompt                         string
+	Enabled                        bool
+	NextRunAt                      int64
+	ID                             string
+	Name                           string
+	Precheck                       string
+	CreatedAt, Deadline, LastRunAt int64
+	Wait, Scheduled                bool
+	When, Events                   string
+	LastRunID, Outcome             string
+	OutcomeTone                    uikit.Tone
+	Running                        bool
 }
 
 // Detail is what the selected bot's page shows, loaded from orcad.

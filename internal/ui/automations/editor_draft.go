@@ -1,13 +1,11 @@
 package automations
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
-	"time"
-	_ "time/tzdata" // Validate IANA names on clients without system tzdata.
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/state"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -16,9 +14,18 @@ import (
 // values into them, and nothing else does, so what the user typed stays
 // whatever polls bring.
 type EditorDraft struct {
+	item                   *BotItemOption
 	Open                   *ui.Signal[bool]
 	IsEdit                 *ui.Signal[bool]
 	MachineID              *ui.Signal[string]
+	DestinationIndex       *ui.Signal[int] // 0 = Workspace, 1 = Bot
+	BotID                  *ui.Signal[string]
+	BotAgent               *ui.Signal[string] // empty follows the bot
+	BotModel               *ui.Signal[string]
+	BotEffort              *ui.Signal[string]
+	RunsIn                 *ui.Signal[string] // new, chat (Home Chat), or chat:<session id>
+	ResultsTo              *ui.Signal[string]
+	LetBotReact            *ui.Signal[bool]
 	Name                   *ui.Signal[string]
 	AgentID                *ui.Signal[string]
 	SurfaceIndex           *ui.Signal[int] // 0 = Terminal (default), 1 = Chat (Zero-PTY Relay opt-in)
@@ -36,8 +43,15 @@ type EditorDraft struct {
 	HooksInfo              *ui.Signal[*orcarpc.RepoHooksInfo]
 	HooksErr               *ui.Signal[string]
 	setupApproval          *ui.Signal[setupApproval]
+	setupReview            *orcarpc.AutomationSetupReview
+	skippedSetupHash       string
 	ReuseSession           *ui.Signal[bool]
-	Preset                 *ui.Signal[string] // "daily" | "weekdays" | "hourly" | "weekly" | "custom"
+	Preset                 *ui.Signal[string]
+	events                 *ui.Signal[[]*draftEvent]
+	eventSerial            int
+	botPreset              string
+	OnceDate               *ui.Signal[string]
+	HourlyMinute           *ui.Signal[string]
 	TimeHHMM               *ui.Signal[string]
 	IntervalHours          *ui.Signal[string]
 	Weekday                *ui.Signal[string]
@@ -52,12 +66,17 @@ type EditorDraft struct {
 	TemplateMenuOpen       *ui.Signal[bool]
 	ValidationErr          *ui.Signal[string]
 	Submitting             *ui.Signal[bool]
+	decisionOpen           *ui.Signal[bool]
+	replacement            *AutomationTemplate // fixed while the decision is open; nil means discard
+	baseline               editorInputs
 
 	// Set as the editor opens, and not shown.
 	EditID           string
 	ExpectedOwner    any
 	CreationKey      string
 	Enabled          bool
+	original         *orcarpc.AutomationItem
+	originalRule     string
 	originalTimezone string
 }
 
@@ -66,6 +85,14 @@ func NewEditorDraft() EditorDraft {
 		Open:                   ui.NewSignal(false),
 		IsEdit:                 ui.NewSignal(false),
 		MachineID:              ui.NewSignal(""),
+		DestinationIndex:       ui.NewSignal(0),
+		BotID:                  ui.NewSignal(""),
+		BotAgent:               ui.NewSignal(""),
+		BotModel:               ui.NewSignal(""),
+		BotEffort:              ui.NewSignal(""),
+		RunsIn:                 ui.NewSignal("new"),
+		ResultsTo:              ui.NewSignal("chat"),
+		LetBotReact:            ui.NewSignal(false),
 		Name:                   ui.NewSignal(""),
 		AgentID:                ui.NewSignal(""),
 		SurfaceIndex:           ui.NewSignal(0),
@@ -85,6 +112,9 @@ func NewEditorDraft() EditorDraft {
 		setupApproval:          ui.NewSignal(setupApproval{}),
 		ReuseSession:           ui.NewSignal(false),
 		Preset:                 ui.NewSignal(""),
+		events:                 ui.NewSignalFunc([]*draftEvent(nil), nil),
+		OnceDate:               ui.NewSignal(""),
+		HourlyMinute:           ui.NewSignal("00"),
 		TimeHHMM:               ui.NewSignal(""),
 		IntervalHours:          ui.NewSignal(""),
 		Weekday:                ui.NewSignal(""),
@@ -99,13 +129,21 @@ func NewEditorDraft() EditorDraft {
 		TemplateMenuOpen:       ui.NewSignal(false),
 		ValidationErr:          ui.NewSignal(""),
 		Submitting:             ui.NewSignal(false),
+		decisionOpen:           ui.NewSignal(false),
 	}
 }
 
 // reset empties the draft before the editor opens on another one.
 func (d *EditorDraft) reset() {
+	d.item = nil
 	d.IsEdit.Set(false)
 	d.MachineID.Set("")
+	d.DestinationIndex.Set(0)
+	d.BotID.Set("")
+	d.setBotAgent(nil)
+	d.RunsIn.Set("new")
+	d.ResultsTo.Set("chat")
+	d.LetBotReact.Set(false)
 	d.Name.Set("")
 	d.AgentID.Set("")
 	d.SurfaceIndex.Set(0)
@@ -123,8 +161,13 @@ func (d *EditorDraft) reset() {
 	d.HooksInfo.Set(nil)
 	d.HooksErr.Set("")
 	d.setupApproval.Set(setupApproval{})
+	d.setupReview, d.skippedSetupHash = nil, ""
 	d.ReuseSession.Set(false)
 	d.Preset.Set("")
+	d.events.Set(nil)
+	d.eventSerial, d.botPreset = 0, ""
+	d.OnceDate.Set("")
+	d.HourlyMinute.Set("00")
 	d.TimeHHMM.Set("")
 	d.IntervalHours.Set("")
 	d.Weekday.Set("")
@@ -139,7 +182,10 @@ func (d *EditorDraft) reset() {
 	d.TemplateMenuOpen.Set(false)
 	d.ValidationErr.Set("")
 	d.Submitting.Set(false)
+	d.decisionOpen.Set(false)
+	d.replacement = nil
 	d.EditID, d.ExpectedOwner, d.CreationKey, d.Enabled, d.originalTimezone = "", nil, "", false, ""
+	d.original, d.originalRule = nil, ""
 }
 
 type setupApproval struct {
@@ -159,63 +205,64 @@ type EditorSubmission struct {
 	Payload       map[string]any
 }
 
+func (d *EditorDraft) openEditor() {
+	d.markClean()
+	d.Open.Set(true)
+}
+
 func (s *State) OpenCreateModal(defaultMachineID string, machines []MachineInfo) {
-	tz := defaultIANATimezone()
-	wsID := ""
-	repoID := ""
-	for _, m := range machines {
-		if m.ID == defaultMachineID {
-			for _, p := range m.Projects {
-				if p.Kind != "folder" {
-					repoID = p.ID
-					break
-				}
-			}
-			if repoID == "" && len(m.Projects) > 0 {
-				repoID = m.Projects[0].ID
-			}
-			for _, sp := range m.Spaces {
-				if repoID != "" && sp.RepoID == repoID {
-					wsID = sp.ID
-					break
-				}
-			}
-			if wsID == "" && len(m.Spaces) > 0 {
-				wsID = m.Spaces[0].ID
-				if repoID == "" && m.Spaces[0].RepoID != "" {
-					repoID = m.Spaces[0].RepoID
-				}
-			}
-			break
-		}
+	s.newDraft(defaultMachineID, machines)
+	s.Editor.openEditor()
+}
+
+// OpenCreateForWorkspace includes the invoking workspace in the opening defaults.
+func (s *State) OpenCreateForWorkspace(machineID string, wt state.Worktree, machines []MachineInfo) {
+	s.newDraft(machineID, machines)
+	if wt.ID != "" && !wt.Archived {
+		s.Editor.RepoID.Set(wt.RepoID)
+		s.Editor.WorkspaceID.Set(wt.ID)
 	}
+	s.Editor.openEditor()
+}
+
+// OpenCreateForBot starts a new automation on the host of the selected bot.
+func (s *State) OpenCreateForBot(machineID, botID string, machines []MachineInfo) {
+	s.newDraft(machineID, machines)
+	s.Editor.DestinationIndex.Set(1)
+	if botID != "" {
+		s.Editor.BotID.Set(botID)
+	}
+	s.Editor.openEditor()
+}
+
+func (s *State) newDraft(machineID string, machines []MachineInfo) {
+	s.PendingRecord = RunKey{}
 	d := &s.Editor
 	d.reset()
 	d.CreationKey = newCreationUUID()
-	d.MachineID.Set(defaultMachineID)
+	selectDraftMachine(d, machineID, machines)
 	d.AgentID.Set("claude")
 	d.PermissionMode.Set("default")
-	d.WorkspaceID.Set(wsID)
-	d.RepoID.Set(repoID)
 	d.Preset.Set("daily")
 	d.TimeHHMM.Set("09:00")
 	d.IntervalHours.Set("4")
 	d.Weekday.Set("MO")
-	d.Timezone.Set(tz)
+	d.Timezone.Set(defaultIANATimezone())
 	d.MissedRunGraceMinutes.Set("720")
 	d.PrecheckTimeoutSeconds.Set("60")
 	d.TimeoutMinutes.Set("60")
 	d.KeepWorkspaces.Set("5")
 	d.Enabled = true
-	d.Open.Set(true)
 }
 
 func (s *State) OpenCreateModalFromTemplate(defaultMachineID string, machines []MachineInfo, tpl AutomationTemplate) {
-	s.OpenCreateModal(defaultMachineID, machines)
+	s.newDraft(defaultMachineID, machines)
 	ApplyTemplate(&s.Editor, tpl)
+	s.Editor.openEditor()
 }
 
 func (s *State) OpenEditModal(row HostAutomationRow) {
+	s.PendingRecord = RunKey{}
 	a := row.Automation
 	surfIdx := 0
 	if strings.EqualFold(a.Surface, "chat") && SupportsStructuredChat(a.AgentID) {
@@ -269,7 +316,6 @@ func (s *State) OpenEditModal(row HostAutomationRow) {
 	if a.KeepCleanWorkspaces != nil && *a.KeepCleanWorkspaces >= 0 {
 		keepStr = strconv.Itoa(*a.KeepCleanWorkspaces)
 	}
-	preset, hhmm, interval, weekday, custom := inferDraftScheduleFromRRule(a.RRule)
 	tz := firstNonEmptyStr(a.Timezone, defaultIANATimezone())
 	advOpen := strings.TrimSpace(model) != "" ||
 		strings.TrimSpace(a.ExtraAgentArgs) != "" ||
@@ -278,6 +324,16 @@ func (s *State) OpenEditModal(row HostAutomationRow) {
 	d := &s.Editor
 	d.reset()
 	d.IsEdit.Set(true)
+	d.original = &a
+	if a.Bot != nil {
+		d.DestinationIndex.Set(1)
+		d.BotID.Set(a.Bot.BotID)
+		d.setBotAgent(a.Bot.AgentSetup)
+		d.RunsIn.Set(botRunsIn(a.Bot))
+		d.ResultsTo.Set(firstNonEmptyStr(a.Bot.ResultsTo, "chat"))
+		d.LetBotReact.Set(a.Bot.LetBotReact != nil && *a.Bot.LetBotReact)
+		d.loadEvents(a.On)
+	}
 	d.EditID = a.ID
 	d.ExpectedOwner = row.ExpectedOwner()
 	d.MachineID.Set(row.MachineID)
@@ -294,11 +350,7 @@ func (s *State) OpenEditModal(row HostAutomationRow) {
 	d.BaseBranch.Set(baseBranch)
 	d.SetupIndex.Set(setupIdx)
 	d.ReuseSession.Set(a.ReuseSession)
-	d.Preset.Set(preset)
-	d.TimeHHMM.Set(hhmm)
-	d.IntervalHours.Set(interval)
-	d.Weekday.Set(weekday)
-	d.CustomSchedule.Set(custom)
+	d.loadSchedule(a.RRule)
 	d.Timezone.Set(tz)
 	d.originalTimezone = tz
 	d.MissedRunGraceMinutes.Set(graceStr)
@@ -308,11 +360,17 @@ func (s *State) OpenEditModal(row HostAutomationRow) {
 	d.KeepWorkspaces.Set(keepStr)
 	d.Enabled = a.Enabled
 	d.AdvancedOpen.Set(advOpen)
-	if a.SetupTrustHash != "" {
+	if pendingSetupReview(row) {
+		runID, hash, _ := latestSetupSkip(row)
+		d.setupReview = &orcarpc.AutomationSetupReview{
+			RunID: runID, RepoID: repoID, BaseBranch: strings.TrimSpace(baseBranch), PreviousTrustHash: a.SetupTrustHash,
+		}
+		d.skippedSetupHash = hash
+	} else if pinnedSetup(a) {
 		d.setupApproval.Set(setupApproval{target: d.hookTarget(), hash: a.SetupTrustHash})
 	}
 
-	d.Open.Set(true)
+	d.openEditor()
 }
 
 func (d *EditorDraft) setupInspectionError() string {
@@ -320,6 +378,9 @@ func (d *EditorDraft) setupInspectionError() string {
 		return d.HooksErr.Get()
 	}
 	info := d.HooksInfo.Get()
+	if info != nil && info.ParseError != "" {
+		return info.ParseError
+	}
 	if info == nil || (info.SetupTrustHash != "" && strings.TrimSpace(info.TrustContent) == "") ||
 		(info.SetupTrustHash == "" && len(info.SetupCommands) != 0) {
 		return "Could not inspect setup commands."
@@ -327,9 +388,23 @@ func (d *EditorDraft) setupInspectionError() string {
 	return ""
 }
 
-// BuildEditorSubmission validates `EditorDraft` and compiles the RPC payload for `automation.create` / `automation.update`,
-// including `creationKey`, default `"terminal"` surface, owner `permissionMode`, `missedRunGraceMinutes`, `precheck`, and `setupTrustHash` pinning.
+// BuildEditorSubmission keeps the host's saved values for fields not edited here.
+// Bot targets have their own wire contract: project and launch fields are forbidden.
 func BuildEditorSubmission(d *EditorDraft, mach MachineInfo) (EditorSubmission, string) {
+	payload := make(map[string]any)
+	// A review by itself must not rewrite unrelated launch or schedule fields
+	// from the opening snapshot. The host checks the original target on save.
+	if d.setupReview != nil && d.setupReview.RunID != "" {
+		inputs := d.inputs()
+		inputs.approval = d.baseline.approval
+		if inputs == d.baseline {
+			if problem := d.writeSetup(payload); problem != "" {
+				return EditorSubmission{}, problem
+			}
+			return d.submission(payload), ""
+		}
+	}
+
 	name := strings.TrimSpace(d.Name.Get())
 	if name == "" {
 		return EditorSubmission{}, "Automation name is required."
@@ -342,63 +417,98 @@ func BuildEditorSubmission(d *EditorDraft, mach MachineInfo) (EditorSubmission, 
 		return EditorSubmission{}, "Prompt is required."
 	}
 
-	rruleOrSchedule, schedKey, schedErr := compileDraftSchedule(d)
-	if schedErr != "" {
-		return EditorSubmission{}, schedErr
+	old := d.original
+	if old == nil || name != old.Name {
+		payload["name"] = name
 	}
-	tz := strings.TrimSpace(d.Timezone.Get())
-	baselineTZ := d.originalTimezone
-	if !d.IsEdit.Get() {
-		baselineTZ = defaultIANATimezone()
-		if tz == "" {
-			tz = baselineTZ
+	if old == nil || prompt != strings.TrimSpace(old.Prompt) {
+		payload["prompt"] = prompt
+	}
+	if old == nil {
+		payload["enabled"] = d.Enabled
+		if d.CreationKey != "" {
+			payload["creationKey"] = d.CreationKey
 		}
 	}
-	zoneChanged := tz != baselineTZ
-	if !d.IsEdit.Get() || zoneChanged {
-		if _, err := time.LoadLocation(tz); tz == "" || tz == "Local" || err != nil {
-			return EditorSubmission{}, fmt.Sprintf("Unknown time zone %q; use an IANA name like America/New_York.", tz)
+	if problem := d.writeSchedule(payload); problem != "" {
+		return EditorSubmission{}, problem
+	}
+	if d.isBot() {
+		if problem := d.writeEvents(payload); problem != "" {
+			return EditorSubmission{}, problem
 		}
+		if problem := d.writeBotTarget(payload, mach, name, prompt); problem != "" {
+			return EditorSubmission{}, problem
+		}
+	} else if problem := d.writeWorkspace(payload, mach); problem != "" {
+		return EditorSubmission{}, problem
+	}
+	if problem := d.writeRunOptions(payload); problem != "" {
+		return EditorSubmission{}, problem
 	}
 
-	surface := "terminal"
+	return d.submission(payload), ""
+}
+
+func (d *EditorDraft) submission(payload map[string]any) EditorSubmission {
+	return EditorSubmission{
+		IsEdit:        d.IsEdit.Get(),
+		MachineID:     d.MachineID.Get(),
+		AutomationID:  d.EditID,
+		ExpectedOwner: d.ExpectedOwner,
+		Payload:       payload,
+	}
+}
+
+const setupApprovalRequired = "Review and approve the current setup commands before saving."
+
+func (d *EditorDraft) writeSetup(payload map[string]any) string {
+	if d.SetupIndex.Get() != 1 {
+		payload["setupDecision"] = "skip"
+		payload["setupTrustHash"] = ""
+		return ""
+	}
+	target := d.hookTarget()
+	if d.HooksLoading.Get() || d.HooksLoadedFor.Get() != target {
+		return "Wait for the current setup commands to be checked."
+	}
+	if problem := d.setupInspectionError(); problem != "" {
+		return problem
+	}
+	info := d.HooksInfo.Get()
+	if info.SetupTrustHash != "" && d.setupApproval.Get() != (setupApproval{target: target, hash: info.SetupTrustHash}) {
+		return setupApprovalRequired
+	}
+	payload["setupDecision"] = "run"
+	payload["setupTrustHash"] = info.SetupTrustHash
+	if review := d.setupReview; review != nil && review.RunID != "" {
+		payload["setupReview"] = *review
+	}
+	return ""
+}
+
+func (d *EditorDraft) writeWorkspace(payload map[string]any, mach MachineInfo) string {
+	payload["agentId"] = d.AgentID.Get()
+	payload["surface"] = "terminal"
 	if d.SurfaceIndex.Get() == 1 && SupportsStructuredChat(d.AgentID.Get()) {
-		surface = "chat"
+		payload["surface"] = "chat"
 	}
-
-	payload := map[string]any{
-		"name":           name,
-		"prompt":         prompt,
-		"agentId":        d.AgentID.Get(),
-		"surface":        surface,
-		"enabled":        d.Enabled,
-		"extraAgentArgs": strings.TrimSpace(d.ExtraAgentArgs.Get()),
-	}
-	if !d.IsEdit.Get() || zoneChanged {
-		payload["timezone"] = tz
-	}
-	if zoneChanged {
-		// Upstream hosts otherwise preserve a previously explicit zone on update.
-		payload["timezoneExplicit"] = true
-	}
-	if !d.IsEdit.Get() && d.CreationKey != "" {
-		payload["creationKey"] = d.CreationKey
-	}
-	payload[schedKey] = rruleOrSchedule
+	extra := strings.TrimSpace(d.ExtraAgentArgs.Get())
 
 	if d.WorkspaceIndex.Get() == 0 {
 		if strings.TrimSpace(d.WorkspaceID.Get()) == "" {
-			return EditorSubmission{}, "Please select a target workspace."
+			return "Please select a target workspace."
 		}
 		payload["workspaceMode"] = "existing"
 		payload["workspaceId"] = strings.TrimSpace(d.WorkspaceID.Get())
 		payload["reuseSession"] = d.ReuseSession.Get()
 	} else {
 		if strings.TrimSpace(d.RepoID.Get()) == "" {
-			return EditorSubmission{}, "Please select a project repository for new worktrees."
+			return "Please select a project repository for new worktrees."
 		}
 		repoID := strings.TrimSpace(d.RepoID.Get())
 		payload["workspaceMode"] = "new_per_run"
+		payload["reuseSession"] = false
 		payload["projectId"] = repoID
 		repoPath := ""
 		for _, pr := range mach.Projects {
@@ -420,23 +530,8 @@ func BuildEditorSubmission(d *EditorDraft, mach MachineInfo) (EditorSubmission, 
 		} else {
 			payload["baseBranch"] = nil
 		}
-		if d.SetupIndex.Get() == 1 {
-			target := d.hookTarget()
-			if d.HooksLoading.Get() || d.HooksLoadedFor.Get() != target {
-				return EditorSubmission{}, "Wait for the current setup commands to be checked."
-			}
-			if problem := d.setupInspectionError(); problem != "" {
-				return EditorSubmission{}, problem
-			}
-			info := d.HooksInfo.Get()
-			if info.SetupTrustHash != "" && d.setupApproval.Get() != (setupApproval{target: target, hash: info.SetupTrustHash}) {
-				return EditorSubmission{}, "Review and approve the current setup commands before saving."
-			}
-			payload["setupDecision"] = "run"
-			payload["setupTrustHash"] = info.SetupTrustHash
-		} else {
-			payload["setupDecision"] = "skip"
-			payload["setupTrustHash"] = ""
+		if problem := d.writeSetup(payload); problem != "" {
+			return problem
 		}
 	}
 
@@ -447,129 +542,65 @@ func BuildEditorSubmission(d *EditorDraft, mach MachineInfo) (EditorSubmission, 
 	if d.MachineID.Get() == "" && d.PermissionMode.Get() != "" && d.PermissionMode.Get() != "default" {
 		prefs["permissionMode"] = d.PermissionMode.Get()
 	}
+	// Launch preferences merge on update. Clearing a model requires retiring
+	// that choice; the host rejects a launch patch alongside top-level extras.
+	old := d.original
+	if old != nil && old.AgentID == d.AgentID.Get() && old.LaunchPreferences != nil {
+		if d.MachineID.Get() == "" && old.LaunchPreferences.PermissionMode != "" && d.PermissionMode.Get() == "default" {
+			prefs["permissionMode"] = "default"
+		}
+		if old.LaunchPreferences.Model != "" && strings.TrimSpace(d.Model.Get()) == "" {
+			payload["launchSetupPatch"] = map[string]any{
+				"sources": map[string]any{"retiredChoices": []string{"model"}, "extraAgentArgs": extra},
+			}
+		}
+	}
+	if payload["launchSetupPatch"] == nil {
+		payload["extraAgentArgs"] = extra
+	}
 	if len(prefs) > 0 {
 		payload["launchPreferences"] = prefs
 	}
-
-	if graceStr := strings.TrimSpace(d.MissedRunGraceMinutes.Get()); graceStr != "" {
-		graceMins, err := strconv.Atoi(graceStr)
-		if err != nil || graceMins < 1 {
-			return EditorSubmission{}, "Missed-run grace must be at least 1 minute."
+	if d.WorkspaceIndex.Get() == 1 {
+		if kwStr := strings.TrimSpace(d.KeepWorkspaces.Get()); kwStr != "" {
+			kw, err := strconv.Atoi(kwStr)
+			if err != nil || kw < 0 || kw > 100 {
+				return "Keep clean worktrees must be between 0 and 100."
+			}
+			payload["keepCleanWorkspaces"] = kw
 		}
-		payload["missedRunGraceMinutes"] = graceMins
 	}
+	return ""
+}
 
+func (d *EditorDraft) writeRunOptions(payload map[string]any) string {
+	old := d.original
 	if pc := strings.TrimSpace(d.PrecheckCommand.Get()); pc != "" {
 		pcTimeout := 60
 		if toStr := strings.TrimSpace(d.PrecheckTimeoutSeconds.Get()); toStr != "" {
 			parsed, err := strconv.Atoi(toStr)
 			if err != nil || parsed < 1 || parsed > 600 {
-				return EditorSubmission{}, "Precheck timeout must be between 1 and 600 seconds."
+				return "Precheck timeout must be between 1 and 600 seconds."
 			}
 			pcTimeout = parsed
 		}
-		payload["precheck"] = map[string]any{
-			"command":        pc,
-			"timeoutSeconds": pcTimeout,
+		if old == nil || old.Precheck == nil || old.Precheck.Command != pc || old.Precheck.TimeoutSeconds != pcTimeout {
+			payload["precheck"] = map[string]any{"command": pc, "timeoutSeconds": pcTimeout}
 		}
-	} else {
+	} else if old != nil && old.Precheck != nil {
 		payload["precheck"] = nil
 	}
 
 	if tmStr := strings.TrimSpace(d.TimeoutMinutes.Get()); tmStr != "" {
 		tm, err := strconv.Atoi(tmStr)
 		if err != nil || tm < 1 || tm > 1440 {
-			return EditorSubmission{}, "Run timeout must be between 1 and 1440 minutes."
+			return "Run timeout must be between 1 and 1440 minutes."
 		}
-		payload["runTimeoutMinutes"] = tm
-	}
-	if d.WorkspaceIndex.Get() == 1 {
-		if kwStr := strings.TrimSpace(d.KeepWorkspaces.Get()); kwStr != "" {
-			kw, err := strconv.Atoi(kwStr)
-			if err != nil || kw < 0 || kw > 100 {
-				return EditorSubmission{}, "Keep clean worktrees must be between 0 and 100."
-			}
-			payload["keepCleanWorkspaces"] = kw
+		if old == nil || (old.RunTimeoutMinutes == nil && tm != 60) || (old.RunTimeoutMinutes != nil && tm != *old.RunTimeoutMinutes) {
+			payload["runTimeoutMinutes"] = tm
 		}
 	}
-
-	return EditorSubmission{
-		IsEdit:        d.IsEdit.Get(),
-		MachineID:     d.MachineID.Get(),
-		AutomationID:  d.EditID,
-		ExpectedOwner: d.ExpectedOwner,
-		Payload:       payload,
-	}, ""
-}
-
-func compileDraftSchedule(d *EditorDraft) (val any, key string, errMsg string) {
-	parseHHMM := func(s string) (int, int, bool) {
-		parts := strings.Split(strings.TrimSpace(s), ":")
-		if len(parts) != 2 {
-			return 0, 0, false
-		}
-		h, e1 := strconv.Atoi(parts[0])
-		m, e2 := strconv.Atoi(parts[1])
-		if e1 != nil || e2 != nil || h < 0 || h > 23 || m < 0 || m > 59 {
-			return 0, 0, false
-		}
-		return h, m, true
-	}
-
-	switch d.Preset.Get() {
-	case "daily":
-		h, m, ok := parseHHMM(d.TimeHHMM.Get())
-		if !ok {
-			return nil, "", "Time must be formatted as HH:MM (00:00–23:59)."
-		}
-		return fmt.Sprintf("FREQ=DAILY;BYHOUR=%d;BYMINUTE=%d", h, m), "rrule", ""
-	case "weekdays":
-		h, m, ok := parseHHMM(d.TimeHHMM.Get())
-		if !ok {
-			return nil, "", "Time must be formatted as HH:MM (00:00–23:59)."
-		}
-		return fmt.Sprintf("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=%d;BYMINUTE=%d", h, m), "rrule", ""
-	case "hourly":
-		iv, err := strconv.Atoi(strings.TrimSpace(d.IntervalHours.Get()))
-		if err != nil || iv < 1 || iv > 24 {
-			return nil, "", "Hourly interval must be between 1 and 24 hours."
-		}
-		if iv == 1 {
-			return "FREQ=HOURLY;BYMINUTE=0", "rrule", ""
-		}
-		return fmt.Sprintf("0 */%d * * *", iv), "rrule", ""
-	case "weekly":
-		h, m, ok := parseHHMM(d.TimeHHMM.Get())
-		if !ok {
-			return nil, "", "Time must be formatted as HH:MM (00:00–23:59)."
-		}
-		day := strings.ToUpper(strings.TrimSpace(d.Weekday.Get()))
-		if day == "" {
-			day = "MO"
-		}
-		return fmt.Sprintf("FREQ=WEEKLY;BYDAY=%s;BYHOUR=%d;BYMINUTE=%d", day, h, m), "rrule", ""
-	case "custom":
-		raw := strings.TrimSpace(d.CustomSchedule.Get())
-		if raw == "" {
-			return nil, "", "Enter a 5-field cron expression or RRULE."
-		}
-		if len(raw) >= 5 && strings.EqualFold(raw[:5], "CRON:") {
-			raw = strings.TrimSpace(raw[5:])
-		}
-		if strings.Contains(strings.ToUpper(raw), "FREQ=") {
-			if len(raw) >= 6 && strings.EqualFold(raw[:6], "RRULE:") {
-				raw = strings.TrimSpace(raw[6:])
-			}
-			return raw, "rrule", ""
-		}
-		fields := strings.Fields(raw)
-		if len(fields) == 5 {
-			return strings.Join(fields, " "), "rrule", ""
-		}
-		return nil, "", "Custom schedule must be a 5-field cron expression (e.g. 0 9 * * 1-5) or RRULE (FREQ=...)."
-	default:
-		return "FREQ=DAILY;BYHOUR=9;BYMINUTE=0", "rrule", ""
-	}
+	return ""
 }
 
 func selectDraftMachine(d *EditorDraft, machineID string, machines []MachineInfo) {
@@ -578,6 +609,13 @@ func selectDraftMachine(d *EditorDraft, machineID string, machines []MachineInfo
 		d.PermissionMode.Set("default")
 	}
 	m := findMachineInfo(machines, machineID)
+	d.BotID.Set("")
+	d.setBotAgent(nil)
+	if len(m.Bots) == 1 {
+		d.BotID.Set(m.Bots[0].ID)
+	}
+	d.RunsIn.Set("new")
+	d.LetBotReact.Set(false)
 	d.RepoID.Set("")
 	for _, pr := range m.Projects {
 		if pr.Kind != "folder" {

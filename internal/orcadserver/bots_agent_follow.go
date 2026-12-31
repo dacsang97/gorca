@@ -18,7 +18,7 @@ import (
 // no pick of its owner's waiting and no question of its agent's unanswered. A look-around chat
 // keeps the agent it was made with.
 func botChatMayFollow(rec *persistedAgentSession) bool {
-	if rec == nil || rec.Bot == nil || rec.Bot.Retired || rec.Bot.LookAround || rec.Bot.Stopping ||
+	if rec == nil || rec.Bot == nil || rec.Bot.Retired || rec.Bot.LookAround || rec.Bot.Stopping || rec.Bot.ActiveAutomationRunID != "" ||
 		rec.StagedTarget != nil || rec.Status == "running" || rec.AwaitingTurnEnd {
 		return false
 	}
@@ -134,7 +134,7 @@ func (m *agentSessionManager) botModelLocked(botID, agent string) (model, effort
 		return [3]int64{r.Bot.ModelPickedAt, home, r.UpdatedAt}
 	}
 	for _, r := range m.sessions {
-		if r.Bot == nil || r.Bot.BotID != botID || r.Bot.GroupID != "" || r.Bot.LookAround || r.Agent != agent {
+		if r.Bot == nil || r.Bot.BotID != botID || r.Bot.GroupID != "" || r.Bot.LookAround || r.Bot.AutomationRun || r.Agent != agent {
 			continue
 		}
 		if id := strings.TrimSpace(r.Options["model"]); id == "" || !validBotOption("model", id) {

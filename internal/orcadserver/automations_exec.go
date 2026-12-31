@@ -382,6 +382,8 @@ func (svc *AutomationService) finishRecoveredRun(ctx context.Context, profileID 
 	}
 	updated, committed := svc.updateRecoveredRun(ctx, profileID, run, func(current *AutomationRun) {
 		current.Status, current.Error = run.Status, run.Error
+		// A stranded or recovered launch has no proof of a transient refusal.
+		current.NotStarted, current.RetryableStartFailure = false, false
 		current.ErrorCode, current.ErrorParams = run.ErrorCode, run.ErrorParams
 		if run.OutputSnapshot != nil {
 			current.OutputSnapshot = run.OutputSnapshot

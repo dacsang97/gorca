@@ -56,6 +56,25 @@ func (r item) renderAutomationRun() {
 					}
 					return r.body().MessageText()
 				}).Style(style.FontSize(theme.FontSM), style.TextColor(p.TextSecondary)).Selectable()
+				if r.cb.OnOpenAutomationRun != nil {
+					record := func() *orcarpc.ChatAutomationRun {
+						b := r.body()
+						if failed {
+							return b.Run
+						}
+						return b.AutomationRun
+					}
+					ui.Show(func() bool {
+						run := record()
+						return run != nil && run.Automation.ID != "" && run.RunID != ""
+					}, func() {
+						uikit.Button("View run", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, TrailingIcon: icons.ExternalLink}).OnClick(func() {
+							if run := record(); run != nil {
+								r.cb.OnOpenAutomationRun(run.Automation.ID, run.RunID)
+							}
+						})
+					})
+				}
 			})
 		})
 		if failed {

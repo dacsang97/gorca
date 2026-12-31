@@ -29,7 +29,7 @@ func (l *projectList) workspaceThreads(key, machineID, workspaceID string) {
 		if !ok {
 			return threadsModel{}
 		}
-		closed := l.s.ShowClosedThreads && r.machine.Active && r.worktree.Active
+		closed := r.machine.Active && r.worktree.Active
 		m := threadsModel{projects: source.projects}
 		for _, row := range source.all {
 			if row.ThreadHome || row.Agent.MachineID != machineID || row.Agent.WorktreeID != workspaceID ||

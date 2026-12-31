@@ -2,6 +2,8 @@ package orcarpc
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"strings"
 )
@@ -80,28 +82,84 @@ type AutomationSelectorWire struct {
 	Issue            string `json:"issue,omitempty"`
 }
 
+// History identifies the skipped commands. Only repo.hooks can supply commands
+// for approval, from the current target. Orca hosts call the digest contentHash.
+type AutomationSetupMismatch struct {
+	TrustHash   string `json:"trustHash,omitempty"`
+	ContentHash string `json:"contentHash,omitempty"`
+}
+
+// AutomationSetupReview binds a review to the saved target and skipped run
+// that the editor opened, independently of the new pin being submitted.
+type AutomationSetupReview struct {
+	RunID             string `json:"runId"`
+	RepoID            string `json:"repoId"`
+	BaseBranch        string `json:"baseBranch"`
+	PreviousTrustHash string `json:"previousTrustHash"`
+}
+
 type AutomationUsageSummaryWire struct {
-	KnownRuns        int      `json:"knownRuns"`
-	UnavailableRuns  int      `json:"unavailableRuns"`
-	InputTokens      int64    `json:"inputTokens"`
-	OutputTokens     int64    `json:"outputTokens"`
-	CacheTokens      int64    `json:"cacheTokens"`
-	TotalTokens      int64    `json:"totalTokens"`
-	EstimatedCostUSD *float64 `json:"estimatedCostUsd,omitempty"`
-	LastRunStatus    *string  `json:"lastRunStatus,omitempty"`
-	LastRunAt        *int64   `json:"lastRunAt,omitempty"`
+	LastRunID                  string                   `json:"lastRunId,omitempty"`
+	LastRunErrorCode           string                   `json:"lastRunErrorCode,omitempty"`
+	KnownRuns                  int                      `json:"knownRuns"`
+	UnavailableRuns            int                      `json:"unavailableRuns"`
+	InputTokens                int64                    `json:"inputTokens"`
+	OutputTokens               int64                    `json:"outputTokens"`
+	CacheTokens                int64                    `json:"cacheTokens"`
+	TotalTokens                int64                    `json:"totalTokens"`
+	EstimatedCostUSD           *float64                 `json:"estimatedCostUsd,omitempty"`
+	LastRunStatus              *string                  `json:"lastRunStatus,omitempty"`
+	LastRunAt                  *int64                   `json:"lastRunAt,omitempty"`
+	LastRunSetupSkipped        bool                     `json:"lastRunSetupSkipped,omitempty"`
+	LastRunSetupSkippedContent *AutomationSetupMismatch `json:"lastRunSetupSkippedContent,omitempty"`
+}
+
+type AutomationBotChatWire struct {
+	SessionID  string `json:"sessionId"`
+	Title      string `json:"title,omitempty"`
+	HomeIfGone bool   `json:"homeIfGone,omitempty"`
+}
+
+type AutomationBotAgentSetupWire struct {
+	Agent  string         `json:"agent"`
+	Launch *ChatBotLaunch `json:"launch,omitempty"`
 }
 
 type AutomationBotWire struct {
-	BotID     string `json:"botId"`
-	RunsIn    string `json:"runsIn,omitempty"`
-	ResultsTo string `json:"resultsTo,omitempty"`
+	BotID       string                       `json:"botId"`
+	RunsIn      string                       `json:"runsIn,omitempty"`
+	ResultsTo   string                       `json:"resultsTo,omitempty"`
+	Chat        *AutomationBotChatWire       `json:"chat,omitempty"`
+	AgentSetup  *AutomationBotAgentSetupWire `json:"agentSetup,omitempty"`
+	LetBotReact *bool                        `json:"letBotReact,omitempty"`
 }
 
 type AutomationEventTriggerWire struct {
-	ID     string `json:"id,omitempty"`
-	Source string `json:"source"`
-	Event  string `json:"event,omitempty"`
+	Raw          json.RawMessage   `json:"-"`
+	In           []string          `json:"in,omitempty"`
+	From         []string          `json:"from,omitempty"`
+	ExceptFrom   []string          `json:"exceptFrom,omitempty"`
+	FromOwner    bool              `json:"fromOwner,omitempty"`
+	Subject      string            `json:"subject,omitempty"`
+	TextContains string            `json:"textContains,omitempty"`
+	Label        string            `json:"label,omitempty"`
+	Run          string            `json:"run,omitempty"`
+	Names        map[string]string `json:"names,omitempty"`
+	ID           string            `json:"id,omitempty"`
+	Source       string            `json:"source"`
+	Event        string            `json:"event,omitempty"`
+}
+
+// Keep filters the editor does not model when another rule changes.
+func (t *AutomationEventTriggerWire) UnmarshalJSON(raw []byte) error {
+	type wire AutomationEventTriggerWire
+	var value wire
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return err
+	}
+	value.Raw = append(json.RawMessage(nil), raw...)
+	*t = AutomationEventTriggerWire(value)
+	return nil
 }
 
 type AutomationItem struct {
@@ -117,6 +175,7 @@ type AutomationItem struct {
 	RunContext            *AutomationRunContextWire    `json:"runContext,omitempty"`
 	Bot                   *AutomationBotWire           `json:"bot,omitempty"`
 	On                    []AutomationEventTriggerWire `json:"on,omitempty"`
+	Once                  json.RawMessage              `json:"once,omitempty"`
 	ProjectID             string                       `json:"projectId"`
 	ExecutionTargetType   string                       `json:"executionTargetType"`
 	ExecutionTargetID     string                       `json:"executionTargetId"`
@@ -126,6 +185,7 @@ type AutomationItem struct {
 	BaseBranch            *string                      `json:"baseBranch"`
 	SetupDecision         string                       `json:"setupDecision,omitempty"`
 	SetupTrustHash        string                       `json:"setupTrustHash,omitempty"`
+	SetupReviewedRunID    string                       `json:"setupReviewedRunId,omitempty"`
 	ReuseSession          bool                         `json:"reuseSession"`
 	Timezone              string                       `json:"timezone"`
 	RRule                 string                       `json:"rrule"`
@@ -142,6 +202,7 @@ type AutomationItem struct {
 }
 
 type AutomationListEntry struct {
+	WaitClaimed  *bool                       `json:"waitClaimed,omitempty"`
 	AutomationID string                      `json:"automationId"`
 	Selector     AutomationSelectorWire      `json:"selector"`
 	UsageSummary *AutomationUsageSummaryWire `json:"usageSummary,omitempty"`
@@ -149,33 +210,52 @@ type AutomationListEntry struct {
 	Automation *AutomationItem `json:"automation,omitempty"`
 }
 
+type AutomationRerunInfo struct {
+	SourceRunID   string `json:"sourceRunId"`
+	OriginalRunID string `json:"originalRunId"`
+}
+
+type AutomationResultDelivery struct {
+	State       string `json:"state"`
+	Destination string `json:"destination,omitempty"`
+	Detail      string `json:"detail,omitempty"`
+	Revision    int64  `json:"revision,omitempty"`
+}
+
 type AutomationRunItem struct {
-	ID                   string                     `json:"id"`
-	AutomationID         string                     `json:"automationId"`
-	Title                string                     `json:"title,omitempty"`
-	RunNumber            int                        `json:"runNumber,omitempty"`
-	ScheduledFor         int64                      `json:"scheduledFor"`
-	StartedAt            *int64                     `json:"startedAt,omitempty"`
-	DispatchedAt         *int64                     `json:"dispatchedAt,omitempty"`
-	LaunchedAt           *int64                     `json:"launchedAt,omitempty"`
-	Trigger              string                     `json:"trigger"`
-	Status               string                     `json:"status"`
-	OccurrenceCount      int                        `json:"occurrenceCount,omitempty"`
-	LastOccurrenceAt     *int64                     `json:"lastOccurrenceAt,omitempty"`
-	WorkspaceID          *string                    `json:"workspaceId,omitempty"`
-	WorkspaceDisplayName *string                    `json:"workspaceDisplayName,omitempty"`
-	SessionKind          string                     `json:"sessionKind,omitempty"`
-	ChatSessionID        *string                    `json:"chatSessionId,omitempty"`
-	TerminalSessionID    *string                    `json:"terminalSessionId,omitempty"`
-	TerminalPaneKey      *string                    `json:"terminalPaneKey,omitempty"`
-	TerminalPtyID        *string                    `json:"terminalPtyId,omitempty"`
-	Error                *string                    `json:"error,omitempty"`
-	ErrorCode            string                     `json:"errorCode,omitempty"`
-	SetupSkippedReason   string                     `json:"setupSkippedReason,omitempty"`
-	PrecheckResult       *AutomationPrecheckOutcome `json:"precheckResult,omitempty"`
-	OutputSnapshot       *AutomationOutputSnapshot  `json:"outputSnapshot,omitempty"`
-	Usage                *AutomationUsageInfo       `json:"usage,omitempty"`
-	CreatedAt            int64                      `json:"createdAt"`
+	ProviderDetail        string                     `json:"providerDetail,omitempty"`
+	Delivery              *AutomationResultDelivery  `json:"delivery,omitempty"`
+	Event                 *ChatAutomationEvent       `json:"event,omitempty"`
+	ID                    string                     `json:"id"`
+	AutomationID          string                     `json:"automationId"`
+	Title                 string                     `json:"title,omitempty"`
+	RunNumber             int                        `json:"runNumber,omitempty"`
+	ScheduledFor          int64                      `json:"scheduledFor"`
+	ScheduledTimezone     string                     `json:"scheduledTimezone,omitempty"`
+	Rerun                 *AutomationRerunInfo       `json:"rerun,omitempty"`
+	StartedAt             *int64                     `json:"startedAt,omitempty"`
+	DispatchedAt          *int64                     `json:"dispatchedAt,omitempty"`
+	LaunchedAt            *int64                     `json:"launchedAt,omitempty"`
+	Trigger               string                     `json:"trigger"`
+	Status                string                     `json:"status"`
+	OccurrenceCount       int                        `json:"occurrenceCount,omitempty"`
+	LastOccurrenceAt      *int64                     `json:"lastOccurrenceAt,omitempty"`
+	WorkspaceID           *string                    `json:"workspaceId,omitempty"`
+	WorkspaceDisplayName  *string                    `json:"workspaceDisplayName,omitempty"`
+	SessionKind           string                     `json:"sessionKind,omitempty"`
+	ChatSessionID         *string                    `json:"chatSessionId,omitempty"`
+	TerminalSessionID     *string                    `json:"terminalSessionId,omitempty"`
+	TerminalPaneKey       *string                    `json:"terminalPaneKey,omitempty"`
+	TerminalPtyID         *string                    `json:"terminalPtyId,omitempty"`
+	Error                 *string                    `json:"error,omitempty"`
+	ErrorCode             string                     `json:"errorCode,omitempty"`
+	RetryableStartFailure bool                       `json:"retryableStartFailure,omitempty"`
+	SetupSkippedReason    string                     `json:"setupSkippedReason,omitempty"`
+	SetupSkippedContent   *AutomationSetupMismatch   `json:"setupSkippedContent,omitempty"`
+	PrecheckResult        *AutomationPrecheckOutcome `json:"precheckResult,omitempty"`
+	OutputSnapshot        *AutomationOutputSnapshot  `json:"outputSnapshot,omitempty"`
+	Usage                 *AutomationUsageInfo       `json:"usage,omitempty"`
+	CreatedAt             int64                      `json:"createdAt"`
 }
 
 type AutomationListResponse struct {
@@ -204,19 +284,44 @@ func (c *Client) AutomationList(ctx context.Context) (AutomationListResponse, er
 	return out, err
 }
 
+// AutomationRunsPage lists previews for one automation, or the entire host
+// when automationID is empty. The cursor belongs to that exact scope.
+func (c *Client) AutomationRunsPage(ctx context.Context, automationID, cursor string, limit int, expectedOwner any) (AutomationRunsResponse, error) {
+	params := map[string]any{"preview": true}
+	if cursor != "" {
+		params["cursor"] = cursor
+	}
+	if expectedOwner != nil {
+		params["expectedOwner"] = expectedOwner
+	}
+	return c.automationRuns(ctx, params, automationID, limit)
+}
+
+func (c *Client) AutomationRunByID(ctx context.Context, automationID, runID string, expectedOwner any) (AutomationRunsResponse, error) {
+	params := map[string]any{"runId": runID}
+	if expectedOwner != nil {
+		params["expectedOwner"] = expectedOwner
+	}
+	return c.automationRuns(ctx, params, automationID, 1)
+}
+
 func (c *Client) AutomationRuns(ctx context.Context, automationID, runID string, limit int, preview bool) (AutomationRunsResponse, error) {
 	params := map[string]any{}
-	if automationID != "" {
-		params["automationId"] = automationID
-	}
 	if runID != "" {
 		params["runId"] = runID
 	}
-	if limit > 0 {
-		params["limit"] = limit
-	}
 	if preview {
 		params["preview"] = true
+	}
+	return c.automationRuns(ctx, params, automationID, limit)
+}
+
+func (c *Client) automationRuns(ctx context.Context, params map[string]any, automationID string, limit int) (AutomationRunsResponse, error) {
+	if automationID != "" {
+		params["automationId"] = automationID
+	}
+	if limit > 0 {
+		params["limit"] = limit
 	}
 	var raw struct {
 		Runs       []AutomationRunItem `json:"runs"`
@@ -279,6 +384,18 @@ func (c *Client) AutomationRunNow(ctx context.Context, id string, expectedOwner 
 	return res.Run, err
 }
 
+func (c *Client) AutomationRerun(ctx context.Context, automationID, runID string, expectedOwner any) (AutomationRunItem, error) {
+	params := map[string]any{"automationId": automationID, "runId": runID}
+	if expectedOwner != nil {
+		params["expectedOwner"] = expectedOwner
+	}
+	var res struct {
+		Run AutomationRunItem `json:"run"`
+	}
+	err := c.Call(ctx, "automation.rerun", params, &res)
+	return res.Run, err
+}
+
 func (c *Client) AutomationCancelRun(ctx context.Context, automationID, runID string, expectedOwner any) (AutomationRunItem, error) {
 	params := map[string]any{
 		"automationId": automationID,
@@ -328,6 +445,10 @@ func (c *Client) RepoHooks(ctx context.Context, repoSelector, baseBranch string)
 	if wire.SetupTrust != nil {
 		out.SetupTrustHash = wire.SetupTrust.ContentHash
 		out.TrustContent = wire.SetupTrust.ScriptContent
+		sum := sha256.Sum256([]byte(strings.TrimSpace(out.TrustContent)))
+		if !strings.EqualFold(out.SetupTrustHash, hex.EncodeToString(sum[:])) {
+			out.ParseError = "The setup commands do not match the reported approval hash."
+		}
 	}
 	if out.TrustContent != "" {
 		for _, line := range strings.Split(out.TrustContent, "\n") {
@@ -337,6 +458,8 @@ func (c *Client) RepoHooks(ctx context.Context, repoSelector, baseBranch string)
 		}
 	} else if wire.SetupConfig != nil && strings.TrimSpace(wire.SetupConfig.Command) != "" {
 		out.SetupCommands = []string{wire.SetupConfig.Command}
+	} else if wire.Hooks != nil && strings.TrimSpace(wire.Hooks.Scripts.Setup) != "" {
+		out.SetupCommands = []string{wire.Hooks.Scripts.Setup}
 	}
 	return out, nil
 }

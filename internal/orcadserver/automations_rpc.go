@@ -226,7 +226,7 @@ func (svc *AutomationService) assertDestination(ctx context.Context, dest *Autom
 	return automationOwnerConflictRPCError(ownerConflictDestinationInvalid, "")
 }
 
-// DispatchRPC handles all 8 `automation.*` methods with principal-bound fencing and Mobile schema parity.
+// DispatchRPC handles automation methods with principal-bound fencing.
 func (svc *AutomationService) DispatchRPC(ctx context.Context, principal *paired.Principal, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
 	if principal == nil {
 		if pCtx, ok := paired.PrincipalFromContext(ctx); ok {
@@ -254,8 +254,8 @@ func (svc *AutomationService) DispatchRPC(ctx context.Context, principal *paired
 	case "automation.delete":
 		res, err := svc.handleDelete(ctx, principal, req.Params)
 		return res, err, true
-	case "automation.runNow":
-		res, err := svc.handleRunNow(ctx, principal, req.Params)
+	case "automation.runNow", "automation.rerun":
+		res, err := svc.handleManualRun(ctx, principal, req)
 		return res, err, true
 	case "automation.runs":
 		res, err := svc.handleRuns(ctx, principal, req.Params)
@@ -306,11 +306,18 @@ func (svc *AutomationService) handleList(ctx context.Context, rawParams json.Raw
 		}
 		refreshAutomationLaunchSetupView(&a)
 		scopedAutos = append(scopedAutos, a)
-		items = append(items, AutomationListItem{
-			AutomationID: a.ID,
-			Selector:     sel,
-			UsageSummary: SummarizeAutomationUsage(runs, a.ID),
-		})
+		entry := AutomationListItem{AutomationID: a.ID, Selector: sel, UsageSummary: SummarizeAutomationUsage(runs, a.ID)}
+		if a.onceWait() != nil {
+			claimed := false
+			for i := range runs {
+				if runs[i].AutomationID == a.ID && runs[i].claimsBotWait() {
+					claimed = true
+					break
+				}
+			}
+			entry.WaitClaimed = &claimed
+		}
+		items = append(items, entry)
 	}
 	return AutomationListResult{
 		Automations: scopedAutos,
@@ -940,37 +947,38 @@ func (svc *AutomationService) handleUpdate(ctx context.Context, principal *paire
 	}
 
 	var patch struct {
-		Name                  *string                      `json:"name"`
-		Prompt                *string                      `json:"prompt"`
-		AgentID               *string                      `json:"agentId"`
-		Provider              *string                      `json:"provider"`
-		Surface               *string                      `json:"surface"`
-		ExtraAgentArgs        *string                      `json:"extraAgentArgs"`
-		LaunchSetupPatch      *AutomationLaunchSetupPatch  `json:"launchSetupPatch"`
-		LaunchPreferences     *AutomationLaunchPreferences `json:"launchPreferences"`
-		RunContext            *WorkspaceRunContext         `json:"runContext"`
-		SourceContext         json.RawMessage              `json:"sourceContext"`
-		Bot                   json.RawMessage              `json:"bot"`
-		On                    json.RawMessage              `json:"on"`
-		Once                  json.RawMessage              `json:"once"`
-		ProjectID             *string                      `json:"projectId"`
-		Repo                  *string                      `json:"repo"`
-		Workspace             *string                      `json:"workspace"`
-		WorkspaceID           *string                      `json:"workspaceId"`
-		WorkspaceMode         *string                      `json:"workspaceMode"`
-		BaseBranch            *string                      `json:"baseBranch"`
-		SetupDecision         *string                      `json:"setupDecision"`
-		SetupTrustHash        *string                      `json:"setupTrustHash"`
-		ReuseSession          *bool                        `json:"reuseSession"`
-		Timezone              *string                      `json:"timezone"`
-		TimezoneExplicit      *bool                        `json:"timezoneExplicit"`
-		RRule                 *string                      `json:"rrule"`
-		Schedule              *string                      `json:"schedule"`
-		DTStart               *int64                       `json:"dtstart"`
-		Enabled               *bool                        `json:"enabled"`
-		MissedRunGraceMinutes *int                         `json:"missedRunGraceMinutes"`
-		RunTimeoutMinutes     *int                         `json:"runTimeoutMinutes"`
-		KeepCleanWorkspaces   *int                         `json:"keepCleanWorkspaces"`
+		Name                  *string                        `json:"name"`
+		Prompt                *string                        `json:"prompt"`
+		AgentID               *string                        `json:"agentId"`
+		Provider              *string                        `json:"provider"`
+		Surface               *string                        `json:"surface"`
+		ExtraAgentArgs        *string                        `json:"extraAgentArgs"`
+		LaunchSetupPatch      *AutomationLaunchSetupPatch    `json:"launchSetupPatch"`
+		LaunchPreferences     *AutomationLaunchPreferences   `json:"launchPreferences"`
+		RunContext            *WorkspaceRunContext           `json:"runContext"`
+		SourceContext         json.RawMessage                `json:"sourceContext"`
+		Bot                   json.RawMessage                `json:"bot"`
+		On                    json.RawMessage                `json:"on"`
+		Once                  json.RawMessage                `json:"once"`
+		ProjectID             *string                        `json:"projectId"`
+		Repo                  *string                        `json:"repo"`
+		Workspace             *string                        `json:"workspace"`
+		WorkspaceID           *string                        `json:"workspaceId"`
+		WorkspaceMode         *string                        `json:"workspaceMode"`
+		BaseBranch            *string                        `json:"baseBranch"`
+		SetupDecision         *string                        `json:"setupDecision"`
+		SetupTrustHash        *string                        `json:"setupTrustHash"`
+		SetupReview           *orcarpc.AutomationSetupReview `json:"setupReview"`
+		ReuseSession          *bool                          `json:"reuseSession"`
+		Timezone              *string                        `json:"timezone"`
+		TimezoneExplicit      *bool                          `json:"timezoneExplicit"`
+		RRule                 *string                        `json:"rrule"`
+		Schedule              *string                        `json:"schedule"`
+		DTStart               *int64                         `json:"dtstart"`
+		Enabled               *bool                          `json:"enabled"`
+		MissedRunGraceMinutes *int                           `json:"missedRunGraceMinutes"`
+		RunTimeoutMinutes     *int                           `json:"runTimeoutMinutes"`
+		KeepCleanWorkspaces   *int                           `json:"keepCleanWorkspaces"`
 	}
 	if err := json.Unmarshal(updateRaw, &patch); err != nil {
 		return nil, rpcError("invalid_argument", "Malformed automation.update fields")
@@ -980,13 +988,16 @@ func (svc *AutomationService) handleUpdate(ctx context.Context, principal *paire
 		return svc.handleBotUpdate(ctx, principal, topFields, id, patchFields)
 	}
 	if rawJSONEventsSet(patch.On) {
-		return nil, rpcError("invalid_argument", "--on needs --bot: only a bot's automation starts on GitHub events.")
+		return nil, rpcError("invalid_argument", "--on needs --bot: only a bot's automation starts on events.")
+	}
+	if patch.DTStart != nil && *patch.DTStart >= botEventOnlyDTStart {
+		return nil, rpcError("invalid_argument", "A project automation needs a schedule; --trigger none is only for a bot with events.")
 	}
 
 	svc.mu.Lock()
 	defer svc.mu.Unlock()
 
-	autos, _, lErr := loadAutomationSnapshotFromStore(ctx, store)
+	autos, runs, lErr := loadAutomationSnapshotFromStore(ctx, store)
 	if lErr != nil {
 		return nil, rpcError("runtime_error", lErr.Error())
 	}
@@ -1006,7 +1017,7 @@ func (svc *AutomationService) handleUpdate(ctx context.Context, principal *paire
 	if principal != nil && autonomousPermissionModes[current.effectivePermissionMode()] {
 		for _, forbiddenKey := range []string{
 			"prompt", "agentId", "provider", "workspace", "workspaceId", "repo", "projectId",
-			"runContext", "workspaceMode", "baseBranch", "setupDecision", "setupTrustHash",
+			"runContext", "workspaceMode", "baseBranch", "setupDecision", "setupTrustHash", "setupReview",
 			"precheck", "surface", "extraAgentArgs", "agentArgs", "launchSetupPatch",
 			"launchPreferences", "reuseSession",
 		} {
@@ -1125,6 +1136,38 @@ func (svc *AutomationService) handleUpdate(ctx context.Context, principal *paire
 			}
 			next.BaseBranch = &vb
 		}
+	}
+
+	// A target-only edit must never carry a previous project's or branch's
+	// approval forward, even when the new commands happen to have the same hash.
+	branch := func(a *Automation) string {
+		if a.BaseBranch == nil {
+			return ""
+		}
+		return strings.TrimSpace(*a.BaseBranch)
+	}
+	targetChanged := current.WorkspaceMode != next.WorkspaceMode || current.RunRepoID() != next.RunRepoID() || branch(current) != branch(&next)
+	if next.SetupDecision != "run" || next.WorkspaceMode != "new_per_run" ||
+		(patch.SetupTrustHash == nil && (targetChanged || current.SetupDecision != "run")) {
+		next.SetupTrustHash = ""
+	}
+	if review := patch.SetupReview; review != nil {
+		// Snapshot runs are newest first. A review only dismisses its own skip;
+		// a newer run, changed target or intervening approval needs a fresh review.
+		var latest *AutomationRun
+		for i := range runs {
+			if runs[i].AutomationID == id {
+				latest = &runs[i]
+				break
+			}
+		}
+		if latest == nil || latest.ID != review.RunID || latest.SetupSkippedReason != "setup-changed" ||
+			current.SetupReviewedRunID == review.RunID || current.SetupDecision != "run" || current.WorkspaceMode != "new_per_run" ||
+			current.RunRepoID() != review.RepoID || branch(current) != review.BaseBranch ||
+			current.SetupTrustHash == "" || current.SetupTrustHash != review.PreviousTrustHash || patch.SetupTrustHash == nil {
+			return nil, rpcError("invalid_argument", "Setup changed during review. Reopen the automation and review the current commands.")
+		}
+		next.SetupReviewedRunID = review.RunID
 	}
 
 	_, hasExtraArgsField := patchFields["extraAgentArgs"]
@@ -1334,17 +1377,39 @@ func (svc *AutomationService) cancelAutomationLane(automationID string) {
 	}
 }
 
-func (svc *AutomationService) handleRunNow(ctx context.Context, principal *paired.Principal, rawParams json.RawMessage) (any, *orcarpc.RPCError) {
+func (svc *AutomationService) handleManualRun(ctx context.Context, principal *paired.Principal, req localrpc.Request) (any, *orcarpc.RPCError) {
 	store := svc.s.catalog.currentStore()
 	if store == nil {
 		return nil, rpcError("migration_required", "Profile store is read-only until migration completes")
 	}
-	id, expected, parseErr := parseAutomationRef(rawParams, "runNow")
-	if parseErr != nil {
-		return nil, parseErr
+	var p automationRerunRequest
+	if req.Method == "automation.rerun" {
+		if principal != nil && principal.Scope == "mobile" {
+			return nil, rpcError("permission_denied", "Rerun is not available to mobile callers.")
+		}
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(req.Params, &fields) != nil {
+			return nil, rpcError("invalid_argument", "Invalid rerun parameters.")
+		}
+		// Match the exact field names used by authorizeAutomationCall.
+		p.AutomationID, p.RunID = rawString(fields["automationId"]), rawString(fields["runId"])
+		p.ClientWriteID = rawString(fields["clientWriteId"])
+		if p.AutomationID == "" || p.RunID == "" || len(p.ClientWriteID) > 256 {
+			return nil, rpcError("invalid_argument", "Rerun needs an automationId and a runId.")
+		}
+		if owner := fields["expectedOwner"]; rawJSONSet(owner) && json.Unmarshal(owner, &p.ExpectedOwner) != nil {
+			return nil, rpcError("invalid_argument", "Invalid expected owner.")
+		}
+	} else {
+		var parseErr *orcarpc.RPCError
+		p.AutomationID, p.ExpectedOwner, parseErr = parseAutomationRef(req.Params, "runNow")
+		if parseErr != nil {
+			return nil, parseErr
+		}
 	}
-
+	id, expected := p.AutomationID, p.ExpectedOwner
 	svc.mu.Lock()
+	activeProf := store.ActiveProfileID()
 	autos, runs, err := loadAutomationSnapshotFromStore(ctx, store)
 	if err != nil {
 		svc.mu.Unlock()
@@ -1360,6 +1425,20 @@ func (svc *AutomationService) handleRunNow(ctx context.Context, principal *paire
 		return nil, fenceErr
 	}
 
+	nowMS := time.Now().UnixMilli()
+	run := newPendingAutomationRun(target, runs, "manual", nowMS, nowMS)
+	if p.RunID != "" {
+		existing, rerunErr := p.prepare(&run, runs)
+		if rerunErr != nil || existing != nil {
+			svc.mu.Unlock()
+			if rerunErr != nil {
+				return nil, rerunErr
+			}
+			svc.projectRunOutput(autos, existing)
+			return map[string]any{"run": *existing, "ok": true}, nil
+		}
+	}
+
 	// Enforce 1-queued-manual-run bound per automation to prevent runNow spam floods!
 	for _, r := range runs {
 		if r.AutomationID == id && r.Trigger == "manual" && r.Status == "pending" {
@@ -1368,14 +1447,12 @@ func (svc *AutomationService) handleRunNow(ctx context.Context, principal *paire
 		}
 	}
 
-	nowMS := time.Now().UnixMilli()
-	run := newPendingAutomationRun(target, runs, "manual", nowMS, nowMS)
-
-	activeProf := store.ActiveProfileID()
 	if err := mutateAutomationsInStore(ctx, store, activeProf, true, true, func(curAutos []Automation, curRuns []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
-		if current := automationByID(curAutos, id); current != nil {
-			current.LastRunAt = &nowMS
+		current := automationByID(curAutos, id)
+		if current == nil || current.UpdatedAt != target.UpdatedAt {
+			return nil, nil, false, false, errors.New("The automation changed. Refresh and try again.")
 		}
+		current.LastRunAt = &nowMS
 		curRuns = append([]AutomationRun{run}, curRuns...)
 		return curAutos, curRuns, true, true, nil
 	}); err != nil {

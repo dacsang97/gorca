@@ -17,23 +17,29 @@ type ChatAutomationRun struct {
 
 // Only display facts go to the journal, never a precheck, filter or webhook settings.
 type ChatAutomationFacts struct {
-	ID          string                       `json:"id"`
-	Name        string                       `json:"name"`
-	Bot         *AutomationBotWire           `json:"bot,omitempty"`
-	Enabled     bool                         `json:"enabled"`
-	NextRunAt   int64                        `json:"nextRunAt"`
-	UpdatedAt   int64                        `json:"updatedAt"`
-	DTStart     int64                        `json:"dtstart"`
-	RRule       string                       `json:"rrule"`
-	WorkspaceID *string                      `json:"workspaceId"`
-	Once        json.RawMessage              `json:"once,omitempty"`
-	On          []AutomationEventTriggerWire `json:"on,omitempty"`
+	ID          string             `json:"id"`
+	Name        string             `json:"name"`
+	Bot         *AutomationBotWire `json:"bot,omitempty"`
+	Enabled     bool               `json:"enabled"`
+	NextRunAt   int64              `json:"nextRunAt"`
+	UpdatedAt   int64              `json:"updatedAt"`
+	DTStart     int64              `json:"dtstart"`
+	RRule       string             `json:"rrule"`
+	WorkspaceID *string            `json:"workspaceId"`
+	Once        json.RawMessage    `json:"once,omitempty"`
+	On          []ChatTriggerFacts `json:"on,omitempty"`
 }
 
 type ChatWaitEnding struct {
 	Kind  string `json:"kind"`
 	At    int64  `json:"at"`
 	Actor string `json:"actor,omitempty"`
+}
+
+type ChatTriggerFacts struct {
+	ID     string `json:"id,omitempty"`
+	Source string `json:"source"`
+	Event  string `json:"event,omitempty"`
 }
 
 type ChatAutomationEvent struct {

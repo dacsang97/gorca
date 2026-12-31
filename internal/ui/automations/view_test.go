@@ -115,8 +115,8 @@ func TestAutomationsMultiHostFilteringProfileResetAndOpenSession(t *testing.T) {
 		},
 	})
 
-	if !s.HasAttention() {
-		t.Fatal("expected HasAttention() == true when remote run failed without runCancelled")
+	if s.HasAttention() {
+		t.Fatal("a failed run on a paused automation should not raise the rail indicator")
 	}
 	if s.HasActiveRemoteRun() {
 		t.Fatal("expected HasActiveRemoteRun() == false when remote run is in final status")
@@ -329,19 +329,7 @@ func TestAutomationsEditorModalPinsRepoHooksTrustHashAndDefaultsTerminalSurface(
 		t.Fatalf("expected owner-local permissionMode='bypassPermissions', got %#v", prefs)
 	}
 
-	// Verify empty-state "Create First Automation" button opens the Create modal (`M2`)
-	emptyState := NewState()
-	emptyTester := ui.NewTester(func() {
-		Render(emptyState, Callbacks{Palette: theme.Dark, Machines: rx.Const(machines)})
-	}, 900, 640)
-	emptyTester.Frame()
-	if err := emptyTester.Click("Create First Automation"); err != nil {
-		t.Fatalf("Click(Create First Automation): %v", err)
-	}
-	if !emptyState.Editor.Open.Peek() {
-		t.Fatal("expected clicking 'Create First Automation' in empty state to open Create modal")
-	}
-	checkReactive(t, tester, emptyTester)
+	checkReactive(t, tester)
 }
 
 func TestAutomationSetupEditDoesNotReuseApprovalForChangedOrUninspectedCommands(t *testing.T) {
@@ -540,12 +528,11 @@ func TestAutomationsDrillDownNavigationTemplatesAndStudioPayload(t *testing.T) {
 		t.Fatalf("expected Older run stepper to select run-1, got %q", s.SelectedRunID)
 	}
 
-	// Click breadcrumb "Automations" to return to root table
-	if err := tester.Click("Automations"); err != nil {
-		t.Fatalf("Click(Automations breadcrumb): %v", err)
+	if err := tester.Click("Runs"); err != nil {
+		t.Fatal(err)
 	}
-	if got := s.EffectivePageView(); got != "automations" {
-		t.Fatalf("expected breadcrumb click to return to 'automations' list, got %q", got)
+	if s.EffectivePageView() != "runs" || s.RunsAutoFilterKey != RowKey("", "auto-drill-1") {
+		t.Fatal("returning from run details lost the filtered history")
 	}
 	checkReactive(t, tplTester, tester)
 }

@@ -1384,6 +1384,8 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 		return "automation.delete", p, nil, nil
 	case "automations run":
 		return "automation.runNow", p, nil, nil
+	case "automations rerun":
+		return "automation.rerun", p, nil, nil
 	case "automations runs":
 		return "automation.runs", p, nil, nil
 	case "automations cancel-run":
@@ -1791,7 +1793,7 @@ var readOnlyRunCommands = map[string]bool{
 // automationStateMethods change or run an automation: the runtime checks who asks.
 var automationStateMethods = map[string]bool{
 	"automation.create": true, "automation.update": true, "automation.delete": true,
-	"automation.runNow": true, "automation.cancelRun": true, "automation.watchPr": true,
+	"automation.runNow": true, "automation.rerun": true, "automation.cancelRun": true, "automation.watchPr": true,
 }
 
 func botCallerMethod(method string) bool {

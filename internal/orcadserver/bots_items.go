@@ -256,6 +256,31 @@ func formatMobileItemQuestionText(asks []itemAsk) string {
 	return strings.Join(lines, "\n")
 }
 
+type linkedAutomation struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Enabled bool   `json:"enabled"`
+	Bot     *struct {
+		BotID string `json:"botId"`
+	} `json:"bot"`
+}
+
+func (s *runtimeServer) itemAutomations(ctx context.Context) map[string]linkedAutomation {
+	index := map[string]linkedAutomation{}
+	if store := s.catalog.currentStore(); store != nil {
+		raw, err := store.ReadRawDomain(ctx, "automations")
+		var list []linkedAutomation
+		if err == nil && json.Unmarshal(raw, &list) == nil {
+			for _, a := range list {
+				if a.Bot != nil {
+					index[a.ID] = a
+				}
+			}
+		}
+	}
+	return index
+}
+
 func (s *runtimeServer) enrichItemLink(kind, ref string) map[string]any {
 	switch kind {
 	case "dispatch":
@@ -332,30 +357,6 @@ func (s *runtimeServer) enrichItemLink(kind, ref string) map[string]any {
 		return m
 	case "pr":
 		return map[string]any{"kind": "pr", "ref": ref, "pr": nil}
-	case "automation":
-		var name any
-		active := false
-		if store := s.catalog.currentStore(); store != nil {
-			if raw, err := store.ReadRawDomain(context.Background(), "automations"); err == nil && len(raw) > 0 {
-				var doc struct {
-					Automations []map[string]any `json:"automations"`
-				}
-				if json.Unmarshal(raw, &doc) == nil {
-					for _, a := range doc.Automations {
-						if fmt.Sprint(a["id"]) == ref {
-							if n, _ := a["name"].(string); strings.TrimSpace(n) != "" {
-								name = strings.TrimSpace(n)
-							}
-							if en, ok := a["enabled"].(bool); ok {
-								active = en
-							}
-							break
-						}
-					}
-				}
-			}
-		}
-		return map[string]any{"kind": "automation", "ref": ref, "name": name, "active": active}
 	case "file":
 		return map[string]any{"kind": "file", "ref": ref}
 	default:
@@ -451,7 +452,7 @@ func pendingItemAsks(ctx context.Context, q interface {
 func (s *runtimeServer) itemView(ctx context.Context, q interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 	QueryRowContext(context.Context, string, ...any) *sql.Row
-}, it botItem, withEvents bool, after int64,
+}, it botItem, withEvents bool, after int64, links []any,
 ) map[string]any {
 	botNames, botHomes := s.itemBotDirectory(ctx)
 	ownerName := nullableItemString(botNames[it.OwnerBotID])
@@ -499,7 +500,7 @@ func (s *runtimeServer) itemView(ctx context.Context, q interface {
 		"othersLastEventId": strconv.FormatInt(othersLast, 10),
 		"lastActivityAt":    it.LastActivityAt,
 		"createdAt":         it.CreatedAt, "updatedAt": it.UpdatedAt, "linkAs": fmt.Sprintf("item:%d", it.Number),
-		"links": []any{}, "questions": []any{},
+		"links": links, "questions": []any{},
 		"question":  nil,
 		"wait":      nil,
 		"closeNote": nil,
@@ -513,19 +514,6 @@ func (s *runtimeServer) itemView(ctx context.Context, q interface {
 	}
 	if it.CloseNote.Valid {
 		v["closeNote"] = it.CloseNote.String
-	}
-	if rows, err := q.QueryContext(ctx, `SELECT kind, ref FROM item_links WHERE item_uid = ? ORDER BY added_event`, it.UID); err == nil {
-		var links []any
-		for rows.Next() {
-			var kind, ref string
-			if rows.Scan(&kind, &ref) == nil {
-				links = append(links, s.enrichItemLink(kind, ref))
-			}
-		}
-		_ = rows.Close()
-		if links != nil {
-			v["links"] = links
-		}
 	}
 	if it.Status == "needs_you" && it.QuestionEvent.Valid {
 		if asks, err := pendingItemAsks(ctx, q, it); err == nil && len(asks) > 0 {
@@ -623,16 +611,29 @@ func (s *runtimeServer) itemLinksFor(ctx context.Context, db *sql.DB, items []bo
 		marks = append(marks, "?")
 		out[it.UID] = []any{}
 	}
-	rows, err := db.QueryContext(ctx, `SELECT item_uid, kind, ref FROM item_links WHERE item_uid IN (`+strings.Join(marks, ",")+`) ORDER BY added_event`, args...)
+	rows, err := db.QueryContext(ctx, `SELECT l.item_uid, i.owner_bot_id, l.kind, l.ref FROM item_links l JOIN items i ON i.uid=l.item_uid WHERE l.item_uid IN (`+strings.Join(marks, ",")+`) ORDER BY l.added_event`, args...)
 	if err != nil {
 		return out
 	}
 	defer rows.Close()
+	var index map[string]linkedAutomation
 	for rows.Next() {
-		var uid, kind, ref string
-		if rows.Scan(&uid, &kind, &ref) == nil {
-			out[uid] = append(out[uid], s.enrichItemLink(kind, ref))
+		var uid, owner, kind, ref string
+		if rows.Scan(&uid, &owner, &kind, &ref) != nil {
+			continue
 		}
+		if kind != "automation" {
+			out[uid] = append(out[uid], s.enrichItemLink(kind, ref))
+			continue
+		}
+		if index == nil {
+			index = s.itemAutomations(ctx)
+		}
+		a := index[ref]
+		if a.Bot == nil || a.Bot.BotID != owner {
+			a = linkedAutomation{}
+		}
+		out[uid] = append(out[uid], map[string]any{"kind": kind, "ref": ref, "name": nullableItemString(a.Name), "active": a.Enabled})
 	}
 	return out
 }
@@ -916,7 +917,8 @@ func (s *runtimeServer) itemShowView(ctx context.Context, ref string, events boo
 	if err != nil {
 		return nil, err
 	}
-	v := s.itemView(ctx, db, it, events, after)
+	links := s.itemLinksFor(ctx, db, []botItem{it})
+	v := s.itemView(ctx, db, it, events, after, links[it.UID])
 	res := map[string]any{"item": v}
 	if events {
 		rawEvs, _ := v["events"].([]itemEventRow)
@@ -1011,8 +1013,7 @@ func (s *runtimeServer) itemsList(ctx context.Context, botID, chat string, p ite
 	staleDays := s.itemStaleDays(ctx)
 	links := s.itemLinksFor(ctx, db, items)
 	for _, it := range items {
-		v := s.itemView(ctx, db, it, false, 0)
-		v["links"] = links[it.UID]
+		v := s.itemView(ctx, db, it, false, 0, links[it.UID])
 		v["stale"] = itemIsStale(it, staleDays)
 		views = append(views, v)
 	}
@@ -1441,6 +1442,7 @@ func (s *runtimeServer) itemsLink(ctx context.Context, raw json.RawMessage) (any
 // ---------- the owner's methods ----------
 
 type ownerItemParams struct {
+	AutomationID  string   `json:"automationId"`
 	Images        []string `json:"images"`
 	RequireImages bool     `json:"requireImages"`
 	BotID         string   `json:"botId"`
@@ -1536,6 +1538,13 @@ func (s *runtimeServer) ownerItemsList(ctx context.Context, raw json.RawMessage)
 	args := []any{p.BotID}
 	countWhere := `owner_bot_id = ?`
 	countArgs := []any{p.BotID}
+	if p.AutomationID != "" {
+		const linked = ` AND uid IN (SELECT item_uid FROM item_links WHERE kind='automation' AND ref=?)`
+		query += linked
+		countWhere += linked
+		args = append(args, p.AutomationID)
+		countArgs = append(countArgs, p.AutomationID)
+	}
 	if p.ChatID != "" {
 		query += ` AND chat_id = ?`
 		args = append(args, p.ChatID)
@@ -1614,8 +1623,7 @@ func (s *runtimeServer) ownerItemsList(ctx context.Context, raw json.RawMessage)
 	staleDays := s.itemStaleDays(ctx)
 	links := s.itemLinksFor(ctx, db, items)
 	for _, it := range items {
-		v := s.itemView(ctx, db, it, false, 0)
-		v["links"] = links[it.UID]
+		v := s.itemView(ctx, db, it, false, 0, links[it.UID])
 		v["stale"] = itemIsStale(it, staleDays)
 		views = append(views, v)
 	}

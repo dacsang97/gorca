@@ -178,7 +178,7 @@ func (s *runtimeServer) webhookSummary(ctx context.Context, row webhookRow) map[
 
 // webhookOnlyStart: nothing but its webhook starts the automation.
 func webhookOnlyStart(a Automation) bool {
-	return len(a.githubTriggers()) == 0 && a.onceWait() == nil && (a.RRule == botEventOnlyRRule || a.RRule == "")
+	return !a.hasBotSchedule() && a.onceWait() == nil && len(a.githubTriggers()) == 0 && len(a.discordTriggers()) == 0
 }
 
 func (s *runtimeServer) webhooksList(ctx context.Context, raw json.RawMessage, p webhookParams) (any, error) {
@@ -399,7 +399,7 @@ func (s *runtimeServer) webhookPause(ctx context.Context, raw json.RawMessage, p
 	if p.Paused == nil {
 		return nil, botErr("invalid_argument", "Missing paused")
 	}
-	if err := s.editWebhookAutomation(ctx, row, func(a *Automation) bool { a.Enabled = !*p.Paused; return true }); err != nil {
+	if err := s.editWebhookAutomation(ctx, row, p, func(a *Automation) bool { a.Enabled = !*p.Paused; return true }); err != nil {
 		return nil, err
 	}
 	return s.webhookSummary(ctx, row), nil
@@ -412,13 +412,14 @@ func (s *runtimeServer) webhookDelete(ctx context.Context, raw json.RawMessage, 
 		return nil, err
 	}
 	deleted := false
-	err = s.editWebhookAutomation(ctx, row, func(a *Automation) bool {
+	err = s.editWebhookAutomation(ctx, row, p, func(a *Automation) bool {
 		if webhookOnlyStart(*a) {
 			deleted = true
 			return false
 		}
 		var keep onRules
 		keep.github = a.githubTriggers()
+		keep.discord = a.discordTriggers()
 		a.On = keep.marshal()
 		return true
 	})
@@ -432,7 +433,7 @@ func (s *runtimeServer) webhookDelete(ctx context.Context, raw json.RawMessage, 
 var errWebhookOrphan = errors.New("webhook's automation is gone")
 
 // editWebhookAutomation changes the hook's automation; false from edit removes it.
-func (s *runtimeServer) editWebhookAutomation(ctx context.Context, row webhookRow, edit func(*Automation) bool) error {
+func (s *runtimeServer) editWebhookAutomation(ctx context.Context, row webhookRow, p webhookParams, edit func(*Automation) bool) error {
 	store := s.catalog.currentStore()
 	svc := s.ensureAutomations()
 	if store == nil || svc == nil {
@@ -446,8 +447,11 @@ func (s *runtimeServer) editWebhookAutomation(ctx context.Context, row webhookRo
 		for _, a := range autos {
 			if a.ID == row.AutomationID {
 				if w := a.webhookTrigger(); w != nil && w.hookID() == row.HookID {
+					if threadTarget(a) && strings.TrimSpace(p.CallerToolToken) != "" {
+						return nil, nil, false, false, botErr("forbidden", "Only the owner can change an automation that posts replies.")
+					}
 					found = true
-					a.UpdatedAt = time.Now().UnixMilli()
+					a.UpdatedAt = max(time.Now().UnixMilli(), a.UpdatedAt+1)
 					if !edit(&a) {
 						continue
 					}

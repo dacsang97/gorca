@@ -17,46 +17,103 @@ import (
 func resolveCurrentRun(s *State, row HostAutomationRow) *orcarpc.AutomationRunItem {
 	runs := s.RowRuns(row)
 	for _, run := range runs {
-		if run.ID == s.SelectedRunID {
+		if run.ID == s.SelectedRunID && run.AutomationID == row.Automation.ID {
 			return &run
 		}
 	}
-	if len(runs) > 0 {
-		run := runs[0]
-		return &run
+	if s.SelectedRunID == "" && len(runs) > 0 {
+		return &runs[0]
 	}
 	return nil
 }
 
-func (v *view) hasRun() bool { return v.run.Get() != nil }
+func (v *view) hasRun() bool {
+	if v.run.Get() == nil {
+		return false
+	}
+	want := v.fullRunRead()
+	// A usage summary has neither the session nor the cause of failure.
+	// Don't offer actions or guess at the failure before the record arrives.
+	return want.RunID == "" || want.preview || v.s.fullRunPhase(want) == fullRunLoaded
+}
 
 func (v *view) currentRun() orcarpc.AutomationRunItem { return orZero(v.run.Get)() }
 
-// fetchFullRuns asks once for the whole output of each run whose details
-// show while the list brought only its start.
+func (v *view) fullRunRead() fullRunVersion {
+	v.s.Rev.Track()
+	if v.cb.OnFetchFullRun == nil || v.s.EffectivePageView() != "run" {
+		return fullRunVersion{}
+	}
+	return fullRunTarget(v.selected.Get(), v.s.SelectedRunID, v.run.Get())
+}
+
 func (v *view) fetchFullRuns() {
-	s := v.s
-	type request struct{ machineID, automationID, runID string }
-	ui.Watch(func() request {
-		s.Rev.Track()
-		run := v.currentRun()
-		if s.EffectivePageView() != "run" || run.OutputSnapshot == nil || !run.OutputSnapshot.Truncated || s.FullRunFetched[run.ID] {
-			return request{}
+	if v.cb.OnFetchFullRun == nil {
+		return
+	}
+	ui.Watch(func() fullRunVersion {
+		want := v.fullRunRead()
+		if v.s.fullRunPhase(want) != fullRunIdle {
+			return fullRunVersion{}
 		}
-		row := v.selected.Get()
-		return request{row.MachineID, row.Automation.ID, run.ID}
-	}, func(want, _ request) {
-		if want == (request{}) {
-			return
-		}
-		if s.FullRunFetched == nil {
-			s.FullRunFetched = make(map[string]bool)
-		}
-		s.FullRunFetched[want.runID] = true
-		if v.cb.OnFetchFullRun != nil {
-			v.cb.OnFetchFullRun(want.machineID, want.automationID, want.runID)
+		return want
+	}, func(want, _ fullRunVersion) {
+		if want.RunID != "" {
+			v.cb.OnFetchFullRun(want.MachineID, want.AutomationID, want.RunID)
 		}
 	})
+}
+
+func (v *view) fullRunNotice(missing bool) {
+	p := v.p
+	ui.DynamicOn(func() fullRunPhase {
+		want := v.fullRunRead()
+		if want.RunID == "" {
+			return fullRunIdle
+		}
+		if phase := v.s.fullRunPhase(want); phase != fullRunIdle {
+			return phase
+		}
+		return fullRunLoading
+	}, func(phase fullRunPhase) {
+		switch phase {
+		case fullRunLoading:
+			label := "Loading full output…"
+			if missing {
+				label = "Loading run…"
+			}
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				uikit.Spinner(14, p.Accent)
+				ui.Text(label).Style(v.value)
+			})
+		case fullRunFailed:
+			label := "Couldn’t load the full output."
+			if missing {
+				label = "Couldn’t load this run. It may have expired from history."
+			}
+			ui.Row().Style(style.Gap(10), style.Align(style.Center), style.Wrap(true)).Children(func() {
+				ui.Text(label).Style(style.FontSize(theme.FontSM), style.TextColor(p.Warning))
+				uikit.Button("Retry", p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeSM, Icon: icons.Refresh}).
+					Key("retry-full-run").OnClick(func() {
+					want := v.fullRunRead()
+					if want.RunID != "" && v.s.fullRunPhase(want) == fullRunFailed {
+						v.cb.OnFetchFullRun(want.MachineID, want.AutomationID, want.RunID)
+					}
+				})
+			})
+		default:
+			if missing {
+				ui.Text("This run is unavailable.").Style(v.value)
+			}
+		}
+	})
+}
+
+func (v *view) canRerun(run orcarpc.AutomationRunItem) bool {
+	if v.cb.OnRerun == nil || run.ID == "" || run.ErrorCode == "mailSenderNotConfirmed" {
+		return false
+	}
+	return run.Status == "dispatch_failed" || run.Status == "skipped_unavailable" || run.Status == "skipped_needs_interactive_auth"
 }
 
 func (v *view) runHeaderActions() {
@@ -72,22 +129,30 @@ func (v *view) runHeaderActions() {
 		}
 		return runs[i+by].ID
 	}
-	step := func(key, title string, icon *ui.SVG, by int) {
+	step := func(key, title, hint string, shortcut ui.Key, icon *ui.SVG, by int) {
+		selectRun := func() {
+			if id := neighbor(by); id != "" {
+				v.openRun(id)
+			}
+		}
+		ctx := ui.Current()
+		ui.Shortcut(0, shortcut, func() {
+			if !ctx.FocusInOverlay() && !ctx.PopoverMenuOpen() && !v.s.Editor.Open.Peek() && !v.s.ConfirmDeleteOpen.Peek() {
+				selectRun()
+			}
+		})
 		uikit.ActionIcon(icon, p, uikit.ActionIconProps{
 			Variant:   uikit.IconOutlined,
 			BoxSize:   theme.ControlXS,
 			GlyphSize: 13,
 			Title:     title,
+			Tooltip:   title + " (" + hint + ")",
 			Disabled:  func() bool { return neighbor(by) == "" },
-		}).Key(key).OnClick(func() {
-			if id := neighbor(by); id != "" {
-				v.openRun(id)
-			}
-		})
+		}).Key(key).OnClick(selectRun)
 	}
 	ui.Show(func() bool { return len(v.runs.Get()) > 1 }, func() {
-		step("run-older", "Older run", icons.ChevronLeft, 1)
-		step("run-newer", "Newer run", icons.ChevronRight, -1)
+		step("run-older", "Older run", "J", ui.KeyJ, icons.ChevronLeft, 1)
+		step("run-newer", "Newer run", "K", ui.KeyK, icons.ChevronRight, -1)
 	})
 
 	canOpen := func() bool { return CanOpenRunSession(run()) }
@@ -106,13 +171,25 @@ func (v *view) runHeaderActions() {
 			if canOpen {
 				variant = uikit.BtnDefault
 			}
-			uikit.Button("Run Now", p, uikit.ButtonProps{
+			label := func() string {
+				if v.canRerun(run()) {
+					return "Rerun"
+				}
+				return "Run Now"
+			}
+			uikit.Button(label, p, uikit.ButtonProps{
 				Variant:  variant,
 				Size:     theme.SizeSM,
 				Icon:     icons.Play,
 				Loading:  busy,
-				Disabled: busy,
-			}).Key("run-again").OnClick(func() { v.runNow(row()) })
+				Disabled: func() bool { return busy() || v.automationBlocked(row()) != "" },
+			}).Key("run-again").OnClick(func() {
+				if v.canRerun(run()) {
+					v.cb.OnRerun(row(), run().ID)
+				} else {
+					v.runNow(row())
+				}
+			})
 		})
 	})
 	ui.Show(canOpen, func() {
@@ -126,9 +203,19 @@ func (v *view) runHeaderActions() {
 
 func (v *view) runDetailsPage() {
 	p := v.p
-	ui.Show(v.hasRun, v.runDetails, func() {
+	// Reset scroll and disclosures on a step, never on a poll of the same run.
+	ui.DynamicOn(func() string {
+		if !v.hasRun() {
+			return ""
+		}
+		return v.currentRun().ID
+	}, func(id string) {
+		if id != "" {
+			v.runDetails()
+			return
+		}
 		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(32), style.Gap(8)).Children(func() {
-			ui.Text("Run not found").Style(style.FontSize(theme.FontBase), style.FontWeight(style.Weight(theme.WeightMedium)), style.TextColor(p.TextPrimary))
+			v.fullRunNotice(true)
 			uikit.Button("Back to automation", p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeSM}).
 				Key("back-to-detail").OnClick(func() { v.change(func() { v.s.OpenDetail(v.s.SelectedRowKey) }) })
 		})
@@ -153,6 +240,7 @@ func (v *view) runDetails() {
 	p := v.p
 	row, run := v.selected.Get, v.currentRun
 	rowNames := v.placeNames(row)
+	ago := relativeTime()
 	names := func() placeNames {
 		n := rowNames.Get()
 		if name := run().WorkspaceDisplayName; name != nil && *name != "" {
@@ -162,10 +250,16 @@ func (v *view) runDetails() {
 	}
 
 	v.scrollingPage(980, 18, func() {
+		v.linkedItems()
 		// 1. Run Identity & Metadata Strip
 		ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center), style.Wrap(true)).Children(func() {
-				ui.Text(func() string { return runTitle(run()) }).Style(style.FontSize(theme.FontXL), style.FontWeight(style.Weight(theme.WeightSemibold)), tnum, style.TextColor(p.TextPrimary), style.SingleLine(true))
+				ui.Text(func() string {
+					if r := run(); r.RunNumber <= 0 && r.ScheduledFor > 0 {
+						return FormatTimestampFull(r.ScheduledFor)
+					}
+					return runTitle(run())
+				}).Style(style.FontSize(theme.FontXL), style.FontWeight(style.Weight(theme.WeightSemibold)), tnum, style.TextColor(p.TextPrimary), style.SingleLine(true))
 				type badge struct {
 					text string
 					tone uikit.Tone
@@ -174,9 +268,12 @@ func (v *view) runDetails() {
 					text, tone := RunStatusBadge(run().Status, run().ErrorCode)
 					return badge{text, tone}
 				}, func(b badge) { uikit.Tag(b.text, p, uikit.TagProps{Tone: b.tone, Round: true}) })
-				ui.Show(func() bool { return CanOpenRunSession(run()) }, func() {
+				ui.Show(func() bool { return v.s.ArchivedRun == nil && CanOpenRunSession(run()) }, func() {
 					ui.Box().Style(style.Grow(1), style.MinWidth(0))
 					uikit.Button(func() string {
+						if row().Automation.Bot != nil {
+							return "Open bot chat"
+						}
 						if IsActiveRunStatus(run().Status) {
 							return "Open in Workspace"
 						}
@@ -188,26 +285,61 @@ func (v *view) runDetails() {
 						Key("inline-resume-ws").OnClick(func() { v.openSession(row(), run()) })
 				})
 			})
-			ui.Text(func() string { return runMeta(row(), run(), names(), v.showHost.Get()) }).
+			ui.Text(func() string { return runMeta(row(), run(), names(), ago) }).
 				Style(style.FontSize(theme.FontSM+0.5), tnum, style.TextColor(p.TextMuted))
 		})
 
-		// 2. Error / Setup-skipped / Precheck cards
-		failure := func() string {
-			if err := run().Error; err != nil {
-				return strings.TrimSpace(*err)
-			}
-			return ""
+		if v.s.ArchivedRun != nil {
+			ui.Text("This automation is no longer in the catalog. Its saved run is read-only.").Style(v.note)
 		}
-		ui.Show(func() bool { return failure() != "" }, func() {
-			uikit.Alert("Execution error", p, uikit.AlertProps{Tone: uikit.ToneDanger, Description: failure})
+		ui.Show(func() bool { return run().Event != nil }, v.runEvent)
+		delivery := ui.NewMemo(func() orcarpc.AutomationResultDelivery {
+			r := run()
+			if r.Status == "completed" {
+				if r.Delivery != nil {
+					return *r.Delivery
+				}
+				if replyNeedsAttention(&r) {
+					state := "failed"
+					if r.ErrorCode == "resultUnconfirmed" {
+						state = "unconfirmed"
+					}
+					return orcarpc.AutomationResultDelivery{State: state, Detail: runErrorText(r)}
+				}
+			}
+			return orcarpc.AutomationResultDelivery{}
 		})
-		ui.Show(func() bool { return run().SetupSkippedReason != "" }, func() {
-			uikit.Alert("Setup script skipped", p, uikit.AlertProps{
-				Tone:        uikit.ToneNeutral,
-				Description: func() string { return "orca.yaml setup did not run (" + run().SetupSkippedReason + ")." },
+		ui.DynamicOn(delivery.Get, func(d orcarpc.AutomationResultDelivery) {
+			title, tone := "", uikit.ToneNeutral
+			switch d.State {
+			case "sent":
+				title, tone = "Reply sent", uikit.ToneSuccess
+			case "failed":
+				title, tone = "Couldn’t send reply", uikit.ToneWarning
+			case "skipped":
+				title = "Reply not sent"
+			case "unconfirmed":
+				title, tone = "Delivery not confirmed", uikit.ToneWarning
+			default:
+				return
+			}
+			if d.Destination != "" {
+				title += " · " + d.Destination
+			}
+			uikit.Alert(title, p, uikit.AlertProps{Tone: tone, Description: func() string { return delivery.Get().Detail }})
+		})
+		ui.Show(func() bool { return v.s.ArchivedRun == nil && run().Rerun != nil }, func() {
+			uikit.Button("View source run", p, uikit.ButtonProps{Size: theme.SizeSM, Variant: uikit.BtnGhost, Icon: icons.Clock}).OnClick(func() {
+				if ref := run().Rerun; ref != nil {
+					v.openRun(ref.SourceRunID)
+				}
 			})
 		})
+		ui.Show(func() bool { return run().RetryableStartFailure }, func() {
+			ui.Text("The agent didn’t start. Scheduled runs can retry automatically while this schedule is enabled.").Style(style.FontSize(theme.FontSM), style.TextColor(p.TextSecondary))
+		})
+		v.runSetupNotice(run)
+		v.runFailureNotice()
 		ui.Show(func() bool { return run().PrecheckResult != nil }, v.precheckSection)
 
 		// 3. Output section
@@ -217,30 +349,57 @@ func (v *view) runDetails() {
 				usage := func() string { return runUsageParts(run()) }
 				ui.Show(func() bool { return usage() != "" }, func() { ui.Text(usage).Style(v.note, tnum) })
 			})
-			ui.Column().Style(v.card, style.MinHeight(180), style.Padding(16, 18)).Children(v.runOutput)
+			ui.Column().Style(v.card, style.MinHeight(180), style.Padding(16, 18), style.Gap(10)).Children(func() {
+				v.fullRunNotice(false)
+				ui.Show(func() bool { return run().OutputSnapshot != nil && run().OutputSnapshot.Truncated }, func() {
+					ui.Text("Latest saved output · Truncated").Style(v.note)
+				})
+				v.runOutput()
+			})
 		})
 	})
 }
 
-func runMeta(row HostAutomationRow, run orcarpc.AutomationRunItem, names placeNames, showHost bool) string {
+func runMeta(row HostAutomationRow, run orcarpc.AutomationRunItem, names placeNames, ago func(int64) string) string {
 	trigger := "Scheduled"
-	if run.Trigger == "manual" {
-		trigger = "Manual trigger"
+	switch {
+	case run.Rerun != nil:
+		trigger = "Rerun"
+	case run.Trigger == "webhook":
+		trigger = "Webhook"
+	case run.Trigger == "event":
+		trigger = "Event"
+		if event := run.Event; event != nil {
+			switch event.Source {
+			case "github":
+				trigger = "GitHub"
+			case "discord":
+				trigger = "Discord"
+			case "webhook":
+				trigger = "Webhook"
+			}
+		}
+	case run.Trigger == "manual":
+		trigger = "Run now"
 	}
-	meta := []string{FormatTimestampFull(run.CreatedAt), AgentDisplayName(row.Automation.AgentID), trigger}
+	meta := []string{runTimeRange(run, ago)}
+	if row.Automation.AgentID != "" {
+		meta = append(meta, AgentDisplayName(row.Automation.AgentID))
+	}
+	meta = append(meta, trigger)
 	if names.workspace != "" {
 		meta = append(meta, names.workspace)
 	} else if names.project != "" && names.project != "—" {
 		meta = append(meta, names.project)
 	}
-	if showHost {
+	if row.MachineName != "" {
 		meta = append(meta, row.MachineName)
 	}
 	if u := run.Usage; u != nil && u.Status == "known" {
-		if u.EstimatedCostUSD != nil && *u.EstimatedCostUSD > 0 {
-			meta = append(meta, FormatUSD(*u.EstimatedCostUSD))
+		if u.EstimatedCostUSD != nil {
+			meta = append(meta, FormatUSD(*u.EstimatedCostUSD)+" spent")
 		}
-		if tokens := usageTokens(u); tokens > 0 {
+		if tokens := usageTokens(u); tokens > 0 || u.TotalTokens != nil {
 			meta = append(meta, FormatTokenCount(tokens)+" tokens")
 		}
 	}
@@ -279,7 +438,14 @@ func (v *view) precheckSection() {
 		} else if pc.ExitCode != nil {
 			code = fmt.Sprintf("exit %d", *pc.ExitCode)
 		}
-		return precheck{fmt.Sprintf("%s · %d ms", code, pc.DurationMS), pc.Command, pc.CombinedOutputTail()}
+		if pc.StdoutTruncated || pc.StderrTruncated {
+			code += " · Truncated"
+		}
+		output := ""
+		if r := v.currentRun(); hasSavedOutput(r) || IsActiveRunStatus(r.Status) {
+			output = pc.CombinedOutputTail()
+		}
+		return precheck{fmt.Sprintf("%s · %d ms", code, pc.DurationMS), pc.Command, output}
 	})
 	ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center)).Children(func() {
@@ -291,7 +457,7 @@ func (v *view) precheckSection() {
 				ui.Text(func() string { return "$ " + result.Get().command }).Style(style.FontSize(theme.FontSM), style.TextColor(p.TextSecondary))
 			})
 			ui.Show(func() bool { return result.Get().output != "" }, func() {
-				ui.Text(func() string { return result.Get().output }).Style(style.FontSize(theme.FontSM), style.TextColor(p.TextPrimary))
+				ui.Text(func() string { return result.Get().output }).Style(style.FontSize(theme.FontSM), style.TextColor(p.TextPrimary)).Selectable()
 			})
 		})
 	})
@@ -316,14 +482,18 @@ func runWorkspace(run orcarpc.AutomationRunItem) string {
 func (v *view) runOutput() {
 	p, run := v.p, v.currentRun
 	content := ui.NewMemo(func() string {
-		if out := run().OutputSnapshot; out != nil {
-			return orcarpc.PlainItemLinks(out.Content) // no item opens from here
+		r := run()
+		if !hasSavedOutput(r) {
+			return runFallbackOutput(r)
 		}
-		return ""
+		if v.selected.Get().Automation.Bot != nil && v.cb.OnOpenRunLink != nil && runWorkspace(r) != "" {
+			return r.OutputSnapshot.Content
+		}
+		return orcarpc.PlainItemLinks(r.OutputSnapshot.Content)
 	})
 	ui.DynamicOn(func() outputKind {
 		if strings.TrimSpace(content.Get()) != "" {
-			if v.cb.OnOpenRunLink != nil && runWorkspace(run()) != "" {
+			if hasSavedOutput(run()) {
 				return outputMarkdown
 			}
 			return outputText
@@ -337,22 +507,35 @@ func (v *view) runOutput() {
 		switch kind {
 		case outputMarkdown:
 			markdown.View(content.Get, &markdown.Options{
-				Theme:    theme.MarkdownTheme,
-				WrapCode: true,
+				Theme:              theme.MarkdownTheme,
+				WrapCode:           true,
+				PreserveLineBreaks: true,
 				OnLink: func(link string) bool {
-					v.cb.OnOpenRunLink(v.selected.Get().MachineID, runWorkspace(run()), link)
+					workspace := runWorkspace(run())
+					if v.cb.OnOpenRunLink == nil || workspace == "" || strings.HasPrefix(link, "#") {
+						return false
+					}
+					v.cb.OnOpenRunLink(v.selected.Get().MachineID, workspace, link)
 					return true
 				},
 			}).Style(style.Width(style.Fill))
 		case outputText:
-			ui.Text(content.Get).Style(style.FontSize(theme.FontBase), style.TextColor(p.TextPrimary))
+			ui.Text(content.Get).Style(style.FontSize(theme.FontBase), style.TextColor(p.TextPrimary)).Selectable()
 		case outputRunning:
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 				uikit.Spinner(14, p.Accent)
-				ui.Text("Agent is currently running. Click Open Session to stream live terminal or chat output.").Style(muted)
+				ui.Text(func() string {
+					if CanOpenRunSession(run()) {
+						return "Open the session to follow the agent’s live output."
+					}
+					return "Waiting for the agent to start…"
+				}).Style(muted)
 			})
 		default:
-			ui.Text("No output snapshot was captured for this run.").Style(muted)
+			ui.Show(func() bool {
+				want := v.fullRunRead()
+				return want.RunID == "" || v.s.fullRunPhase(want) == fullRunLoaded
+			}, func() { ui.Text("No output.").Style(muted) })
 		}
 	})
 }

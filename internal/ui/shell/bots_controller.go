@@ -1,9 +1,12 @@
 package shell
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"slices"
 	"strconv"
@@ -15,6 +18,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/apprail"
+	"github.com/dacsang97/gorca/internal/ui/automations"
 	"github.com/dacsang97/gorca/internal/ui/bots"
 	"github.com/dacsang97/gorca/internal/ui/chatpane"
 	"github.com/dacsang97/gorca/internal/ui/editorpane"
@@ -214,6 +218,10 @@ func (a *App) callBotRPCOn(ctx context.Context, machineID, method string, params
 		return err
 	}
 	err = a.callBotRPC(ctx, cl, method, params, out)
+	// After a lost response, another sample could start another run or consume a wait.
+	if method == "webhooks.sample" || method == "webhooks.reveal" {
+		return err
+	}
 	if err != nil && !isRPCError(err) && ctx.Err() == nil && !a.isActiveMachine(machineID) {
 		a.dropBotClient(machineID, cl)
 		if retryCl, retryErr := a.botClientFor(ctx, machineID); retryErr == nil {
@@ -246,19 +254,6 @@ func (a *App) groupMachineID(groupID string) string {
 		for _, g := range a.Bots.Groups {
 			if g.ID == groupID {
 				return g.MachineID
-			}
-		}
-	}
-	return a.currentActiveMachineID()
-}
-
-func (a *App) automationMachineID(autoID string) string {
-	if autoID != "" && a.Bots != nil {
-		for _, b := range a.Bots.Bots {
-			for _, au := range a.Bots.Detail(b.ID).Automations {
-				if au.ID == autoID {
-					return b.MachineID
-				}
 			}
 		}
 	}
@@ -929,34 +924,90 @@ func (a *App) loadBotsSharedOn(machineID string) (map[string][]bots.Automation, 
 	if a.botsCallFor(machineID, botsCallTimeout, "webhooks.listener", map[string]any{}, &l) == nil {
 		listener = &l
 	}
-	var autos struct {
-		Automations []map[string]any `json:"automations"`
-	}
+	var autos orcarpc.AutomationListResponse
 	if a.botsCallFor(machineID, botsCallTimeout, "automation.list", map[string]any{}, &autos) != nil {
 		return nil, listener
 	}
-	return botsAutomationsOf(autos.Automations), listener
+	return botsAutomationsOf(autos), listener
 }
 
-// botsAutomationsOf groups automation.list's records by the bot they belong to.
-func botsAutomationsOf(records []map[string]any) map[string][]bots.Automation {
+func botsAutomationsOf(list orcarpc.AutomationListResponse) map[string][]bots.Automation {
 	out := map[string][]bots.Automation{}
-	for _, au := range records {
-		bot, _ := au["bot"].(map[string]any)
-		id, _ := bot["botId"].(string)
-		if id == "" {
+	byID := make(map[string]orcarpc.AutomationListEntry, len(list.Items))
+	for _, item := range list.Items {
+		byID[item.AutomationID] = item
+	}
+	for i := range list.Automations {
+		au := &list.Automations[i]
+		if au.Bot == nil || au.Bot.BotID == "" {
 			continue
 		}
-		aid, _ := au["id"].(string)
-		name, _ := au["name"].(string)
-		pre := ""
-		if pc, ok := au["precheck"].(map[string]any); ok {
-			pre, _ = pc["command"].(string)
+		id := au.Bot.BotID
+		row := bots.Automation{Prompt: au.Prompt, ID: au.ID, Name: au.Name, Enabled: au.Enabled, CreatedAt: au.CreatedAt}
+		if au.Precheck != nil {
+			row.Precheck = au.Precheck.Command
 		}
-		enabled, _ := au["enabled"].(bool)
-		next, _ := au["nextRunAt"].(float64)
-		prompt, _ := au["prompt"].(string)
-		out[id] = append(out[id], bots.Automation{Prompt: prompt, ID: aid, Name: name, Precheck: pre, Enabled: enabled, NextRunAt: int64(next)})
+		if au.LastRunAt != nil {
+			row.LastRunAt = *au.LastRunAt
+		}
+		entry := byID[au.ID]
+		status := ""
+		if usage := entry.UsageSummary; usage != nil {
+			row.LastRunID = usage.LastRunID
+			if usage.LastRunAt != nil {
+				row.LastRunAt = *usage.LastRunAt
+			}
+			if usage.LastRunStatus != nil {
+				status = *usage.LastRunStatus
+				row.Outcome, row.OutcomeTone = automations.RunStatusBadge(status, usage.LastRunErrorCode)
+				row.Running = status == "pending" || status == "dispatching" || status == "dispatched"
+			}
+		}
+		var once *struct {
+			By int64 `json:"by"`
+		}
+		if len(au.Once) != 0 && json.Unmarshal(au.Once, &once) == nil && once != nil {
+			claimed := row.Running || status == "completed"
+			if entry.WaitClaimed != nil {
+				claimed = *entry.WaitClaimed
+			}
+			if claimed {
+				continue
+			}
+			row.Wait, row.Deadline, row.NextRunAt = true, once.By, once.By
+		}
+		if len(au.On) > 0 {
+			row.Events = automations.FormatAutomationTriggerShort(orcarpc.AutomationItem{On: au.On})
+		}
+		if !row.Wait && !automations.IsEventOnlyAutomation(*au) {
+			row.NextRunAt = au.NextRunAt
+			row.Scheduled = au.RRule != "" || au.NextRunAt > 0
+			if au.RRule != "" {
+				row.When = automations.FormatScheduleHuman(au.RRule, au.Timezone)
+			}
+		}
+		out[id] = append(out[id], row)
+	}
+	// Switches never move a row. Waits follow tasks, soonest deadline first.
+	for _, rows := range out {
+		slices.SortFunc(rows, func(a, b bots.Automation) int {
+			if a.Wait != b.Wait {
+				if a.Wait {
+					return 1
+				}
+				return -1
+			}
+			if a.Wait && a.Deadline != b.Deadline {
+				if a.Deadline == 0 {
+					return 1
+				}
+				if b.Deadline == 0 {
+					return -1
+				}
+				return cmp.Compare(a.Deadline, b.Deadline)
+			}
+			return cmp.Or(cmp.Compare(a.CreatedAt, b.CreatedAt), strings.Compare(a.ID, b.ID))
+		})
 	}
 	return out
 }
@@ -1049,6 +1100,45 @@ func (a *App) finishBotAction(machineID, what, bot, busyKey string, out map[stri
 	}
 }
 
+func (a *App) botAgentModels(machineID, agent string) tabstrip.LauncherModels {
+	a.rev.Track()
+	cl := a.cachedBotClient(machineID)
+	if cl == nil && machineID == "" {
+		cl = a.trackedClient()
+	}
+	return a.agentModels(cl, agent)
+}
+
+func (a *App) copyHostWebhook(b bots.Bot, id, endpoint string, signingKey bool, visible func() bool, done func()) {
+	if a.CopyText == nil {
+		done()
+		a.PostToast("Clipboard unavailable.")
+		return
+	}
+	if !signingKey {
+		a.CopyText(endpoint)
+		done()
+		a.PostToast("Copied host webhook URL")
+		return
+	}
+	go func() {
+		var out struct{ Key, URL string }
+		err := a.botsCallFor(b.MachineID, botsConfirmTimeout, "webhooks.reveal", map[string]any{"hookId": id}, &out)
+		a.postUI(func() {
+			defer done()
+			if !visible() || !a.botOn(b.MachineID, b.ID) || a.Bots.SelectedID != b.ID {
+				return
+			}
+			if err != nil || out.URL != endpoint || out.Key == "" {
+				a.PostToast("Signing key not copied. Check that the hook is active and approve the request on the host.")
+				return
+			}
+			a.CopyText(out.Key)
+			a.PostToast("Copied host webhook signing key")
+		})
+	}()
+}
+
 func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 	upd := func(b bots.Bot, updates map[string]any) {
 		a.Bots.ActionError = ""
@@ -1108,6 +1198,28 @@ func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 		},
 		RenderCloudWebhooksNotice: a.renderCloudWebhooksNotice,
 		RenderCloudWebhook:        a.renderCloudWebhook,
+		CopyWebhookValue:          a.copyHostWebhook,
+		CheckWebhook: func(b bots.Bot, hookID string, sample bool, finish func(string, error)) {
+			go func() {
+				method := "webhooks.check"
+				if sample {
+					method = "webhooks.sample"
+				}
+				var out struct {
+					Matched, Unmatched, Unknown int
+					State                       string
+				}
+				err := a.botsCallFor(b.MachineID, botsCallTimeout, method, map[string]any{"hookId": hookID}, &out)
+				a.postUI(func() {
+					message := fmt.Sprintf("Past calls: %d match · %d don’t match · %d unavailable", out.Matched, out.Unmatched, out.Unknown)
+					if sample {
+						message = "Sample call: " + out.State
+					}
+					finish(message, err)
+					a.InvalidateViews()
+				})
+			}()
+		},
 		LoadWebhookCalls: func(b bots.Bot, hookID string, finish func([]bots.HookCall, error)) {
 			if hookID == "" {
 				finish(nil, nil)
@@ -1207,14 +1319,7 @@ func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 			a.settings.ActiveTab = settings.TabAgents
 			a.openSettings()
 		},
-		AgentModels: func(machineID, agent string) tabstrip.LauncherModels {
-			a.rev.Track()
-			cl := a.cachedBotClient(machineID)
-			if cl == nil && machineID == "" {
-				cl = a.trackedClient()
-			}
-			return a.agentModels(cl, agent)
-		},
+		AgentModels: a.botAgentModels,
 		HostPermissions: func(machineID string) (orcarpc.AgentPermissions, bool) {
 			a.rev.Track()
 			return a.hostAgentPermissions(machineID)
@@ -1945,6 +2050,9 @@ func (a *App) renderBotSession(b bots.Bot, sess *chatpane.SessionState, pal them
 		})
 	}
 	cb.BotName = func() string { return bot().Name }
+	cb.OnOpenAutomationRun = func(automationID, runID string) {
+		a.openAutomationRecord(b.MachineID, automationID, runID)
+	}
 	cb.BotPurpose = func() string { return bot().Specialty }
 	cb.BotPicture = func() *ui.Bitmap { return bots.Picture(bot().Avatar) }
 	cb.Agents = func() []orcarpc.RegisteredAgent {

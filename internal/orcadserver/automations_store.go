@@ -400,7 +400,7 @@ func SummarizeAutomationUsage(runs []AutomationRun, automationID string) *Automa
 		if r.AutomationID != automationID {
 			continue
 		}
-		if latest == nil || r.CreatedAt > latest.CreatedAt {
+		if latest == nil || CompareAutomationRunsNewestFirst(*r, *latest) < 0 {
 			latest = r
 		}
 		if r.Usage == nil || r.Usage.Status != "known" {
@@ -435,6 +435,7 @@ func SummarizeAutomationUsage(runs []AutomationRun, automationID string) *Automa
 		sum.EstimatedCostUSD = &totalCost
 	}
 	if latest != nil {
+		sum.LastRunID, sum.LastRunErrorCode = latest.ID, latest.ErrorCode
 		st := latest.Status
 		lastAt := AutomationRunLastRunAt(*latest)
 		listedAt := AutomationRunListedAt(*latest)

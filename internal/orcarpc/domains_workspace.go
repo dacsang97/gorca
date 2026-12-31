@@ -88,9 +88,10 @@ func (r RepoInfo) DerivedHostKind() string {
 }
 
 type WorkspaceProvenance struct {
-	Kind      string `json:"kind"`
-	DeviceID  string `json:"deviceId,omitempty"`
-	CreatedAt int64  `json:"createdAt,omitempty"`
+	AutomationID string `json:"automationId,omitempty"`
+	Kind         string `json:"kind"`
+	DeviceID     string `json:"deviceId,omitempty"`
+	CreatedAt    int64  `json:"createdAt,omitempty"`
 }
 
 // WorktreeBotOwner mirrors Orca's WorkspaceBotOwner stamp on bot-created or bot-adopted workspaces.

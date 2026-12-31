@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
@@ -26,9 +27,12 @@ const (
 
 // fakeDiscord answers Discord's REST API for one bot token and records what the bot posts.
 type fakeDiscord struct {
-	mu    sync.Mutex
-	posts []map[string]any
-	srv   *httptest.Server
+	mu         sync.Mutex
+	posts      []map[string]any
+	paths      []string
+	roles      []string
+	rejectPost bool
+	srv        *httptest.Server
 }
 
 func newFakeDiscord(t *testing.T) *fakeDiscord {
@@ -48,12 +52,22 @@ func newFakeDiscord(t *testing.T) *fakeDiscord {
 			_, _ = io.WriteString(w, `{"id":"`+discordTestGuild+`","name":"Team"}`)
 		case r.URL.Path == "/guilds/"+discordTestGuild+"/roles":
 			_, _ = io.WriteString(w, `[{"id":"`+discordTestGuild+`","name":"@everyone"},{"id":"500000000000000001","name":"Maintainers","color":1,"position":2},{"id":"500000000000000002","name":"scout-bot","managed":true}]`)
+		case r.URL.Path == "/guilds/"+discordTestGuild+"/members/"+discordTestPerson && r.Method == http.MethodGet:
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"roles": f.roles})
 		case strings.HasPrefix(r.URL.Path, "/channels/") && strings.HasSuffix(r.URL.Path, "/messages") && r.Method == http.MethodPost:
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			f.mu.Lock()
+			f.paths = append(f.paths, r.URL.Path)
 			f.posts = append(f.posts, body)
+			reject := f.rejectPost
 			f.mu.Unlock()
+			if reject {
+				http.Error(w, "deleted message: "+discordTestToken, http.StatusNotFound)
+				return
+			}
 			_, _ = io.WriteString(w, `{}`)
 		default:
 			http.NotFound(w, r)
@@ -690,8 +704,136 @@ func TestDiscordReplayStartsOneRunWhenTwoRulesFit(t *testing.T) {
 	if n := len(runsOf(e, t, id)); n != 1 {
 		t.Fatalf("%d runs for one message", n)
 	}
-	if e.srv.claimDiscordEvent(context.Background(), id, "discord-editedrule", ev.Key) {
+	if e.srv.claimDiscordEvent(context.Background(), id, "discord-editedrule", ev.Key, "") {
 		t.Fatal("an edited rule took an old message again")
+	}
+}
+
+func TestDiscordThreadOwnsTheReplyIncludingOnReplay(t *testing.T) {
+	f := newFakeDiscord(t)
+	e := newMailEnv(t)
+	t.Cleanup(e.settle)
+	e.mustCall(t, "bots.discord.connectToken", map[string]any{"botId": e.alpha, "token": discordTestToken, "guilds": []map[string]any{{"guildId": discordTestGuild, "guildName": "Team"}}})
+	e.mustCall(t, "bots.update", map[string]any{"botId": e.alpha, "updates": map[string]any{"members": []map[string]any{{"id": discordTestPerson, "name": "Dana", "source": "discord"}}}})
+	ctx := withDesktopApp(context.Background())
+	params, _ := json.Marshal(map[string]any{
+		"name": "Answer status", "prompt": "Read the current status.", "on": []string{`discord.dm contains="status"`},
+		"bot": map[string]any{"botId": e.alpha, "runsIn": "new", "resultsTo": "thread"},
+	})
+	_, rpcErr, handled := e.srv.ensureAutomations().DispatchRPC(ctx, desktopPrincipal, localrpc.Request{ID: "1", Method: "automation.create", Params: params})
+	if !handled || rpcErr != nil {
+		t.Fatalf("create Discord thread rule: %v", rpcErr)
+	}
+	autos, _ := e.savedAutomations(t)
+	if len(autos) != 1 {
+		t.Fatalf("expected one rule, got %d", len(autos))
+	}
+	id := autos[0].ID
+	msg := discordMessage{ID: "600000000000000001", ChannelID: "700000000000000001", Content: "status please"}
+	msg.Author.ID, msg.Author.Username = discordTestPerson, "dana"
+	say := func() {
+		e.srv.handleDiscordMessage(context.Background(), e.alpha, discordTestToken, discordTestSelf, msg)
+	}
+	say()
+	say()
+	sid := e.turnWith(t, "Read the current status.")
+	run := e.waitRunStatus(t, id, "dispatched")
+	if ev := run.discordEvent(); ev == nil || ev.ChannelID != msg.ChannelID || ev.MessageID != msg.ID || ev.AccountID != discordTestSelf {
+		t.Fatalf("missing original Discord reference: %+v", ev)
+	}
+	const reply = "@everyone ready <@400000000000000001>"
+	e.claude(sid, claudeInit, claudeResult(reply, "discord-result"))
+	e.waitRunStatus(t, id, "completed")
+	waitFor(t, "one Discord reply", func() bool { return len(f.texts()) == 1 })
+	say()
+	if len(runsOf(e, t, id)) != 1 {
+		t.Fatal("replay dispatched another run")
+	}
+	if sec, _ := e.srv.discordSecretOf(e.alpha); len(sec.Threads) != 0 {
+		t.Fatal("thread rule also opened a conversation")
+	}
+	f.mu.Lock()
+	body, path := f.posts[0], f.paths[0]
+	f.mu.Unlock()
+	ref, _ := body["message_reference"].(map[string]any)
+	mentions, _ := body["allowed_mentions"].(map[string]any)
+	parse, ok := mentions["parse"].([]any)
+	nonce, _ := body["nonce"].(string)
+	if path != "/channels/"+msg.ChannelID+"/messages" || body["content"] != reply ||
+		ref["message_id"] != msg.ID || ref["channel_id"] != msg.ChannelID || ref["fail_if_not_exists"] != true ||
+		!ok || len(parse) != 0 || mentions["replied_user"] != false || nonce == "" || len(nonce) > 25 || body["enforce_nonce"] != true {
+		t.Fatalf("unsafe Discord reply to %s: %#v", path, body)
+	}
+	params, _ = json.Marshal(map[string]any{"id": id})
+	_, rpcErr, handled = e.srv.ensureAutomations().DispatchRPC(ctx, desktopPrincipal, localrpc.Request{ID: "2", Method: "automation.delete", Params: params})
+	if !handled || rpcErr != nil {
+		t.Fatalf("delete Discord thread rule: %v", rpcErr)
+	}
+	say()
+	if sec, _ := e.srv.discordSecretOf(e.alpha); len(sec.Threads) != 0 {
+		t.Fatal("replay after rule deletion started a second answer")
+	}
+	msg.ID, msg.Content = "600000000000000002", "lunch?"
+	say()
+	e.turnWith(t, "lunch?")
+	if sec, _ := e.srv.discordSecretOf(e.alpha); len(sec.Threads) != 1 {
+		t.Fatal("an unmatched message lost its conversation")
+	}
+}
+
+func TestDiscordAutomationRechecksAccessAndNeverFallsBack(t *testing.T) {
+	f := newFakeDiscord(t)
+	e := newMailEnv(t)
+	t.Cleanup(e.settle)
+	e.mustCall(t, "bots.discord.connectToken", map[string]any{"botId": e.alpha, "token": discordTestToken, "guilds": []map[string]any{{"guildId": discordTestGuild, "guildName": "Team"}}})
+	const role = "500000000000000001"
+	e.mustCall(t, "bots.update", map[string]any{"botId": e.alpha, "updates": map[string]any{"members": []map[string]any{{"id": "&" + role, "name": "Maintainers", "source": "discord"}}}})
+	b := e.botRecord(t, e.alpha)
+	raw, _ := json.Marshal(map[string]any{"botId": e.alpha, "runsIn": "new", "resultsTo": "thread"})
+	auto := Automation{Bot: raw}
+	ev := discordRunEvent{
+		Source: connDiscord, Event: "mentioned", GuildID: discordTestGuild, ActorID: discordTestPerson,
+		AccountID: discordTestSelf, ChannelID: "700000000000000001", MessageID: "600000000000000001", Key: "discord:600000000000000001",
+	}
+	post := func(event discordRunEvent, run, text string) error {
+		dest, err := e.srv.postDiscordAutomationResult(context.Background(), b, auto, event, run, text)
+		if dest == "" || err != nil && strings.Contains(err.Error(), discordTestToken) {
+			t.Fatalf("unsafe delivery result: %q %v", dest, err)
+		}
+		return err
+	}
+	if post(ev, "revoked", "private") == nil {
+		t.Fatal("sent after sender lost their Discord role")
+	}
+	f.mu.Lock()
+	f.roles = []string{role}
+	f.mu.Unlock()
+	other := ev
+	other.AccountID = "300000000000000002"
+	if post(other, "wrong-account", "private") == nil {
+		t.Fatal("replied from a different Discord account")
+	}
+	other = ev
+	other.MessageID = ""
+	if post(other, "missing", "private") == nil || len(f.texts()) != 0 {
+		t.Fatal("sent despite missing source or authorization")
+	}
+	if err := post(ev, "allowed", strings.Repeat("x", 2100)); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.rejectPost = true
+	chunks := f.posts
+	f.mu.Unlock()
+	if len(chunks) != 2 || chunks[0]["nonce"] == chunks[1]["nonce"] {
+		t.Fatalf("multipart reply lacks distinct nonces: %#v", chunks)
+	}
+	if post(ev, "deleted", "private") == nil || len(f.texts()) != 3 {
+		t.Fatal("deleted message was silently accepted or retried")
+	}
+	e.mustCall(t, "bots.update", map[string]any{"botId": e.alpha, "updates": map[string]any{"members": []map[string]any{}}})
+	if post(ev, "removed", "private") == nil || len(f.texts()) != 3 {
+		t.Fatal("posted with a stale Who can ask list")
 	}
 }
 

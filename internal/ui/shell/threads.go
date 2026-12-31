@@ -186,7 +186,7 @@ func collectMachineThreads(rows map[sidebar.ThreadKey]sidebar.Thread, m sidebar.
 		for _, tabs := range inventory {
 			if workspace.WorktreeIDsEqual(tabs.snap.Worktree, chat.WorktreeID) {
 				open = slices.ContainsFunc(tabs.snap.Tabs, func(tab orcarpc.SessionTabItem) bool {
-					return tab.Type == "agent-session" && tab.SessionID == chat.SessionID
+					return !tab.SavedOnly && tab.Type == "agent-session" && tab.SessionID == chat.SessionID
 				})
 				break
 			}

@@ -183,21 +183,17 @@ func (s *runtimeServer) sweepBotItems(ctx context.Context) {
 	s.reconcileBotWork(ctx)
 	cutoff := time.Now().Add(-itemCheckBackAge).UnixMilli()
 	// Only an automation that still exists and is on counts as something that will wake the bot.
-	liveIDs := []string{}
-	if store := s.catalog.currentStore(); store != nil {
-		if autos, _, err := loadAutomationSnapshotFromStore(ctx, store); err == nil {
-			for _, a := range autos {
-				if a.Enabled {
-					liveIDs = append(liveIDs, a.ID)
-				}
-			}
+	liveIDs := map[string]string{}
+	for id, a := range s.itemAutomations(ctx) {
+		if a.Enabled {
+			liveIDs[id] = a.Bot.BotID
 		}
 	}
 	liveJSON, _ := json.Marshal(liveIDs)
 	liveAutos := string(liveJSON)
 	_ = s.itemTx(ctx, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, `SELECT `+itemColumns+` FROM items i WHERE status = 'waiting'
-			AND NOT EXISTS (SELECT 1 FROM item_links l WHERE l.item_uid = i.uid AND l.kind = 'automation' AND l.ref IN (SELECT value FROM json_each(?)))
+			AND NOT EXISTS (SELECT 1 FROM item_links l JOIN json_each(?) a ON a.key=l.ref AND a.value=i.owner_bot_id WHERE l.item_uid = i.uid AND l.kind = 'automation')
 			AND (SELECT at FROM item_events WHERE id = i.wait_event) < ?
 			AND NOT EXISTS (SELECT 1 FROM item_events c WHERE c.item_uid = i.uid AND c.id > i.wait_event AND c.kind = 'commented'
 				AND json_extract(c.actor, '$.why') = 'check_back')`, liveAutos, cutoff)

@@ -45,7 +45,7 @@ func clipRunes(text string, max int) string {
 
 func makeAutomationResultNote(n automationResultNote) *automationResultNote {
 	n.Result = clipRunes(strings.TrimSpace(n.Result), automationResultNoteMaxChars)
-	if n.Trigger != "event" {
+	if n.Trigger != "event" && n.Trigger != "manual" {
 		n.Trigger = "schedule"
 	}
 	if n.Outcome != "couldNotFinish" {

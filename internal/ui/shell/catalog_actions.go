@@ -51,10 +51,13 @@ func (a *App) dispatchCommand(id string, snap state.Snapshot) {
 	case id == "automations.open":
 		a.SetActiveSection(apprail.SectionAutomations)
 	case id == "automations.new":
-		a.SetActiveSection(apprail.SectionAutomations)
-		if a.Automations != nil {
-			a.Automations.OpenCreateModal(a.currentActiveMachineID(), a.automationMachineList(snap))
+		if a.currentSection() == apprail.SectionBots && a.Bots.GroupID == "" {
+			if b := a.botByID(a.Bots.SelectedID); b != nil {
+				a.newBotAutomation(*b)
+				return
+			}
 		}
+		a.newWorkspaceAutomation(a.currentActiveMachineID(), snap.WorktreeByID[snap.ActiveWorktreeID])
 	case id == "workspaces.open":
 		a.SetActiveSection(apprail.SectionWorkspaces)
 	case id == "pairing.open":

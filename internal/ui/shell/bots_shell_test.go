@@ -171,13 +171,19 @@ func TestShownKeysGoWhenTheOwnerMovesOn(t *testing.T) {
 }
 
 func TestAutomationsAreGroupedByBot(t *testing.T) {
-	got := botsAutomationsOf([]map[string]any{
-		{"id": "a1", "name": "One", "bot": map[string]any{"botId": "b1"}, "precheck": map[string]any{"command": "true"}},
-		{"id": "a2", "name": "Two", "bot": map[string]any{"botId": "b2"}},
-		{"id": "a3", "name": "Plain"},
-		{"id": "a4", "name": "Three", "bot": map[string]any{"botId": "b1"}},
-	})
-	if len(got["b1"]) != 2 || got["b1"][0].Precheck != "true" || len(got["b2"]) != 1 || len(got) != 2 {
+	var list orcarpc.AutomationListResponse
+	if err := json.Unmarshal([]byte(`{"automations":[
+		{"id":"a1","name":"One","bot":{"botId":"b1"},"precheck":{"command":"true"}},
+		{"id":"a2","name":"Two","bot":{"botId":"b2"}},
+		{"id":"a3","name":"Plain"},
+		{"id":"a4","name":"Three","bot":{"botId":"b1"},"once":{"by":300}},
+		{"id":"a5","bot":{"botId":"b1"},"once":{"by":100}},
+		{"id":"a6","bot":{"botId":"b1"},"once":{"by":200}}
+	],"items":[{"automationId":"a6","waitClaimed":true},{"automationId":"a5","waitClaimed":false,"usageSummary":{"lastRunStatus":"completed"}}]}`), &list); err != nil {
+		t.Fatal(err)
+	}
+	got := botsAutomationsOf(list)
+	if len(got["b1"]) != 3 || got["b1"][0].Precheck != "true" || got["b1"][1].ID != "a5" || got["b1"][2].ID != "a4" || len(got["b2"]) != 1 || len(got) != 2 {
 		t.Fatalf("%+v", got)
 	}
 }

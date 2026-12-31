@@ -202,6 +202,14 @@ type App struct {
 	activeSection          string
 	autoPollMu             sync.Mutex
 	autoPollCancel         context.CancelFunc
+	autoCatalogSeq         atomic.Uint64
+	autoCatalogApplied     map[string]uint64
+	autoProfileEpoch       atomic.Uint64
+	autoLinkAfter          uint64
+	autoEditBot            string
+	autoLinkBot            string
+	autoHookCopySeq        uint64
+	autoArchiveRequest     *automations.RunKey
 	hasActiveRemoteAutoRun atomic.Bool
 	pendingAutoFocus       *pendingAutomationFocus
 	Palette                *command.State

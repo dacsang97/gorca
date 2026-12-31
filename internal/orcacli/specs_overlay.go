@@ -34,6 +34,10 @@ var effectiveCommandSpecs = sync.OnceValue(func() []CommandSpec {
 		cp := s
 		if len(cp.Path) >= 2 && cp.Path[0] == "automations" {
 			switch cp.Path[1] {
+			case "cancel-run":
+				rerun := cp
+				rerun.Path = []string{"automations", "rerun"}
+				out = append(out, rerun)
 			case "create":
 				cp.BooleanFlags = appendUniqueStrings(cp.BooleanFlags, automationSpecBooleanFlags...)
 				cp.AllowedFlags = appendUniqueSortedStrings(cp.AllowedFlags, automationSpecExtraFlags...)
