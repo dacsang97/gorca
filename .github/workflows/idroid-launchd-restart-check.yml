@@ -13,8 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { at: main, repo: tiann/iDroid, sha: aa722c154de4c79551fe314e71c41caf3c6274f3 }
-          - { at: fix, repo: dacsang97/iDroid, sha: f867dc7e4e00cd5634065963b9d50af04bfae399 }
+          - { at: fix, repo: dacsang97/iDroid, sha: db055e31e6abe5c8c906afd3951fc47b9640f85a }
     steps:
       - uses: actions/checkout@v7
         with:
