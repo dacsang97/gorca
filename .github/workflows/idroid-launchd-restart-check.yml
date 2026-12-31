@@ -1,0 +1,46 @@
+name: iDroid launchd restart check
+on:
+  push:
+    branches: [ci/idroid-launchd-restart-check]
+permissions:
+  contents: read
+jobs:
+  boot:
+    name: ${{ matrix.at }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { at: 017-before-5737, sha: 211b33bc639e723667e77cd0c9d1940b6ada7e08 }
+          - { at: 018-5737, sha: cf54f416f6753b480e19e66d8d6039fb9520519a }
+          - { at: 157-before-5915, sha: 929b028c7667cdb1171e7d3932ebbfd8e04237b9 }
+          - { at: 158-5915, sha: 37982222235f51914c4010e8c44a8d112e6f80dc }
+          - { at: 223-before-5904, sha: 6345d825cf9c6bbf6bb8a96f7d57a5f9887caa81 }
+          - { at: 224-5904, sha: 52ec8e23b600d8c45808b30a91638f090708ad01 }
+          - { at: 283-before-5919, sha: 1c1a6161526c6233847331df1767a2e1f26bfac3 }
+          - { at: 284-5919, sha: 0007257c9ca20785e532c526c876f6c448c92d39 }
+    steps:
+      - name: Pin iDroid
+        run: |
+          set -euo pipefail
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /tmp/idroid-work
+          git init -q /tmp/idroid-work/iDroid
+          git -C /tmp/idroid-work/iDroid fetch -q --depth 1 https://github.com/tiann/iDroid.git ${{ matrix.sha }}
+          git -C /tmp/idroid-work/iDroid checkout -q --detach FETCH_HEAD
+      - id: owngoal
+        uses: owngoal-dev/xcodebuild-linux-action-arm64@0e217dab9b4aa8656b2f12c4d65c9d89686805cb # v1.3.0
+        with:
+          toolchain-sha256: c04a30720cd197c880d288b67346fccc023b634e8106d0053c4f115c22db745d
+          toolchain-extras-sha256: d3fcf4389ee0edd6821f0884a521d584800cf27ec87fbd7c8c39c7f52e9a3576
+      - name: Boot launchd three times
+        run: |
+          bad=0
+          for i in 1 2 3; do
+            if bash "${{ steps.owngoal.outputs.runner }}" --root "${{ steps.owngoal.outputs.root }}" --ikernel "${{ steps.owngoal.outputs.ikernel }}" --timeout 120 -- /usr/bin/sw_vers; then echo "BOOT $i ok"; else echo "BOOT $i failed"; bad=1; fi
+          done
+          exit $bad
+      - name: Unmount
+        if: ${{ always() && steps.owngoal.outputs.cleanup != '' }}
+        run: bash "${{ steps.owngoal.outputs.cleanup }}"
