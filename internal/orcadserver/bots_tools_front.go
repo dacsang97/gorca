@@ -51,6 +51,7 @@ type botToolsState struct {
 	calls      int    // requests being forwarded to a remote tool
 	front      string // http://127.0.0.1:<port>, once listening
 	srv        *http.Server
+	serving    sync.WaitGroup
 	keys       map[string]botToolKey // key -> tool
 	keyOf      map[string]string     // botID\x00name -> key
 	flows      map[string]*botToolFlow
@@ -154,7 +155,7 @@ func (st *botToolsState) ensureFront(s *runtimeServer) (string, error) {
 		IdleTimeout:       2 * time.Minute,
 	}
 	st.saveFrontLocked()
-	go func() { _ = st.srv.Serve(ln) }()
+	st.serving.Go(func() { _ = st.srv.Serve(ln) })
 	return st.front, nil
 }
 
@@ -168,6 +169,8 @@ func (st *botToolsState) close() {
 	st.mu.Unlock()
 	if srv != nil {
 		_ = srv.Close()
+		// Close can run before Serve registers the listener. Wait for it to release the port.
+		st.serving.Wait()
 	}
 	for _, c := range running {
 		if c.Process != nil {

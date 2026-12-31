@@ -37,10 +37,25 @@ func workingApp(t *testing.T) (*App, []state.AgentItem) {
 
 func TestRefreshWithoutAChangeBuildsNothing(t *testing.T) {
 	app, _ := workingApp(t)
+	queued := make(chan func(), 16)
+	app.PostUI = func(fn func()) { queued <- fn }
 	tester := newAppTester(app, app.View, 1440, 900)
 	for _, section := range []string{apprail.SectionWorkspaces, apprail.SectionAutomations, apprail.SectionSettings, apprail.SectionWorkspaces} {
 		app.SetActiveSection(section)
 		tester.changed()
+		// Advancing the animation clock doesn't complete the initial catalog read.
+		if section == apprail.SectionAutomations {
+			deadline := time.After(3 * time.Second)
+			for app.Automations.CatalogLoading {
+				select {
+				case fn := <-queued:
+					fn()
+					tester.Frame()
+				case <-deadline:
+					t.Fatal("automation catalog did not settle")
+				}
+			}
+		}
 		tester.Advance(time.Second)
 		before := tester.Stats()
 		for range 5 {

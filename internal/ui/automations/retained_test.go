@@ -228,13 +228,25 @@ func TestScheduleFieldsFollowThePresetAndAdvancedOpens(t *testing.T) {
 	tt := mount(t, s, Callbacks{})
 	s.OpenCreateModal("", testMachines())
 	tt.Advance(time.Second)
-	for preset, field := range map[string]string{"daily": "Time (24h)", "hourly": "Interval", "weekly": "Day", "custom": "Cron or RRULE"} {
-		s.Editor.Preset.Set(preset)
+	for _, tc := range []struct{ preset, field string }{
+		{"daily", "Time (24h)"},
+		{"hourly", "Interval"},
+		{"weekly", "Day"},
+		{"custom", "Cron or RRULE"},
+	} {
+		s.Editor.Preset.Set(tc.preset)
 		tt.Frame()
-		if !tt.HasText(field) {
-			t.Errorf("preset %q has no field %q", preset, field)
+		if !tt.HasText(tc.field) {
+			t.Errorf("preset %q has no field %q", tc.preset, tc.field)
 		}
 	}
+	// The custom schedule preview can push the last control below the fold.
+	advanced, ok := tt.Find("Advanced options")
+	if !ok {
+		t.Fatal("missing advanced options")
+	}
+	tt.Scroll(ui.Point{X: advanced.Center().X, Y: 400}, 0, 800)
+	tt.Advance(time.Second)
 	if err := tt.Click("Advanced options"); err != nil {
 		t.Fatal(err)
 	}
