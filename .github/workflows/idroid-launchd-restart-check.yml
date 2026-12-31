@@ -13,8 +13,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { at: logged, sha: aa722c154de4c79551fe314e71c41caf3c6274f3 }
-          - { at: spawn-as-before, sha: aa722c154de4c79551fe314e71c41caf3c6274f3 }
+          - { at: main, repo: tiann/iDroid, sha: aa722c154de4c79551fe314e71c41caf3c6274f3 }
+          - { at: fix, repo: dacsang97/iDroid, sha: f867dc7e4e00cd5634065963b9d50af04bfae399 }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -24,10 +24,8 @@ jobs:
           set -euo pipefail
           sudo install -d -o "$(id -u)" -g "$(id -g)" /tmp/idroid-work
           git init -q /tmp/idroid-work/iDroid
-          git -C /tmp/idroid-work/iDroid fetch -q --depth 1 https://github.com/tiann/iDroid.git ${{ matrix.sha }}
+          git -C /tmp/idroid-work/iDroid fetch -q --depth 1 https://github.com/${{ matrix.repo }}.git ${{ matrix.sha }}
           git -C /tmp/idroid-work/iDroid checkout -q --detach FETCH_HEAD
-          if [ '${{ matrix.at }}' != unchanged ]; then python3 patch.py '${{ matrix.at }}' /tmp/idroid-work/iDroid; fi
-          git -C /tmp/idroid-work/iDroid diff --stat
       - id: owngoal
         uses: owngoal-dev/xcodebuild-linux-action-arm64@0e217dab9b4aa8656b2f12c4d65c9d89686805cb # v1.3.0
         with:
@@ -40,13 +38,11 @@ jobs:
             if bash "${{ steps.owngoal.outputs.runner }}" --root "${{ steps.owngoal.outputs.root }}" --ikernel "${{ steps.owngoal.outputs.ikernel }}" --timeout 120 -- /usr/bin/sw_vers; then echo "BOOT $i ok"; else echo "BOOT $i failed"; bad=1; fi
           done
           exit $bad
-      - name: What was refused
+      - name: The last boot's log
         if: ${{ !cancelled() }}
         run: |
-          ls -l /tmp/nofollow.log /dev/console /dev/null || true
-          id; ls -ld /tmp/idroid-work/root/dev /tmp/idroid-work/root/private/var/log || true
-          sort /tmp/nofollow.log | sed -E 's/pid [0-9]+/pid N/' | uniq -c | sort -rn | head -60 || true
-          tail -n 40 /tmp/nofollow.log || true
+          id -u; ls -l /dev/console
+          echo LOG-BEGIN; cat /tmp/ikernel-launchd.log; echo LOG-END
       - name: Unmount
         if: ${{ always() && steps.owngoal.outputs.cleanup != '' }}
         run: bash "${{ steps.owngoal.outputs.cleanup }}"
