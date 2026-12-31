@@ -9,101 +9,91 @@ import (
 )
 
 type AutomationTemplate struct {
-	ID             string
-	Category       string
-	Name           string
-	Description    string
-	ScheduleBadge  string
-	Prompt         string
-	Preset         string
-	TimeHHMM       string
-	IntervalHours  string
-	Weekday        string
-	WorkspaceIndex int // 0 = Existing workspace, 1 = New worktree per run
-	ReuseSession   bool
+	ID                    string
+	Category              string
+	Name                  string
+	Description           string
+	ScheduleBadge         string
+	Prompt                string
+	Preset                string
+	TimeHHMM              string
+	IntervalHours         string
+	Weekday               string
+	MissedRunGraceMinutes string
 }
 
 func StarterTemplates() []AutomationTemplate {
 	return []AutomationTemplate{
 		{
-			ID:             "weekday-repo-audit",
-			Category:       "REPO HEALTH",
-			Name:           "Weekday repo audit",
-			Description:    "Scan dependencies, failing checks, and risky diffs before standup.",
-			ScheduleBadge:  "Weekdays · 09:00",
-			Prompt:         "Run a weekday repository health audit: check recent commits since yesterday, inspect failing tests or lint/type errors, review dependency or security risks, and write a concise actionable summary.",
-			Preset:         "weekdays",
-			TimeHHMM:       "09:00",
-			IntervalHours:  "4",
-			Weekday:        "MO",
-			WorkspaceIndex: 1,
+			ID:                    "weekday-repo-audit",
+			Category:              "REPO HEALTH",
+			Name:                  "Weekday repo audit",
+			Description:           "Scan dependencies, failing checks, and risky diffs before standup.",
+			ScheduleBadge:         "Weekdays · 09:00",
+			Prompt:                "Run a weekday repository health audit: check recent commits since yesterday, inspect failing tests or lint/type errors, review dependency or security risks, and write a concise actionable summary.",
+			Preset:                "weekdays",
+			TimeHHMM:              "09:00",
+			MissedRunGraceMinutes: "720",
 		},
 		{
-			ID:             "release-readiness",
-			Category:       "RELEASE PREP",
-			Name:           "Release readiness",
-			Description:    "Verify build, migrations, changelog, and open blockers ahead of cut.",
-			ScheduleBadge:  "Weekly · Fri 15:00",
-			Prompt:         "Evaluate release readiness on the default branch: run the core verification suite, summarize user-facing changes since the last tag, flag any migration or breaking-change risks, and draft release notes.",
-			Preset:         "weekly",
-			TimeHHMM:       "15:00",
-			IntervalHours:  "4",
-			Weekday:        "FR",
-			WorkspaceIndex: 1,
+			ID:                    "release-readiness",
+			Category:              "RELEASE PREP",
+			Name:                  "Release readiness",
+			Description:           "Verify build, migrations, changelog, and open blockers ahead of cut.",
+			ScheduleBadge:         "Weekly · Fri 15:00",
+			Prompt:                "Evaluate release readiness on the default branch: run the core verification suite, summarize user-facing changes since the last tag, flag any migration or breaking-change risks, and draft release notes.",
+			Preset:                "weekly",
+			TimeHHMM:              "15:00",
+			Weekday:               "FR",
+			MissedRunGraceMinutes: "1440",
 		},
 		{
-			ID:             "daily-change-review",
-			Category:       "RECURRING REVIEW",
-			Name:           "Daily change review",
-			Description:    "Summarize landed commits, regressions, and follow-up cleanup items.",
-			ScheduleBadge:  "Daily · 18:00",
-			Prompt:         "Review changes landed in the last 24 hours: highlight architectural shifts, potential edge cases or missing test coverage, and list concrete follow-up tasks ranked by impact.",
-			Preset:         "daily",
-			TimeHHMM:       "18:00",
-			IntervalHours:  "4",
-			Weekday:        "MO",
-			WorkspaceIndex: 0,
-			ReuseSession:   false,
+			ID:                    "daily-change-review",
+			Category:              "RECURRING REVIEW",
+			Name:                  "Daily change review",
+			Description:           "Summarize landed commits, regressions, and follow-up cleanup items.",
+			ScheduleBadge:         "Daily · 18:00",
+			Prompt:                "Review changes landed in the last 24 hours: highlight architectural shifts, potential edge cases or missing test coverage, and list concrete follow-up tasks ranked by impact.",
+			Preset:                "daily",
+			TimeHHMM:              "18:00",
+			MissedRunGraceMinutes: "180",
 		},
 		{
-			ID:             "hourly-queue-check",
-			Category:       "MAINTENANCE",
-			Name:           "Hourly queue check",
-			Description:    "Poll CI or issue queues and run only when new work is waiting.",
-			ScheduleBadge:  "Every 2h",
-			Prompt:         "Check open CI failures or queued maintenance items in this workspace, diagnose any newly broken build or flaky test, and summarize findings with exact file references.",
-			Preset:         "hourly",
-			TimeHHMM:       "09:00",
-			IntervalHours:  "2",
-			Weekday:        "MO",
-			WorkspaceIndex: 0,
-			ReuseSession:   true,
+			ID:                    "hourly-queue-check",
+			Category:              "MAINTENANCE",
+			Name:                  "Hourly queue check",
+			Description:           "Poll CI or issue queues and run only when new work is waiting.",
+			ScheduleBadge:         "Every 2h",
+			Prompt:                "Check open CI failures or queued maintenance items in this workspace, diagnose any newly broken build or flaky test, and summarize findings with exact file references.",
+			Preset:                "hourly",
+			IntervalHours:         "2",
+			MissedRunGraceMinutes: "30",
 		},
 	}
 }
 
+// ApplyTemplate replaces only the inputs named in the replacement dialog.
+// The chosen host, workspace, session, launch settings and timezone stay put.
 func ApplyTemplate(d *EditorDraft, tpl AutomationTemplate) {
-	if d == nil {
+	if d == nil || d.Submitting.Peek() {
 		return
 	}
 	d.Name.Set(tpl.Name)
-	d.PromptBuf.Get().Set(tpl.Prompt)
+	d.PromptBuf.Peek().Set(tpl.Prompt)
 	d.Preset.Set(tpl.Preset)
-	d.HourlyMinute.Set("00")
+	d.CustomSchedule.Set("")
 	if tpl.TimeHHMM != "" {
 		d.TimeHHMM.Set(tpl.TimeHHMM)
 	}
 	if tpl.IntervalHours != "" {
 		d.IntervalHours.Set(tpl.IntervalHours)
+		d.HourlyMinute.Set("00")
 	}
 	if tpl.Weekday != "" {
 		d.Weekday.Set(tpl.Weekday)
 	}
-	if tpl.WorkspaceIndex == 1 && d.RepoID.Get() != "" {
-		d.WorkspaceIndex.Set(1)
-	} else if tpl.WorkspaceIndex == 0 && d.WorkspaceID.Get() != "" {
-		d.WorkspaceIndex.Set(0)
-		d.ReuseSession.Set(tpl.ReuseSession)
+	if tpl.MissedRunGraceMinutes != "" {
+		d.MissedRunGraceMinutes.Set(tpl.MissedRunGraceMinutes)
 	}
 	d.TemplateMenuOpen.Set(false)
 	d.ValidationErr.Set("")

@@ -21,14 +21,40 @@ func (v *view) listSurface() {
 		}
 		return s.filteredRows(v.machines.Get())
 	}, &s.Rev)
+	entries := rx.DeriveDeep(func() []CrossHostRunEntry {
+		if !showsRuns.Get() {
+			return nil
+		}
+		return v.filteredRunEntries()
+	}, &s.Rev)
 	focused := ui.NewSignal(false)
-	v.listToolbar(showsRuns.Get, rows.Get, focused)
+	cursor := ui.NewSignal(RunKey{})
+	v.listToolbar(showsRuns.Get, rows.Get, focused, func(delta int) {
+		list := entries.Get()
+		if len(list) == 0 {
+			return
+		}
+		at := 0
+		for i, e := range list {
+			if runCursor(e) == cursor.Peek() {
+				at = max(0, min(len(list)-1, i+delta))
+				break
+			}
+		}
+		e := list[at]
+		cursor.Set(runCursor(e))
+		if delta == 0 {
+			v.change(func() { s.OpenRun(e.Row.Key(), e.Run.ID) })
+		}
+	})
 	theme.HDivider(v.p.BorderSubtle)
 	v.filterChips()
-	ui.Show(showsRuns, v.runsDashboard, func() { v.automationsTable(rows, focused.Get) })
+	ui.Show(showsRuns, func() {
+		v.runsDashboard(entries, func(e CrossHostRunEntry) bool { return focused.Get() && cursor.Get() == runCursor(e) })
+	}, func() { v.automationsTable(rows, focused.Get) })
 }
 
-func (v *view) listToolbar(showsRuns func() bool, rows func() []HostAutomationRow, focused *ui.Signal[bool]) {
+func (v *view) listToolbar(showsRuns func() bool, rows func() []HostAutomationRow, focused *ui.Signal[bool], chooseRun func(int)) {
 	s, p := v.s, v.p
 	count := func(n func() int) func() int { return func() int { s.Rev.Track(); return n() } }
 	ui.Row().Style(style.Width(style.Fill), style.PaddingX(v.gutter), style.Wrap(true), style.Align(style.Center),
@@ -81,6 +107,10 @@ func (v *view) listToolbar(showsRuns func() bool, rows func() []HostAutomationRo
 				// targets, including after a search hid the previous selection.
 				choose := func(delta int) func() {
 					return func() {
+						if showsRuns() {
+							chooseRun(delta)
+							return
+						}
 						visible := rows()
 						if len(visible) == 0 {
 							return

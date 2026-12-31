@@ -309,33 +309,30 @@ func itemRefOf(raw json.RawMessage) string {
 	return itemParams{Item: v}.ref()
 }
 
-// checkAutomationItem: --item names the bot's own open item.
-func (s *runtimeServer) checkAutomationItem(ctx context.Context, botID, ref string) error {
+// Hold the item writer across admission: reassignment or closure can't slip between
+// checking the owner and linking, and a full item never leaves a runnable automation.
+func (s *runtimeServer) saveWithAutomationItem(ctx context.Context, botID, ref string, actor itemActor, save func(func(*Automation) error) error) error {
+	if ref == "" {
+		return save(nil)
+	}
 	return s.itemTx(ctx, func(tx *sql.Tx) error {
 		it, err := loadItemTx(ctx, tx, ref)
 		if err != nil {
 			return err
 		}
 		if it.OwnerBotID != botID {
-			return botErr("forbidden", fmt.Sprintf("Item %d belongs to another bot; link the automation to one of yours.", it.Number))
+			return botErr("forbidden", fmt.Sprintf("Item %d belongs to another bot.", it.Number))
 		}
 		if it.Status == "done" || it.Status == "canceled" {
 			return botErr("invalid_argument", fmt.Sprintf("Item %d is closed; reopen it first or leave out --item.", it.Number))
 		}
-		return nil
-	})
-}
-
-func (s *runtimeServer) linkAutomationItem(ctx context.Context, botID, sid, ref, automationID string) error {
-	return s.itemTx(ctx, func(tx *sql.Tx) error {
-		it, err := loadItemTx(ctx, tx, ref)
-		if err != nil {
-			return err
-		}
-		if it.OwnerBotID != botID {
-			return botErr("forbidden", "Link your own items")
-		}
-		return addItemLinkTx(ctx, tx, &it, "automation", automationID, itemActor{Kind: "bot", BotID: botID, SessionID: sid})
+		return save(func(a *Automation) error {
+			if a.LinkedItemUID != "" && a.LinkedItemUID != it.UID {
+				return botErr("invalid_argument", "That automation was created for another item.")
+			}
+			a.LinkedItemUID = it.UID
+			return addItemLinkTx(ctx, tx, &it, "automation", a.ID, actor)
+		})
 	})
 }
 
@@ -483,16 +480,21 @@ func (svc *AutomationService) handleBotCreate(ctx context.Context, principal *pa
 		}
 	}
 	itemRef := ""
+	var actor itemActor
 	if rawJSONSet(fields["item"]) {
 		itemRef = itemRefOf(fields["item"])
 		if itemRef == "" {
 			return nil, rpcError("invalid_argument", "--item takes an item number")
 		}
-		if callerSID == "" {
-			return nil, rpcError("invalid_argument", "--item links the automation to an item of the calling bot; run it from the bot's chat")
-		}
-		if err := s.checkAutomationItem(ctx, botID, itemRef); err != nil {
-			return nil, botsRPCError(err)
+		if callerSID != "" {
+			actor = itemActor{Kind: "bot", BotID: botID, SessionID: callerSID}
+		} else {
+			raw, _ := json.Marshal(fields)
+			via, err := s.itemOwnerCall(ctx, raw)
+			if err != nil {
+				return nil, botsRPCError(err)
+			}
+			actor = itemActor{Kind: "owner", Via: via}
 		}
 	}
 
@@ -589,31 +591,47 @@ func (svc *AutomationService) handleBotCreate(ctx context.Context, principal *pa
 	created.WatchPR = githubSubjectOf(rawString(fields["watchPr"]))
 
 	svc.mu.Lock()
-	reused := false
-	err := mutateAutomationsInStore(ctx, store, store.ActiveProfileID(), true, false, func(autos []Automation, runs []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
-		if created.CreationKey != "" {
-			for _, ex := range autos {
-				if ex.CreationKey == created.CreationKey {
-					created, reused = ex, true
-					return autos, runs, false, false, nil
+	profileID := store.ActiveProfileID()
+	err := s.saveWithAutomationItem(ctx, botID, itemRef, actor, func(link func(*Automation) error) error {
+		return mutateAutomationsInStore(ctx, store, profileID, true, false, func(autos []Automation, runs []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
+			if created.CreationKey != "" {
+				for _, ex := range autos {
+					if ex.CreationKey == created.CreationKey {
+						if target := ex.botTarget(); target == nil || target.BotID != botID || (link != nil) != (ex.LinkedItemUID != "") {
+							return nil, nil, false, false, botErr("invalid_argument", "That creation key is already in use by another automation.")
+						}
+						created = ex
+						// A retry can repair a lost item-store commit without duplicating the event.
+						if link != nil {
+							if err := link(&created); err != nil {
+								return nil, nil, false, false, err
+							}
+						}
+						return autos, runs, false, false, nil
+					}
 				}
 			}
-		}
-		n := 0
-		for _, a := range autos {
-			if t := a.botTarget(); t != nil && t.BotID == botID {
-				n++
+			n := 0
+			for _, a := range autos {
+				if t := a.botTarget(); t != nil && t.BotID == botID {
+					n++
+				}
 			}
-		}
-		if n >= botAutomationsMax {
-			return nil, nil, false, false, errBotAutomationsFull
-		}
-		if ct := created.botTarget(); ct != nil && ct.Chat != nil && !ct.Chat.HomeIfGone {
-			if belongs, open := s.botChatOf(ct.BotID, ct.Chat.SessionID); !belongs || !open {
-				return nil, nil, false, false, errBotTargetChatClosed
+			if n >= botAutomationsMax {
+				return nil, nil, false, false, errBotAutomationsFull
 			}
-		}
-		return append(autos, created), runs, true, false, nil
+			if ct := created.botTarget(); ct != nil && ct.Chat != nil && !ct.Chat.HomeIfGone {
+				if belongs, open := s.botChatOf(ct.BotID, ct.Chat.SessionID); !belongs || !open {
+					return nil, nil, false, false, errBotTargetChatClosed
+				}
+			}
+			if link != nil {
+				if err := link(&created); err != nil {
+					return nil, nil, false, false, err
+				}
+			}
+			return append(autos, created), runs, true, false, nil
+		})
 	})
 	svc.mu.Unlock()
 	if errors.Is(err, errBotTargetChatClosed) {
@@ -623,16 +641,11 @@ func (svc *AutomationService) handleBotCreate(ctx context.Context, principal *pa
 		return nil, rpcError("limit_reached", fmt.Sprintf(svc.s.botCLIText("A bot has at most %d automations; remove one first (`orca automations list`)."), botAutomationsMax))
 	}
 	if err != nil {
-		return nil, rpcError("runtime_error", err.Error())
+		return nil, botsRPCError(err)
 	}
-	if w := created.webhookTrigger(); w != nil && !reused {
+	if w := created.webhookTrigger(); w != nil {
 		if err := s.saveWebhookHook(ctx, w.hookID(), botID, created.ID); err != nil {
 			return nil, rpcError("runtime_error", "Saved the automation, but its webhook could not be made: "+err.Error())
-		}
-	}
-	if itemRef != "" && !reused {
-		if err := s.linkAutomationItem(ctx, botID, callerSID, itemRef, created.ID); err != nil {
-			return nil, rpcError("invalid_argument", fmt.Sprintf(svc.s.botCLIText("Created automation %s, but linking it to item %s failed: %s Link it with `orca bot item link %s automation:%s`."), created.ID, itemRef, botsRPCError(err).Message, itemRef, created.ID))
 		}
 	}
 	s.emitAutomationsChanged(toChangeSelector(AutomationListItemSelector{Kind: "self"}), "mutation")

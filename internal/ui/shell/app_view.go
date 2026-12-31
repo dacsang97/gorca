@@ -207,6 +207,7 @@ type App struct {
 	autoProfileEpoch       atomic.Uint64
 	autoLinkAfter          uint64
 	autoEditBot            string
+	autoLinkBot            string
 	autoArchiveRequest     *automations.RunKey
 	hasActiveRemoteAutoRun atomic.Bool
 	pendingAutoFocus       *pendingAutomationFocus

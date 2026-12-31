@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/state"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -13,6 +14,7 @@ import (
 // values into them, and nothing else does, so what the user typed stays
 // whatever polls bring.
 type EditorDraft struct {
+	item                   *BotItemOption
 	Open                   *ui.Signal[bool]
 	IsEdit                 *ui.Signal[bool]
 	MachineID              *ui.Signal[string]
@@ -62,6 +64,9 @@ type EditorDraft struct {
 	TemplateMenuOpen       *ui.Signal[bool]
 	ValidationErr          *ui.Signal[string]
 	Submitting             *ui.Signal[bool]
+	decisionOpen           *ui.Signal[bool]
+	replacement            *AutomationTemplate // fixed while the decision is open; nil means discard
+	baseline               editorInputs
 
 	// Set as the editor opens, and not shown.
 	EditID           string
@@ -122,11 +127,13 @@ func NewEditorDraft() EditorDraft {
 		TemplateMenuOpen:       ui.NewSignal(false),
 		ValidationErr:          ui.NewSignal(""),
 		Submitting:             ui.NewSignal(false),
+		decisionOpen:           ui.NewSignal(false),
 	}
 }
 
 // reset empties the draft before the editor opens on another one.
 func (d *EditorDraft) reset() {
+	d.item = nil
 	d.IsEdit.Set(false)
 	d.MachineID.Set("")
 	d.DestinationIndex.Set(0)
@@ -172,6 +179,8 @@ func (d *EditorDraft) reset() {
 	d.TemplateMenuOpen.Set(false)
 	d.ValidationErr.Set("")
 	d.Submitting.Set(false)
+	d.decisionOpen.Set(false)
+	d.replacement = nil
 	d.EditID, d.ExpectedOwner, d.CreationKey, d.Enabled, d.originalTimezone = "", nil, "", false, ""
 	d.original, d.originalRule = nil, ""
 }
@@ -193,9 +202,24 @@ type EditorSubmission struct {
 	Payload       map[string]any
 }
 
+func (d *EditorDraft) openEditor() {
+	d.markClean()
+	d.Open.Set(true)
+}
+
 func (s *State) OpenCreateModal(defaultMachineID string, machines []MachineInfo) {
 	s.newDraft(defaultMachineID, machines)
-	s.Editor.Open.Set(true)
+	s.Editor.openEditor()
+}
+
+// OpenCreateForWorkspace includes the invoking workspace in the opening defaults.
+func (s *State) OpenCreateForWorkspace(machineID string, wt state.Worktree, machines []MachineInfo) {
+	s.newDraft(machineID, machines)
+	if wt.ID != "" && !wt.Archived {
+		s.Editor.RepoID.Set(wt.RepoID)
+		s.Editor.WorkspaceID.Set(wt.ID)
+	}
+	s.Editor.openEditor()
 }
 
 // OpenCreateForBot starts a new automation on the host of the selected bot.
@@ -205,7 +229,7 @@ func (s *State) OpenCreateForBot(machineID, botID string, machines []MachineInfo
 	if botID != "" {
 		s.Editor.BotID.Set(botID)
 	}
-	s.Editor.Open.Set(true)
+	s.Editor.openEditor()
 }
 
 func (s *State) newDraft(machineID string, machines []MachineInfo) {
@@ -231,7 +255,7 @@ func (s *State) newDraft(machineID string, machines []MachineInfo) {
 func (s *State) OpenCreateModalFromTemplate(defaultMachineID string, machines []MachineInfo, tpl AutomationTemplate) {
 	s.newDraft(defaultMachineID, machines)
 	ApplyTemplate(&s.Editor, tpl)
-	s.Editor.Open.Set(true)
+	s.Editor.openEditor()
 }
 
 func (s *State) OpenEditModal(row HostAutomationRow) {
@@ -337,7 +361,7 @@ func (s *State) OpenEditModal(row HostAutomationRow) {
 		d.setupApproval.Set(setupApproval{target: d.hookTarget(), hash: a.SetupTrustHash})
 	}
 
-	d.Open.Set(true)
+	d.openEditor()
 }
 
 func (d *EditorDraft) setupInspectionError() string {

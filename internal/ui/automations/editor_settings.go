@@ -66,7 +66,7 @@ func (v *view) valueSelect(key string, value *ui.Signal[string], values []string
 func (v *view) settingsSidebar() {
 	d, p := &v.s.Editor, v.p
 	ui.Show(func() bool {
-		if d.IsEdit.Get() {
+		if d.IsEdit.Get() || d.item != nil {
 			return false
 		}
 		if d.isBot() {
@@ -176,7 +176,7 @@ func (v *view) hostSettings() {
 				}
 				return options
 			}, p, uikit.SelectProps[string]{
-				Size: theme.SizeSM, Block: true, Disabled: func() bool { return d.IsEdit.Get() || d.Submitting.Get() },
+				Size: theme.SizeSM, Block: true, Disabled: func() bool { return d.item != nil || d.IsEdit.Get() || d.Submitting.Get() },
 				Text:     func() string { return lookupMachineName(v.machines.Get(), d.MachineID.Get()) },
 				OnChange: func(id string) { selectDraftMachine(d, id, v.machines.Get()) },
 			}).Key("ed-machine")
@@ -314,15 +314,8 @@ func (v *view) scheduleSettings() {
 	ui.Watch(d.Preset.Get, func(preset, previous string) {
 		switch preset {
 		case "custom":
-			if d.CustomSchedule.Peek() == "" {
-				seed := ui.Untrack(func() string {
-					if previous == "events" {
-						previous = "daily"
-					}
-					rule, _ := d.recurrence(previous)
-					return rule
-				})
-				d.CustomSchedule.Set(seed)
+			if strings.TrimSpace(d.CustomSchedule.Peek()) == "" {
+				d.CustomSchedule.Set(ui.Untrack(func() string { return d.cronSeed(previous) }))
 			}
 		case "once":
 			if d.OnceDate.Peek() == "" {
@@ -333,6 +326,12 @@ func (v *view) scheduleSettings() {
 		}
 	})
 
+	preview := watchSchedule(func() draftSchedule {
+		if d.Preset.Get() == "events" {
+			return draftSchedule{}
+		}
+		return d.schedule()
+	})
 	fieldRow(func() {
 		share(func() {
 			v.field("Repeats", func() {
@@ -392,10 +391,7 @@ func (v *view) scheduleSettings() {
 				fixed(88, func() { v.field("Time", func() { at("ed-time-wk") }) })
 			})
 		case "custom":
-			v.field("Cron or RRULE", func() {
-				v.input("ed-custom-sched", d.CustomSchedule, theme.SizeSM, "Cron or RRULE", "0 9 * * 1-5")
-			})
-			v.editorHint("Use five cron fields (minute, hour, day, month, weekday) or an hourly, daily or weekly RRULE.")
+			v.customScheduleFields(preview)
 		}
 	})
 
@@ -412,7 +408,7 @@ func (v *view) scheduleSettings() {
 				})
 			})
 		})
-		v.schedulePreview()
+		v.schedulePreview(preview)
 		ui.Show(func() bool { return d.hasEvents() && d.Preset.Get() != "once" }, func() {
 			v.editorHint("Matching events also start runs. Choose “Only on events” to turn off the schedule.")
 		})

@@ -97,6 +97,7 @@ type Automation struct {
 	On                        json.RawMessage              `json:"on,omitempty"`
 	Once                      json.RawMessage              `json:"once,omitempty"`
 	MadeInChat                string                       `json:"madeInChat,omitempty"`
+	LinkedItemUID             string                       `json:"linkedItemUid,omitempty"`
 	WatchPR                   string                       `json:"watchPr,omitempty"`
 	ProjectID                 string                       `json:"projectId"`
 	ExecutionTargetType       string                       `json:"executionTargetType"`
@@ -130,7 +131,8 @@ type Automation struct {
 type automationWireAlias Automation
 
 var knownAutomationJSONKeys = map[string]bool{
-	"id": true, "creationKey": true, "name": true, "prompt": true, "precheck": true,
+	"linkedItemUid": true,
+	"id":            true, "creationKey": true, "name": true, "prompt": true, "precheck": true,
 	"agentId": true, "surface": true, "launchSetup": true, "launchPreferences": true,
 	"agentArgs": true, "extraAgentArgs": true, "runContext": true, "sourceContext": true,
 	"bot": true, "on": true, "once": true, "madeInChat": true, "watchPr": true, "projectId": true, "executionTargetType": true,

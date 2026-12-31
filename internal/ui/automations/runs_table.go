@@ -6,16 +6,18 @@ import (
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
-	"github.com/dacsang97/gorca/internal/ui/rx"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-func (v *view) runsDashboard() {
+func runCursor(e CrossHostRunEntry) RunKey {
+	return RunKey{MachineID: e.Row.MachineID, AutomationID: e.Row.Automation.ID, RunID: e.Run.ID}
+}
+
+func (v *view) runsDashboard(entries *ui.Memo[[]CrossHostRunEntry], selected func(CrossHostRunEntry) bool) {
 	s, p := v.s, v.p
-	entries := rx.DeriveDeep(v.filteredRunEntries, &s.Rev)
 	status := v.historyStatus()
 	v.historyNotice(status)
 	ui.Show(func() bool { return len(entries.Get()) > 0 }, func() {
@@ -40,7 +42,7 @@ func (v *view) runsDashboard() {
 				ui.Box().Style(style.Width(cols.actionWidth), style.NoShrink(true))
 			}, func() {
 				ui.ForStore(entries, func(e CrossHostRunEntry) string { return e.Row.Key() + "\x00" + e.Run.ID }, func(entry *ui.Store[CrossHostRunEntry]) {
-					v.runRow(entry.Get, cols)
+					v.runRow(entry.Get, cols, func() bool { return selected(entry.Get()) })
 					theme.HDivider(p.Split)
 				})
 				v.historyControls(status)
@@ -114,7 +116,7 @@ func historyRunTime(r orcarpc.AutomationRunItem) string {
 	return stamp
 }
 
-func (v *view) runRow(entry func() CrossHostRunEntry, cols runColumns) {
+func (v *view) runRow(entry func() CrossHostRunEntry, cols runColumns, selected func() bool) {
 	p := v.p
 	row := func() HostAutomationRow { return entry().Row }
 	run := func() orcarpc.AutomationRunItem { return entry().Run }
@@ -134,7 +136,13 @@ func (v *view) runRow(entry func() CrossHostRunEntry, cols runColumns) {
 		}
 		return strings.Join(parts, " · ")
 	}
-	ui.Row().Style(v.tableRowLook(50, 5)).PopoverMenu(menu).Children(func() {
+	line := ui.Row().Style(v.tableRowLook(50, 5), style.When(selected, style.Background(p.FillTertiary))).PopoverMenu(menu)
+	ui.Watch(selected, func(on, _ bool) {
+		if on {
+			line.ScrollIntoView(ui.ScrollIntoViewOptions{})
+		}
+	})
+	line.Children(func() {
 		ui.ButtonBase().Key("runs-row").Label(func() string { return fmt.Sprintf("%s Run %d", name(), run().RunNumber) }).
 			OnClick(func() { v.change(func() { v.s.OpenRun(row().Key(), run().ID) }) }).
 			Style(style.Grow(1), style.MinWidth(0), style.MinHeight(40), style.Align(style.Center), style.Cursor(style.CursorPointer), style.Radius(theme.RadiusSM), style.Focused(style.Background(p.FillTertiary))).

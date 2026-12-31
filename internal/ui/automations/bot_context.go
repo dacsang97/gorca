@@ -120,6 +120,7 @@ func (v *view) botActions(row func() HostAutomationRow) {
 func (v *view) botContext() {
 	row, p := v.selected.Get, v.p
 	ui.Column().Style(v.card, style.Padding(12, 16), style.Gap(8)).Children(func() {
+		v.linkedItems()
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
 			ui.Icon(icons.Bot).Style(style.Width(16), style.Height(16), style.TextColor(p.TextSecondary))
 			ui.Text(func() string {

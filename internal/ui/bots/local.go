@@ -168,6 +168,7 @@ type LocalActions struct {
 	OnOpenRun           func(Bot, Automation, string)
 	OnManageAutomations func(Bot, string)
 	OnNewAutomation     func(Bot)
+	OnNewItemAutomation func(Bot, Item)
 	OnToolSignIn        func(Bot, Tool, string)
 	LoadTool            func(Bot, *ToolEditor)
 	SaveTool            func(Bot, *ToolEditor)

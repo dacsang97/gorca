@@ -200,6 +200,7 @@ func (a *App) localBotActions() bots.LocalActions {
 		},
 		OnManageAutomations: a.manageBotAutomations,
 		OnNewAutomation:     a.newBotAutomation,
+		OnNewItemAutomation: a.newBotItemAutomation,
 		OnEditAutomation:    func(b bots.Bot, auto bots.Automation) { a.editBotAutomation(b, auto.ID) },
 		OnOpenRun: func(b bots.Bot, auto bots.Automation, runID string) {
 			a.openAutomationRecord(b.MachineID, auto.ID, runID)

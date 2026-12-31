@@ -339,6 +339,8 @@ func (a *App) automationsCallbacks(pal theme.Palette) automations.Callbacks {
 		AgentModels:   a.botAgentModels,
 		OnEditInChat:  a.editAutomationInChat,
 		OnBotSettings: a.automationBotSettings,
+		OnLoadItems:   a.loadAutomationItems,
+		OnOpenItem:    a.openAutomationItem,
 		OnCheckEvents: a.checkAutomationEvents,
 		OnRefresh: func() {
 			go a.RefreshAllAutomations(context.Background())
@@ -463,7 +465,7 @@ func (a *App) automationsCallbacks(pal theme.Palette) automations.Callbacks {
 					}
 					if !sub.IsEdit && d.Open.Peek() && saved.ID != "" && a.currentSection() == apprail.SectionAutomations {
 						a.Automations.ShowAutomationsList()
-						a.autoEditBot = ""
+						a.autoEditBot, a.autoLinkBot = "", ""
 						a.autoLinkAfter = a.autoCatalogSeq.Load()
 						a.Automations.PendingRecord = automations.RunKey{MachineID: sub.MachineID, AutomationID: saved.ID}
 					}
@@ -475,6 +477,9 @@ func (a *App) automationsCallbacks(pal theme.Palette) automations.Callbacks {
 						a.PostToast("Created automation")
 					}
 					go a.refreshMachineAutomations(context.Background(), sub.MachineID)
+					if saved.Bot != nil && sub.Payload["item"] != nil {
+						go a.refreshBots(false, saved.Bot.BotID)
+					}
 				})
 			}()
 		},

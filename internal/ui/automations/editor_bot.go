@@ -42,6 +42,13 @@ func (d *EditorDraft) writeBotTarget(payload map[string]any, m MachineInfo, name
 	if id == "" {
 		return "Select a bot on this host."
 	}
+	if it := d.item; it != nil {
+		if it.UID != "" {
+			payload["item"] = it.UID
+		} else {
+			payload["item"] = it.Number
+		}
+	}
 	runsIn, results, react := d.RunsIn.Get(), d.ResultsTo.Get(), d.LetBotReact.Get()
 	if results == "thread" && (runsIn != "new" || !d.canReplyToEvent()) {
 		return "Choose a GitHub or Discord event and a new chat per run, or change where results go."
@@ -116,7 +123,7 @@ func (v *view) botSettings() {
 			}
 			return options
 		}, p, uikit.SelectProps[string]{
-			Size: theme.SizeSM, Block: true, Disabled: func() bool { return d.IsEdit.Get() || d.Submitting.Get() },
+			Size: theme.SizeSM, Block: true, Disabled: func() bool { return d.item != nil || d.IsEdit.Get() || d.Submitting.Get() },
 			Text: func() string {
 				bot := v.editorBot()
 				return firstNonEmptyStr(bot.Name, bot.ID, "Select a bot…")
@@ -128,6 +135,14 @@ func (v *view) botSettings() {
 			},
 		}).Key("ed-bot")
 	})
+	if it := d.item; it != nil {
+		v.field("Linked item", func() {
+			ui.Text(it.label()).Style(style.FontSize(theme.FontSM), style.TextColor(p.TextPrimary), style.MaxLines(2), style.Ellipsis("…")).Tooltip(it.Title)
+			ui.Show(func() bool { return d.Preset.Get() != "once" }, func() {
+				v.editorHint("A recurring automation keeps running after the item closes.")
+			})
+		})
+	}
 	ui.Show(func() bool { return len(bots()) == 0 && d.BotID.Get() == "" }, func() {
 		v.editorHint("No bots on this host. Create a bot or choose another host.")
 	})

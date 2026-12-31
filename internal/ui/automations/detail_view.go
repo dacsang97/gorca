@@ -540,13 +540,19 @@ func (v *view) scheduleCard() {
 		})
 		ui.Show(func() bool { return !IsEventOnlyAutomation(auto()) }, func() {
 			theme.HDivider(p.Split)
-			v.definitionRow(definition{label: rx.Const("Timezone"), value: func() string { return firstNonEmptyStr(auto().Timezone, "UTC") }})
+			v.definitionRow(definition{label: rx.Const("Timezone"), value: func() string { return firstNonEmptyStr(auto().Timezone, "Local") }})
 			theme.HDivider(p.Split)
 			v.definitionRow(definition{label: rx.Const("Missed-run grace"), value: func() string { return MissedRunGraceLabel(auto().MissedRunGraceMinutes) }, tabular: true})
 		})
-		ui.Show(func() bool { return len(auto().Once) != 0 && string(auto().Once) != "null" }, func() {
+		ui.Show(func() bool { return isWait(auto()) }, func() {
 			theme.HDivider(p.Split)
 			v.definitionRow(definition{label: rx.Const("Frequency"), value: rx.Const("Once")})
+			ui.Column().Style(style.Width(style.Fill), style.Padding(0, 14, 9, 14)).Children(func() {
+				ui.Text(func() string {
+					a := auto()
+					return savedTriggerLabel(&a)
+				}).Style(style.FontSize(theme.FontSM), style.TextColor(p.TextSecondary), tnum)
+			})
 		})
 		theme.HDivider(p.Split)
 		v.definitionRow(definition{label: rx.Const("Run timeout"), value: func() string {
@@ -574,6 +580,27 @@ func (v *view) scheduleCard() {
 			})
 		}, func() {
 			v.definitionRow(definition{label: rx.Const("Precheck"), value: rx.Const("None")})
+		})
+		ui.Show(func() bool {
+			a := auto()
+			return !isWait(a) && a.DTStart < eventOnlySentinelMS && strings.TrimSpace(a.RRule) != ""
+		}, func() {
+			theme.HDivider(p.Split)
+			preview := watchSchedule(func() draftSchedule {
+				a := auto()
+				return draftSchedule{rule: scheduleExpression(a.RRule), zone: a.Timezone, anchor: a.DTStart, unchanged: true}
+			})
+			ui.Column().Style(style.Width(style.Fill), style.Padding(5, 8, 8, 8)).Children(func() {
+				v.upcomingRuns(preview, true, func() string {
+					switch v.nextRunState(v.selected.Get()) {
+					case nextRunPaused:
+						return "Paused"
+					case nextRunBlocked:
+						return "Blocked"
+					}
+					return ""
+				})
+			})
 		})
 	})
 }

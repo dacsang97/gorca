@@ -545,6 +545,16 @@ func (v *view) itemStickyHeader(item func() Item, number int) {
 				}
 			})
 
+			if v.cb.OnNewItemAutomation != nil {
+				ui.Show(func() bool {
+					it := item()
+					return it.Number > 0 && it.Status != "done" && it.Status != "canceled"
+				}, func() {
+					v.action("item-automate", "Create automation…", v.itemOffline, func() {
+						v.cb.OnNewItemAutomation(v.bot(), item())
+					})
+				})
+			}
 			ui.Show(func() bool { return item().Stale }, func() {
 				uikit.Tag("Stale", p, uikit.TagProps{Tone: uikit.ToneWarning})
 			})
@@ -655,6 +665,10 @@ func (v *view) renderItemLinkChip(l ItemLink, item func() Item) {
 				v.cb.RevealFolder(l.Ref)
 			}
 		case "automation":
+			if v.cb.OnManageAutomations != nil && l.Ref != "" {
+				v.cb.OnManageAutomations(v.bot(), l.Ref)
+				return
+			}
 			if v.s.GroupID != "" {
 				v.s.ShowMember(v.botID) // the group's own panel has no automation page
 			}

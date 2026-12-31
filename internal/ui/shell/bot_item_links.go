@@ -35,11 +35,14 @@ type itemPlace struct {
 	page, bot, group, thread, chat  string
 	botTab                          int
 	workspace, pane, workspaceTabID string
+	automation, run                 string
 }
 
 func (a *App) itemPlace() itemPlace {
 	at := itemPlace{section: a.currentSection(), machine: a.currentActiveMachineID()}
 	switch at.section {
+	case apprail.SectionAutomations:
+		at.page, at.automation, at.run = a.Automations.PageView, a.Automations.SelectedRowKey, a.Automations.SelectedRunID
 	case apprail.SectionBots:
 		s := a.Bots
 		at.page, at.bot, at.group, at.thread, at.chat, at.botTab = s.Page, s.SelectedID, s.GroupID, s.ThreadID, s.ChatID, s.Tab

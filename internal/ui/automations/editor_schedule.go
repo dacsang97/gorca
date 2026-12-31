@@ -12,9 +12,6 @@ import (
 
 	"github.com/dacsang97/gorca/internal/orcadserver"
 	"github.com/dacsang97/gorca/internal/orcarpc"
-	"github.com/dacsang97/gorca/internal/ui/theme"
-	"github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
 )
 
 func (d *EditorDraft) hasEvents() bool {
@@ -28,6 +25,10 @@ func (d *EditorDraft) fixedTrigger() bool {
 	if a == nil || a.Bot == nil {
 		return false
 	}
+	return isWait(*a)
+}
+
+func isWait(a orcarpc.AutomationItem) bool {
 	once := bytes.TrimSpace(a.Once)
 	return len(once) > 0 && string(once) != "null"
 }
@@ -107,13 +108,45 @@ func (d *EditorDraft) loadSchedule(raw string) {
 	d.originalRule, _ = d.recurrence(preset)
 }
 
+func scheduleExpression(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if kind, body, ok := strings.Cut(raw, ":"); ok && (strings.EqualFold(kind, "cron") || strings.EqualFold(kind, "rrule")) {
+		return strings.TrimSpace(body)
+	}
+	return raw
+}
+
+// Start Custom with the current wall time and weekday, not the internal RRULE.
+func (d *EditorDraft) cronSeed(previous string) string {
+	if previous == "events" || previous == "once" {
+		previous = "daily"
+	}
+	raw, problem := d.recurrence(previous)
+	if problem != "" || !strings.Contains(raw, "=") {
+		return raw
+	}
+	rule, err := orcadserver.ParseAutomationSchedule(raw, true)
+	if err != nil {
+		return ""
+	}
+	day := "*"
+	switch previous {
+	case "hourly":
+		return fmt.Sprintf("%d * * * *", rule.ByMinute)
+	case "weekdays":
+		day = "1-5"
+	case "weekly":
+		day = strconv.Itoa(slices.Index(scheduleDays, rule.ByDay[0]))
+	}
+	return fmt.Sprintf("%d %d * * %s", rule.ByMinute, rule.ByHour, day)
+}
+
+var scheduleDays = []string{"SU", "MO", "TU", "WE", "TH", "FR", "SA"}
+
 func (d *EditorDraft) recurrence(preset string) (string, string) {
 	switch preset {
 	case "custom":
-		raw := strings.TrimSpace(d.CustomSchedule.Get())
-		if kind, body, ok := strings.Cut(raw, ":"); ok && (strings.EqualFold(kind, "cron") || strings.EqualFold(kind, "rrule")) {
-			raw = strings.TrimSpace(body)
-		}
+		raw := scheduleExpression(d.CustomSchedule.Get())
 		if raw == "" {
 			return "", "Enter a 5-field cron expression or RRULE."
 		}
@@ -139,7 +172,7 @@ func (d *EditorDraft) recurrence(preset string) (string, string) {
 		}
 		day := 0
 		if preset == "weekly" {
-			day = slices.Index([]string{"SU", "MO", "TU", "WE", "TH", "FR", "SA"}, strings.ToUpper(d.Weekday.Get()))
+			day = slices.Index(scheduleDays, strings.ToUpper(d.Weekday.Get()))
 			if day < 0 {
 				return "", "Select a day of the week."
 			}
@@ -165,12 +198,14 @@ func (d *EditorDraft) schedule() draftSchedule {
 	if d.original == nil && s.zone == "" {
 		s.zone = defaultIANATimezone()
 	}
-	if d.original != nil && !IsEventOnlyAutomation(*d.original) {
-		s.anchor = d.original.DTStart
-	}
 	if d.Preset.Get() != "once" {
 		s.rule, s.problem = d.recurrence(d.Preset.Get())
 		s.unchanged = d.original != nil && s.rule == d.originalRule
+		// Changing a bot's cadence resets dtstart on save. A future start
+		// from its old schedule must not delay the new preview.
+		if d.original != nil && !IsEventOnlyAutomation(*d.original) && (s.unchanged || d.original.Bot == nil) {
+			s.anchor = d.original.DTStart
+		}
 		if s.problem != "" {
 			return s
 		}
@@ -258,68 +293,4 @@ func (d *EditorDraft) writeSchedule(payload map[string]any) string {
 		}
 	}
 	return ""
-}
-
-// Calculate the next occurrence with the host's own recurrence and DST rules.
-// Keep the calendar scans off the rendering thread, even for impossible cron.
-func (s draftSchedule) next() (string, bool) {
-	if s.problem != "" {
-		return s.problem, false
-	}
-	at := s.by
-	if at == 0 {
-		if s.custom && !s.unchanged {
-			if _, err := orcadserver.ValidateAutomationScheduleInput(s.rule, s.anchor); err != nil {
-				return err.Error(), false
-			}
-		}
-		var err error
-		at, err = orcadserver.NextAutomationOccurrenceAfter(s.rule, s.anchor, time.Now().UnixMilli(), s.zone)
-		if err != nil {
-			return err.Error(), false
-		}
-	}
-	return time.UnixMilli(at).In(orcadserver.ResolveScheduleLocation(s.zone)).Format("Mon, Jan 2 2006 · 15:04 MST"), true
-}
-
-func (v *view) schedulePreview() {
-	d, c := &v.s.Editor, ui.Current()
-	ui.DynamicOn(d.schedule, func(s draftSchedule) {
-		prefix := "Next: "
-		if !d.Enabled {
-			prefix = "Paused · "
-		}
-		look := style.Of(style.Width(style.Fill), style.FontSize(theme.FontXS+0.5), tnum, style.TextColor(v.p.TextSecondary))
-		// Presets only need a bounded daily or weekly lookup. Debounce free
-		// form expressions, which can require scanning years of dates.
-		if !s.custom || s.problem != "" {
-			label, ok := s.next()
-			if ok {
-				ui.Text(prefix + label).Style(look)
-			} else {
-				ui.Text(label).Style(look, style.TextColor(v.p.Danger))
-			}
-			return
-		}
-		text := ui.NewSignal("Checking schedule…")
-		valid := ui.NewSignal(true)
-		ui.Text(text.Get).Style(look, style.When(func() bool { return !valid.Get() }, style.TextColor(v.p.Danger)))
-		gone := false
-		timer := time.AfterFunc(180*time.Millisecond, func() {
-			label, ok := s.next()
-			if ok {
-				label = prefix + label
-			}
-			c.Post(func() {
-				if !gone {
-					text.Set(label)
-					valid.Set(ok)
-				}
-			})
-		})
-		ui.OnCleanup(func() {
-			gone = true
-			timer.Stop()
-		})
-	})
 }

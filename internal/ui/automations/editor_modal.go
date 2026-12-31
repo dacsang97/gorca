@@ -43,7 +43,22 @@ func (v *view) editorModal() {
 	size := ui.NewMemo(func() editorSize { return editorSizeFor(window.Get()) })
 	v.loadRepoHooks()
 
-	ui.DialogBase(d.Open, func(backdrop, panel ui.Element) {
+	// DialogBase writes false on a backdrop press. Refuse it without
+	// unmounting the form; closing d.Open directly (e.g. save succeeded)
+	// is authoritative. Escape is an explicit request, unlike the backdrop.
+	visible := ui.NewSignal(d.Open.Peek())
+	ui.Watch(d.Open.Get, func(open, _ bool) { visible.Set(open) })
+	ui.Watch(visible.Get, func(open, _ bool) {
+		if !open && d.Open.Peek() {
+			if d.Submitting.Peek() || d.dirty() {
+				visible.Set(true)
+			} else {
+				d.Open.Set(false)
+			}
+		}
+	})
+	ui.DialogBase(visible, func(backdrop, panel ui.Element) {
+		panel.OverlayShortcut(0, ui.KeyEscape, d.requestClose).Disabled(d.Submitting.Get).DimDisabled(false)
 		backdrop.Style(style.Padding(20, 16), style.Background(p.BgMask))
 		title := func() string {
 			if d.IsEdit.Get() {
@@ -80,7 +95,7 @@ func (v *view) editorModal() {
 				})
 			})
 			uikit.ActionIcon(icons.Close, p, uikit.ActionIconProps{BoxSize: 28, GlyphSize: 14, Title: "Close", Disabled: d.Submitting.Get}).
-				Key("ed-close").OnClick(func() { d.Open.Set(false) })
+				Key("ed-close").OnClick(d.requestClose)
 		})
 		theme.HDivider(p.BorderSubtle)
 
@@ -122,7 +137,7 @@ func (v *view) editorModal() {
 				ui.Text(v.previewDraftSummary).Style(v.note, style.FontSize(theme.FontSM), tnum, style.Grow(1), style.MinWidth(0), ellipsis)
 			})
 			uikit.Button("Cancel", p, uikit.ButtonProps{Variant: uikit.BtnDefault, Disabled: d.Submitting.Get}).
-				Key("ed-cancel").OnClick(func() { d.Open.Set(false) })
+				Key("ed-cancel").OnClick(d.requestClose)
 			uikit.Button(func() string {
 				if d.IsEdit.Get() {
 					return "Save changes"
@@ -136,14 +151,16 @@ func (v *view) editorModal() {
 				},
 			}).Key("ed-submit").OnClick(v.submitEditor)
 		})
+		v.editorDecision()
 	})
 }
 
 func (v *view) submitEditor() {
 	d := &v.s.Editor
-	if d.Submitting.Peek() {
+	if d.Submitting.Peek() || d.decisionOpen.Peek() {
 		return
 	}
+	d.TemplateMenuOpen.Set(false)
 	sub, problem := BuildEditorSubmission(d, findMachineInfo(v.machines.Get(), d.MachineID.Get()))
 	d.ValidationErr.Set(problem)
 	if problem != "" {
@@ -200,7 +217,7 @@ func (v *view) templatePicker() {
 		if i > 0 {
 			ui.Box().Style(style.Width(style.Fill), style.PaddingX(6)).Children(func() { theme.HDivider(p.Split) })
 		}
-		ui.ButtonBase().Key("ed-pop-tpl-"+tpl.ID).Label(tpl.Name).OnClick(func() { ApplyTemplate(d, tpl) }).
+		ui.ButtonBase().Key("ed-pop-tpl-"+tpl.ID).Label(tpl.Name).OnClick(func() { d.requestTemplate(tpl) }).
 			Style(style.Width(style.Fill), style.Padding(8, 9), style.Radius(theme.RadiusXS), style.Align(style.Start), style.Cursor(style.CursorPointer),
 				style.Hover(tint), style.Focused(tint), theme.MenuItemTransition).
 			Children(func() {

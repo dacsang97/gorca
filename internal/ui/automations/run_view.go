@@ -180,6 +180,7 @@ func (v *view) runDetails() {
 	}
 
 	v.scrollingPage(980, 18, func() {
+		v.linkedItems()
 		// 1. Run Identity & Metadata Strip
 		ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center), style.Wrap(true)).Children(func() {

@@ -53,13 +53,7 @@ func (a *App) newWorkspaceAutomation(machineID string, wt state.Worktree) {
 		return
 	}
 	a.SetActiveSection(apprail.SectionAutomations)
-	s := a.Automations
-	s.OpenCreateModal(machineID, a.automationMachineList(a.snapshot()))
-	if wt.ID != "" && !wt.Archived {
-		s.Editor.WorkspaceIndex.Set(0)
-		s.Editor.RepoID.Set(wt.RepoID)
-		s.Editor.WorkspaceID.Set(wt.ID)
-	}
+	a.Automations.OpenCreateForWorkspace(machineID, wt, a.automationMachineList(a.snapshot()))
 }
 
 func (a *App) newBotAutomation(b bots.Bot) {
@@ -68,6 +62,52 @@ func (a *App) newBotAutomation(b bots.Bot) {
 	}
 	a.manageBotAutomations(b, "")
 	a.Automations.OpenCreateForBot(b.MachineID, b.ID, a.automationMachineList(a.snapshot()))
+}
+
+func (a *App) newBotItemAutomation(b bots.Bot, it bots.Item) {
+	if a.resumeAutomationDraft() {
+		return
+	}
+	if !a.botOn(b.MachineID, b.ID) || it.BotID != "" && it.BotID != b.ID {
+		a.PostToast("Open this item from its bot to create an automation.")
+		return
+	}
+	a.manageBotAutomations(b, "")
+	a.Automations.OpenCreateForItem(b.MachineID, b.ID, a.automationMachineList(a.snapshot()), automationItemOption(it))
+}
+
+func automationItemOption(it bots.Item) automations.BotItemOption {
+	return automations.BotItemOption{UID: it.UID, Number: it.Number, Title: orcarpc.PlainBotMentions(it.Title), Status: it.Status}
+}
+
+func (a *App) loadAutomationItems(machineID, botID, id string, done func([]automations.BotItemOption, error)) {
+	epoch := a.autoProfileEpoch.Load()
+	go func() {
+		var out struct{ Items []bots.Item }
+		err := a.botsCallFor(machineID, botsCallTimeout, "bots.items.owner.list", map[string]any{"botId": botID, "automationId": id, "all": true}, &out)
+		var items []automations.BotItemOption
+		for _, it := range out.Items {
+			// Older hosts ignore automationId and return the bot's unfiltered page.
+			for _, l := range it.Links {
+				if l.Kind == "automation" && l.Ref == id {
+					items = append(items, automationItemOption(it))
+					break
+				}
+			}
+		}
+		a.postUI(func() {
+			if epoch == a.autoProfileEpoch.Load() {
+				done(items, err)
+			}
+		})
+	}()
+}
+
+func (a *App) openAutomationItem(machineID, botID string, number int) {
+	key := fmt.Sprintf("automation:%s:%s:%d", machineID, botID, number)
+	if at := a.startItemOpen(key, false); at != nil {
+		a.openItem(at, itemHome{machineID: machineID, botID: botID}, number, true)
+	}
 }
 
 func (a *App) resumeAutomationDraft() bool {
@@ -86,6 +126,7 @@ func (a *App) manageBotAutomations(b bots.Bot, id string) {
 	a.Automations.FilterToBot(b.MachineID, b.ID)
 	if id != "" {
 		a.openAutomationRecord(b.MachineID, id, "")
+		a.autoLinkBot = b.ID
 	} else {
 		a.SetActiveSection(apprail.SectionAutomations)
 	}
@@ -108,7 +149,7 @@ func (a *App) openAutomationRecord(machineID, automationID, runID string) {
 	}
 	s := a.Automations
 	s.ShowAutomationsList()
-	a.autoEditBot, a.autoArchiveRequest = "", nil
+	a.autoEditBot, a.autoLinkBot, a.autoArchiveRequest = "", "", nil
 	a.autoLinkAfter = a.autoCatalogSeq.Load()
 	s.PendingRecord = automations.RunKey{MachineID: machineID, AutomationID: automationID, RunID: runID}
 	if a.currentSection() == apprail.SectionAutomations {
@@ -126,7 +167,7 @@ func (a *App) resolveAutomationRecord(machineID string) {
 	}
 	key := automations.RowKey(machineID, link.AutomationID)
 	row := s.FindRow(key)
-	if row == nil && link.RunID != "" {
+	if row == nil && a.autoEditBot == "" && (link.RunID != "" || a.autoLinkBot != "") {
 		if a.autoArchiveRequest == nil {
 			a.autoArchiveRequest = &link
 			go a.fetchArchivedRun(&link, a.autoProfileEpoch.Load())
@@ -134,9 +175,9 @@ func (a *App) resolveAutomationRecord(machineID string) {
 		return
 	}
 	s.PendingRecord = automations.RunKey{}
-	editBot := a.autoEditBot
-	a.autoEditBot, a.autoArchiveRequest = "", nil
-	if row == nil || editBot != "" && (row.Automation.Bot == nil || row.Automation.Bot.BotID != editBot) {
+	editBot, owner := a.autoEditBot, a.autoLinkBot
+	a.autoEditBot, a.autoLinkBot, a.autoArchiveRequest = "", "", nil
+	if row == nil || owner != "" && (row.Automation.Bot == nil || row.Automation.Bot.BotID != owner) {
 		a.PostToast("This automation is no longer available on its host.")
 		return
 	}
@@ -170,8 +211,9 @@ func (a *App) fetchArchivedRun(link *automations.RunKey, epoch uint64) {
 			return
 		}
 		defer a.InvalidateViews()
+		a.autoLinkBot = ""
 		s.PendingRecord = automations.RunKey{}
-		if err != nil || len(page.Runs) != 1 || page.Runs[0].ID != link.RunID || page.Runs[0].AutomationID != link.AutomationID {
+		if err != nil || len(page.Runs) != 1 || link.RunID != "" && page.Runs[0].ID != link.RunID || page.Runs[0].AutomationID != link.AutomationID {
 			a.PostToast("This run is no longer available in the host’s history.")
 			return
 		}
@@ -180,7 +222,7 @@ func (a *App) fetchArchivedRun(link *automations.RunKey, epoch uint64) {
 		if name == "" {
 			name = "Archived run"
 		}
-		s.OpenRun(automations.RowKey(link.MachineID, link.AutomationID), link.RunID)
+		s.OpenRun(automations.RowKey(link.MachineID, link.AutomationID), run.ID)
 		s.ArchivedRun = &automations.HostAutomationRow{
 			MachineID: link.MachineID, MachineName: a.botMachineName(link.MachineID),
 			Automation: orcarpc.AutomationItem{ID: link.AutomationID, Name: name}, LatestRun: run,

@@ -632,6 +632,57 @@ func TestBotAutomationLinksToItsItem(t *testing.T) {
 	}
 }
 
+func TestBotAutomationOwnerItemAdmissionAndReplay(t *testing.T) {
+	e := newMailEnv(t)
+	add := func(title string) any {
+		return itemOf(e.mustCall(t, "bots.items.add", map[string]any{"title": title, "callerToolToken": "tt_alpha"}))["uid"]
+	}
+	uid, other := add("Release"), add("Review")
+	params := map[string]any{
+		"name": "Check release", "prompt": "Check the release.", "creationKey": "release-follow-up", "item": uid,
+		"bot": map[string]any{"botId": e.alpha, "runsIn": "new"}, "once": map[string]any{"by": time.Now().Add(time.Hour).UnixMilli()},
+	}
+	create := func(p map[string]any) string {
+		return e.mustAuto(t, "automation.create", p)["automation"].(map[string]any)["id"].(string)
+	}
+	for _, patch := range []map[string]any{
+		{"callerInAgentSession": true}, {"bot": map[string]any{"botId": e.beta, "runsIn": "new"}},
+	} {
+		if _, err := e.auto(t, "automation.create", with(params, patch)); err == nil || err.Code != "forbidden" {
+			t.Fatalf("item admission: %v", err)
+		}
+	}
+	id := create(params)
+	if create(params) != id {
+		t.Fatal("retry created a second automation")
+	}
+	if _, err := e.auto(t, "automation.create", with(params, map[string]any{"item": other})); err == nil {
+		t.Fatal("retry linked an unrelated item")
+	}
+	items := e.mustCall(t, "bots.items.owner.list", map[string]any{"botId": e.alpha, "automationId": id})["items"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["uid"] != uid {
+		t.Fatalf("linked items: %v", items)
+	}
+	links := items[0].(map[string]any)["links"].([]any)
+	if len(links) != 1 || links[0].(map[string]any)["name"] != "Check release" || links[0].(map[string]any)["active"] != true {
+		t.Fatalf("item links: %v", links)
+	}
+	db, err := e.srv.botItemsDB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100)
+		INSERT INTO item_links(item_uid,kind,ref,added_event) SELECT uid,'url','https://example.org/'||i,last_event_id FROM items,n WHERE uid=?`, other); err != nil {
+		t.Fatal(err)
+	}
+	if _, denied := e.auto(t, "automation.create", with(params, map[string]any{"item": other, "creationKey": "full"})); denied == nil || denied.Code != "item_full" {
+		t.Fatalf("full item: %v", denied)
+	}
+	if autos, _ := e.savedAutomations(t); len(autos) != 1 || autos[0].ID != id {
+		t.Fatalf("failed link left an unattended task: %v", autos)
+	}
+}
+
 // projectAutomation saves an owner's project automation as it is, for the access checks.
 func (e *mailEnv) projectAutomation(t *testing.T, id string) {
 	t.Helper()

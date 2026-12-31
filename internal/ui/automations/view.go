@@ -37,6 +37,8 @@ type Callbacks struct {
 	OnOpenTarget       func(row HostAutomationRow)
 	OnEditInChat       func(row HostAutomationRow)
 	OnBotSettings      func(row HostAutomationRow, page string)
+	OnLoadItems        func(machineID, botID, id string, done func([]BotItemOption, error))
+	OnOpenItem         func(machineID, botID string, number int)
 	OnCheckEvents      func(row HostAutomationRow, done func(string))
 	OnFetchFullRun     func(machineID, automationID, runID string)
 	OnOpenSession      func(machineID string, auto orcarpc.AutomationItem, run orcarpc.AutomationRunItem)
