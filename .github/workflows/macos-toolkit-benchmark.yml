@@ -318,9 +318,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      # The signer that apple-cross-action 2 brought moves LC_SYMTAB.stroff to a multiple of 8. That
-      # changes the digest by which gorcad knows its desktop, and package-macos.sh stops. This has
-      # the action sign with rcodesign, as version 1 did.
+      # Has apple-cross-action 2 sign with rcodesign, as version 1 did: its own signer drops the
+      # hardened runtime. Its package step still moves LC_SYMTAB.stroff to a multiple of 8, which
+      # changes the digests by which gorcad and the desktop are known, and the app does not start.
       APPLE_CROSS_DISABLE_RUST_CORE: '1'
     strategy:
       fail-fast: false
