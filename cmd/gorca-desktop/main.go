@@ -1000,6 +1000,7 @@ func main() {
 				store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: status})
 				app.PostToast("Runtime connection failed: " + err.Error())
 				go app.WatchMachineCatalogs(rootCtx)
+				go app.WatchDiskSpace(rootCtx)
 				return
 			}
 
@@ -1018,6 +1019,7 @@ func main() {
 					subscribeRuntime(startup)
 				}
 				go app.WatchMachineCatalogs(rootCtx)
+				go app.WatchDiskSpace(rootCtx)
 				if remoteID == "" && helpers != nil && !nsDev {
 					go provisionWebShell()
 				}

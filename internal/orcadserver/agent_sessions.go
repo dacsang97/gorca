@@ -89,7 +89,10 @@ func RunAgentRelayWorker(relayDir string) error {
 	if err != nil {
 		return err
 	}
-	spool := &relaySpool{file: spoolFile, size: spoolStat.Size(), wait: relayDiskFullWait, retry: relayDiskFullRetry}
+	spool := &relaySpool{
+		file: spoolFile, size: spoolStat.Size(), mark: markRelayHeld(relayDir),
+		wait: relayDiskFullWait, retry: relayDiskFullRetry, limit: relayHeldLimit,
+	}
 
 	childCmd := exec.Command(spec.Command, spec.Args...)
 	if spec.Cwd != "" {
@@ -193,6 +196,7 @@ func RunAgentRelayWorker(relayDir string) error {
 	exitRecorded := make(chan struct{})
 	stopSpool := make(chan struct{})
 	endSpool := sync.OnceFunc(func() { close(stopSpool) })
+	go spool.retryUntil(ctx.Done())
 
 	// Once its folder is deleted no orcad can reach this relay again: end the
 	// provider instead of leaving both running for good.
@@ -254,6 +258,12 @@ func RunAgentRelayWorker(relayDir string) error {
 				a, ec, lc, sl := alive, exitCode, lineCount, sleeping
 				stateMu.Unlock()
 				return map[string]any{"alive": a, "exitCode": ec, "lineCount": lc, "sleeping": sl}, nil
+			case "relay.readHeld":
+				var p relayHeldParams
+				if json.Unmarshal(req.Params, &p) != nil {
+					return nil, rpcError("invalid_argument", "offset is required")
+				}
+				return relayHeldLines{Data: spool.readHeld(p.Offset, relayHeldChunk)}, nil
 			case "relay.sleep":
 				stateMu.Lock()
 				sleeping = true
@@ -302,12 +312,8 @@ func RunAgentRelayWorker(relayDir string) error {
 			break
 		}
 	}
-	_ = spoolFile.Sync()
 
 	waitErr := childCmd.Wait()
-	if orphaned.Load() {
-		return nil // writing the exit record would create the folder again
-	}
 	ec := 0
 	if waitErr != nil {
 		var exitErr *exec.ExitError
@@ -321,6 +327,15 @@ func RunAgentRelayWorker(relayDir string) error {
 	alive = false
 	exitCode = ec
 	stateMu.Unlock()
+
+	// The exit record tells orcad that no more lines come.
+	if spoolErr == nil {
+		spoolErr = spool.finish(stopSpool)
+	}
+	_ = spoolFile.Sync()
+	if orphaned.Load() {
+		return nil // writing the exit record would create the folder again
+	}
 
 	exit := relayExitRecord{ExitCode: ec, FinishedAt: time.Now().UnixMilli()}
 	if spoolErr != nil && !errors.Is(spoolErr, errRelaySpoolStopped) {
@@ -619,7 +634,11 @@ type agentSessionManager struct {
 	toolTokens    map[string]map[string]string
 	dirtySessions map[string]bool
 	dirtyTimers   map[string]*time.Timer
+	unsaved       map[string]*unsavedChat
 	closed        bool
+
+	writeSessionForTest func(path string, data []byte) error
+	unsavedPaceForTest  *unsavedPace
 }
 
 // Close cancels all debounced persistence timers and synchronously flushes any dirty sessions to disk.
@@ -651,6 +670,11 @@ func (m *agentSessionManager) Close() {
 			_ = m.saveSessionLocked(rec)
 		}
 		delete(m.dirtySessions, id)
+	}
+	for id := range m.unsaved {
+		if rec := m.sessions[id]; rec != nil && m.chatUnsavedLocked(id) {
+			_ = m.saveSessionLocked(rec)
+		}
 	}
 }
 
@@ -937,13 +961,22 @@ func (m *agentSessionManager) saveSessionLocked(rec *persistedAgentSession) erro
 	if err != nil {
 		return err
 	}
-	if err := orcad.WritePrivateFileAtomic(path, b); err != nil {
+	err = m.writeSessionFile(path, b)
+	m.noteSaveLocked(rec, err)
+	if err != nil {
 		return err
 	}
 	if m.server != nil && m.server.root != "" {
 		profile.RecordPostCutoverMutation(m.server.root, "workspace_mutated")
 	}
 	return nil
+}
+
+func (m *agentSessionManager) writeSessionFile(path string, data []byte) error {
+	if m.writeSessionForTest != nil {
+		return m.writeSessionForTest(path, data)
+	}
+	return orcad.WritePrivateFileAtomic(path, data)
 }
 
 func (m *agentSessionManager) closeOrDeleteSession(ctx context.Context, sessionID string, removeFromDisk bool) {
@@ -1078,7 +1111,7 @@ func (m *agentSessionManager) sleepWorkspaceSession(ctx context.Context, workspa
 		return false, false
 	}
 	spoolPath := filepath.Join(relayDir, "stdout.ndjson")
-	if st, err := os.Stat(spoolPath); err != nil || !st.Mode().IsRegular() || st.Size() != offset {
+	if st, err := os.Stat(spoolPath); err != nil || !st.Mode().IsRegular() || st.Size() > offset {
 		return false, false
 	}
 	var worker relayWorkerMeta
@@ -1130,7 +1163,7 @@ func (m *agentSessionManager) sleepWorkspaceSession(ctx context.Context, workspa
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	st, err := os.Stat(spoolPath)
-	if err != nil || st.Size() != rec.AppliedRelayBytes || !sessionCanSleep(rec) {
+	if err != nil || st.Size() > rec.AppliedRelayBytes || !sessionCanSleep(rec) {
 		return false, false
 	}
 	token := rec.ToolToken

@@ -77,6 +77,8 @@ func (m *agentSessionManager) holdForUpdate() (release func(committed bool), wai
 // updateWouldLoseLocked says what of a chat's work only this process holds, or "".
 func (m *agentSessionManager) updateWouldLoseLocked(sid string, rec *persistedAgentSession) string {
 	switch {
+	case m.chatUnsavedLocked(sid):
+		return "can't be saved because the disk is full"
 	case rec.queuedDispatches != 0:
 		return "is about to send a waiting message"
 	case rec.Bot != nil && rec.Bot.Stopping:
