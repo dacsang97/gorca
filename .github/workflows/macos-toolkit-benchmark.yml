@@ -19,9 +19,10 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Both guest toolkits run this iDroid. It is the merge of tiann/iDroid#5544, which lets a guest bind
-  # Unix sockets with long paths. tiann/iDroid#5363 (kern.proc.pid by name) is in it too.
-  IDROID_COMMIT: 04c92f9e0513bcb05c3620bcc31aba823d99deb6
+  # Both guest toolkits run this iDroid. It is the merge of tiann/iDroid#5919, which ends a read of a
+  # socket that another thread closes. It also has tiann/iDroid#5915 (proc_info), #5544 (Unix sockets
+  # with long paths) and #5363 (kern.proc.pid by name).
+  IDROID_COMMIT: 0007257c9ca20785e532c526c876f6c448c92d39
   XCODE_ARCHIVE_SHA256: c04a30720cd197c880d288b67346fccc023b634e8106d0053c4f115c22db745d
   XCODE_EXTRAS_SHA256: d3fcf4389ee0edd6821f0884a521d584800cf27ec87fbd7c8c39c7f52e9a3576
 
@@ -212,13 +213,23 @@ jobs:
           else echo "::warning::DNS or HTTPS does not work in the guest"
           fi
 
-      # The two skipped tests start an embedded Tailscale, which hangs in the guest until the package
-      # times out and hides every test after it. Count them as failing in the guest.
+      # The two skipped tests start an embedded Tailscale. Should one hang, it would hide every later test
+      # of its package, so they run in the next step.
       - name: Run unit, migration, E2EE, cutover journal & contract suites
         if: ${{ !cancelled() && steps.go.outcome == 'success' }}
         run: |
           bash "$RUNNER_TEMP/guest" 2400 <<'GUEST'
           go test -count=1 -timeout=20m -tags=mygo_nowebview -skip '^(TestEmbeddedTailnetPairingAndOutbound|TestHostTailscaleWorksWithoutForcingEmbeddedTailscale)$' ./cmd/... ./internal/... ./tests/e2e/...
+          GUEST
+
+      - name: Run the embedded Tailscale tests
+        if: ${{ !cancelled() && steps.go.outcome == 'success' }}
+        run: |
+          bash "$RUNNER_TEMP/guest" 900 <<'GUEST'
+          for t in TestEmbeddedTailnetPairingAndOutbound TestHostTailscaleWorksWithoutForcingEmbeddedTailscale; do
+            go test -count=1 -timeout=4m -tags=mygo_nowebview -run "^$t\$" -v ./internal/orcadserver || failed=1
+          done
+          exit "${failed:-0}"
           GUEST
 
       - name: Run the desktop and owner-confirmation tests as the release build
