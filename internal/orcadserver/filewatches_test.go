@@ -118,8 +118,11 @@ func testFileWatchRPC(t *testing.T, binary string) {
 	if err := client.Call(ctx, "files.unwatch", map[string]string{"subscriptionId": ready.ID}, &stopped); err != nil || !stopped.Unsubscribed {
 		t.Fatalf("unwatch: %v (%+v)", err, stopped)
 	}
-	if ev := next(); ev.Type != "end" {
-		t.Fatalf("expected end, got %+v", ev)
+	// FSEvents can deliver create and update in separate batches already queued before unwatch.
+	for ev := next(); ev.Type != "end"; ev = next() {
+		if ev.Type != "changed" || len(ev.Events) == 0 {
+			t.Fatalf("expected a pending change or end, got %+v", ev)
+		}
 	}
 	select {
 	case _, ok := <-feed:

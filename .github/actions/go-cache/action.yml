@@ -39,7 +39,9 @@ runs:
       shell: bash
       run: echo "GORCA_GOMOD_CACHE_HIT=${{ steps.restore-mod.outputs.cache-hit }}" >> "$GITHUB_ENV"
 
-    - if: inputs.mode == 'restore'
+    # The expanded Windows test cache leaves too little disk for go test's
+    # work directory and linked UI binaries. Keep the module cache above.
+    - if: inputs.mode == 'restore' && (runner.os != 'Windows' || inputs.job != 'test')
       uses: actions/cache/restore@v6
       with:
         path: ${{ steps.go.outputs.cache }}
@@ -55,7 +57,7 @@ runs:
         path: ${{ steps.go.outputs.modcache }}
         key: ${{ steps.go.outputs.mod_prefix }}${{ hashFiles('go.sum') }}
 
-    - if: inputs.mode == 'save'
+    - if: inputs.mode == 'save' && (runner.os != 'Windows' || inputs.job != 'test')
       uses: actions/cache/save@v6
       with:
         path: ${{ steps.go.outputs.cache }}
