@@ -7,6 +7,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
@@ -26,8 +27,11 @@ func (r item) renderAutomationResult() {
 		return orcarpc.ChatAutomationResult{}
 	}
 	lead := r.textMemo(func(it *orcarpc.ChatItem) string {
-		if noteOf(it).Trigger == "event" {
+		switch noteOf(it).Trigger {
+		case "event":
 			return "Event"
+		case "manual":
+			return "Manual"
 		}
 		return "Scheduled"
 	})
@@ -125,7 +129,20 @@ func (r item) renderAutomationResult() {
 					ui.DynamicOn(result.Get, func(md string) {
 						markdown.View(s.itemLinks(func() string { return md }), &s.MDOpts).Style(style.Width(style.Fill))
 					})
-					ui.Text(readNote).Style(style.FontSize(theme.FontXS), style.TextColor(p.TextMuted))
+					ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space2), style.Align(style.Center)).Children(func() {
+						ui.Text(readNote).Style(style.FontSize(theme.FontXS), style.TextColor(p.TextMuted), style.MinWidth(0), style.Grow(1))
+						if r.cb.OnOpenAutomationRun != nil {
+							ui.Show(func() bool {
+								n := noteOf(r.it.Get())
+								return n.AutomationID != "" && n.RunID != ""
+							}, func() {
+								uikit.Button("View run", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, TrailingIcon: icons.ExternalLink}).OnClick(func() {
+									n := noteOf(r.it.Get())
+									r.cb.OnOpenAutomationRun(n.AutomationID, n.RunID)
+								})
+							})
+						}
+					})
 				})
 			})
 		})

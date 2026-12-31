@@ -485,6 +485,7 @@ func (a *App) switchActiveProfileAsync(profileID string) {
 		a.Comments = make(map[string][]gitpane.ReviewComment)
 		a.wakingTabs = make(map[string]bool)
 		a.pendingAutoFocus = nil
+		a.autoProfileEpoch.Add(1)
 		a.mu.Unlock()
 
 		a.postUI(func() {

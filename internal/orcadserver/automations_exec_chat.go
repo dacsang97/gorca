@@ -77,7 +77,8 @@ func (svc *AutomationService) executeStructuredChatRun(
 		}
 	}
 
-	if sessionID == "" {
+	createdSession := sessionID == ""
+	if createdSession {
 		u, _ := orcad.NewUUIDv4()
 		sessionID = "sess_" + strings.ReplaceAll(u, "-", "")
 		createParams, _ := json.Marshal(map[string]any{
@@ -119,6 +120,11 @@ func (svc *AutomationService) executeStructuredChatRun(
 	}
 	subOut, subErr := m.submitTurn(ctx, sessionID, bodyBytes, msgID)
 	if subErr != nil {
+		// admitTurnHeld refuses this before recording or queueing the message.
+		// Do not open another chat if this attempt already created one.
+		if !createdSession && subErr == errUpdateInProgress {
+			markTransientAutomationStartFailure(&run, &auto)
+		}
 		return run, errors.New(subErr.Message)
 	}
 	turnID := ""

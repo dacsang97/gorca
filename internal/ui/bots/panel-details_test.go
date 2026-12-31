@@ -29,7 +29,7 @@ func TestNestedBotPanel(t *testing.T) {
 			event.Body.Text = "Run checks"
 			finish([]ItemEvent{event}, false, nil)
 		},
-		LocalActions: LocalActions{OnAutomation: func(a Automation, v string) { act = a.ID + v }, OnSuggestion: func(_ Bot, id, v string) { act = id + v }},
+		LocalActions: LocalActions{OnAutomation: func(_ Bot, a Automation, v string) { act = a.ID + v }, OnSuggestion: func(_ Bot, id, v string) { act = id + v }},
 	}
 	tt := ui.NewTester(func() { newView(s, cb).about(func() Bot { return b }).page() }, 1100, 1050)
 	tt.Frame()

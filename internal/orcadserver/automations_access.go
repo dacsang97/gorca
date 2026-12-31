@@ -33,7 +33,7 @@ func (c automationCaller) localOwner() bool {
 
 var automationCallerMethods = map[string]bool{
 	"automation.create": true, "automation.update": true, "automation.delete": true,
-	"automation.runNow": true, "automation.cancelRun": true, "automation.watchPr": true,
+	"automation.runNow": true, "automation.rerun": true, "automation.cancelRun": true, "automation.watchPr": true,
 }
 
 func rawString(raw json.RawMessage) string {
@@ -117,13 +117,16 @@ func (svc *AutomationService) authorizeAutomationCall(ctx context.Context, princ
 		}
 	} else {
 		id := firstNonempty(rawString(f["id"]), rawString(f["automation"]), rawString(f["automationId"]))
+		if method == "automation.rerun" {
+			id = rawString(f["automationId"])
+		}
 		store := svc.s.catalog.currentStore()
 		if store != nil {
 			autos, runs, lErr := loadAutomationSnapshotFromStore(ctx, store)
 			if lErr != nil {
 				return rpcError("runtime_error", lErr.Error())
 			}
-			if method == "automation.cancelRun" {
+			if method == "automation.cancelRun" || method == "automation.rerun" {
 				// The run says whose it is; an automation id that isn't the run's is refused.
 				runID := firstNonempty(rawString(f["runId"]), rawString(f["run"]))
 				for _, r := range runs {

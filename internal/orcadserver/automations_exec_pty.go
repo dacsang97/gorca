@@ -387,6 +387,11 @@ func (svc *AutomationService) executeDetachedPTYRun(
 		dispatchedAt = time.Now().UnixMilli()
 		createdOut, rpcErr := svc.s.catalog.createTerminalTabWithFallbackTitle(ctx, createRaw, firstNonempty(run.Title, auto.Name))
 		if rpcErr != nil {
+			// createLocked checks the sleep fence before it can spawn a PTY.
+			// A generic create error (including a lost reply) may be post-spawn.
+			if rpcErr.Code == "worktree_terminals_sleeping" {
+				markTransientAutomationStartFailure(&run, &auto)
+			}
 			return run, errors.New(rpcErr.Message)
 		}
 		tabItem := createdOut.(map[string]any)["tab"].(orcarpc.SessionTabItem)

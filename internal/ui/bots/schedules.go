@@ -48,12 +48,22 @@ func (v *view) schedules() {
 	automations := rx.DeriveDeep(func() []Automation { return slices.Clone(v.detail().Automations) })
 	scrollPage(func() {
 		ui.DynamicOn(name.Get, func(name string) {
-			uikit.SectionGroup("Automations", "Tasks that run for "+name+" on this computer.", v.p, func() {
-				ui.For(automations, func(a Automation) string { return a.ID }, func(a Automation) {
-					uikit.SettingRow(a.Name, automationDetail(a), nil, v.p, func() { v.automationActions(rx.Const(a)) })
+			uikit.SectionGroup("Automations", "Schedules and event triggers for "+name+".", v.p, func() {
+				ui.ForStore(automations, func(a Automation) string { return a.ID }, func(row *ui.Store[Automation]) {
+					ui.DynamicOn(row.Get, func(a Automation) {
+						uikit.SettingRow(a.Name, automationDetail(a), nil, v.p, func() { v.automationActions(row.Get) })
+					})
 				})
 				ui.Show(v.read(func() bool { return s.Schedule.BotID == v.botID }), func() { v.scheduleForm(name) }, func() {
-					v.action("add-task", "+ Schedule a task", nil, v.draftSchedule)
+					ui.Row().Style(style.Wrap(true), style.Gap(theme.Space1)).Children(func() {
+						v.action("add-task", "+ Schedule a task", nil, v.draftSchedule)
+						if v.cb.OnNewAutomation != nil {
+							v.action("bot-new-auto", "Advanced schedule…", nil, func() { v.cb.OnNewAutomation(v.bot()) })
+						}
+						if v.cb.OnManageAutomations != nil {
+							v.action("bot-all-autos", "View in Automations", nil, func() { v.cb.OnManageAutomations(v.bot(), "") })
+						}
+					})
 				})
 			})
 		})
@@ -153,12 +163,15 @@ func (v *view) automationActions(a func() Automation) {
 	ui.Show(v.read(func() bool { return s.Confirm == id }), func() {
 		v.action("keep-"+id, "Cancel", busy, func() { s.Confirm = "" })
 		v.action("delete-"+id, "Confirm delete", busy, func() {
-			cb.OnAutomation(a(), "delete")
+			cb.OnAutomation(v.bot(), a(), "delete")
 			s.Confirm = ""
 		})
 	}, func() {
-		v.action("run-"+id, "Run now", func() bool { return busy() || v.bot().Paused }, func() { cb.OnAutomation(a(), "runNow") })
-		v.action("toggle-"+id, func() string { return choose(a().Enabled, "Pause", "Resume") }, busy, func() { cb.OnAutomation(a(), "update") })
+		if cb.OnManageAutomations != nil {
+			v.action("history-"+id, "Details", nil, func() { cb.OnManageAutomations(v.bot(), id) })
+		}
+		v.action("run-"+id, "Run now", func() bool { return busy() || v.bot().Paused }, func() { cb.OnAutomation(v.bot(), a(), "runNow") })
+		v.action("toggle-"+id, func() string { return choose(a().Enabled, "Pause", "Resume") }, busy, func() { cb.OnAutomation(v.bot(), a(), "update") })
 		v.action("remove-"+id, "Delete…", busy, func() { s.Confirm = id })
 	})
 }

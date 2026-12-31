@@ -198,12 +198,14 @@ func (a *App) localBotActions() bots.LocalActions {
 				}
 			})
 		},
-		OnAutomation: func(auto bots.Automation, action string) {
+		OnManageAutomations: a.manageBotAutomations,
+		OnNewAutomation:     a.newBotAutomation,
+		OnAutomation: func(b bots.Bot, auto bots.Automation, action string) {
 			params := map[string]any{"id": auto.ID}
 			if action == "update" {
 				params["updates"] = map[string]bool{"enabled": !auto.Enabled}
 			}
-			run(a.automationMachineID(auto.ID), auto.ID, "automation."+action, params, nil)
+			run(b.MachineID, auto.ID, "automation."+action, params, nil)
 		},
 		OnCreate: func(d bots.NewBotRequest) {
 			params := d.Params()

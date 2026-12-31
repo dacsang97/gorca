@@ -33,6 +33,10 @@ func runOutcomeVisual(status, errorCode string, p theme.Palette) (label string, 
 		}
 	case "skipped_precheck":
 		return "Skipped", p.TextMuted, p.TextSecondary
+	case "skipped_missed":
+		return "Missed", p.Warning, p.TextSecondary
+	case "skipped_needs_interactive_auth":
+		return "Sign-in required", p.Warning, p.TextSecondary
 	case "skipped_busy", "skipped_offline", "skipped_unavailable":
 		return "Skipped", p.Warning, p.TextSecondary
 	default:
@@ -107,6 +111,10 @@ func RunStatusBadge(status, errorCode string) (string, uikit.Tone) {
 		return "Skipped (Offline)", uikit.ToneWarning
 	case "skipped_unavailable":
 		return "Skipped", uikit.ToneWarning
+	case "skipped_missed":
+		return "Missed", uikit.ToneWarning
+	case "skipped_needs_interactive_auth":
+		return "Sign-in required", uikit.ToneWarning
 	default:
 		if status == "" {
 			return "Unknown", uikit.ToneNeutral
@@ -186,6 +194,12 @@ func automationNextRunEventLabel(a orcarpc.AutomationItem) string {
 }
 
 func FormatAutomationTriggerShort(a orcarpc.AutomationItem) string {
+	if len(a.Once) > 0 && string(a.Once) != "null" {
+		if len(a.On) > 0 {
+			return "Once · " + automationNextRunEventLabel(a)
+		}
+		return "Once"
+	}
 	if IsEventOnlyAutomation(a) {
 		if len(a.On) == 1 {
 			return automationEventLabel(a.On[0])
@@ -205,6 +219,9 @@ func FormatAutomationTriggerShort(a orcarpc.AutomationItem) string {
 }
 
 func FormatAutomationTriggerHuman(a orcarpc.AutomationItem) string {
+	if len(a.Once) > 0 && string(a.Once) != "null" {
+		return savedTriggerLabel(&a)
+	}
 	if IsEventOnlyAutomation(a) {
 		return FormatAutomationTriggerShort(a)
 	}

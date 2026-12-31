@@ -104,6 +104,14 @@ func (a *App) workspaceAction(machineID string, wt state.Worktree, action string
 	if wt.ID == "" || wt.Archived {
 		return
 	}
+	switch action {
+	case "automate":
+		a.newWorkspaceAutomation(machineID, wt)
+		return
+	case "automation-source":
+		a.openAutomationRecord(machineID, wt.AutomationID, "")
+		return
+	}
 	launch := func() {
 		if !a.isActiveMachine(machineID) || a.selectedCheckoutID() != wt.ID {
 			return

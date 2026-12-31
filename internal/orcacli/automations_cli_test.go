@@ -42,7 +42,7 @@ func TestAutomationsRejectBlankWorkspaceRepoAndTimezone(t *testing.T) {
 
 func TestAutomationsCLIOverlayAndFlagTranslation(t *testing.T) {
 	specs := effectiveCommandSpecs()
-	expected := make(map[string]bool)
+	expected := map[string]bool{"automations rerun": true}
 	for _, catalog := range [][]CommandSpec{getCommandSpecs(), referenceSpecDelta} {
 		for _, spec := range catalog {
 			expected[strings.Join(spec.Path, " ")] = true
@@ -149,6 +149,7 @@ func TestAutomationsCLIOverlayAndFlagTranslation(t *testing.T) {
 		{[]string{"automations", "rm", "auto_1"}, "automation.delete"},
 		{[]string{"automations", "delete", "auto_1"}, "automation.delete"},
 		{[]string{"automations", "cancel-run", "auto_1", "--run", "run_9"}, "automation.cancelRun"},
+		{[]string{"automations", "rerun", "auto_1", "--run", "run_9"}, "automation.rerun"},
 	} {
 		p := NormalizeCommandPositionals(specs, ParseArgs(tc.argv, specs))
 		if vErr := ValidateCommandAndFlags(specs, p); vErr != nil {
@@ -163,10 +164,10 @@ func TestAutomationsCLIOverlayAndFlagTranslation(t *testing.T) {
 		if pErr := prepareRuntimeParams(context.Background(), &cliTransport{}, key, pm, "."); pErr != nil {
 			t.Fatalf("%v prepareRuntimeParams: %v", tc.argv, pErr)
 		}
-		if tc.wantMethod == "automation.cancelRun" {
+		if tc.wantMethod == "automation.cancelRun" || tc.wantMethod == "automation.rerun" {
 			b, _ := json.Marshal(pm)
 			if pm["automationId"] != "auto_1" || pm["runId"] != "run_9" {
-				t.Fatalf("cancel-run payload mismatch: %s", string(b))
+				t.Fatalf("%s payload mismatch: %s", key, b)
 			}
 		}
 	}

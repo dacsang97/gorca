@@ -313,6 +313,12 @@ func (v *view) spaceContextMenu(target ui.Element, now func() (menuSpace, bool))
 				st.askRename(renameTarget{machine: at.machineID, id: at.wt.ID, title: "Rename " + ui.Untrack(noun), current: at.title})
 			})
 		}
+		if cb.OnWorkspaceAction != nil && !at.unreachable() && !at.wt.Archived && at.wt.ID != "" {
+			item(icons.CalendarClock, "New automation…", func(at menuSpace) { cb.OnWorkspaceAction(at.machineID, at.wt, "automate") })
+			if at.wt.AutomationID != "" {
+				item(icons.ExternalLink, "Open automation", func(at menuSpace) { cb.OnWorkspaceAction(at.machineID, at.wt, "automation-source") })
+			}
+		}
 		if at.wt.Path != "" {
 			item(icons.Copy, "Copy path", func(at menuSpace) { ui.Current().WriteClipboard(at.wt.Path) })
 		}

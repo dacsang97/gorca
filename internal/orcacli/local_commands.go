@@ -296,7 +296,7 @@ func prepareRuntimeParams(ctx context.Context, tr *cliTransport, key string, par
 		// Who asks, for a call that changes or runs an automation: a worker's terminal is told
 		// apart from the owner's shell by its terminal token.
 		switch key {
-		case "automations create", "automations edit", "automations update", "automations remove", "automations run", "automations cancel-run", "automations watch-pr":
+		case "automations create", "automations edit", "automations update", "automations remove", "automations run", "automations rerun", "automations cancel-run", "automations watch-pr":
 			if tr == nil || !tr.isRemote {
 				attachCallerTerminal(params)
 			}
@@ -451,11 +451,11 @@ func prepareAutomationsRuntimeParams(ctx context.Context, tr *cliTransport, key 
 			return newCLIError("invalid_argument", "Missing required automation <id>.", nil)
 		}
 		return nil
-	case "automations cancel-run":
+	case "automations cancel-run", "automations rerun":
 		id, _ := params["id"].(string)
 		runID, _ := params["run"].(string)
 		if strings.TrimSpace(id) == "" || strings.TrimSpace(runID) == "" {
-			return newCLIError("invalid_argument", "Usage: "+InvokedCLICommandName()+" automations cancel-run <automation-id> --run <run-id>", nil)
+			return newCLIError("invalid_argument", "Usage: "+InvokedCLICommandName()+" "+key+" <automation-id> --run <run-id>", nil)
 		}
 		params["automationId"] = strings.TrimSpace(id)
 		params["runId"] = strings.TrimSpace(runID)

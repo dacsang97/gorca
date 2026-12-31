@@ -226,7 +226,7 @@ func (svc *AutomationService) assertDestination(ctx context.Context, dest *Autom
 	return automationOwnerConflictRPCError(ownerConflictDestinationInvalid, "")
 }
 
-// DispatchRPC handles all 8 `automation.*` methods with principal-bound fencing and Mobile schema parity.
+// DispatchRPC handles automation methods with principal-bound fencing.
 func (svc *AutomationService) DispatchRPC(ctx context.Context, principal *paired.Principal, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
 	if principal == nil {
 		if pCtx, ok := paired.PrincipalFromContext(ctx); ok {
@@ -254,8 +254,8 @@ func (svc *AutomationService) DispatchRPC(ctx context.Context, principal *paired
 	case "automation.delete":
 		res, err := svc.handleDelete(ctx, principal, req.Params)
 		return res, err, true
-	case "automation.runNow":
-		res, err := svc.handleRunNow(ctx, principal, req.Params)
+	case "automation.runNow", "automation.rerun":
+		res, err := svc.handleManualRun(ctx, principal, req)
 		return res, err, true
 	case "automation.runs":
 		res, err := svc.handleRuns(ctx, principal, req.Params)
@@ -1334,17 +1334,39 @@ func (svc *AutomationService) cancelAutomationLane(automationID string) {
 	}
 }
 
-func (svc *AutomationService) handleRunNow(ctx context.Context, principal *paired.Principal, rawParams json.RawMessage) (any, *orcarpc.RPCError) {
+func (svc *AutomationService) handleManualRun(ctx context.Context, principal *paired.Principal, req localrpc.Request) (any, *orcarpc.RPCError) {
 	store := svc.s.catalog.currentStore()
 	if store == nil {
 		return nil, rpcError("migration_required", "Profile store is read-only until migration completes")
 	}
-	id, expected, parseErr := parseAutomationRef(rawParams, "runNow")
-	if parseErr != nil {
-		return nil, parseErr
+	var p automationRerunRequest
+	if req.Method == "automation.rerun" {
+		if principal != nil && principal.Scope == "mobile" {
+			return nil, rpcError("permission_denied", "Rerun is not available to mobile callers.")
+		}
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(req.Params, &fields) != nil {
+			return nil, rpcError("invalid_argument", "Invalid rerun parameters.")
+		}
+		// Match the exact field names used by authorizeAutomationCall.
+		p.AutomationID, p.RunID = rawString(fields["automationId"]), rawString(fields["runId"])
+		p.ClientWriteID = rawString(fields["clientWriteId"])
+		if p.AutomationID == "" || p.RunID == "" || len(p.ClientWriteID) > 256 {
+			return nil, rpcError("invalid_argument", "Rerun needs an automationId and a runId.")
+		}
+		if owner := fields["expectedOwner"]; rawJSONSet(owner) && json.Unmarshal(owner, &p.ExpectedOwner) != nil {
+			return nil, rpcError("invalid_argument", "Invalid expected owner.")
+		}
+	} else {
+		var parseErr *orcarpc.RPCError
+		p.AutomationID, p.ExpectedOwner, parseErr = parseAutomationRef(req.Params, "runNow")
+		if parseErr != nil {
+			return nil, parseErr
+		}
 	}
-
+	id, expected := p.AutomationID, p.ExpectedOwner
 	svc.mu.Lock()
+	activeProf := store.ActiveProfileID()
 	autos, runs, err := loadAutomationSnapshotFromStore(ctx, store)
 	if err != nil {
 		svc.mu.Unlock()
@@ -1360,6 +1382,20 @@ func (svc *AutomationService) handleRunNow(ctx context.Context, principal *paire
 		return nil, fenceErr
 	}
 
+	nowMS := time.Now().UnixMilli()
+	run := newPendingAutomationRun(target, runs, "manual", nowMS, nowMS)
+	if p.RunID != "" {
+		existing, rerunErr := p.prepare(&run, runs)
+		if rerunErr != nil || existing != nil {
+			svc.mu.Unlock()
+			if rerunErr != nil {
+				return nil, rerunErr
+			}
+			svc.projectRunOutput(autos, existing)
+			return map[string]any{"run": *existing, "ok": true}, nil
+		}
+	}
+
 	// Enforce 1-queued-manual-run bound per automation to prevent runNow spam floods!
 	for _, r := range runs {
 		if r.AutomationID == id && r.Trigger == "manual" && r.Status == "pending" {
@@ -1368,14 +1404,12 @@ func (svc *AutomationService) handleRunNow(ctx context.Context, principal *paire
 		}
 	}
 
-	nowMS := time.Now().UnixMilli()
-	run := newPendingAutomationRun(target, runs, "manual", nowMS, nowMS)
-
-	activeProf := store.ActiveProfileID()
 	if err := mutateAutomationsInStore(ctx, store, activeProf, true, true, func(curAutos []Automation, curRuns []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
-		if current := automationByID(curAutos, id); current != nil {
-			current.LastRunAt = &nowMS
+		current := automationByID(curAutos, id)
+		if current == nil || current.UpdatedAt != target.UpdatedAt {
+			return nil, nil, false, false, errors.New("The automation changed. Refresh and try again.")
 		}
+		current.LastRunAt = &nowMS
 		curRuns = append([]AutomationRun{run}, curRuns...)
 		return curAutos, curRuns, true, true, nil
 	}); err != nil {

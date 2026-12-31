@@ -518,6 +518,9 @@ func (s *runtimeServer) markWebhookCallStarted(ctx context.Context, callID, runI
 // run skips or fails before dispatching its prompt, without resurrecting rows already evicted past
 // webhookCallsKept.
 func (s *runtimeServer) settleWebhookCallBeforeDispatch(ctx context.Context, run AutomationRun, state, reason string) {
+	if isAutomationRerun(run) {
+		return
+	}
 	ev := run.webhookEvent()
 	if ev == nil || run.ID == "" {
 		return

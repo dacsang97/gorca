@@ -89,6 +89,7 @@ func ApplyTemplate(d *EditorDraft, tpl AutomationTemplate) {
 	d.Name.Set(tpl.Name)
 	d.PromptBuf.Get().Set(tpl.Prompt)
 	d.Preset.Set(tpl.Preset)
+	d.HourlyMinute.Set("00")
 	if tpl.TimeHHMM != "" {
 		d.TimeHHMM.Set(tpl.TimeHHMM)
 	}

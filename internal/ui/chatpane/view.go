@@ -56,7 +56,8 @@ type Callbacks struct {
 	OnAnswer        func(sessionID, itemID string, revision int, answers []orcarpc.QuestionAnswer)
 	OnDismissPrompt func(sessionID, itemID string, revision int)
 	// OnRetryKickoff sends a bot's kickoff again after its first turn ended without a word.
-	OnRetryKickoff func(sessionID string)
+	OnRetryKickoff      func(sessionID string)
+	OnOpenAutomationRun func(automationID, runID string)
 	// OnSendRunAgain retries the host's saved run, never the composer's current text.
 	OnSendRunAgain func(sessionID, runID string, done func(error))
 	// OnPickFiles opens the system's file picker for the chat; what is chosen comes back

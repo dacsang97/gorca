@@ -82,8 +82,9 @@ func (a *App) SetActiveSection(section string) {
 		}
 	}
 
-	if section == apprail.SectionAutomations {
+	if section == apprail.SectionAutomations && a.Automations != nil {
 		if prev != apprail.SectionAutomations {
+			a.Automations.CatalogLoading = len(a.Automations.Rows) == 0
 			go a.RefreshAllAutomations(context.Background())
 		}
 		a.startRemoteAutomationsPoller()
@@ -149,6 +150,7 @@ func (a *App) automationMachineList(snap state.Snapshot) []automations.MachineIn
 			Online:   snap.Runtime.Connected,
 			Projects: snap.Projects,
 			Spaces:   snap.Worktrees,
+			Bots:     a.automationBots(""),
 		}}
 	}
 	out := make([]automations.MachineInfo, 0, len(cats))
@@ -159,6 +161,7 @@ func (a *App) automationMachineList(snap state.Snapshot) []automations.MachineIn
 			Online:   mc.Status == "" || mc.Status == "Connected",
 			Projects: mc.Projects,
 			Spaces:   mc.Spaces,
+			Bots:     a.automationBots(mc.ID),
 		})
 	}
 	return out
@@ -229,6 +232,7 @@ func (a *App) syncRemoteAutoRunFlagUI() {
 }
 
 func (a *App) refreshMachineAutomationsNamed(ctx context.Context, machineID, machineName string) {
+	epoch, seq := a.autoProfileEpoch.Load(), a.autoCatalogSeq.Add(1)
 	cCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
@@ -238,19 +242,33 @@ func (a *App) refreshMachineAutomationsNamed(ctx context.Context, machineID, mac
 		resp, lErr = cl.AutomationList(callCtx)
 		return lErr
 	})
-	if err != nil {
+	if ctx.Err() != nil {
 		return
 	}
-
 	a.postUI(func() {
-		if a.Automations == nil {
+		s := a.Automations
+		if s == nil || machineID == "" && epoch != a.autoProfileEpoch.Load() || seq < a.autoCatalogApplied[machineID] || !a.automationHostKnown(machineID) {
 			return
 		}
-		a.Automations.UpsertMachineCatalog(machineID, machineName, resp)
-		a.syncRemoteAutoRunFlagUI()
-		if strings.HasPrefix(a.Automations.SelectedRowKey, machineID+"::") {
-			if selectedAutoID := strings.TrimPrefix(a.Automations.SelectedRowKey, machineID+"::"); selectedAutoID != "" {
-				a.fetchAutomationRunsAsync(machineID, selectedAutoID)
+		if a.autoCatalogApplied == nil {
+			a.autoCatalogApplied = make(map[string]uint64)
+		}
+		a.autoCatalogApplied[machineID] = seq
+		if err != nil {
+			s.CatalogLoading = false
+			s.CatalogErrors[machineID] = machineName
+			if s.PendingRecord.AutomationID != "" && s.PendingRecord.MachineID == machineID && seq > a.autoLinkAfter {
+				s.PendingRecord = automations.RunKey{}
+				a.PostToast("Couldn’t open this automation. Retry the host connection.")
+			}
+		} else {
+			s.UpsertMachineCatalog(machineID, machineName, resp)
+			if seq > a.autoLinkAfter {
+				a.resolveAutomationRecord(machineID)
+			}
+			a.syncRemoteAutoRunFlagUI()
+			if a.currentSection() == apprail.SectionAutomations {
+				a.refreshAutomationHistory(machineID)
 			}
 		}
 		a.InvalidateViews()
@@ -258,35 +276,16 @@ func (a *App) refreshMachineAutomationsNamed(ctx context.Context, machineID, mac
 }
 
 func (a *App) fetchAutomationRunsAsync(machineID, automationID string) {
-	if automationID == "" {
-		return
+	if automationID != "" {
+		a.requestAutomationHistory(automations.HistoryScope{MachineID: machineID, AutomationID: automationID}, false)
 	}
-	go func() {
-		cCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		var runsResp orcarpc.AutomationRunsResponse
-		err := a.withMachineClient(cCtx, machineID, func(callCtx context.Context, cl *orcarpc.Client) error {
-			var rErr error
-			runsResp, rErr = cl.AutomationRuns(callCtx, automationID, "", 30, true)
-			return rErr
-		})
-		if err != nil {
-			return
-		}
-		a.postUI(func() {
-			if a.Automations != nil {
-				a.Automations.UpsertRuns(machineID, automationID, runsResp.Runs)
-				a.syncRemoteAutoRunFlagUI()
-				a.InvalidateViews()
-			}
-		})
-	}()
 }
 
 func (a *App) fetchFullAutomationRunAsync(machineID, automationID, runID string) {
 	if runID == "" {
 		return
 	}
+	epoch := a.autoProfileEpoch.Load()
 	go func() {
 		cCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -296,16 +295,23 @@ func (a *App) fetchFullAutomationRunAsync(machineID, automationID, runID string)
 			runsResp, rErr = cl.AutomationRuns(callCtx, automationID, runID, 1, false)
 			return rErr
 		})
-		if err != nil || len(runsResp.Runs) == 0 {
-			return
-		}
-		fullRun := runsResp.Runs[0]
 		a.postUI(func() {
-			if a.Automations != nil {
-				a.Automations.UpsertSingleRun(machineID, fullRun)
-				a.syncRemoteAutoRunFlagUI()
-				a.InvalidateViews()
+			s := a.Automations
+			key := automations.RowKey(machineID, automationID)
+			if s == nil || machineID == "" && epoch != a.autoProfileEpoch.Load() || s.FindRow(key) == nil {
+				return
 			}
+			if err != nil || len(runsResp.Runs) == 0 || runsResp.Runs[0].ID != runID || runsResp.Runs[0].AutomationID != automationID {
+				delete(s.FullRunFetched, automations.RunKey{MachineID: machineID, AutomationID: automationID, RunID: runID})
+				if s.SelectedRowKey == key && s.SelectedRunID == runID {
+					s.OpenDetail(key)
+					a.PostToast("Couldn’t load this run. It may have expired from history.")
+				}
+			} else {
+				s.UpsertSingleRun(machineID, runsResp.Runs[0])
+				a.syncRemoteAutoRunFlagUI()
+			}
+			a.InvalidateViews()
 		})
 	}()
 }
@@ -314,7 +320,13 @@ func (a *App) automationsCallbacks(pal theme.Palette) automations.Callbacks {
 	return automations.Callbacks{
 		Palette:     pal,
 		RailVisible: a.railVisible,
-		Machines:    func() []automations.MachineInfo { return a.automationMachineList(a.snapshot()) },
+		Machines: func() []automations.MachineInfo {
+			a.Bots.Rev.Track()
+			return a.automationMachineList(a.snapshot())
+		},
+		OnLoadRuns:   a.loadAutomationRuns,
+		OnLoadMore:   a.loadMoreAutomationRuns,
+		OnOpenTarget: a.openAutomationTarget,
 		OnRefresh: func() {
 			go a.RefreshAllAutomations(context.Background())
 		},
@@ -337,44 +349,8 @@ func (a *App) automationsCallbacks(pal theme.Palette) automations.Callbacks {
 				a.refreshMachineAutomations(context.Background(), row.MachineID)
 			}()
 		},
-		OnRunNow: func(row automations.HostAutomationRow) {
-			key := row.Key()
-			if a.Automations == nil || a.Automations.BusyByKey[key] {
-				return
-			}
-			a.Automations.BusyByKey[key] = true
-			a.InvalidateViews()
-			go func() {
-				defer a.postUI(func() {
-					if a.Automations != nil {
-						delete(a.Automations.BusyByKey, key)
-						a.InvalidateViews()
-					}
-				})
-				ctx, cancel := context.WithTimeout(context.Background(), machineActionTimeout)
-				defer cancel()
-				var run orcarpc.AutomationRunItem
-				err := a.withMachineClient(ctx, row.MachineID, func(callCtx context.Context, cl *orcarpc.Client) error {
-					var rErr error
-					run, rErr = cl.AutomationRunNow(callCtx, row.Automation.ID, row.ExpectedOwner())
-					return rErr
-				})
-				if err != nil {
-					a.PostToast("Run now failed: " + err.Error())
-					return
-				}
-				a.postUI(func() {
-					if a.Automations != nil {
-						a.Automations.UpsertSingleRun(row.MachineID, run)
-						a.Automations.SelectedRowKey = key
-						a.Automations.SelectedRunID = run.ID
-						a.syncRemoteAutoRunFlagUI()
-						a.InvalidateViews()
-					}
-				})
-				a.refreshMachineAutomations(context.Background(), row.MachineID)
-			}()
-		},
+		OnRunNow: func(row automations.HostAutomationRow) { a.startManualAutomation(row, "") },
+		OnRerun:  a.startManualAutomation,
 		OnCancelRun: func(row automations.HostAutomationRow, run orcarpc.AutomationRunItem) {
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), machineActionTimeout)
@@ -443,38 +419,102 @@ func (a *App) automationsCallbacks(pal theme.Palette) automations.Callbacks {
 			}()
 		},
 		OnSubmitEditor: func(sub automations.EditorSubmission) {
+			d := &a.Automations.Editor
+			draft := d.PromptBuf.Peek()
+			d.Submitting.Set(true)
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), machineActionTimeout)
 				defer cancel()
+				var saved orcarpc.AutomationItem
 				err := a.withMachineClient(ctx, sub.MachineID, func(callCtx context.Context, cl *orcarpc.Client) error {
+					var saveErr error
 					if sub.IsEdit {
-						_, uErr := cl.AutomationUpdate(callCtx, sub.AutomationID, sub.Payload, sub.ExpectedOwner)
-						return uErr
+						saved, saveErr = cl.AutomationUpdate(callCtx, sub.AutomationID, sub.Payload, sub.ExpectedOwner)
+					} else {
+						saved, saveErr = cl.AutomationCreate(callCtx, sub.Payload)
 					}
-					_, cErr := cl.AutomationCreate(callCtx, sub.Payload)
-					return cErr
+					return saveErr
 				})
-				if err != nil {
-					a.postUI(func() {
-						if a.Automations != nil {
-							a.Automations.Editor.Open.Set(true)
-							a.Automations.Editor.ValidationErr.Set(err.Error())
-							a.InvalidateViews()
+				a.postUI(func() {
+					if a.Automations == nil || d.PromptBuf.Peek() != draft {
+						return
+					}
+					d.Submitting.Set(false)
+					if err != nil {
+						if d.Open.Peek() {
+							d.ValidationErr.Set(err.Error())
+						} else {
+							a.PostToast("Couldn’t save automation: " + err.Error())
 						}
-					})
-					return
+						return
+					}
+					if !sub.IsEdit && d.Open.Peek() && saved.ID != "" && a.currentSection() == apprail.SectionAutomations {
+						a.Automations.ShowAutomationsList()
+						a.Automations.PendingRecord = automations.RunKey{MachineID: sub.MachineID, AutomationID: saved.ID}
+					}
+					d.Open.Set(false)
+					a.InvalidateViews()
+				})
+				if err == nil {
+					if sub.IsEdit {
+						a.PostToast("Saved automation changes")
+					} else {
+						a.PostToast("Created automation")
+					}
+					a.refreshMachineAutomations(context.Background(), sub.MachineID)
 				}
-				if sub.IsEdit {
-					a.PostToast("Saved automation changes")
-				} else {
-					a.PostToast("Created scheduled automation")
-				}
-				a.refreshMachineAutomations(context.Background(), sub.MachineID)
 			}()
 		},
 		OnOpenSession: a.openAutomationRunSession,
 		OnOpenRunLink: a.openAutomationRunLink,
 	}
+}
+
+func (a *App) startManualAutomation(row automations.HostAutomationRow, sourceID string) {
+	s, key := a.Automations, row.Key()
+	if s == nil || s.BusyByKey[key] {
+		return
+	}
+	page, selected, previous := s.PageView, s.SelectedRowKey, s.SelectedRunID
+	epoch := a.autoProfileEpoch.Load()
+	s.BusyByKey[key] = true
+	a.InvalidateViews()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), machineActionTimeout)
+		defer cancel()
+		var run orcarpc.AutomationRunItem
+		err := a.withMachineClient(ctx, row.MachineID, func(callCtx context.Context, cl *orcarpc.Client) error {
+			var runErr error
+			if sourceID != "" {
+				run, runErr = cl.AutomationRerun(callCtx, row.Automation.ID, sourceID, row.ExpectedOwner())
+			} else {
+				run, runErr = cl.AutomationRunNow(callCtx, row.Automation.ID, row.ExpectedOwner())
+			}
+			return runErr
+		})
+		a.postUI(func() {
+			if row.MachineID == "" && epoch != a.autoProfileEpoch.Load() {
+				return
+			}
+			delete(s.BusyByKey, key)
+			defer a.InvalidateViews()
+			if err != nil {
+				a.PostToast("Couldn’t start automation: " + err.Error())
+				return
+			}
+			if s.FindRow(key) == nil || run.ID == "" || run.AutomationID != row.Automation.ID {
+				return
+			}
+			s.UpsertSingleRun(row.MachineID, run)
+			if a.currentSection() == apprail.SectionAutomations && s.PageView == page && s.SelectedRowKey == selected && s.SelectedRunID == previous && !s.Editor.Open.Peek() {
+				s.OpenRun(key, run.ID)
+			}
+			a.syncRemoteAutoRunFlagUI()
+		})
+		if err == nil {
+			a.refreshMachineAutomations(context.Background(), row.MachineID)
+		}
+	}()
 }
 
 func (a *App) openAutomationRunLink(machineID, workspaceID, link string) {
@@ -506,6 +546,10 @@ func (a *App) openAutomationRunLink(machineID, workspaceID, link string) {
 // (never passing a borrowed `withMachineClient` connection to `SetMachineClient`) and focuses the tab
 // as soon as `session.tabs.list` hydration settles.
 func (a *App) openAutomationRunSession(machineID string, auto orcarpc.AutomationItem, run orcarpc.AutomationRunItem) {
+	if auto.Bot != nil && run.ChatSessionID != nil {
+		a.openAutomationBot(machineID, auto.Bot.BotID, *run.ChatSessionID)
+		return
+	}
 	if run.WorkspaceID == nil || strings.TrimSpace(*run.WorkspaceID) == "" {
 		return
 	}
@@ -735,15 +779,16 @@ func (a *App) resumeAutomationTerminalRunOnClient(cl *orcarpc.Client, f *pending
 	// Hydrate the newly spawned/reused tab into `a.Layout` (which also invokes `tryFulfillPendingAutomationFocus`).
 	a.syncWorktreeSessionTabs(ctx, cl, target.workspaceID)
 
-	a.mu.Lock()
-	unfulfilled := a.pendingAutoFocus == f
-	if unfulfilled {
+	a.postUI(func() {
+		a.mu.Lock()
+		if a.pendingAutoFocus != f {
+			a.mu.Unlock()
+			return
+		}
 		a.pendingAutoFocus = nil
-	}
-	a.mu.Unlock()
-
-	if unfulfilled && handle != "" {
-		a.postUI(func() {
+		current := a.client == cl && a.activeMachineID == target.machineID
+		a.mu.Unlock()
+		if current && handle != "" && a.currentSection() == apprail.SectionWorkspaces && workspace.WorktreeIDsEqual(a.snapshot().ActiveWorktreeID, target.workspaceID) {
 			a.openAgentContent(&state.AgentItem{
 				MachineID:      target.machineID,
 				WorktreeID:     target.workspaceID,
@@ -751,6 +796,6 @@ func (a *App) resumeAutomationTerminalRunOnClient(cl *orcarpc.Client, f *pending
 				Provider:       target.agent,
 				Name:           tabTitle,
 			})
-		})
-	}
+		}
+	})
 }

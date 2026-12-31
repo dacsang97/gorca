@@ -81,6 +81,8 @@ type AutomationSelectorWire struct {
 }
 
 type AutomationUsageSummaryWire struct {
+	LastRunID        string   `json:"lastRunId,omitempty"`
+	LastRunErrorCode string   `json:"lastRunErrorCode,omitempty"`
 	KnownRuns        int      `json:"knownRuns"`
 	UnavailableRuns  int      `json:"unavailableRuns"`
 	InputTokens      int64    `json:"inputTokens"`
@@ -92,10 +94,18 @@ type AutomationUsageSummaryWire struct {
 	LastRunAt        *int64   `json:"lastRunAt,omitempty"`
 }
 
+type AutomationBotChatWire struct {
+	SessionID  string `json:"sessionId"`
+	Title      string `json:"title,omitempty"`
+	HomeIfGone bool   `json:"homeIfGone,omitempty"`
+}
+
 type AutomationBotWire struct {
-	BotID     string `json:"botId"`
-	RunsIn    string `json:"runsIn,omitempty"`
-	ResultsTo string `json:"resultsTo,omitempty"`
+	BotID       string                 `json:"botId"`
+	RunsIn      string                 `json:"runsIn,omitempty"`
+	ResultsTo   string                 `json:"resultsTo,omitempty"`
+	Chat        *AutomationBotChatWire `json:"chat,omitempty"`
+	LetBotReact *bool                  `json:"letBotReact,omitempty"`
 }
 
 type AutomationEventTriggerWire struct {
@@ -117,6 +127,7 @@ type AutomationItem struct {
 	RunContext            *AutomationRunContextWire    `json:"runContext,omitempty"`
 	Bot                   *AutomationBotWire           `json:"bot,omitempty"`
 	On                    []AutomationEventTriggerWire `json:"on,omitempty"`
+	Once                  json.RawMessage              `json:"once,omitempty"`
 	ProjectID             string                       `json:"projectId"`
 	ExecutionTargetType   string                       `json:"executionTargetType"`
 	ExecutionTargetID     string                       `json:"executionTargetId"`
@@ -149,33 +160,41 @@ type AutomationListEntry struct {
 	Automation *AutomationItem `json:"automation,omitempty"`
 }
 
+type AutomationRerunInfo struct {
+	SourceRunID   string `json:"sourceRunId"`
+	OriginalRunID string `json:"originalRunId"`
+}
+
 type AutomationRunItem struct {
-	ID                   string                     `json:"id"`
-	AutomationID         string                     `json:"automationId"`
-	Title                string                     `json:"title,omitempty"`
-	RunNumber            int                        `json:"runNumber,omitempty"`
-	ScheduledFor         int64                      `json:"scheduledFor"`
-	StartedAt            *int64                     `json:"startedAt,omitempty"`
-	DispatchedAt         *int64                     `json:"dispatchedAt,omitempty"`
-	LaunchedAt           *int64                     `json:"launchedAt,omitempty"`
-	Trigger              string                     `json:"trigger"`
-	Status               string                     `json:"status"`
-	OccurrenceCount      int                        `json:"occurrenceCount,omitempty"`
-	LastOccurrenceAt     *int64                     `json:"lastOccurrenceAt,omitempty"`
-	WorkspaceID          *string                    `json:"workspaceId,omitempty"`
-	WorkspaceDisplayName *string                    `json:"workspaceDisplayName,omitempty"`
-	SessionKind          string                     `json:"sessionKind,omitempty"`
-	ChatSessionID        *string                    `json:"chatSessionId,omitempty"`
-	TerminalSessionID    *string                    `json:"terminalSessionId,omitempty"`
-	TerminalPaneKey      *string                    `json:"terminalPaneKey,omitempty"`
-	TerminalPtyID        *string                    `json:"terminalPtyId,omitempty"`
-	Error                *string                    `json:"error,omitempty"`
-	ErrorCode            string                     `json:"errorCode,omitempty"`
-	SetupSkippedReason   string                     `json:"setupSkippedReason,omitempty"`
-	PrecheckResult       *AutomationPrecheckOutcome `json:"precheckResult,omitempty"`
-	OutputSnapshot       *AutomationOutputSnapshot  `json:"outputSnapshot,omitempty"`
-	Usage                *AutomationUsageInfo       `json:"usage,omitempty"`
-	CreatedAt            int64                      `json:"createdAt"`
+	ID                    string                     `json:"id"`
+	AutomationID          string                     `json:"automationId"`
+	Title                 string                     `json:"title,omitempty"`
+	RunNumber             int                        `json:"runNumber,omitempty"`
+	ScheduledFor          int64                      `json:"scheduledFor"`
+	ScheduledTimezone     string                     `json:"scheduledTimezone,omitempty"`
+	Rerun                 *AutomationRerunInfo       `json:"rerun,omitempty"`
+	StartedAt             *int64                     `json:"startedAt,omitempty"`
+	DispatchedAt          *int64                     `json:"dispatchedAt,omitempty"`
+	LaunchedAt            *int64                     `json:"launchedAt,omitempty"`
+	Trigger               string                     `json:"trigger"`
+	Status                string                     `json:"status"`
+	OccurrenceCount       int                        `json:"occurrenceCount,omitempty"`
+	LastOccurrenceAt      *int64                     `json:"lastOccurrenceAt,omitempty"`
+	WorkspaceID           *string                    `json:"workspaceId,omitempty"`
+	WorkspaceDisplayName  *string                    `json:"workspaceDisplayName,omitempty"`
+	SessionKind           string                     `json:"sessionKind,omitempty"`
+	ChatSessionID         *string                    `json:"chatSessionId,omitempty"`
+	TerminalSessionID     *string                    `json:"terminalSessionId,omitempty"`
+	TerminalPaneKey       *string                    `json:"terminalPaneKey,omitempty"`
+	TerminalPtyID         *string                    `json:"terminalPtyId,omitempty"`
+	Error                 *string                    `json:"error,omitempty"`
+	ErrorCode             string                     `json:"errorCode,omitempty"`
+	RetryableStartFailure bool                       `json:"retryableStartFailure,omitempty"`
+	SetupSkippedReason    string                     `json:"setupSkippedReason,omitempty"`
+	PrecheckResult        *AutomationPrecheckOutcome `json:"precheckResult,omitempty"`
+	OutputSnapshot        *AutomationOutputSnapshot  `json:"outputSnapshot,omitempty"`
+	Usage                 *AutomationUsageInfo       `json:"usage,omitempty"`
+	CreatedAt             int64                      `json:"createdAt"`
 }
 
 type AutomationListResponse struct {
@@ -204,19 +223,36 @@ func (c *Client) AutomationList(ctx context.Context) (AutomationListResponse, er
 	return out, err
 }
 
+// AutomationRunsPage lists previews for one automation, or the entire host
+// when automationID is empty. The cursor belongs to that exact scope.
+func (c *Client) AutomationRunsPage(ctx context.Context, automationID, cursor string, limit int, expectedOwner any) (AutomationRunsResponse, error) {
+	params := map[string]any{"preview": true}
+	if cursor != "" {
+		params["cursor"] = cursor
+	}
+	if expectedOwner != nil {
+		params["expectedOwner"] = expectedOwner
+	}
+	return c.automationRuns(ctx, params, automationID, limit)
+}
+
 func (c *Client) AutomationRuns(ctx context.Context, automationID, runID string, limit int, preview bool) (AutomationRunsResponse, error) {
 	params := map[string]any{}
-	if automationID != "" {
-		params["automationId"] = automationID
-	}
 	if runID != "" {
 		params["runId"] = runID
 	}
-	if limit > 0 {
-		params["limit"] = limit
-	}
 	if preview {
 		params["preview"] = true
+	}
+	return c.automationRuns(ctx, params, automationID, limit)
+}
+
+func (c *Client) automationRuns(ctx context.Context, params map[string]any, automationID string, limit int) (AutomationRunsResponse, error) {
+	if automationID != "" {
+		params["automationId"] = automationID
+	}
+	if limit > 0 {
+		params["limit"] = limit
 	}
 	var raw struct {
 		Runs       []AutomationRunItem `json:"runs"`
@@ -276,6 +312,18 @@ func (c *Client) AutomationRunNow(ctx context.Context, id string, expectedOwner 
 		Run AutomationRunItem `json:"run"`
 	}
 	err := c.Call(ctx, "automation.runNow", params, &res)
+	return res.Run, err
+}
+
+func (c *Client) AutomationRerun(ctx context.Context, automationID, runID string, expectedOwner any) (AutomationRunItem, error) {
+	params := map[string]any{"automationId": automationID, "runId": runID}
+	if expectedOwner != nil {
+		params["expectedOwner"] = expectedOwner
+	}
+	var res struct {
+		Run AutomationRunItem `json:"run"`
+	}
+	err := c.Call(ctx, "automation.rerun", params, &res)
 	return res.Run, err
 }
 

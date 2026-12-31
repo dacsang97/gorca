@@ -252,19 +252,6 @@ func (a *App) groupMachineID(groupID string) string {
 	return a.currentActiveMachineID()
 }
 
-func (a *App) automationMachineID(autoID string) string {
-	if autoID != "" && a.Bots != nil {
-		for _, b := range a.Bots.Bots {
-			for _, au := range a.Bots.Detail(b.ID).Automations {
-				if au.ID == autoID {
-					return b.MachineID
-				}
-			}
-		}
-	}
-	return a.currentActiveMachineID()
-}
-
 func (a *App) botMachineName(machineID string) string {
 	if machineID == "" {
 		return a.localMachineName()
@@ -1945,6 +1932,9 @@ func (a *App) renderBotSession(b bots.Bot, sess *chatpane.SessionState, pal them
 		})
 	}
 	cb.BotName = func() string { return bot().Name }
+	cb.OnOpenAutomationRun = func(automationID, runID string) {
+		a.openAutomationRecord(b.MachineID, automationID, runID)
+	}
 	cb.BotPurpose = func() string { return bot().Specialty }
 	cb.BotPicture = func() *ui.Bitmap { return bots.Picture(bot().Avatar) }
 	cb.Agents = func() []orcarpc.RegisteredAgent {

@@ -21,9 +21,8 @@ func resolveCurrentRun(s *State, row HostAutomationRow) *orcarpc.AutomationRunIt
 			return &run
 		}
 	}
-	if len(runs) > 0 {
-		run := runs[0]
-		return &run
+	if s.SelectedRunID == "" && len(runs) > 0 {
+		return &runs[0]
 	}
 	return nil
 }
@@ -36,27 +35,34 @@ func (v *view) currentRun() orcarpc.AutomationRunItem { return orZero(v.run.Get)
 // show while the list brought only its start.
 func (v *view) fetchFullRuns() {
 	s := v.s
-	type request struct{ machineID, automationID, runID string }
-	ui.Watch(func() request {
+	if v.cb.OnFetchFullRun == nil {
+		return
+	}
+	ui.Watch(func() RunKey {
 		s.Rev.Track()
+		if s.EffectivePageView() != "run" {
+			return RunKey{}
+		}
 		run := v.currentRun()
-		if s.EffectivePageView() != "run" || run.OutputSnapshot == nil || !run.OutputSnapshot.Truncated || s.FullRunFetched[run.ID] {
-			return request{}
+		if run.ID != "" && (run.OutputSnapshot == nil || !run.OutputSnapshot.Truncated) {
+			return RunKey{}
 		}
 		row := v.selected.Get()
-		return request{row.MachineID, row.Automation.ID, run.ID}
-	}, func(want, _ request) {
-		if want == (request{}) {
+		return RunKey{row.MachineID, row.Automation.ID, s.SelectedRunID}
+	}, func(want, _ RunKey) {
+		if want.RunID == "" || s.FullRunFetched[want] {
 			return
 		}
-		if s.FullRunFetched == nil {
-			s.FullRunFetched = make(map[string]bool)
-		}
-		s.FullRunFetched[want.runID] = true
-		if v.cb.OnFetchFullRun != nil {
-			v.cb.OnFetchFullRun(want.machineID, want.automationID, want.runID)
-		}
+		s.FullRunFetched[want] = true
+		v.cb.OnFetchFullRun(want.MachineID, want.AutomationID, want.RunID)
 	})
+}
+
+func (v *view) canRerun(run orcarpc.AutomationRunItem) bool {
+	if v.cb.OnRerun == nil || run.ID == "" || run.ErrorCode == "mailSenderNotConfirmed" {
+		return false
+	}
+	return run.Status == "dispatch_failed" || run.Status == "skipped_unavailable" || run.Status == "skipped_needs_interactive_auth"
 }
 
 func (v *view) runHeaderActions() {
@@ -106,13 +112,25 @@ func (v *view) runHeaderActions() {
 			if canOpen {
 				variant = uikit.BtnDefault
 			}
-			uikit.Button("Run Now", p, uikit.ButtonProps{
+			label := func() string {
+				if v.canRerun(run()) {
+					return "Rerun"
+				}
+				return "Run Now"
+			}
+			uikit.Button(label, p, uikit.ButtonProps{
 				Variant:  variant,
 				Size:     theme.SizeSM,
 				Icon:     icons.Play,
 				Loading:  busy,
 				Disabled: busy,
-			}).Key("run-again").OnClick(func() { v.runNow(row()) })
+			}).Key("run-again").OnClick(func() {
+				if v.canRerun(run()) {
+					v.cb.OnRerun(row(), run().ID)
+				} else {
+					v.runNow(row())
+				}
+			})
 		})
 	})
 	ui.Show(canOpen, func() {
@@ -128,7 +146,7 @@ func (v *view) runDetailsPage() {
 	p := v.p
 	ui.Show(v.hasRun, v.runDetails, func() {
 		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(32), style.Gap(8)).Children(func() {
-			ui.Text("Run not found").Style(style.FontSize(theme.FontBase), style.FontWeight(style.Weight(theme.WeightMedium)), style.TextColor(p.TextPrimary))
+			ui.Text("Loading run…").Style(style.FontSize(theme.FontBase), style.FontWeight(style.Weight(theme.WeightMedium)), style.TextColor(p.TextPrimary))
 			uikit.Button("Back to automation", p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeSM}).
 				Key("back-to-detail").OnClick(func() { v.change(func() { v.s.OpenDetail(v.s.SelectedRowKey) }) })
 		})
@@ -177,6 +195,9 @@ func (v *view) runDetails() {
 				ui.Show(func() bool { return CanOpenRunSession(run()) }, func() {
 					ui.Box().Style(style.Grow(1), style.MinWidth(0))
 					uikit.Button(func() string {
+						if row().Automation.Bot != nil {
+							return "Open bot chat"
+						}
 						if IsActiveRunStatus(run().Status) {
 							return "Open in Workspace"
 						}
@@ -192,6 +213,16 @@ func (v *view) runDetails() {
 				Style(style.FontSize(theme.FontSM+0.5), tnum, style.TextColor(p.TextMuted))
 		})
 
+		ui.Show(func() bool { return run().Rerun != nil }, func() {
+			uikit.Button("View source run", p, uikit.ButtonProps{Size: theme.SizeSM, Variant: uikit.BtnGhost, Icon: icons.Clock}).OnClick(func() {
+				if ref := run().Rerun; ref != nil {
+					v.openRun(ref.SourceRunID)
+				}
+			})
+		})
+		ui.Show(func() bool { return run().RetryableStartFailure }, func() {
+			ui.Text("The agent didn’t start. Scheduled runs can retry automatically while this schedule is enabled.").Style(style.FontSize(theme.FontSM), style.TextColor(p.TextSecondary))
+		})
 		// 2. Error / Setup-skipped / Precheck cards
 		failure := func() string {
 			if err := run().Error; err != nil {
@@ -224,7 +255,12 @@ func (v *view) runDetails() {
 
 func runMeta(row HostAutomationRow, run orcarpc.AutomationRunItem, names placeNames, showHost bool) string {
 	trigger := "Scheduled"
-	if run.Trigger == "manual" {
+	switch {
+	case run.Rerun != nil:
+		trigger = "Rerun for " + FormatTimestampFull(run.ScheduledFor)
+	case run.Trigger == "event":
+		trigger = "Event"
+	case run.Trigger == "manual":
 		trigger = "Manual trigger"
 	}
 	meta := []string{FormatTimestampFull(run.CreatedAt), AgentDisplayName(row.Automation.AgentID), trigger}
@@ -349,7 +385,12 @@ func (v *view) runOutput() {
 		case outputRunning:
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 				uikit.Spinner(14, p.Accent)
-				ui.Text("Agent is currently running. Click Open Session to stream live terminal or chat output.").Style(muted)
+				ui.Text(func() string {
+					if CanOpenRunSession(run()) {
+						return "Open the session to follow the agent’s live output."
+					}
+					return "Waiting for the agent to start…"
+				}).Style(muted)
 			})
 		default:
 			ui.Text("No output snapshot was captured for this run.").Style(muted)

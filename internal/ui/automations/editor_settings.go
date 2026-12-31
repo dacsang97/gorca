@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/icons"
@@ -42,7 +43,7 @@ func fixed(width float32, field func()) {
 }
 
 func (v *view) input(key string, value *ui.Signal[string], size theme.Size, label, placeholder string) {
-	uikit.Input(value, v.p, uikit.InputProps{Size: size, Placeholder: placeholder, Label: label}).Key(key)
+	uikit.Input(value, v.p, uikit.InputProps{Size: size, Placeholder: placeholder, Label: label, Disabled: v.s.Editor.Submitting.Get}).Key(key)
 }
 
 // choices are options that stay the same.
@@ -57,18 +58,55 @@ func (v *view) valueSelect(key string, value *ui.Signal[string], values []string
 		options[i] = uikit.Option[string]{Value: val, Label: label(val)}
 	}
 	uikit.Select(value, choices(options...), v.p, uikit.SelectProps[string]{
-		Size: theme.SizeSM, Block: true, Tabular: true,
+		Size: theme.SizeSM, Block: true, Tabular: true, Disabled: v.s.Editor.Submitting.Get,
 		Text: func() string { return label(value.Get()) },
 	}).Key(key)
 }
 
 func (v *view) settingsSidebar() {
-	p := v.p
-	v.settingsSection("AGENT", v.agentSettings)
+	d, p := &v.s.Editor, v.p
+	ui.Show(func() bool {
+		if d.IsEdit.Get() {
+			return false
+		}
+		if d.isBot() {
+			return true
+		}
+		for _, machine := range v.machines.Get() {
+			if len(machine.Bots) != 0 {
+				return true
+			}
+		}
+		return false
+	}, func() {
+		uikit.Segmented(d.DestinationIndex, []string{"Workspace", "Bot"}, p, uikit.SegmentedProps{
+			Size: theme.SizeSM, Block: true, LabelPrefix: "Run as ",
+			OnChange: func(index int) {
+				d.ValidationErr.Set("")
+				d.TemplateMenuOpen.Set(false)
+				if index == 0 && d.Preset.Peek() == "once" {
+					d.Preset.Set("daily")
+				}
+			},
+		}).Key("ed-destination")
+	})
+	v.hostSettings()
+	ui.Show(d.isBot, func() {
+		v.settingsSection("DESTINATION", v.botSettings)
+	}, func() {
+		v.settingsSection("AGENT", v.agentSettings)
+		theme.HDivider(p.Split)
+		v.settingsSection("WORKSPACE", v.workspaceSettings)
+	})
 	theme.HDivider(p.Split)
-	v.settingsSection("WORKSPACE", v.workspaceSettings)
-	theme.HDivider(p.Split)
-	v.settingsSection("SCHEDULE", v.scheduleSettings)
+	if d.fixedTrigger() {
+		v.settingsSection("TRIGGER", func() {
+			ui.Text(d.savedTriggerLabel()).Style(style.FontSize(theme.FontSM), style.TextColor(p.TextPrimary), style.Width(style.Fill))
+			v.editorHint("The saved trigger and its settings will be kept.")
+		})
+	} else {
+		v.settingsSection("SCHEDULE", v.scheduleSettings)
+	}
 	theme.HDivider(p.Split)
 	v.advancedSettings()
 }
@@ -81,7 +119,7 @@ func (v *view) agentSettings() {
 	}
 	name := func() string { return AgentDisplayName(d.AgentID.Get()) }
 	uikit.Select(d.AgentID, choices(agents...), p, uikit.SelectProps[string]{
-		Size: theme.SizeSM, Block: true, Text: name,
+		Size: theme.SizeSM, Block: true, Text: name, Disabled: d.Submitting.Get,
 		OnChange: func(agent string) {
 			if !SupportsStructuredChat(agent) {
 				d.SurfaceIndex.Set(0)
@@ -100,7 +138,7 @@ func (v *view) agentSettings() {
 				uikit.Option[string]{Value: "default", Label: "Default (prompt)"},
 				uikit.Option[string]{Value: "auto", Label: "Auto"},
 				uikit.Option[string]{Value: "bypassPermissions", Label: "Full access"},
-			), p, uikit.SelectProps[string]{Size: theme.SizeSM, Block: true, Text: func() string { return permissionModeLabel(d.PermissionMode.Get()) }}).
+			), p, uikit.SelectProps[string]{Size: theme.SizeSM, Block: true, Disabled: d.Submitting.Get, Text: func() string { return permissionModeLabel(d.PermissionMode.Get()) }}).
 				Key("ed-permissions")
 		})
 	}
@@ -114,10 +152,8 @@ func (v *view) agentSettings() {
 	})
 }
 
-func (v *view) workspaceSettings() {
+func (v *view) hostSettings() {
 	d, p := &v.s.Editor, v.p
-	machine := rx.DeriveDeep(func() MachineInfo { return findMachineInfo(v.machines.Get(), d.MachineID.Get()) })
-
 	ui.Show(func() bool { return len(v.machines.Get()) > 1 || d.MachineID.Get() != "" }, func() {
 		v.field("Host", func() {
 			uikit.Select(d.MachineID, func() []uikit.Option[string] {
@@ -129,13 +165,17 @@ func (v *view) workspaceSettings() {
 				}
 				return options
 			}, p, uikit.SelectProps[string]{
-				Size: theme.SizeSM, Block: true, Disabled: d.IsEdit.Get,
+				Size: theme.SizeSM, Block: true, Disabled: func() bool { return d.IsEdit.Get() || d.Submitting.Get() },
 				Text:     func() string { return lookupMachineName(v.machines.Get(), d.MachineID.Get()) },
 				OnChange: func(id string) { selectDraftMachine(d, id, v.machines.Get()) },
 			}).Key("ed-machine")
 		})
 	})
+}
 
+func (v *view) workspaceSettings() {
+	d, p := &v.s.Editor, v.p
+	machine := rx.DeriveDeep(func() MachineInfo { return findMachineInfo(v.machines.Get(), d.MachineID.Get()) })
 	uikit.Segmented(d.WorkspaceIndex, []string{"Existing space", "New worktree"}, p, uikit.SegmentedProps{Size: theme.SizeSM, Block: true}).Key("ed-wsmode")
 
 	ui.Show(func() bool { return d.WorkspaceIndex.Get() == 0 }, func() {
@@ -148,7 +188,7 @@ func (v *view) workspaceSettings() {
 				}
 				return options
 			}, p, uikit.SelectProps[string]{
-				Size: theme.SizeSM, Block: true,
+				Size: theme.SizeSM, Block: true, Disabled: d.Submitting.Get,
 				Text: func() string { return selectSpaceLabel(machine.Get().Spaces, d.WorkspaceID.Get()) },
 			}).Key("ed-space")
 		})
@@ -156,7 +196,7 @@ func (v *view) workspaceSettings() {
 			uikit.Select(d.ReuseSession, choices(
 				uikit.Option[bool]{Label: "Fresh each run"},
 				uikit.Option[bool]{Value: true, Label: "Reuse live session"},
-			), p, uikit.SelectProps[bool]{Size: theme.SizeSM, Block: true}).Key("ed-reuse")
+			), p, uikit.SelectProps[bool]{Size: theme.SizeSM, Block: true, Disabled: d.Submitting.Get}).Key("ed-reuse")
 		})
 	}, func() {
 		v.field("Project", func() {
@@ -168,7 +208,7 @@ func (v *view) workspaceSettings() {
 				}
 				return options
 			}, p, uikit.SelectProps[string]{
-				Size: theme.SizeSM, Block: true,
+				Size: theme.SizeSM, Block: true, Disabled: d.Submitting.Get,
 				Text: func() string { return selectProjectLabel(machine.Get().Projects, d.RepoID.Get()) },
 			}).Key("ed-repo")
 		})
@@ -254,22 +294,46 @@ func (v *view) scheduleSettings() {
 	// the keyboard and the field's own state.
 	form := func() string {
 		switch preset := d.Preset.Get(); preset {
-		case "hourly", "weekly", "custom":
+		case "hourly", "weekly", "custom", "once":
 			return preset
 		}
 		return "daily"
 	}
 	at := func(key string) { v.input(key, d.TimeHHMM, theme.SizeSM, "Time HH:MM", "09:00") }
+	ui.Watch(d.Preset.Get, func(preset, previous string) {
+		switch preset {
+		case "custom":
+			if d.CustomSchedule.Peek() == "" {
+				seed := ui.Untrack(func() string {
+					rule, _ := d.recurrence(previous)
+					return rule
+				})
+				d.CustomSchedule.Set(seed)
+			}
+		case "once":
+			if d.OnceDate.Peek() == "" {
+				if loc, err := time.LoadLocation(d.Timezone.Peek()); err == nil {
+					d.OnceDate.Set(time.Now().In(loc).AddDate(0, 0, 1).Format(time.DateOnly))
+				}
+			}
+		}
+	})
 
 	fieldRow(func() {
 		share(func() {
 			v.field("Repeats", func() {
-				options := make([]uikit.Option[string], len(schedulePresets))
+				options := make([]uikit.Option[string], len(schedulePresets)+1)
+				options[0] = uikit.Option[string]{Value: "once", Label: schedulePresetLabel("once")}
 				for i, preset := range schedulePresets {
-					options[i] = uikit.Option[string]{Value: preset, Label: schedulePresetLabel(preset)}
+					options[i+1] = uikit.Option[string]{Value: preset, Label: schedulePresetLabel(preset)}
 				}
-				uikit.Select(d.Preset, choices(options...), p, uikit.SelectProps[string]{
-					Size: theme.SizeSM, Block: true, Text: func() string { return schedulePresetLabel(d.Preset.Get()) },
+				uikit.Select(d.Preset, func() []uikit.Option[string] {
+					if d.isBot() && !d.IsEdit.Get() {
+						return options
+					}
+					return options[1:]
+				}, p, uikit.SelectProps[string]{
+					Size: theme.SizeSM, Block: true, Disabled: d.Submitting.Get, Text: func() string { return schedulePresetLabel(d.Preset.Get()) },
 				}).Key("ed-preset")
 			})
 		})
@@ -288,6 +352,16 @@ func (v *view) scheduleSettings() {
 	})
 	ui.DynamicOn(form, func(form string) {
 		switch form {
+		case "once":
+			fieldRow(func() {
+				share(func() {
+					v.field("Date", func() { v.input("ed-once-date", d.OnceDate, theme.SizeSM, "Date YYYY-MM-DD", "YYYY-MM-DD") })
+				})
+				fixed(88, func() { v.field("Time (24h)", func() { at("ed-once-time") }) })
+			})
+			v.editorHint("Runs once, then the host removes this automation.")
+		case "hourly":
+			v.field("Minute", func() { v.input("ed-minute", d.HourlyMinute, theme.SizeSM, "Minute of the hour", "00") })
 		case "weekly":
 			fieldRow(func() {
 				share(func() {
@@ -301,6 +375,7 @@ func (v *view) scheduleSettings() {
 			v.field("Cron or RRULE", func() {
 				v.input("ed-custom-sched", d.CustomSchedule, theme.SizeSM, "Cron or RRULE", "0 9 * * 1-5")
 			})
+			v.editorHint("Use five cron fields (minute, hour, day, month, weekday) or an hourly, daily or weekly RRULE.")
 		}
 	})
 
@@ -308,12 +383,15 @@ func (v *view) scheduleSettings() {
 		share(func() {
 			v.field("Timezone", func() { v.input("ed-tz", d.Timezone, theme.SizeSM, "IANA Timezone", "UTC") })
 		})
-		fixed(112, func() {
-			v.field("Grace", func() {
-				v.valueSelect("ed-grace", d.MissedRunGraceMinutes, []string{"15", "30", "60", "180", "720", "1440", "2880"}, MissedRunGraceOptionLabel)
+		ui.Show(func() bool { return d.Preset.Get() != "once" }, func() {
+			fixed(112, func() {
+				v.field("Missed-run grace", func() {
+					v.valueSelect("ed-grace", d.MissedRunGraceMinutes, []string{"15", "30", "60", "180", "720", "1440", "2880"}, MissedRunGraceOptionLabel)
+				})
 			})
 		})
 	})
+	v.schedulePreview()
 }
 
 func (v *view) advancedSettings() {
@@ -333,7 +411,7 @@ func (v *view) advancedSettings() {
 				}).Style(style.Width(13), style.Height(13), style.TextColor(p.TextMuted), style.NoShrink(true))
 				ui.Text("Advanced").Style(style.FontSize(theme.FontSM), style.FontWeight(style.Weight(theme.WeightMedium)), style.TextColor(p.TextSecondary), style.SingleLine(true), style.Grow(1))
 				ui.Show(func() bool {
-					return !d.AdvancedOpen.Get() && (filled(d.PrecheckCommand) || filled(d.Model) || filled(d.ExtraAgentArgs))
+					return !d.AdvancedOpen.Get() && (filled(d.PrecheckCommand) || (!d.isBot() && (filled(d.Model) || filled(d.ExtraAgentArgs))))
 				}, func() {
 					ui.Box().Style(style.Width(6), style.Height(6), style.Radius(theme.RadiusPill), style.Background(p.Accent), style.NoShrink(true))
 				})
@@ -348,17 +426,25 @@ func (v *view) advancedSettings() {
 			}
 		}
 		ui.Column().Style(style.Width(style.Fill), style.Gap(10), style.PaddingTop(2)).Children(func() {
-			text("ed-precheck", "Precheck command", "Precheck command", "git diff --quiet @{u}..HEAD || exit 0", d.PrecheckCommand)()
+			text("ed-precheck", "Precheck command", "Precheck command", "Optional shell command", d.PrecheckCommand)()
 			ui.Show(func() bool { return filled(d.PrecheckCommand) }, func() {
+				ui.Text(func() string {
+					if d.isBot() {
+						return "Runs in the bot’s home folder outside agent permissions. Exit 0 to start the bot."
+					}
+					return "Runs outside agent permissions. Exit 0 to start the agent."
+				}).Style(style.FontSize(theme.FontXS), style.TextColor(p.TextSecondary))
 				v.field("Precheck timeout", func() {
 					v.valueSelect("ed-precheck-timeout", d.PrecheckTimeoutSeconds, []string{"30", "60", "120", "300", "600"}, PrecheckTimeoutOptionLabel)
 				})
 			})
-			text("ed-model", "Model override", "Model", "Default agent model", d.Model)()
-			text("ed-extra", "Extra CLI arguments", "Extra agent args", "--effort high", d.ExtraAgentArgs)()
+			ui.Show(func() bool { return !d.isBot() }, func() {
+				text("ed-model", "Model override", "Model", "Default agent model", d.Model)()
+				text("ed-extra", "Extra CLI arguments", "Extra agent args", "--effort high", d.ExtraAgentArgs)()
+			})
 			fieldRow(func() {
 				share(text("ed-timeout", "Timeout (min)", "Run timeout minutes", "60", d.TimeoutMinutes))
-				ui.Show(func() bool { return d.WorkspaceIndex.Get() == 1 }, func() {
+				ui.Show(func() bool { return !d.isBot() && d.WorkspaceIndex.Get() == 1 }, func() {
 					share(text("ed-keep", "Keep worktrees", "Keep clean worktrees", "5", d.KeepWorkspaces))
 				})
 			})
@@ -410,6 +496,8 @@ func selectProjectLabel(projects []state.Project, id string) string {
 
 func schedulePresetLabel(preset string) string {
 	switch preset {
+	case "once":
+		return "Once"
 	case "weekdays":
 		return "Weekdays (Mon–Fri)"
 	case "hourly":

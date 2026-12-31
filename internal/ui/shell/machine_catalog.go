@@ -46,6 +46,9 @@ func catalogSpace(w orcarpc.WorktreeInfo, repoName string, cl *orcarpc.Client) s
 	if w.RepoName != "" {
 		repoName = w.RepoName
 	}
+	if w.AutomationID == "" && w.AutomationProvenance != nil && w.AutomationProvenance.Kind == "created-by-automation" {
+		w.AutomationID = w.AutomationProvenance.AutomationID
+	}
 	var botID string
 	if w.BotOwner != nil && !w.BotOwner.Released {
 		botID = w.BotOwner.BotID
@@ -273,8 +276,26 @@ func (a *App) refreshMachineCatalogs(ctx context.Context) {
 		next[m.ID] = m
 		order = append(order, m.ID)
 	}
+	var removed []string
+	for _, id := range a.machineOrder {
+		if _, ok := next[id]; !ok {
+			removed = append(removed, id)
+		}
+	}
 	a.machineOrder, a.machineCatalogs = order, next
 	a.mu.Unlock()
+	if len(removed) != 0 {
+		a.postUI(func() {
+			for _, id := range removed {
+				if a.Automations != nil && !a.automationHostKnown(id) {
+					a.Automations.RemoveMachine(id)
+					delete(a.autoCatalogApplied, id)
+				}
+			}
+			a.syncRemoteAutoRunFlagUI()
+			a.InvalidateViews()
+		})
+	}
 	a.InvalidateViews()
 
 	jobs := make(chan string)

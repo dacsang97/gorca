@@ -10,8 +10,9 @@ ORCA automations create --name "Weekday triage" --trigger "0 9 * * 1-5" --prompt
 ORCA automations create --name "Inbox digest" --trigger hourly --prompt "Summarize unread mail" --provider codex --workspace active --reuse-session --json
 ORCA automations edit <automationId> --trigger weekdays --time 09:30 --fresh-session --json
 ORCA automations run <automationId> --json
+ORCA automations rerun <automationId> --run <runId> --json
 ORCA automations runs --id <automationId> --json
-ORCA automations cancel-run <automationId> --run <runId> --json   # a run still shown as running; its agent keeps going
+ORCA automations cancel-run <automationId> --run <runId> --json
 ORCA automations remove <automationId> --json   # or: automations delete
 ```
 
@@ -22,6 +23,8 @@ Use `--precheck <command>` to run a shell command only before scheduled runs. Ex
 On `ORCA automations edit`, `--precheck <command>` keeps the saved timeout unless you also pass `--precheck-timeout`, and `--precheck-timeout <seconds>` alone retimes the saved command.
 
 **Run now** in Orca and `ORCA automations run <automationId>` intentionally bypass the precheck, so you can test the automation or override its scheduled condition.
+
+**Rerun** retries a finished run using its original time and event with the current automation settings. Like Run now, it bypasses scheduled prechecks. Inspect the first attempt for partial changes before repeating it. A scheduled agent that failed before launch can also retry automatically after 2, 5, 15 and 30 minutes while the same occurrence remains eligible.
 
 Use `--repo <selector>` for a new worktree per run, or `--workspace <selector>` / `--workspace-mode existing` for an existing Orca worktree. `--repo` and `--workspace` are mutually exclusive. Use `--reuse-session` only for existing-workspace automations; if the previous terminal is gone, Orca falls back to a fresh session. Prefer `--disabled` while testing setup.
 

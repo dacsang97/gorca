@@ -140,6 +140,50 @@ func setupAutomationTestServer(t *testing.T, runsPresence string) (*runtimeServe
 	return srv, repoDir
 }
 
+func TestAutomationRerunClaimsOriginalOccurrenceOnce(t *testing.T) {
+	srv, _ := setupAutomationTestServer(t, "absent")
+	ctx := context.Background()
+	source := AutomationRun{
+		ID: "source", AutomationID: "nightly", ScheduledFor: 1700000000000, ScheduledTimezone: "Asia/Ho_Chi_Minh",
+		CreatedAt: 1700000000000, Trigger: "event", Status: "dispatch_failed",
+		ExtraFields: map[string]json.RawMessage{"event": json.RawMessage(`{"source":"webhook","occurredAt":1700000000000}`)},
+	}
+	seedAutomationRecoveryRun(t, srv, ctx, Automation{ID: "nightly", Name: "Nightly", ProjectID: "repo-1", Timezone: "UTC"}, source)
+	call := func(raw string) (AutomationRun, string) {
+		res, err, _ := srv.automations.DispatchRPC(ctx, nil, localrpc.Request{Method: "automation.rerun", Params: json.RawMessage(raw)})
+		if err != nil {
+			return AutomationRun{}, err.Code
+		}
+		return res.(map[string]any)["run"].(AutomationRun), ""
+	}
+	if _, code := call(`{"automationId":"other","runId":"source"}`); code != "not_found" {
+		t.Fatalf("wrong automation accepted: %s", code)
+	}
+	run, code := call(`{"automationId":"nightly","runId":"source","clientWriteId":"one"}`)
+	if code != "" || run.ID == "" || run.ID == source.ID {
+		t.Fatalf("rerun: %+v, %s", run, code)
+	}
+	if _, code := call(`{"automationId":"nightly","runId":"source","clientWriteId":"two"}`); code != "conflict" {
+		t.Fatalf("acknowledged a different write without a receipt: %s", code)
+	}
+	if replay, code := call(`{"automationId":"nightly","runId":"source","clientWriteId":" one "}`); code != "" || replay.ID != run.ID {
+		t.Fatalf("write receipt lost: %+v, %s", replay, code)
+	}
+	if second, code := call(`{"automationId":"nightly","runId":"source"}`); code != "" || second.ID != run.ID {
+		t.Fatalf("duplicate dispatch: %+v, %s", second, code)
+	}
+	_, runs, err := loadAutomationSnapshotFromStore(ctx, srv.catalog.currentStore())
+	if err != nil || len(runs) != 2 {
+		t.Fatalf("history: %+v, %v", runs, err)
+	}
+	saved := loadAutomationRecoveryRun(t, srv, ctx, run.ID)
+	if saved.ScheduledFor != source.ScheduledFor || saved.ScheduledTimezone != source.ScheduledTimezone ||
+		rerunOrigin(saved).OriginalRunID != source.ID || saved.Trigger != "manual" || AutomationRunListedAt(saved) != saved.CreatedAt ||
+		!strings.Contains(string(saved.ExtraFields["event"]), "webhook") {
+		t.Fatalf("lost original occurrence: %+v", saved)
+	}
+}
+
 func TestAutomationStoreMigrationAbsentMetaAndOptionalDomainsPreserved(t *testing.T) {
 	srv, repoDir := setupAutomationTestServer(t, "absent")
 	ctx := context.Background()

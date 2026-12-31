@@ -1416,8 +1416,8 @@ func (s *runtimeServer) deliverBotRunResult(ctx context.Context, auto Automation
 		return run
 	}
 	trigger := "schedule"
-	if len(auto.On) > 0 {
-		trigger = "event"
+	if run.Trigger == "manual" || run.Trigger == "event" {
+		trigger = run.Trigger
 	}
 	sessionID := ""
 	if run.ChatSessionID != nil {
