@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"slices"
 	"strconv"
@@ -217,6 +218,10 @@ func (a *App) callBotRPCOn(ctx context.Context, machineID, method string, params
 		return err
 	}
 	err = a.callBotRPC(ctx, cl, method, params, out)
+	// After a lost response, another sample could start another run or consume a wait.
+	if method == "webhooks.sample" || method == "webhooks.reveal" {
+		return err
+	}
 	if err != nil && !isRPCError(err) && ctx.Err() == nil && !a.isActiveMachine(machineID) {
 		a.dropBotClient(machineID, cl)
 		if retryCl, retryErr := a.botClientFor(ctx, machineID); retryErr == nil {
@@ -1104,6 +1109,36 @@ func (a *App) botAgentModels(machineID, agent string) tabstrip.LauncherModels {
 	return a.agentModels(cl, agent)
 }
 
+func (a *App) copyHostWebhook(b bots.Bot, id, endpoint string, signingKey bool, visible func() bool, done func()) {
+	if a.CopyText == nil {
+		done()
+		a.PostToast("Clipboard unavailable.")
+		return
+	}
+	if !signingKey {
+		a.CopyText(endpoint)
+		done()
+		a.PostToast("Copied host webhook URL")
+		return
+	}
+	go func() {
+		var out struct{ Key, URL string }
+		err := a.botsCallFor(b.MachineID, botsConfirmTimeout, "webhooks.reveal", map[string]any{"hookId": id}, &out)
+		a.postUI(func() {
+			defer done()
+			if !visible() || !a.botOn(b.MachineID, b.ID) || a.Bots.SelectedID != b.ID {
+				return
+			}
+			if err != nil || out.URL != endpoint || out.Key == "" {
+				a.PostToast("Signing key not copied. Check that the hook is active and approve the request on the host.")
+				return
+			}
+			a.CopyText(out.Key)
+			a.PostToast("Copied host webhook signing key")
+		})
+	}()
+}
+
 func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 	upd := func(b bots.Bot, updates map[string]any) {
 		a.Bots.ActionError = ""
@@ -1163,6 +1198,28 @@ func (a *App) botsCallbacks(pal theme.Palette) bots.Callbacks {
 		},
 		RenderCloudWebhooksNotice: a.renderCloudWebhooksNotice,
 		RenderCloudWebhook:        a.renderCloudWebhook,
+		CopyWebhookValue:          a.copyHostWebhook,
+		CheckWebhook: func(b bots.Bot, hookID string, sample bool, finish func(string, error)) {
+			go func() {
+				method := "webhooks.check"
+				if sample {
+					method = "webhooks.sample"
+				}
+				var out struct {
+					Matched, Unmatched, Unknown int
+					State                       string
+				}
+				err := a.botsCallFor(b.MachineID, botsCallTimeout, method, map[string]any{"hookId": hookID}, &out)
+				a.postUI(func() {
+					message := fmt.Sprintf("Past calls: %d match · %d don’t match · %d unavailable", out.Matched, out.Unmatched, out.Unknown)
+					if sample {
+						message = "Sample call: " + out.State
+					}
+					finish(message, err)
+					a.InvalidateViews()
+				})
+			}()
+		},
 		LoadWebhookCalls: func(b bots.Bot, hookID string, finish func([]bots.HookCall, error)) {
 			if hookID == "" {
 				finish(nil, nil)

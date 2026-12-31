@@ -43,6 +43,9 @@ type EditorDraft struct {
 	setupApproval          *ui.Signal[setupApproval]
 	ReuseSession           *ui.Signal[bool]
 	Preset                 *ui.Signal[string]
+	events                 *ui.Signal[[]*draftEvent]
+	eventSerial            int
+	botPreset              string
 	OnceDate               *ui.Signal[string]
 	HourlyMinute           *ui.Signal[string]
 	TimeHHMM               *ui.Signal[string]
@@ -102,6 +105,7 @@ func NewEditorDraft() EditorDraft {
 		setupApproval:          ui.NewSignal(setupApproval{}),
 		ReuseSession:           ui.NewSignal(false),
 		Preset:                 ui.NewSignal(""),
+		events:                 ui.NewSignalFunc([]*draftEvent(nil), nil),
 		OnceDate:               ui.NewSignal(""),
 		HourlyMinute:           ui.NewSignal("00"),
 		TimeHHMM:               ui.NewSignal(""),
@@ -150,6 +154,8 @@ func (d *EditorDraft) reset() {
 	d.setupApproval.Set(setupApproval{})
 	d.ReuseSession.Set(false)
 	d.Preset.Set("")
+	d.events.Set(nil)
+	d.eventSerial, d.botPreset = 0, ""
 	d.OnceDate.Set("")
 	d.HourlyMinute.Set("00")
 	d.TimeHHMM.Set("")
@@ -299,6 +305,7 @@ func (s *State) OpenEditModal(row HostAutomationRow) {
 		d.RunsIn.Set(botRunsIn(a.Bot))
 		d.ResultsTo.Set(firstNonEmptyStr(a.Bot.ResultsTo, "chat"))
 		d.LetBotReact.Set(a.Bot.LetBotReact != nil && *a.Bot.LetBotReact)
+		d.loadEvents(a.On)
 	}
 	d.EditID = a.ID
 	d.ExpectedOwner = row.ExpectedOwner()
@@ -378,6 +385,9 @@ func BuildEditorSubmission(d *EditorDraft, mach MachineInfo) (EditorSubmission, 
 		return EditorSubmission{}, problem
 	}
 	if d.isBot() {
+		if problem := d.writeEvents(payload); problem != "" {
+			return EditorSubmission{}, problem
+		}
 		if problem := d.writeBotTarget(payload, mach, name, prompt); problem != "" {
 			return EditorSubmission{}, problem
 		}

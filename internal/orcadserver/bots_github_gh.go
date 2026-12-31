@@ -23,10 +23,11 @@ import (
 )
 
 type ghRequest struct {
-	Path    string            // a REST path ("repos/o/r/issues?..."), or "graphql"
-	Headers map[string]string // If-None-Match, If-Modified-Since
-	Query   string            // GraphQL query
-	Vars    map[string]any    // GraphQL variables
+	Path     string            // a REST path ("repos/o/r/issues?..."), or "graphql"
+	Headers  map[string]string // If-None-Match, If-Modified-Since
+	Query    string            // GraphQL query
+	Vars     map[string]any    // GraphQL variables
+	PostJSON []byte            // REST POST body, passed on stdin rather than in argv
 }
 
 type ghReply struct {
@@ -59,9 +60,15 @@ var ghAPI = func(ctx context.Context, dir string, req ghRequest) (ghReply, error
 			}
 		}
 	} else {
+		if req.PostJSON != nil {
+			args = append(args, "--method", "POST", "--input", "-")
+		}
 		args = append(args, req.Path)
 	}
 	cmd := ghCommand(ctx, args...)
+	if req.PostJSON != nil {
+		cmd.Stdin = bytes.NewReader(req.PostJSON)
+	}
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1", "GIT_CONFIG_NOSYSTEM=1", "GH_NO_UPDATE_NOTIFIER=1")
 	out, runErr := cmd.Output()
@@ -171,7 +178,7 @@ type githubState struct {
 	limiter ghLimiter
 
 	mu         sync.Mutex
-	login      string // the account gh acts as: the owner
+	owner      ghAuthor // the account gh acts as: the owner
 	loginAt    time.Time
 	loginErr   string
 	perms      map[string]ghPermEntry // "owner/repo\x00login" -> may it ask
@@ -206,32 +213,41 @@ func (s *runtimeServer) githubLogin(ctx context.Context) (string, string) {
 }
 
 func (s *runtimeServer) lookupGithubLogin(ctx context.Context, refresh bool) (string, string) {
+	owner, why := s.githubAccount(ctx, refresh)
+	return owner.Login, why
+}
+
+// A delivery needs the account's immutable ID as well as its login. A fresh lookup
+// must never treat a cached identity as proof that gh still acts as that owner.
+func (s *runtimeServer) githubAccount(ctx context.Context, refresh bool) (ghAuthor, string) {
 	g := s.ghState()
 	g.mu.Lock()
-	fresh := (g.login != "" && time.Since(g.loginAt) < ghLoginTTL) || (g.login == "" && !g.loginAt.IsZero() && time.Since(g.loginAt) < ghLoginRetry)
-	login, why := g.login, g.loginErr
+	owner, why := g.owner, g.loginErr
+	fresh := (owner.Login != "" && time.Since(g.loginAt) < ghLoginTTL) || (owner.Login == "" && !g.loginAt.IsZero() && time.Since(g.loginAt) < ghLoginRetry)
 	g.mu.Unlock()
 	if fresh && !refresh {
-		return login, why
+		return owner, why
 	}
 	r, err := s.ghCall(ctx, ghRequest{Path: "user"})
-	var u struct {
-		Login string `json:"login"`
-	}
+	var u ghAuthor
 	switch {
-	case err != nil && errors.Is(err, errGhRateLimited):
-		return login, why // keep what we knew
+	case errors.Is(err, errGhRateLimited):
+		if refresh {
+			return ghAuthor{}, errGhRateLimited.Error()
+		}
+		return owner, why
 	case err != nil:
-		login, why = "", "gh is missing or signed out on this computer: run `gh auth login`"
+		owner, why = ghAuthor{}, "gh is missing or signed out on this computer: run `gh auth login`"
 	case !ghJSON(r, &u) || !ghLoginText.MatchString(u.Login):
-		login, why = "", "gh is signed out on this computer: run `gh auth login`"
+		owner, why = ghAuthor{}, "gh is signed out on this computer: run `gh auth login`"
 	default:
-		login, why = strings.ToLower(u.Login), ""
+		u.Login = strings.ToLower(u.Login)
+		owner, why = u, ""
 	}
 	g.mu.Lock()
-	g.login, g.loginErr, g.loginAt = login, why, time.Now()
+	g.owner, g.loginErr, g.loginAt = owner, why, time.Now()
 	g.mu.Unlock()
-	return login, why
+	return owner, why
 }
 
 // githubMayAsk: login has write access or more to repo, by its collaborator permission, cached
@@ -245,18 +261,7 @@ func (s *runtimeServer) githubMayAsk(ctx context.Context, repo, login string) bo
 	if ok && time.Since(e.at) < ghPermissionTTL {
 		return e.allowed
 	}
-	allowed := false
-	r, err := s.ghCall(ctx, ghRequest{Path: "repos/" + repo + "/collaborators/" + login + "/permission"})
-	var p struct {
-		Permission string `json:"permission"`
-		RoleName   string `json:"role_name"`
-	}
-	if err == nil && ghJSON(r, &p) {
-		switch strings.ToLower(firstNonempty(p.RoleName, p.Permission)) {
-		case "admin", "maintain", "write":
-			allowed = true
-		}
-	}
+	allowed, err := s.githubWritePermission(ctx, repo, login)
 	if errors.Is(err, errGhRateLimited) {
 		return false // not cached: ask again once the limit passes
 	}
@@ -267,4 +272,16 @@ func (s *runtimeServer) githubMayAsk(ctx context.Context, repo, login string) bo
 	g.perms[key] = ghPermEntry{allowed: allowed, at: time.Now()}
 	g.mu.Unlock()
 	return allowed
+}
+
+func (s *runtimeServer) githubWritePermission(ctx context.Context, repo, login string) (bool, error) {
+	r, err := s.ghCall(ctx, ghRequest{Path: "repos/" + repo + "/collaborators/" + login + "/permission"})
+	var p struct {
+		Permission string `json:"permission"`
+		RoleName   string `json:"role_name"`
+	}
+	if err != nil || !ghJSON(r, &p) {
+		return false, err
+	}
+	return oneOf(strings.ToLower(firstNonempty(p.RoleName, p.Permission)), "admin", "maintain", "write"), nil
 }

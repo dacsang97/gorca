@@ -274,8 +274,10 @@ func (v *view) previewDraftSummary() string {
 	d := &v.s.Editor
 	var schedule string
 	switch {
-	case d.fixedTrigger() || d.Preset.Get() == "events":
+	case d.fixedTrigger():
 		schedule = d.savedTriggerLabel()
+	case d.Preset.Get() == "events":
+		schedule = d.eventSummary()
 	case d.Preset.Get() == "once":
 		schedule = "Once · " + d.OnceDate.Get() + " " + d.TimeHHMM.Get() + " " + d.Timezone.Get()
 	case d.Preset.Get() == "hourly":
@@ -289,7 +291,7 @@ func (v *view) previewDraftSummary() string {
 	}
 	if d.isBot() {
 		if d.hasEvents() && !d.fixedTrigger() && d.Preset.Get() != "events" {
-			schedule += "  ·  " + d.savedTriggerLabel()
+			schedule += "  ·  " + d.eventSummary()
 		}
 		bot := v.editorBot()
 		return schedule + "  ·  " + firstNonEmptyStr(bot.Name, bot.ID, "Select a bot")

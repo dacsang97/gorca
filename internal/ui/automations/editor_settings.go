@@ -84,8 +84,13 @@ func (v *view) settingsSidebar() {
 			OnChange: func(index int) {
 				d.ValidationErr.Set("")
 				d.TemplateMenuOpen.Set(false)
-				if index == 0 && d.Preset.Peek() == "once" {
-					d.Preset.Set("daily")
+				if index == 0 {
+					d.botPreset = d.Preset.Peek()
+					if d.botPreset == "once" || d.botPreset == "events" {
+						d.Preset.Set("daily")
+					}
+				} else if d.botPreset == "once" || d.botPreset == "events" {
+					d.Preset.Set(d.botPreset)
 				}
 			},
 		}).Key("ed-destination")
@@ -99,21 +104,19 @@ func (v *view) settingsSidebar() {
 		v.settingsSection("WORKSPACE", v.workspaceSettings)
 	})
 	theme.HDivider(p.Split)
-	if d.hasEvents() {
-		v.settingsSection("EVENTS", func() {
-			ui.Text(d.savedTriggerLabel()).Style(style.FontSize(theme.FontSM), style.TextColor(p.TextPrimary), style.Width(style.Fill))
-			v.botEventActions()
-		})
-		if !d.fixedTrigger() {
-			theme.HDivider(p.Split)
-		}
-	} else if d.fixedTrigger() {
+	if d.fixedTrigger() {
 		v.settingsSection("TRIGGER", func() {
 			ui.Text(d.savedTriggerLabel()).Style(style.FontSize(theme.FontSM), style.TextColor(p.TextPrimary), style.Width(style.Fill))
+			if len(d.original.On) > 0 {
+				v.botEventActions()
+			}
 		})
-	}
-	if !d.fixedTrigger() {
+	} else {
 		v.settingsSection("SCHEDULE", v.scheduleSettings)
+		ui.Show(d.isBot, func() {
+			theme.HDivider(p.Split)
+			v.settingsSection("EVENTS", v.eventSettings)
+		})
 	}
 	theme.HDivider(p.Split)
 	v.advancedSettings()
@@ -333,20 +336,18 @@ func (v *view) scheduleSettings() {
 	fieldRow(func() {
 		share(func() {
 			v.field("Repeats", func() {
-				options := make([]uikit.Option[string], len(schedulePresets)+1)
-				extra := "once"
-				if d.hasEvents() {
-					extra = "events"
-				}
-				options[0] = uikit.Option[string]{Value: extra, Label: schedulePresetLabel(extra)}
-				for i, preset := range schedulePresets {
-					options[i+1] = uikit.Option[string]{Value: preset, Label: schedulePresetLabel(preset)}
+				options := make([]uikit.Option[string], 0, len(schedulePresets)+2)
+				for _, preset := range append([]string{"once", "events"}, schedulePresets...) {
+					options = append(options, uikit.Option[string]{Value: preset, Label: schedulePresetLabel(preset)})
 				}
 				uikit.Select(d.Preset, func() []uikit.Option[string] {
-					if d.hasEvents() || (d.isBot() && !d.IsEdit.Get()) {
-						return options
+					if !d.isBot() {
+						return options[2:]
 					}
-					return options[1:]
+					if d.IsEdit.Get() {
+						return options[1:]
+					}
+					return options
 				}, p, uikit.SelectProps[string]{
 					Size: theme.SizeSM, Block: true, Disabled: d.Submitting.Get, Text: func() string { return schedulePresetLabel(d.Preset.Get()) },
 				}).Key("ed-preset")
@@ -374,7 +375,11 @@ func (v *view) scheduleSettings() {
 				})
 				fixed(88, func() { v.field("Time (24h)", func() { at("ed-once-time") }) })
 			})
-			v.editorHint("Runs once, then the host removes this automation.")
+			ui.Show(d.hasEvents, func() {
+				v.editorHint("Runs once, on the first matching event or at this time, whichever comes first.")
+			}, func() {
+				v.editorHint("Runs once, then the host removes this automation.")
+			})
 		case "hourly":
 			v.field("Minute", func() { v.input("ed-minute", d.HourlyMinute, theme.SizeSM, "Minute of the hour", "00") })
 		case "weekly":
@@ -408,9 +413,9 @@ func (v *view) scheduleSettings() {
 			})
 		})
 		v.schedulePreview()
-		if d.hasEvents() {
-			v.editorHint("Each event also starts a run.")
-		}
+		ui.Show(func() bool { return d.hasEvents() && d.Preset.Get() != "once" }, func() {
+			v.editorHint("Matching events also start runs. Choose “Only on events” to turn off the schedule.")
+		})
 	})
 }
 

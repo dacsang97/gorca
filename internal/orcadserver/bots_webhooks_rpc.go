@@ -399,7 +399,7 @@ func (s *runtimeServer) webhookPause(ctx context.Context, raw json.RawMessage, p
 	if p.Paused == nil {
 		return nil, botErr("invalid_argument", "Missing paused")
 	}
-	if err := s.editWebhookAutomation(ctx, row, func(a *Automation) bool { a.Enabled = !*p.Paused; return true }); err != nil {
+	if err := s.editWebhookAutomation(ctx, row, p, func(a *Automation) bool { a.Enabled = !*p.Paused; return true }); err != nil {
 		return nil, err
 	}
 	return s.webhookSummary(ctx, row), nil
@@ -412,7 +412,7 @@ func (s *runtimeServer) webhookDelete(ctx context.Context, raw json.RawMessage, 
 		return nil, err
 	}
 	deleted := false
-	err = s.editWebhookAutomation(ctx, row, func(a *Automation) bool {
+	err = s.editWebhookAutomation(ctx, row, p, func(a *Automation) bool {
 		if webhookOnlyStart(*a) {
 			deleted = true
 			return false
@@ -433,7 +433,7 @@ func (s *runtimeServer) webhookDelete(ctx context.Context, raw json.RawMessage, 
 var errWebhookOrphan = errors.New("webhook's automation is gone")
 
 // editWebhookAutomation changes the hook's automation; false from edit removes it.
-func (s *runtimeServer) editWebhookAutomation(ctx context.Context, row webhookRow, edit func(*Automation) bool) error {
+func (s *runtimeServer) editWebhookAutomation(ctx context.Context, row webhookRow, p webhookParams, edit func(*Automation) bool) error {
 	store := s.catalog.currentStore()
 	svc := s.ensureAutomations()
 	if store == nil || svc == nil {
@@ -447,8 +447,11 @@ func (s *runtimeServer) editWebhookAutomation(ctx context.Context, row webhookRo
 		for _, a := range autos {
 			if a.ID == row.AutomationID {
 				if w := a.webhookTrigger(); w != nil && w.hookID() == row.HookID {
+					if threadTarget(a) && strings.TrimSpace(p.CallerToolToken) != "" {
+						return nil, nil, false, false, botErr("forbidden", "Only the owner can change an automation that posts replies.")
+					}
 					found = true
-					a.UpdatedAt = time.Now().UnixMilli()
+					a.UpdatedAt = max(time.Now().UnixMilli(), a.UpdatedAt+1)
 					if !edit(&a) {
 						continue
 					}

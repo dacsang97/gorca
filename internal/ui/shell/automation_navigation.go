@@ -195,6 +195,9 @@ func (a *App) editAutomationInChat(row automations.HostAutomationRow) {
 		return
 	}
 	text := fmt.Sprintf("Help me edit automation %q. Show me its current triggers and ask what I want to change before saving.", row.Automation.ID)
+	if target.ResultsTo == "thread" {
+		text = fmt.Sprintf("Review automation %q with me. Show what triggers it and where replies are posted. Suggest changes only; I'll apply them in the automation editor.", row.Automation.ID)
+	}
 	if prev := a.Bots.Asks[target.BotID]; prev != "" {
 		text = prev + "\n" + text
 	}

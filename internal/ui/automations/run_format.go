@@ -13,6 +13,12 @@ import (
 func runOutcomeVisual(status, errorCode string, p theme.Palette) (label string, dotCol, textCol style.Color) {
 	switch status {
 	case "completed":
+		if errorCode == "resultDeliveryFailed" {
+			return "Reply failed", p.Warning, p.TextPrimary
+		}
+		if errorCode == "resultUnconfirmed" {
+			return "Reply unconfirmed", p.Warning, p.TextPrimary
+		}
 		return "Succeeded", p.Success, p.TextPrimary
 	case "pending":
 		return "Queued", p.Info, p.TextPrimary
@@ -85,6 +91,12 @@ func RunSessionActionLabel(run orcarpc.AutomationRunItem, compact bool) string {
 func RunStatusBadge(status, errorCode string) (string, uikit.Tone) {
 	switch status {
 	case "completed":
+		if errorCode == "resultDeliveryFailed" {
+			return "Reply failed", uikit.ToneWarning
+		}
+		if errorCode == "resultUnconfirmed" {
+			return "Reply unconfirmed", uikit.ToneWarning
+		}
 		return "Succeeded", uikit.ToneSuccess
 	case "pending":
 		return "Queued", uikit.ToneInfo

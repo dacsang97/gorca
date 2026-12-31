@@ -141,7 +141,7 @@ func (v *view) historySummary(entries *ui.Memo[[]CrossHostRunEntry], status *ui.
 				continue
 			}
 			slot := 0
-			if run.Status == "dispatch_failed" && run.ErrorCode != "runCancelled" {
+			if matchesOutcomeFilter(run, "failed") {
 				slot = 1
 			} else if run.Status != "completed" {
 				continue

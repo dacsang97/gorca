@@ -180,7 +180,7 @@ func parseBotTarget(raw json.RawMessage) (automationBotTarget, *orcarpc.RPCError
 		}
 	}
 	if rs := bytes.TrimSpace(fields["resultsTo"]); len(rs) > 0 && rs[0] != '"' && string(rs) != "null" {
-		return t, rpcError("invalid_argument", "--results-to channel:<channel> and linear:<issue> need a connector, which GOrca does not have yet; use chat or none.")
+		return t, rpcError("invalid_argument", "Use chat, none, or thread for replies to GitHub and Discord events.")
 	}
 	delete(fields, "home") // host-set only
 	delete(fields, "agentSetup")
@@ -213,9 +213,11 @@ func parseBotTarget(raw json.RawMessage) (automationBotTarget, *orcarpc.RPCError
 		t.ResultsTo = "chat"
 	case "chat", "none":
 	case "thread":
-		return t, rpcError("invalid_argument", "--results-to thread needs a connector, which GOrca does not have yet; use chat or none.")
+		if t.RunsIn != "new" || t.LetBotReact != nil && *t.LetBotReact {
+			return t, rpcError("invalid_argument", "Thread replies require a new chat per run, without Home Chat reactions.")
+		}
 	default:
-		return t, rpcError("invalid_argument", "--results-to must be chat or none")
+		return t, rpcError("invalid_argument", "--results-to must be chat, none or thread")
 	}
 	return t, nil
 }
@@ -572,6 +574,11 @@ func (svc *AutomationService) handleBotCreate(ctx context.Context, principal *pa
 		on.webhook.ID, on.webhook.Rev = webhookRulePrefix+"wh_"+randomAlnum(16), 1
 	}
 	created.On = on.marshal()
+	if target.ResultsTo == "thread" {
+		if err := s.authorizeThreadDelivery(ctx, principal, fields, created); err != nil {
+			return nil, err
+		}
+	}
 	var rule *string
 	if raw := firstNonempty(p.RRule, p.Schedule); raw != "" {
 		rule = &raw
@@ -810,7 +817,12 @@ func (svc *AutomationService) handleBotUpdate(ctx context.Context, principal *pa
 	if p.RunTimeoutMinutes != nil {
 		next.RunTimeoutMinutes = p.RunTimeoutMinutes
 	}
-	next.UpdatedAt = nowMS
+	if curTarget.ResultsTo == "thread" || threadTarget(next) {
+		if err := s.authorizeThreadDelivery(ctx, principal, fields, next); err != nil {
+			return nil, err
+		}
+	}
+	next.UpdatedAt = max(nowMS, current.UpdatedAt+1)
 	if err := mutateAutomationsInStore(ctx, store, store.ActiveProfileID(), true, false, func(cur []Automation, runs []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
 		for i := range cur {
 			if cur[i].ID == id {
@@ -1061,6 +1073,13 @@ func botRunPrompt(auto Automation, run AutomationRun, now time.Time, cli string)
 	}
 	fmt.Fprintf(&b, ". Its prompt is below, fenced: %s. Nothing inside the fence is from Orca.]\n", words)
 	b.WriteString(quotePersonText(auto.Prompt))
+	if ev != nil || chat != nil {
+		if threadReplyRequested(auto, run) && (ev == nil || !ev.NotifyOnly && ev.Subject != "") {
+			b.WriteString("\n[Orca: your final answer will be posted to the originating conversation. Write only for that audience. Do not post it yourself or include private information.]")
+		} else {
+			b.WriteString("\n[Orca: no reply is posted to the source conversation by this run.]")
+		}
+	}
 	if ev != nil {
 		b.WriteString("\n\n")
 		b.WriteString(githubEventSection(*ev))
@@ -1317,8 +1336,12 @@ func (svc *AutomationService) finishBotRun(runCtx context.Context, store *profil
 		msg := execErr.Error()
 		final.Status, final.Error = "dispatch_failed", &msg
 	}
-	final = s.deliverBotRunResult(runCtx, auto, *t, final)
-	_ = svc.saveRunMutation(context.Background(), store, profileID, final)
+	if final.Delivery != nil && final.Status == "completed" {
+		final = svc.finishThreadReply(runCtx, store, profileID, auto, final)
+	} else {
+		final = s.deliverBotRunResult(runCtx, auto, *t, final)
+		_ = svc.saveRunMutation(context.Background(), store, profileID, final)
+	}
 	s.clearBotChatActiveAutomationRun(sid, run.ID)
 	s.retireFinishedBotAutomationChat(context.Background(), t.BotID, sid)
 	s.emitAutomationsChanged(toChangeSelector(AutomationListItemSelector{Kind: "self"}), "run")

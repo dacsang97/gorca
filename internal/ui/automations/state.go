@@ -655,6 +655,10 @@ func rowLastActivityMS(r HostAutomationRow) int64 {
 	return r.Automation.UpdatedAt
 }
 
+func replyNeedsAttention(run *orcarpc.AutomationRunItem) bool {
+	return run != nil && (run.ErrorCode == "resultDeliveryFailed" || run.ErrorCode == "resultUnconfirmed")
+}
+
 func matchesOutcomeFilter(run *orcarpc.AutomationRunItem, filter string) bool {
 	if filter == "never" {
 		return run == nil
@@ -664,9 +668,9 @@ func matchesOutcomeFilter(run *orcarpc.AutomationRunItem, filter string) bool {
 	}
 	switch filter {
 	case "completed":
-		return run.Status == "completed"
+		return run.Status == "completed" && !replyNeedsAttention(run)
 	case "failed":
-		return run.Status == "dispatch_failed" && run.ErrorCode != "runCancelled"
+		return replyNeedsAttention(run) || run.Status == "dispatch_failed" && run.ErrorCode != "runCancelled"
 	case "cancelled":
 		return run.Status == "dispatch_failed" && run.ErrorCode == "runCancelled"
 	case "active":
@@ -688,7 +692,7 @@ func (s *State) HasAttention() bool {
 		if r.Selector.Kind == "orphan" {
 			return true
 		}
-		if r.LatestRun != nil && r.LatestRun.Status == "dispatch_failed" && r.LatestRun.ErrorCode != "runCancelled" {
+		if matchesOutcomeFilter(r.LatestRun, "failed") {
 			return true
 		}
 	}

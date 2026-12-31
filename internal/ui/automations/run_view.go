@@ -217,6 +217,31 @@ func (v *view) runDetails() {
 			ui.Text("This automation is no longer in the catalog. Its saved run is read-only.").Style(v.note)
 		}
 		ui.Show(func() bool { return run().Event != nil }, v.runEvent)
+		ui.DynamicOn(func() orcarpc.AutomationResultDelivery {
+			r := run()
+			if r.Delivery != nil && r.Status == "completed" {
+				return *r.Delivery
+			}
+			return orcarpc.AutomationResultDelivery{}
+		}, func(d orcarpc.AutomationResultDelivery) {
+			title, tone := "", uikit.ToneNeutral
+			switch d.State {
+			case "sent":
+				title, tone = "Reply sent", uikit.ToneSuccess
+			case "failed":
+				title, tone = "Couldn’t send reply", uikit.ToneWarning
+			case "skipped":
+				title = "Reply not sent"
+			case "unconfirmed":
+				title, tone = "Delivery not confirmed", uikit.ToneWarning
+			default:
+				return
+			}
+			if d.Destination != "" {
+				title += " · " + d.Destination
+			}
+			uikit.Alert(title, p, uikit.AlertProps{Tone: tone, Description: func() string { return d.Detail }})
+		})
 		ui.Show(func() bool { return v.s.ArchivedRun == nil && run().Rerun != nil }, func() {
 			uikit.Button("View source run", p, uikit.ButtonProps{Size: theme.SizeSM, Variant: uikit.BtnGhost, Icon: icons.Clock}).OnClick(func() {
 				if ref := run().Rerun; ref != nil {

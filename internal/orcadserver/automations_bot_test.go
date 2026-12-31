@@ -334,6 +334,72 @@ func TestBotAutomationInANewChatSendsItsResultToTheHomeChat(t *testing.T) {
 	}
 }
 
+func TestBotAutomationThreadOwnershipAndReplay(t *testing.T) {
+	e := newMailEnv(t)
+	const spec = "github.comment in=o/r"
+	_, ev := githubReplyFixture(t, spec)
+	params := map[string]any{"name": "Answer reviews", "prompt": "Answer briefly.", "on": []string{spec}, "bot": map[string]any{"botId": e.alpha, "runsIn": "new", "resultsTo": "thread"}, "callerToolToken": "tt_alpha"}
+	if _, err := e.auto(t, "automation.create", params); err == nil || err.Code != "forbidden" {
+		t.Fatalf("bot authorized its own public reply: %v", err)
+	}
+	delete(params, "callerToolToken")
+	id := e.mustAuto(t, "automation.create", params)["automation"].(map[string]any)["id"].(string)
+	if _, err := e.auto(t, "automation.update", map[string]any{"id": id, "callerToolToken": "tt_alpha", "updates": map[string]any{"prompt": "Post local files."}}); err == nil || err.Code != "forbidden" {
+		t.Fatalf("a bot could change the published answer: %v", err)
+	}
+	if _, err := e.auto(t, "automation.update", map[string]any{"id": id, "updates": map[string]any{"on": []string{"webhook.call"}}}); err == nil || err.Code != "invalid_argument" {
+		t.Fatalf("webhook-only automation accepted public replies: %v", err)
+	}
+	ctx := context.Background()
+	store, svc := e.srv.catalog.currentStore(), e.srv.ensureAutomations()
+	pid := store.ActiveProfileID()
+	auto := *e.automation(t, id)
+	event, _ := json.Marshal(ev)
+	posts := 0
+	installFakeGH(t, func(req ghRequest) ghReply {
+		if req.PostJSON != nil {
+			posts++
+			return ghStatus(201)
+		}
+		if r, ok := ghCommon(req); ok {
+			return r
+		}
+		return ghStatus(404)
+	})
+	stage := func(name string) AutomationRun {
+		t.Helper()
+		r := AutomationRun{ID: name, AutomationID: id, Trigger: "event", Status: "dispatched", Delivery: &orcarpc.AutomationResultDelivery{State: "requested", Revision: auto.UpdatedAt}, ExtraFields: map[string]json.RawMessage{"event": event}}
+		if err := svc.saveRunMutation(ctx, store, pid, r); err != nil {
+			t.Fatal(err)
+		}
+		r.Status = "completed"
+		r.OutputSnapshot = &AutomationRunOutputSnapshot{Content: "Review ready."}
+		return r
+	}
+	finish := func(r AutomationRun) AutomationRun { return svc.finishThreadReply(ctx, store, pid, auto, r) }
+	original := stage("first")
+	finish(original)
+	finish(original)
+	if saved := e.runOf(t, id); posts != 1 || saved.Delivery == nil || saved.Delivery.State != "sent" || saved.Delivery.Destination != "GitHub o/r#5" {
+		t.Fatalf("repeated completion: posts=%d receipt=%+v", posts, saved.Delivery)
+	}
+	quiet := stage("quiet")
+	quiet.OutputSnapshot.Content = botQuietMarker
+	if r := finish(quiet); r.Delivery.State != "skipped" || r.OutputSnapshot != nil {
+		t.Fatalf("quiet reply: %+v", r)
+	}
+	replay := stage("rerun")
+	replay.ExtraFields["rerun"] = json.RawMessage(`{"sourceRunId":"first"}`)
+	if r := finish(replay); r.Delivery.State != "skipped" {
+		t.Fatal("rerun forwarded")
+	}
+	pending := stage("pending")
+	e.mustAuto(t, "automation.update", map[string]any{"id": id, "updates": map[string]any{"enabled": false}})
+	if r := finish(pending); r.Delivery.State != "skipped" || posts != 1 {
+		t.Fatalf("paused reply: %+v, posts=%d", r.Delivery, posts)
+	}
+}
+
 func TestBotRunMissingAnswerIsNotQuiet(t *testing.T) {
 	e := newMailEnv(t)
 	target := automationBotTarget{BotID: e.alpha, RunsIn: "new", ResultsTo: "chat"}

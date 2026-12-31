@@ -71,7 +71,8 @@ func TestBotAutomationFlagsBecomeOrcasTarget(t *testing.T) {
 		{"--bot", "A", "--name", "x", "--prompt", "x", "--by", by},
 		{"--bot", "A", "--name", "x", "--prompt", "x", "--once", "--by", "tomorrow"},
 		{"--bot", "A", "--name", "x", "--prompt", "x", "--once", "--by", "2001-01-01T00:00:00Z"},
-		{"--bot", "A", "--name", "x", "--prompt", "x", "--on", "github.pr_merged in=o/r", "--trigger", "daily"},
+		{"--bot", "A", "--name", "x", "--prompt", "x", "--on", "webhook.call", "--results-to", "thread"},
+		{"--bot", "A", "--name", "x", "--prompt", "x", "--on", "discord.dm", "--results-to", "thread", "--runs-in", "chat"},
 		{"--name", "x", "--prompt", "x", "--provider", "claude", "--on", "github.pr_merged in=o/r"},
 		{"--name", "x", "--prompt", "x", "--provider", "claude", "--trigger", "daily", "--once"},
 	} {
@@ -136,6 +137,10 @@ func TestBotAutomationEditSendsTheWholeTarget(t *testing.T) {
 }
 
 func TestBotAutomationEditCombinesAndClearsTriggers(t *testing.T) {
+	created, createErr := prepareAutomation(t, nil, "automations", "create", "--bot", "Alpha", "--name", "Review", "--prompt", "Summarize", "--on", "github.pr_merged in=o/r", "--trigger", "daily", "--results-to", "thread")
+	if createErr != nil || created["rrule"] == nil || created["on"] == nil || created["bot"].(map[string]any)["resultsTo"] != "thread" || created["bot"].(map[string]any)["runsIn"] != "new" || created["runsInDefault"] != nil {
+		t.Fatalf("mixed creation: %+v %v", created, createErr)
+	}
 	edit := func(args ...string) map[string]any {
 		t.Helper()
 		pm, err := prepareAutomation(t, nil, append([]string{"automations", "edit", "a1"}, args...)...)

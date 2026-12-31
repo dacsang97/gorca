@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -484,10 +485,11 @@ func prepareAutomationsRuntimeParams(ctx context.Context, tr *cliTransport, key 
 	// --on (repeatable): rules the runtime parses and checks; a bot's automation only.
 	onSpecs := cliStringList(params["on"])
 	delete(params, "on")
-	_, hasTrigger := params["trigger"]
-	_, hasSchedule := params["schedule"]
-	if isCreate && len(onSpecs) > 0 && (hasTrigger || hasSchedule) {
-		return newCLIError("invalid_argument", "Create the bot automation with --on, then add a schedule with `"+InvokedCLICommandName()+" automations edit <id> --trigger <schedule>`.", nil)
+	if isCreate && strings.TrimSpace(stringValue(params["resultsTo"])) == "thread" && !slices.ContainsFunc(onSpecs, func(spec string) bool {
+		spec = strings.TrimSpace(spec)
+		return strings.HasPrefix(spec, "github.") || strings.HasPrefix(spec, "discord.")
+	}) {
+		return newCLIError("invalid_argument", "--results-to thread needs a GitHub or Discord event.", nil)
 	}
 	isBot, isWait, bErr := prepareBotAutomationFlags(ctx, tr, isCreate, params)
 	if bErr != nil {
@@ -962,17 +964,25 @@ func prepareBotAutomationFlags(ctx context.Context, tr *cliTransport, isCreate b
 	if hasResultsTo {
 		raw, _ := params["resultsTo"].(string)
 		switch raw = strings.TrimSpace(raw); {
-		case raw == "chat" || raw == "none":
+		case raw == "chat" || raw == "none" || raw == "thread":
 			target["resultsTo"] = raw
-		case raw == "thread" || strings.HasPrefix(raw, "channel:") || strings.HasPrefix(raw, "linear:"):
-			return false, false, newCLIError("invalid_argument", "--results-to "+raw+" needs a connector, which GOrca does not have yet; use chat or none.", nil)
+			if raw != "chat" {
+				delete(target, "letBotReact")
+			}
+			if raw == "thread" && isCreate && !hasRunsIn {
+				target["runsIn"] = "new"
+				delete(params, "runsInDefault")
+			}
 		default:
-			return false, false, newCLIError("invalid_argument", "--results-to must be chat or none", nil)
+			return false, false, newCLIError("invalid_argument", "--results-to must be chat, none or thread", nil)
 		}
 	} else if isCreate {
 		target["resultsTo"] = "chat"
 	}
 	delete(params, "resultsTo")
+	if target["resultsTo"] == "thread" && target["runsIn"] == "chat" {
+		return false, false, newCLIError("invalid_argument", "Use --runs-in new for replies to the source conversation.", nil)
+	}
 	if isCreate || hasRunsIn || hasResultsTo || hasBotAgentEdit(params) {
 		if err := prepareBotAgentSetup(ctx, tr, params, target); err != nil {
 			return false, false, err
@@ -1063,8 +1073,17 @@ func prepareWatchPRParams(ctx context.Context, tr *cliTransport, params map[stri
 			return newCLIError("invalid_argument", "--runs-in must be new, chat or chat:<id>", nil)
 		}
 	}
-	if raw, ok := params["resultsTo"].(string); ok && raw != "chat" && raw != "none" {
-		return newCLIError("invalid_argument", "--results-to must be chat or none", nil)
+	if raw, ok := params["resultsTo"].(string); ok {
+		switch raw {
+		case "chat", "none":
+		case "thread":
+			if params["runsIn"] == "chat" {
+				return newCLIError("invalid_argument", "Use --runs-in new for replies to the source conversation.", nil)
+			}
+			params["runsIn"] = "new"
+		default:
+			return newCLIError("invalid_argument", "--results-to must be chat, none or thread", nil)
+		}
 	}
 	if hasBotAgentEdit(params) {
 		target := map[string]any{"botId": params["bot"], "runsIn": params["runsIn"]}

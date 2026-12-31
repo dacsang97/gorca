@@ -21,10 +21,12 @@ func (a *App) checkAutomationEvents(row automations.HostAutomationRow, done func
 				var issue string
 				switch rule.Source {
 				case "github", "discord":
+					issue = "This host did not report a " + rule.Source + " connection."
 					for _, service := range status.Services {
 						if service.Source != rule.Source {
 							continue
 						}
+						issue = ""
 						if !service.SignedIn {
 							issue = "Connect Discord to receive messages."
 							if rule.Source == "github" {
@@ -35,9 +37,14 @@ func (a *App) checkAutomationEvents(row automations.HostAutomationRow, done func
 						}
 					}
 				case "webhook":
+					issue = "This webhook is missing from the bot’s connectors."
 					for _, hook := range status.Connectors {
-						if hook.Kind == "webhooks" && hook.Instance == strings.TrimPrefix(rule.ID, "wh-") && hook.State != "live" {
-							issue = "Webhook: " + strings.ReplaceAll(hook.State, "_", " ") + "."
+						if hook.Kind == "webhooks" && hook.Instance == strings.TrimPrefix(rule.ID, "wh-") {
+							issue = ""
+							if hook.State != "live" {
+								issue = "Webhook: " + strings.ReplaceAll(hook.State, "_", " ") + "."
+							}
+							break
 						}
 					}
 				}

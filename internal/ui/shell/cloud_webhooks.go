@@ -330,7 +330,7 @@ func (a *App) renderCloudWebhookView(id string, v cloudHookView) {
 	switch v.mode {
 	case "signed-out":
 		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-			ui.Text("Sign in to Orca Cloud to get this webhook’s URL.").Style(s.FontSize(theme.FontSM), s.TextColor(p.TextSecondary))
+			ui.Text("Sign in to Orca Cloud for a public webhook URL.").Style(s.FontSize(theme.FontSM), s.TextColor(p.TextSecondary))
 			ui.Row().Style(s.Width(s.Fill)).Children(func() {
 				uikit.Button("Sign in to Orca Cloud", p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeSM}).OnClick(func() {
 					if d := a.cloud; d != nil {

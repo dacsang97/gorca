@@ -101,7 +101,13 @@ func (v *view) botEventActions() {
 func (v *view) botActions(row func() HostAutomationRow) {
 	ui.Row().Style(style.Align(style.Center), style.Wrap(true), style.Gap(6)).Children(func() {
 		if v.cb.OnEditInChat != nil {
-			uikit.Button("Edit in chat", v.p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeSM, Icon: icons.MessageSquare}).OnClick(func() { v.cb.OnEditInChat(row()) })
+			label := func() string {
+				if b := row().Automation.Bot; b != nil && b.ResultsTo == "thread" {
+					return "Discuss in chat"
+				}
+				return "Edit in chat"
+			}
+			uikit.Button(label, v.p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeSM, Icon: icons.MessageSquare}).OnClick(func() { v.cb.OnEditInChat(row()) })
 		}
 		if v.cb.OnBotSettings != nil {
 			ui.Show(func() bool { return len(row().Automation.On) != 0 }, func() {

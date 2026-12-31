@@ -179,6 +179,22 @@ func (v *view) automationDetailPage() {
 			})
 		})
 
+		ui.Show(func() bool { return replyNeedsAttention(row().LatestRun) }, func() {
+			latest := latestRun(row)
+			uikit.Alert("Check reply delivery", p, uikit.AlertProps{
+				Tone: uikit.ToneWarning,
+				Description: func() string {
+					if d := latest().Delivery; d != nil && d.Detail != "" {
+						return d.Detail
+					}
+					return "The bot finished, but delivery was not confirmed."
+				},
+				Actions: func() {
+					uikit.Button("Inspect run", p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeSM}).OnClick(func() { v.openRun(latest().ID) })
+				},
+			})
+		})
+
 		// 3. Signature 3-Cell Run Health Strip (Last run | Next run | Est. spend)
 		v.healthStrip(ago, status)
 
@@ -607,6 +623,8 @@ func (v *view) executionCard(names *ui.Memo[placeNames]) {
 					return "Run history only"
 				case bot.RunsIn == "chat":
 					return "In the same chat"
+				case bot.ResultsTo == "thread":
+					return "Source conversation"
 				case bot.LetBotReact != nil && *bot.LetBotReact:
 					return "Home chat · bot can reply"
 				default:

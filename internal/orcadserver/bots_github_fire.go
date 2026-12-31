@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcad"
+	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
 // Not someone asking: GitHub's report about the pull request, or a run.
@@ -41,20 +42,24 @@ const (
 // githubRunEvent is the event a run started from, saved on the run (Orca's AutomationRunEvent,
 // with GOrca's asker and notifyOnly).
 type githubRunEvent struct {
-	TriggerID  string `json:"triggerId"`
-	Source     string `json:"source"`
-	Event      string `json:"event"`
-	Key        string `json:"key"`
-	Subject    string `json:"subject,omitempty"`
-	OccurredAt int64  `json:"occurredAt"`
-	Actor      string `json:"actor,omitempty"`
-	FromOwner  bool   `json:"fromOwner,omitempty"`
-	Place      string `json:"place,omitempty"`
-	URL        string `json:"url,omitempty"`
-	Title      string `json:"title,omitempty"`
-	Text       string `json:"text,omitempty"`
-	Asker      string `json:"asker,omitempty"` // owner, member, collaborator, other; "" for GitHub's own
-	NotifyOnly bool   `json:"notifyOnly,omitempty"`
+	TriggerID    string `json:"triggerId"`
+	Source       string `json:"source"`
+	Event        string `json:"event"`
+	Key          string `json:"key"`
+	Subject      string `json:"subject,omitempty"`
+	OccurredAt   int64  `json:"occurredAt"`
+	Actor        string `json:"actor,omitempty"`
+	ActorID      string `json:"actorId,omitempty"`
+	OwnerLogin   string `json:"ownerLogin,omitempty"`
+	OwnerID      int64  `json:"ownerId,omitempty"`
+	ReviewRootID int64  `json:"reviewRootId,omitempty"`
+	FromOwner    bool   `json:"fromOwner,omitempty"`
+	Place        string `json:"place,omitempty"`
+	URL          string `json:"url,omitempty"`
+	Title        string `json:"title,omitempty"`
+	Text         string `json:"text,omitempty"`
+	Asker        string `json:"asker,omitempty"` // owner, member, collaborator, other; "" for GitHub's own
+	NotifyOnly   bool   `json:"notifyOnly,omitempty"`
 }
 
 func (r AutomationRun) githubEvent() *githubRunEvent {
@@ -137,7 +142,7 @@ func (s *runtimeServer) githubAsker(ctx context.Context, b botRecord, ev ghEvent
 
 // fireGithubEvent starts the runs ev calls for.
 func (s *runtimeServer) fireGithubEvent(ctx context.Context, rules []ghRule, ev ghEvent) {
-	owner, _ := s.githubLogin(ctx)
+	owner := ev.Owner.Login
 	bots, err := s.normalizedBots(ctx)
 	if err != nil {
 		return
@@ -372,7 +377,8 @@ func (s *runtimeServer) claimGithubEvent(ctx context.Context, r ghRule, ev ghEve
 func (s *runtimeServer) startGithubRun(ctx context.Context, r ghRule, ev ghEvent, asker string, notifyOnly bool) {
 	evt := githubRunEvent{
 		TriggerID: r.trig.ID, Source: "github", Event: ev.Kind, Key: ev.Key, Subject: ev.Subject,
-		OccurredAt: ev.OccurredAt, Actor: ev.Actor, FromOwner: asker == "owner", Place: ev.Repo,
+		OccurredAt: ev.OccurredAt, Actor: ev.Actor, ActorID: ev.ActorID, FromOwner: asker == "owner", Place: ev.Repo,
+		OwnerLogin: ev.Owner.Login, OwnerID: ev.Owner.ID, ReviewRootID: ev.ReviewRootID,
 		URL: ev.URL, Title: ev.Title, Text: ev.Text, Asker: asker, NotifyOnly: notifyOnly,
 	}
 	if len(evt.Text) > 4096 {
@@ -481,6 +487,9 @@ func (s *runtimeServer) startBoundEventRun(ctx context.Context, target Automatio
 			ID: runID, AutomationID: auto.ID, Title: fmt.Sprintf("%s #%d", auto.Name, n),
 			ScheduledFor: now, Status: "pending", Trigger: "event", SessionKind: "chat", CreatedAt: now, RunNumber: n,
 			ExtraFields: map[string]json.RawMessage{"event": rawEvent},
+		}
+		if threadTarget(auto) && threadTarget(target) && auto.UpdatedAt == target.UpdatedAt && (run.githubEvent() != nil || run.discordEvent() != nil) {
+			run.Delivery = &orcarpc.AutomationResultDelivery{State: "requested", Revision: auto.UpdatedAt}
 		}
 		for i := range autos {
 			if autos[i].ID == auto.ID {

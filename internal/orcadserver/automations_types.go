@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"maps"
 	_ "time/tzdata" // Embedded IANA timezone database for pure-Go CGO_ENABLED=0 offline resolution.
+
+	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
 const (
@@ -361,41 +363,42 @@ type AutomationPrecheckResult struct {
 }
 
 type AutomationRun struct {
-	ID                    string                       `json:"id"`
-	AutomationID          string                       `json:"automationId"`
-	RunContext            *WorkspaceRunContext         `json:"runContext,omitempty"`
-	SourceContext         json.RawMessage              `json:"sourceContext,omitempty"`
-	Title                 string                       `json:"title"`
-	ScheduledFor          int64                        `json:"scheduledFor"`
-	ScheduledTimezone     string                       `json:"scheduledTimezone,omitempty"`
-	Status                string                       `json:"status"`
-	Trigger               string                       `json:"trigger"`
-	WorkspaceID           *string                      `json:"workspaceId"`
-	WorkspaceDisplayName  *string                      `json:"workspaceDisplayName,omitempty"`
-	SessionKind           string                       `json:"sessionKind"`
-	ChatSessionID         *string                      `json:"chatSessionId"`
-	ChatTurnID            string                       `json:"chatTurnId,omitempty"`
-	TerminalSessionID     *string                      `json:"terminalSessionId"`
-	TerminalPaneKey       *string                      `json:"terminalPaneKey"`
-	TerminalPtyID         *string                      `json:"terminalPtyId"`
-	TerminalResumed       bool                         `json:"terminalResumed,omitempty"`
-	OutputSnapshot        *AutomationRunOutputSnapshot `json:"outputSnapshot"`
-	PrecheckResult        *AutomationPrecheckResult    `json:"precheckResult"`
-	Usage                 *AutomationRunUsage          `json:"usage"`
-	Error                 *string                      `json:"error"`
-	ErrorCode             string                       `json:"errorCode,omitempty"`
-	ErrorParams           map[string]any               `json:"errorParams,omitempty"`
-	StartedAt             *int64                       `json:"startedAt"`
-	DispatchedAt          *int64                       `json:"dispatchedAt"`
-	LaunchedAt            *int64                       `json:"launchedAt,omitempty"`
-	NotStarted            bool                         `json:"notStarted,omitempty"`
-	RetryableStartFailure bool                         `json:"retryableStartFailure,omitempty"`
-	CreatedAt             int64                        `json:"createdAt"`
-	RunNumber             int                          `json:"runNumber,omitempty"`
-	OccurrenceCount       int                          `json:"occurrenceCount,omitempty"`
-	LastOccurrenceAt      *int64                       `json:"lastOccurrenceAt,omitempty"`
-	SetupSkippedReason    string                       `json:"setupSkippedReason,omitempty"`
-	SetupSkippedContent   *SetupTrustMismatch          `json:"setupSkippedContent,omitempty"`
+	Delivery              *orcarpc.AutomationResultDelivery `json:"delivery,omitempty"`
+	ID                    string                            `json:"id"`
+	AutomationID          string                            `json:"automationId"`
+	RunContext            *WorkspaceRunContext              `json:"runContext,omitempty"`
+	SourceContext         json.RawMessage                   `json:"sourceContext,omitempty"`
+	Title                 string                            `json:"title"`
+	ScheduledFor          int64                             `json:"scheduledFor"`
+	ScheduledTimezone     string                            `json:"scheduledTimezone,omitempty"`
+	Status                string                            `json:"status"`
+	Trigger               string                            `json:"trigger"`
+	WorkspaceID           *string                           `json:"workspaceId"`
+	WorkspaceDisplayName  *string                           `json:"workspaceDisplayName,omitempty"`
+	SessionKind           string                            `json:"sessionKind"`
+	ChatSessionID         *string                           `json:"chatSessionId"`
+	ChatTurnID            string                            `json:"chatTurnId,omitempty"`
+	TerminalSessionID     *string                           `json:"terminalSessionId"`
+	TerminalPaneKey       *string                           `json:"terminalPaneKey"`
+	TerminalPtyID         *string                           `json:"terminalPtyId"`
+	TerminalResumed       bool                              `json:"terminalResumed,omitempty"`
+	OutputSnapshot        *AutomationRunOutputSnapshot      `json:"outputSnapshot"`
+	PrecheckResult        *AutomationPrecheckResult         `json:"precheckResult"`
+	Usage                 *AutomationRunUsage               `json:"usage"`
+	Error                 *string                           `json:"error"`
+	ErrorCode             string                            `json:"errorCode,omitempty"`
+	ErrorParams           map[string]any                    `json:"errorParams,omitempty"`
+	StartedAt             *int64                            `json:"startedAt"`
+	DispatchedAt          *int64                            `json:"dispatchedAt"`
+	LaunchedAt            *int64                            `json:"launchedAt,omitempty"`
+	NotStarted            bool                              `json:"notStarted,omitempty"`
+	RetryableStartFailure bool                              `json:"retryableStartFailure,omitempty"`
+	CreatedAt             int64                             `json:"createdAt"`
+	RunNumber             int                               `json:"runNumber,omitempty"`
+	OccurrenceCount       int                               `json:"occurrenceCount,omitempty"`
+	LastOccurrenceAt      *int64                            `json:"lastOccurrenceAt,omitempty"`
+	SetupSkippedReason    string                            `json:"setupSkippedReason,omitempty"`
+	SetupSkippedContent   *SetupTrustMismatch               `json:"setupSkippedContent,omitempty"`
 
 	ExtraFields map[string]json.RawMessage `json:"-"`
 }
@@ -403,7 +406,8 @@ type AutomationRun struct {
 type automationRunWireAlias AutomationRun
 
 var knownAutomationRunJSONKeys = map[string]bool{
-	"id": true, "automationId": true, "runContext": true, "sourceContext": true, "title": true,
+	"delivery": true,
+	"id":       true, "automationId": true, "runContext": true, "sourceContext": true, "title": true,
 	"scheduledFor": true, "scheduledTimezone": true, "status": true, "trigger": true, "workspaceId": true,
 	"workspaceDisplayName": true, "sessionKind": true, "chatSessionId": true, "chatTurnId": true,
 	"terminalSessionId": true, "terminalPaneKey": true, "terminalPtyId": true, "terminalResumed": true,

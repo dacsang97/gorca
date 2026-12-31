@@ -18,7 +18,7 @@ import (
 )
 
 func (d *EditorDraft) hasEvents() bool {
-	return d.original != nil && d.original.Bot != nil && len(d.original.On) > 0
+	return d.isBot() && len(d.events.Get()) > 0
 }
 
 // Only a saved wait has a fixed trigger: its deadline and first event race
@@ -67,7 +67,7 @@ func (d *EditorDraft) loadSchedule(raw string) {
 	if d.fixedTrigger() {
 		return
 	}
-	eventsOnly := d.hasEvents() && IsEventOnlyAutomation(*d.original)
+	eventsOnly := d.original != nil && IsEventOnlyAutomation(*d.original)
 	if eventsOnly {
 		raw = "" // Seed new schedule controls, not the sentinel's midnight.
 	}
@@ -204,17 +204,17 @@ func (d *EditorDraft) schedule() draftSchedule {
 }
 
 func (d *EditorDraft) writeSchedule(payload map[string]any) string {
-	// Never send the lossy event summary as `on`: that would replace filters
-	// and bump a webhook's revision.
 	if d.fixedTrigger() {
 		return ""
 	}
-	wasEventsOnly := d.hasEvents() && IsEventOnlyAutomation(*d.original)
+	wasEventsOnly := d.original != nil && IsEventOnlyAutomation(*d.original)
 	if d.Preset.Get() == "events" {
 		if !d.hasEvents() {
 			return "Choose a schedule or add an event first."
 		}
-		if !wasEventsOnly {
+		// A new bot without a schedule is event-only by default. On edit
+		// the far-future anchor explicitly retires an existing schedule.
+		if d.original != nil && !wasEventsOnly {
 			payload["rrule"] = "FREQ=DAILY;BYHOUR=0;BYMINUTE=0"
 			payload["dtstart"] = eventOnlySentinelMS
 		}

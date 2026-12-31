@@ -89,7 +89,11 @@ func (svc *AutomationService) handleWatchPR(ctx context.Context, principal *pair
 		"once": map[string]any{"by": by}, "bot": target, "watchPr": pr,
 	}
 	if rawString(f["runsIn"]) == "" {
-		create["runsInDefault"] = true
+		if target["resultsTo"] == "thread" {
+			target["runsIn"] = "new"
+		} else {
+			create["runsInDefault"] = true
+		}
 	}
 	for _, k := range []string{"callerToolToken", "callerInAgentSession", "callerTerminal", "callerTerminalToken", "item"} {
 		if v, ok := f[k]; ok {
@@ -131,7 +135,7 @@ func (svc *AutomationService) handleTriggerOptions(ctx context.Context, raw json
 	const webhookHelp = "  webhook.call  Start a run when a signed request reaches the webhook URL. Use X-Orca-Signature, or X-Orca-Key when allowed on loopback.\n" +
 		"  where=\"<field path = value>\"  Match a JSON field. Use contains= for text and pick= to select fields for the run.\n"
 	const discordHelp = "  discord.mentioned  Start a run when someone on your Who can ask list mentions you, or replies to you, in a server you answer in. in=<server id,...> narrows it; contains=\"<text>\" matches text (any case).\n" +
-		"  discord.dm  Start a run when someone on your Who can ask list sends you a direct message. Nothing is posted back to Discord for the run; the same message also reaches your Discord chat.\n"
+		"  discord.dm  Start a run on a direct message from someone on your Who can ask list. With --results-to thread, the automation replies instead of the normal Discord chat.\n"
 	switch {
 	case p.Source == "webhook" || p.Source == "webhooks":
 		b.WriteString(webhookHelp)
@@ -165,6 +169,7 @@ func (svc *AutomationService) handleTriggerOptions(ctx context.Context, raw json
 		b.WriteString("  contains=\"<text>\"  only when the text contains this (any case)\n")
 		b.WriteString("  from=<@login,...>  only these people; from=me on github.pr_opened: pull requests your owner opens\n")
 		b.WriteString("  except=<@login,...>  never these people\n")
+		b.WriteString("  --results-to thread  Owner only: reply on the original issue, pull request or review thread as the signed-in GitHub account. No posts for workflows, deadlines or manual runs.\n")
 		b.WriteString("  Who: GitHub's own reports (CI, conflicts, merges, closes, runs) always count. Someone's comment, review or issue starts a run only if they are on your Who can ask list or have write access to the repository; your owner's own actions don't (you act as them through gh), except on a pull request you watch. Anyone else's does nothing (in tell-owner mode, Orca leaves your owner a note; you are not woken). On a pull request you watch, your owner's own review or comment does wake you, unless it carries your marker or came while that watch's run was under way.\n")
 		b.WriteString(svc.s.botCLIText("  To follow one pull request's next step, use `orca automations watch-pr <owner/repo#n> --bot <you> --prompt '...'` instead of writing these rules by hand.\n"))
 	}

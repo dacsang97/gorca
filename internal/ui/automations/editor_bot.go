@@ -43,6 +43,9 @@ func (d *EditorDraft) writeBotTarget(payload map[string]any, m MachineInfo, name
 		return "Select a bot on this host."
 	}
 	runsIn, results, react := d.RunsIn.Get(), d.ResultsTo.Get(), d.LetBotReact.Get()
+	if results == "thread" && (runsIn != "new" || !d.canReplyToEvent()) {
+		return "Choose a GitHub or Discord event and a new chat per run, or change where results go."
+	}
 	setup, problem := d.botAgentSetup()
 	if problem != "" {
 		return problem
@@ -59,7 +62,7 @@ func (d *EditorDraft) writeBotTarget(payload map[string]any, m MachineInfo, name
 			return ""
 		}
 	}
-	if results != "chat" && results != "none" {
+	if results != "chat" && results != "none" && results != "thread" {
 		return "Select where to send the results."
 	}
 	target := map[string]any{"botId": id, "runsIn": runsIn, "resultsTo": results}
@@ -153,6 +156,9 @@ func (v *view) botSettings() {
 			OnChange: func(runsIn string) {
 				if runsIn != "new" {
 					d.setBotAgent(nil)
+					if d.ResultsTo.Get() == "thread" {
+						d.ResultsTo.Set("chat")
+					}
 				}
 			},
 		}).Key("ed-runs-in")
@@ -160,10 +166,22 @@ func (v *view) botSettings() {
 	v.botAgentSettings()
 	ui.Show(func() bool { return d.RunsIn.Get() == "new" }, func() {
 		v.field("Send results to", func() {
-			uikit.Select(d.ResultsTo, choices(
-				uikit.Option[string]{Value: "chat", Label: "Home Chat"},
-				uikit.Option[string]{Value: "none", Label: "Don’t forward results"},
-			), p, uikit.SelectProps[string]{Size: theme.SizeSM, Block: true, Disabled: d.Submitting.Get}).Key("ed-results-to")
+			uikit.Select(d.ResultsTo, func() []uikit.Option[string] {
+				options := []uikit.Option[string]{{Value: "chat", Label: "Home Chat"}, {Value: "none", Label: "Run history only"}}
+				if d.canReplyToEvent() || d.ResultsTo.Get() == "thread" {
+					options = append(options, uikit.Option[string]{Value: "thread", Label: "Reply to the source conversation"})
+				}
+				return options
+			}, p, uikit.SelectProps[string]{Size: theme.SizeSM, Block: true, Disabled: d.Submitting.Get}).Key("ed-results-to")
+		})
+		ui.Show(func() bool { return d.ResultsTo.Get() == "thread" }, func() {
+			ui.DynamicOn(d.canReplyToEvent, func(available bool) {
+				if !available {
+					v.editorHint("Add a GitHub or Discord event, or choose another destination.")
+					return
+				}
+				v.editorHint("Posts the final answer as your GitHub account or Discord bot. Scheduled, manual and webhook runs stay private.")
+			})
 		})
 		ui.Show(func() bool { return d.ResultsTo.Get() == "chat" }, func() {
 			ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center)).Children(func() {

@@ -412,7 +412,14 @@ func parseAutomationOn(raw json.RawMessage) (onRules, *orcarpc.RPCError) {
 	return out, nil
 }
 
-// githubTriggersOf is a saved automation's rules (already checked when saved).
+// ValidateAutomationOn gives the native editor the daemon's event grammar.
+func ValidateAutomationOn(raw json.RawMessage) string {
+	if _, err := parseAutomationOn(raw); err != nil {
+		return err.Message
+	}
+	return ""
+}
+
 func (a Automation) githubTriggers() []githubTrigger {
 	if !rawJSONEventsSet(a.On) {
 		return nil

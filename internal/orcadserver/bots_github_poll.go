@@ -36,27 +36,30 @@ const (
 
 // ghEvent is one thing that happened on GitHub, as a rule matches it.
 type ghEvent struct {
-	Kind       string
-	Key        string // the event's own id; one run per (rule, key)
-	Repo       string
-	Subject    string // owner/repo#n, when it is on one
-	Actor      string // GitHub login, lower case; "" for GitHub's own reports
-	ActorID    string // GitHub's numeric user id: what Who can ask matches
-	URL        string
-	Title      string
-	Text       string
-	Label      string
-	RunID      string
-	HeadSHA    string
-	IsDraft    bool
-	OccurredAt int64
+	Kind         string
+	Key          string // the event's own id; one run per (rule, key)
+	Repo         string
+	Subject      string   // owner/repo#n, when it is on one
+	Actor        string   // GitHub login, lower case; "" for GitHub's own reports
+	ActorID      string   // GitHub's numeric user id: what Who can ask matches
+	Owner        ghAuthor // gh identity used to admit this event
+	ReviewRootID int64    // REST replies require the top-level review comment, not a reply
+	URL          string
+	Title        string
+	Text         string
+	Label        string
+	RunID        string
+	HeadSHA      string
+	IsDraft      bool
+	OccurredAt   int64
 }
 
 // ghRule is one rule of one automation, with its bot.
 type ghRule struct {
-	auto  Automation
-	trig  githubTrigger
-	botID string
+	auto        Automation
+	trig        githubTrigger
+	botID       string
+	threadReply bool
 }
 
 // githubRules are the rules that may start a run now: enabled automations of unpaused bots.
@@ -86,7 +89,7 @@ func (s *runtimeServer) githubRules(ctx context.Context) []ghRule {
 			continue
 		}
 		for _, tr := range a.githubTriggers() {
-			out = append(out, ghRule{auto: a, trig: tr, botID: t.BotID})
+			out = append(out, ghRule{auto: a, trig: tr, botID: t.BotID, threadReply: t.ResultsTo == "thread"})
 		}
 	}
 	return out
@@ -174,13 +177,28 @@ func (s *runtimeServer) pollGithubOnce(ctx context.Context, now time.Time) {
 	if g.limiter.blocked(now) {
 		return
 	}
-	if login, _ := s.githubLogin(ctx); login == "" {
-		return // gh is signed out: nothing can be read
-	}
 	targets := githubTargets(rules)
 	g.mu.Lock()
 	sort.SliceStable(targets, func(i, j int) bool { return g.nextPoll[targets[i].key].Before(g.nextPoll[targets[j].key]) })
+	due := len(targets) > 0 && !now.Before(g.nextPoll[targets[0].key])
+	signedOut := g.owner.Login == "" && time.Since(g.loginAt) < ghLoginRetry
 	g.mu.Unlock()
+	if !due || signedOut {
+		return
+	}
+	// Pin the account for this pass, not the hour-old login cache, when a
+	// matching event could authorize a public reply. Check it again at send.
+	refresh := false
+	for _, rule := range rules {
+		if rule.threadReply {
+			refresh = true
+			break
+		}
+	}
+	owner, _ := s.githubAccount(ctx, refresh)
+	if owner.Login == "" {
+		return
+	}
 	for _, t := range targets {
 		g.mu.Lock()
 		due := !now.Before(g.nextPoll[t.key])
@@ -214,6 +232,7 @@ func (s *runtimeServer) pollGithubOnce(ctx context.Context, now time.Time) {
 			continue
 		}
 		for _, ev := range events {
+			ev.Owner = owner
 			s.fireGithubEvent(ctx, rules, ev)
 		}
 	}
@@ -296,7 +315,10 @@ const ghSubjectQuery = `query($owner: String!, $name: String!, $number: Int!) {
         } } } } } }
         reviews(last: 20) { nodes { databaseId author { login ... on User { databaseId } } state body submittedAt url } }
         comments(last: 20) { nodes { databaseId author { login ... on User { databaseId } } body createdAt url } }
-        reviewThreads(last: 20) { nodes { comments(last: 5) { nodes { databaseId author { login ... on User { databaseId } } body createdAt url } } } }
+        reviewThreads(last: 20) { nodes {
+          root: comments(first: 1) { nodes { databaseId } }
+          comments(last: 5) { nodes { databaseId author { login ... on User { databaseId } } body createdAt url } }
+        } }
       }
       ... on Issue {
         number title url state
@@ -375,6 +397,9 @@ type ghSubjectReply struct {
 				} `json:"comments"`
 				ReviewThreads struct {
 					Nodes []struct {
+						Root struct {
+							Nodes []ghCommentNode `json:"nodes"`
+						} `json:"root"`
 						Comments struct {
 							Nodes []ghCommentNode `json:"nodes"`
 						} `json:"comments"`
@@ -469,6 +494,10 @@ func (s *runtimeServer) pollGithubSubject(ctx context.Context, t ghTarget, now t
 			}
 		}
 		for _, th := range it.ReviewThreads.Nodes {
+			base.ReviewRootID = 0
+			if len(th.Root.Nodes) > 0 {
+				base.ReviewRootID = th.Root.Nodes[0].DatabaseID
+			}
 			for _, c := range th.Comments.Nodes {
 				if at := ghTime(c.CreatedAt); at >= since {
 					ev("review_comment", fmt.Sprintf("rc:%d", c.DatabaseID), c.Author, c.Body, c.URL, at)
@@ -516,8 +545,8 @@ func (s *runtimeServer) ghList(ctx context.Context, key, path string, now time.T
 }
 
 var (
-	ghIssueNumberInURL     = regexp.MustCompile(`/issues/([0-9]+)$`)
-	ghNotificationSubject  = regexp.MustCompile(`/(?:pulls|issues)/([0-9]+)$`)
+	ghIssueNumberInURL     = regexp.MustCompile(`^repos/([^/]+/[^/]+)/issues/([1-9][0-9]*)$`)
+	ghNotificationSubject  = regexp.MustCompile(`^repos/([^/]+/[^/]+)/(?:pulls|issues)/([1-9][0-9]*)$`)
 	ghWorkflowNameBrackets = strings.NewReplacer("[", "［", "]", "］")
 )
 
@@ -634,11 +663,14 @@ func (s *runtimeServer) pollGithubRepo(ctx context.Context, t ghTarget, now time
 		if changed {
 			for _, it := range items {
 				at := ghTime(it.CreatedAt)
-				m := ghIssueNumberInURL.FindStringSubmatch(it.IssueURL)
-				if at < row.Since || m == nil {
+				m := ghIssueNumberInURL.FindStringSubmatch(ghAPIPathOf(it.IssueURL))
+				if at < row.Since || m == nil || !strings.EqualFold(m[1], repo) {
 					continue
 				}
-				n, _ := strconv.Atoi(m[1])
+				n, err := strconv.Atoi(m[2])
+				if err != nil {
+					continue
+				}
 				e := ghEvent{Kind: "comment", Key: fmt.Sprintf("c:%d", it.ID), Repo: repo, Subject: subj(n), URL: it.HTMLURL, Text: it.Body, OccurredAt: at}
 				if it.User != nil {
 					e.Actor, e.ActorID = ghLogin(it.User.Login), it.User.numericID()
@@ -754,8 +786,11 @@ func (s *runtimeServer) pollGithubNotifications(ctx context.Context, now time.Ti
 			continue
 		}
 		e := ghEvent{Kind: kind, Key: fmt.Sprintf("n:%s:%s", th.ID, th.UpdatedAt), Repo: repo, Title: th.Subject.Title, Text: th.Subject.Title, OccurredAt: at}
-		if m := ghNotificationSubject.FindStringSubmatch(th.Subject.URL); m != nil {
-			n, _ := strconv.Atoi(m[1])
+		if m := ghNotificationSubject.FindStringSubmatch(ghAPIPathOf(th.Subject.URL)); m != nil {
+			n, err := strconv.Atoi(m[2])
+			if err != nil || !strings.EqualFold(m[1], repo) {
+				continue
+			}
 			e.Subject = fmt.Sprintf("%s#%d", repo, n)
 			e.URL = fmt.Sprintf("https://github.com/%s/%s/%d", repo, map[bool]string{true: "pull", false: "issues"}[th.Subject.Type == "PullRequest"], n)
 		}
@@ -764,17 +799,26 @@ func (s *runtimeServer) pollGithubNotifications(ctx context.Context, now time.Ti
 		if kind == "review_requested" {
 			src = th.Subject.URL
 		}
-		if p := ghAPIPathOf(src); p != "" {
+		if p := ghAPIPathOf(src); strings.HasPrefix(strings.ToLower(p), "repos/"+strings.ToLower(repo)+"/") {
 			if rr, cerr := s.ghCall(ctx, ghRequest{Path: p}); cerr == nil {
 				var c struct {
-					User    *ghAuthor `json:"user"`
-					Body    string    `json:"body"`
-					HTMLURL string    `json:"html_url"`
+					User        *ghAuthor `json:"user"`
+					Body        string    `json:"body"`
+					HTMLURL     string    `json:"html_url"`
+					ID          int64     `json:"id"`
+					ReviewID    int64     `json:"pull_request_review_id"`
+					InReplyToID int64     `json:"in_reply_to_id"`
 				}
 				if ghJSON(rr, &c) && c.User != nil {
 					e.Actor, e.ActorID = ghLogin(c.User.Login), c.User.numericID()
 					if kind == "mentioned" {
 						e.Text, e.URL = c.Body, firstNonempty(c.HTMLURL, e.URL)
+						if c.ReviewID > 0 {
+							e.ReviewRootID = c.InReplyToID
+							if e.ReviewRootID == 0 {
+								e.ReviewRootID = c.ID
+							}
+						}
 					}
 				}
 			} else if errors.Is(cerr, errGhRateLimited) {

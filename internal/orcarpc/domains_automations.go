@@ -115,6 +115,7 @@ type AutomationBotWire struct {
 }
 
 type AutomationEventTriggerWire struct {
+	Raw          json.RawMessage   `json:"-"`
 	In           []string          `json:"in,omitempty"`
 	From         []string          `json:"from,omitempty"`
 	ExceptFrom   []string          `json:"exceptFrom,omitempty"`
@@ -127,6 +128,18 @@ type AutomationEventTriggerWire struct {
 	ID           string            `json:"id,omitempty"`
 	Source       string            `json:"source"`
 	Event        string            `json:"event,omitempty"`
+}
+
+// Keep filters the editor does not model when another rule changes.
+func (t *AutomationEventTriggerWire) UnmarshalJSON(raw []byte) error {
+	type wire AutomationEventTriggerWire
+	var value wire
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return err
+	}
+	value.Raw = append(json.RawMessage(nil), raw...)
+	*t = AutomationEventTriggerWire(value)
+	return nil
 }
 
 type AutomationItem struct {
@@ -181,7 +194,15 @@ type AutomationRerunInfo struct {
 	OriginalRunID string `json:"originalRunId"`
 }
 
+type AutomationResultDelivery struct {
+	State       string `json:"state"`
+	Destination string `json:"destination,omitempty"`
+	Detail      string `json:"detail,omitempty"`
+	Revision    int64  `json:"revision,omitempty"`
+}
+
 type AutomationRunItem struct {
+	Delivery              *AutomationResultDelivery  `json:"delivery,omitempty"`
 	Event                 *ChatAutomationEvent       `json:"event,omitempty"`
 	ID                    string                     `json:"id"`
 	AutomationID          string                     `json:"automationId"`

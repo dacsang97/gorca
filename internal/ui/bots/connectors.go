@@ -26,12 +26,14 @@ type ConnectorStatus struct {
 type connectorSummary struct{ Kind, Instance, Place, State string }
 
 type webhookCallsState struct {
-	loading bool
-	loaded  bool
-	showAll bool
-	gen     int
-	calls   []HookCall
-	err     error
+	checking, confirmSample bool
+	outcome                 string
+	loading                 bool
+	loaded                  bool
+	showAll                 bool
+	gen                     int
+	calls                   []HookCall
+	err                     error
 }
 
 type connectorPage struct {
@@ -312,15 +314,61 @@ func (v *view) hook(d *connectorPage, id string, hook func() connectorSummary, o
 		})
 	ui.Show(func() bool { return open() && id != "" }, func() {
 		ui.Column().Style(fill, style.Padding(0, 0, 8, 0), style.Gap(6)).Children(func() {
-			if v.cb.RenderCloudWebhook != nil {
+			if v.cb.RenderCloudWebhook != nil && ui.Untrack(v.bot).MachineID == "" {
 				v.cb.RenderCloudWebhook(id)
 			}
+			v.hostWebhook(id)
 			v.hookMetaAndCalls(d, id, hook)
 		})
 	})
 }
 
 const shownWebhookCalls = 5
+
+func (v *view) hostWebhook(id string) {
+	if v.cb.CopyWebhookValue == nil {
+		return
+	}
+	type endpoint struct {
+		url, state, note string
+		generation       int
+	}
+	ui.DynamicOn(v.read(func() endpoint {
+		h, ok := v.hookSummaryOf(id)
+		if !ok {
+			return endpoint{}
+		}
+		listener := v.detail().Listener
+		if listener.URL == "" || h.URL != strings.TrimRight(listener.URL, "/")+"/hooks/"+id {
+			if h.URL == "" {
+				return endpoint{note: h.ListenerError}
+			}
+			return endpoint{}
+		}
+		return endpoint{h.URL, h.State, h.ListenerNote, h.KeyGeneration}
+	}), func(h endpoint) {
+		if h.url != "" {
+			visible := true
+			ui.OnCleanup(func() { visible = false })
+			busy := ui.NewSignal(false)
+			copyValue := func(key bool) {
+				busy.Set(true)
+				v.cb.CopyWebhookValue(v.bot(), id, h.url, key, func() bool { return visible }, func() {
+					if visible {
+						busy.Set(false)
+					}
+				})
+			}
+			WebhookEndpoint(v.p, "On host", h.state, func() {
+				v.action("copy-url-"+id, "Copy URL", busy.Get, func() { copyValue(false) })
+				v.action("copy-signing-key-"+id, "Copy signing key", busy.Get, func() { copyValue(true) })
+			})
+		}
+		if h.note != "" {
+			v.note(h.note)
+		}
+	})
+}
 
 func (v *view) hookSummaryOf(id string) (Hook, bool) {
 	for _, h := range v.detail().Hooks {
@@ -431,6 +479,9 @@ func (v *view) hookMetaAndCalls(d *connectorPage, id string, summary func() conn
 			v.ensureWebhookCalls(d, id, false)
 		}
 	})
+	if v.cb.CheckWebhook != nil {
+		v.webhookChecks(d, id)
+	}
 	type callsKey struct {
 		loading bool
 		loaded  bool
@@ -512,6 +563,13 @@ func (v *view) hookMetaAndCalls(d *connectorPage, id string, summary func() conn
 						if detail != "" {
 							ui.Text(detail).Style(grow, style.MinWidth(0), oneLine, v.small(p.TextSecondary)).Tooltip(detail)
 						}
+						if c.RunID != "" && v.cb.OnOpenRun != nil {
+							v.action("hook-run-"+c.CallID, "Open run", nil, func() {
+								if h, ok := v.hookSummaryOf(id); ok {
+									v.cb.OnOpenRun(v.bot(), Automation{ID: h.AutomationID}, c.RunID)
+								}
+							})
+						}
 					})
 				}
 			}
@@ -519,10 +577,59 @@ func (v *view) hookMetaAndCalls(d *connectorPage, id string, summary func() conn
 	})
 }
 
+func (v *view) webhookChecks(d *connectorPage, id string) {
+	type checkView struct {
+		busy, confirm         bool
+		outcome, automationID string
+	}
+	ui.DynamicOn(v.read(func() checkView {
+		cs := d.calls[id]
+		h, _ := v.hookSummaryOf(id)
+		if cs == nil {
+			return checkView{busy: true}
+		}
+		return checkView{cs.loading || cs.checking, cs.confirmSample, cs.outcome, h.AutomationID}
+	}), func(state checkView) {
+		busy := func() bool { return state.busy }
+		cs := d.calls[id]
+		check := func(sample bool) {
+			bot := v.bot()
+			v.change(func() { cs.checking, cs.confirmSample, cs.outcome = true, false, "" })
+			v.cb.CheckWebhook(bot, id, sample, func(out string, err error) {
+				if err != nil {
+					out = err.Error()
+				}
+				v.change(func() { cs.checking, cs.outcome = false, out })
+				if sample && v.prefs().connectors == d && v.bot().ID == bot.ID && v.bot().MachineID == bot.MachineID {
+					v.ensureWebhookCalls(d, id, true)
+				}
+			})
+		}
+		if state.confirm {
+			v.note("A sample bypasses filters and starts a real bot run. It can consume a one-time wait.")
+		}
+		ui.Row().Style(fill, style.Wrap(true), style.Gap(6)).Children(func() {
+			if state.confirm {
+				v.action("hook-confirm-"+id, "Run sample", busy, func() { check(true) })
+				v.action("hook-cancel-"+id, "Cancel", nil, func() { v.change(func() { cs.confirmSample = false }) })
+				return
+			}
+			v.action("hook-check-"+id, "Check filters", busy, func() { check(false) })
+			v.action("hook-sample-"+id, "Test on host…", busy, func() { v.change(func() { cs.confirmSample = true }) })
+			if state.automationID != "" && v.cb.OnEditAutomation != nil {
+				v.action("hook-edit-"+id, "Edit automation", nil, func() { v.cb.OnEditAutomation(v.bot(), Automation{ID: state.automationID}) })
+			}
+		})
+		if state.outcome != "" {
+			v.note(state.outcome)
+		}
+	})
+}
+
 func webhookResultsLabel(resultsTo string) string {
 	switch resultsTo {
-	case "none":
-		return "silent"
+	case "none", "thread":
+		return "run history only"
 	case "chat":
 		return "Home Chat"
 	default:
