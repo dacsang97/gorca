@@ -70,7 +70,6 @@ func (t Thread) group() threadGroup {
 	return threadsActive
 }
 
-// Closed tabs and live chats share one timeline; only the owner's choices move rows out.
 func orderThreads(rows []Thread) {
 	slices.SortFunc(rows, func(a, b Thread) int {
 		if n := cmp.Compare(a.group(), b.group()); n != 0 {
@@ -172,7 +171,8 @@ func (v *view) newThreadList() *threadList {
 		machines := scopedMachines(st.MachineScope, v.machines())
 		// A bot's chats live in Bots, as they do for Activity.
 		rows := slices.DeleteFunc(slices.Clone(now.rows), func(row Thread) bool {
-			return len(st.MachineScope) > 0 && !slices.ContainsFunc(machines, func(m MachineCatalog) bool { return m.ID == row.Agent.MachineID }) ||
+			return row.Closed && !st.LegacySidebar && !st.ShowClosedThreads ||
+				len(st.MachineScope) > 0 && !slices.ContainsFunc(machines, func(m MachineCatalog) bool { return m.ID == row.Agent.MachineID }) ||
 				botHomes[agentMachineKey(row.Agent.MachineID, row.Agent.WorktreeID)] ||
 				len(filter.terms) > 0 && !filter.textMatch(row.Agent.Name, row.Agent.Provider, row.WorkspaceName, row.MachineName)
 		})
@@ -964,7 +964,7 @@ func (l *threadList) threadRow(ref threadRef) {
 			ui.OnCleanup(func() { open.Set(false) })
 			menu := ui.MenuBase(open)
 			menu.Trigger.Label(func() string { return "Snooze: " + title() }).Tooltip("Snooze").
-				Style(size(22, 22), centered, pointer, style.Position(style.Absolute), style.Top(3), style.Right(33),
+				Style(size(22, 22), centered, pointer, style.Position(style.Absolute), style.Top(3), style.Right(33), style.When(func() bool { return now.Get().closable }, style.Right(57)),
 					style.Radius(theme.RadiusSM), hoverFill(p.BgHover), style.Opacity(0), style.GroupHover(style.Opacity(1)), style.Focused(style.Opacity(1)), style.When(open.Get, style.Opacity(1))).
 				Children(func() { ui.Icon(icons.Clock).Style(size(14, 14), style.TextColor(p.TextSecondary)) })
 			menu.Popup(func(panel ui.Element) {
@@ -991,12 +991,12 @@ func (l *threadList) threadRow(ref threadRef) {
 						}
 						return label
 					}).
-					Style(style.Position(style.Absolute), style.Right(9), style.When(func() bool { return l.s.LegacySidebar && now.Get().closable }, style.Right(33)), style.Top(3), style.Opacity(0), style.GroupHover(style.Opacity(1)), style.Focused(style.Opacity(1)), style.When(open.Get, style.Opacity(1))).
+					Style(style.Position(style.Absolute), style.Right(9), style.When(func() bool { return now.Get().closable }, style.Right(33)), style.Top(3), style.Opacity(0), style.GroupHover(style.Opacity(1)), style.Focused(style.Opacity(1)), style.When(open.Get, style.Opacity(1))).
 					OnClick(toggle)
 			})
 		})
 		// The close button lies over the end of the title's line, and shows with the pointer or the focus.
-		ui.Show(func() bool { return now.Get().closable && l.s.LegacySidebar }, func() {
+		ui.Show(func() bool { return now.Get().closable }, func() {
 			uikit.ActionIcon(icons.Close, p, uikit.ActionIconProps{TitleFunc: func() string { return "Close thread: " + title() }, Tooltip: "Close thread", BoxSize: 22, GlyphSize: 12}).
 				Style(style.Position(style.Absolute), style.Right(9), style.Top(3), style.Opacity(0), style.GroupHover(style.Opacity(1)), style.Focused(style.Opacity(1))).
 				OnClick(closeTab)
