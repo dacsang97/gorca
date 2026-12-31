@@ -93,10 +93,28 @@ jobs:
           git -C /tmp/idroid-work/iDroid fetch -q --depth 1 https://github.com/tiann/iDroid.git "$IDROID_COMMIT"
           git -C /tmp/idroid-work/iDroid checkout -q --detach FETCH_HEAD
 
+      # This toolkit leaves the fonts out of the guest. Text then has other widths, and tests that
+      # measure or click the interface fail for that alone.
+      - uses: actions/checkout@v7
+        if: matrix.toolkit == 'owngoal-dev'
+        with:
+          persist-credentials: false
+          repository: owngoal-dev/xcodebuild-linux-action-arm64
+          ref: 0e217dab9b4aa8656b2f12c4d65c9d89686805cb # v1.3.0
+          path: .xcodebuild-linux-action
+
+      - name: Keep the fonts for owngoal-dev
+        if: matrix.toolkit == 'owngoal-dev'
+        run: |
+          set -euo pipefail
+          patch=.xcodebuild-linux-action/patches/fwprep-headless-macos.py
+          grep -qF '"LinguisticData", "Fonts", ' "$patch"
+          sed -i 's/"LinguisticData", "Fonts", /"LinguisticData", /' "$patch"
+
       - name: Provision macOS and Xcode (owngoal-dev)
         id: owngoal
         if: matrix.toolkit == 'owngoal-dev'
-        uses: owngoal-dev/xcodebuild-linux-action-arm64@0e217dab9b4aa8656b2f12c4d65c9d89686805cb # v1.3.0
+        uses: ./.xcodebuild-linux-action
         with:
           toolchain-sha256: ${{ env.XCODE_ARCHIVE_SHA256 }}
           toolchain-extras-sha256: ${{ env.XCODE_EXTRAS_SHA256 }}
@@ -185,6 +203,13 @@ jobs:
           go mod download
           (cd .previous-release && go mod download)
 
+          # The terminal library, which tests and packaging otherwise download inside the guest.
+          mygo=$(go list -m -f '{{.Dir}}' github.com/egoist/mygo)
+          read -r url sha < <(jq -er '.libraries[] | select(.name == "libghostty-vt").files["darwin-arm64"] | "\(.url) \(.sha256)"' "$mygo/plugins/terminal/mygo-plugin.json")
+          curl -fsSL "$url" -o "$ROOT/work/tools/libghostty-vt.dylib"
+          echo "$sha  $ROOT/work/tools/libghostty-vt.dylib" | sha256sum --check -
+          test -f "$ROOT/System/Library/Fonts/Menlo.ttc" || echo "::warning::no Menlo in the guest"
+
           # guest <seconds>: runs the script on stdin in the workspace, inside macOS.
           { printf 'TOOLKIT=%q ROOT=%q IKERNEL=%q RUNNER_SCRIPT=%q\n' "$TOOLKIT" "$ROOT" "$IKERNEL" "$RUNNER_SCRIPT"; cat <<'SCRIPT'; } > "$RUNNER_TEMP/guest"
           set -euo pipefail
@@ -193,6 +218,7 @@ jobs:
           set -euo pipefail
           export PATH=/work/tools/go/bin:$PATH HOME=/var/root USER=root LOGNAME=root SHELL=/bin/zsh LANG=en_US.UTF-8
           export GOTOOLCHAIN=local CGO_ENABLED=0 GOMODCACHE=/work/gomod GOFLAGS=-modcacherw
+          export MYGO_GHOSTTY_VT=/work/tools/libghostty-vt.dylib
           cd /work/workspace
           PRELUDE
             cat
@@ -264,6 +290,9 @@ jobs:
         if: ${{ !cancelled() && steps.go.outcome == 'success' }}
         run: |
           bash "$RUNNER_TEMP/guest" 1200 <<'GUEST'
+          # Where MyGo's CLI looks before it downloads.
+          cache="$HOME/Library/Caches/mygo/natives/$(shasum -a 256 "$MYGO_GHOSTTY_VT" | cut -d" " -f1)"
+          mkdir -p "$cache" && cp "$MYGO_GHOSTTY_VT" "$cache/"
           bash scripts/package-macos.sh
           ls -l dist/darwin-arm64/*.dmg
           GUEST
@@ -288,6 +317,11 @@ jobs:
     name: Package on Linux (${{ matrix.toolkit }})
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    env:
+      # The signer that apple-cross-action 2 brought moves LC_SYMTAB.stroff to a multiple of 8. That
+      # changes the digest by which gorcad knows its desktop, and package-macos.sh stops. This has
+      # the action sign with rcodesign, as version 1 did.
+      APPLE_CROSS_DISABLE_RUST_CORE: '1'
     strategy:
       fail-fast: false
       matrix:
