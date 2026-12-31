@@ -29,7 +29,7 @@ func (v *view) detailHeaderActions() {
 		Size:     theme.SizeSM,
 		Icon:     icons.Play,
 		Loading:  busy,
-		Disabled: func() bool { return row().Selector.Kind == "orphan" || v.botBlocked(row()) != "" },
+		Disabled: func() bool { return v.automationBlocked(row()) != "" },
 	}).Key("det-runnow").OnClick(func() { v.runNow(row()) })
 	uikit.ActionIcon(icons.MoreHorizontal, p, uikit.ActionIconProps{BoxSize: theme.ControlSM, GlyphSize: 14, Title: "More actions"}).
 		Key("det-more").PopoverMenuButton(func(m *ui.Menu) {
@@ -44,6 +44,7 @@ func (v *view) detailHeaderActions() {
 			m.Separator()
 		}
 		v.latestRunMenuItem(m, row)
+		v.webhookMenu(m, row)
 		m.Item("View all runs").OnClick(func() { v.showRunsOf(row.Key()) })
 		v.deleteMenuItem(m, row)
 	})
@@ -109,7 +110,7 @@ func (v *view) automationDetailPage() {
 					if !row().Automation.Enabled {
 						return "Paused"
 					}
-					return v.botBlocked(row())
+					return v.automationBlocked(row())
 				}, func(reason string) {
 					switch reason {
 					case "":
@@ -148,9 +149,11 @@ func (v *view) automationDetailPage() {
 
 		// 2. Contextual Alerts (Orphaned selector or Latest Run Failure)
 		ui.Show(func() bool { return row().Selector.Kind == "orphan" }, func() {
-			uikit.Alert("Orphaned SSH target", p, uikit.AlertProps{
-				Tone:        uikit.ToneWarning,
-				Description: rx.Const("Reconnect this host or choose a new target before running the automation."),
+			uikit.Alert("Target unavailable", p, uikit.AlertProps{
+				Tone: uikit.ToneWarning,
+				Description: func() string {
+					return firstNonEmptyStr(row().Selector.Issue, "Reconnect this host or choose a new target before running the automation.")
+				},
 				Actions: func() {
 					uikit.Button("Edit target", p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeSM}).
 						Key("det-edit-target").OnClick(func() { v.openEdit(row()) })
@@ -179,6 +182,7 @@ func (v *view) automationDetailPage() {
 			})
 		})
 
+		v.unavailableRunNotice(row)
 		ui.Show(func() bool { return replyNeedsAttention(row().LatestRun) }, func() {
 			latest := latestRun(row)
 			uikit.Alert("Check reply delivery", p, uikit.AlertProps{
@@ -194,6 +198,8 @@ func (v *view) automationDetailPage() {
 				},
 			})
 		})
+
+		ui.Show(func() bool { return pendingSetupReview(row()) }, v.setupWarning)
 
 		// 3. Signature 3-Cell Run Health Strip (Last run | Next run | Est. spend)
 		v.healthStrip(ago, status)
@@ -334,7 +340,7 @@ func (v *view) nextRunHealth(ago func(int64) string) {
 		ui.DynamicOn(func() nextRunKind { return v.nextRunState(v.selected.Get()) }, func(kind nextRunKind) {
 			switch kind {
 			case nextRunBlocked:
-				ui.Text(func() string { return v.botBlocked(v.selected.Get()) }).Style(v.figure, style.TextColor(p.Warning))
+				ui.Text(func() string { return v.automationBlocked(v.selected.Get()) }).Style(v.figure, style.TextColor(p.Warning))
 				ui.Text("No new run").Style(v.note)
 			case nextRunPaused:
 				ui.Text("Paused").Style(v.figure, style.TextColor(p.TextSecondary))
@@ -680,8 +686,12 @@ func (v *view) executionCard(names *ui.Memo[placeNames]) {
 			theme.HDivider(p.Split)
 			v.definitionRow(definition{label: either("Setup script", "Session"), value: func() string {
 				switch a := auto(); {
-				case perRun() && a.SetupDecision == "run":
+				case pendingSetupReview(v.selected.Get()):
+					return "Review changed setup"
+				case perRun() && a.SetupDecision == "run" && a.SetupTrustHash != "":
 					return "Run pinned orca.yaml"
+				case perRun() && a.SetupDecision == "run":
+					return "No setup pinned"
 				case perRun():
 					return "Skip setup"
 				case a.ReuseSession:
@@ -823,11 +833,14 @@ func (v *view) railRow(run func() orcarpc.AutomationRunItem, ago func(int64) str
 						})
 						detail := func() string {
 							r := run()
+							if r.OccurrenceCount > 1 {
+								if r.Error != nil && *r.Error != "" {
+									return historyRunTime(r) + " · " + *r.Error
+								}
+								return historyRunTime(r)
+							}
 							if r.Error != nil && *r.Error != "" {
 								return *r.Error
-							}
-							if r.OccurrenceCount > 1 {
-								return historyRunTime(r)
 							}
 							if strings.HasPrefix(r.Status, "skipped_") {
 								text, _ := RunStatusBadge(r.Status, r.ErrorCode)

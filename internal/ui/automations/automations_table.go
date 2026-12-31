@@ -43,7 +43,7 @@ const (
 	actionsWidth = 30
 )
 
-func (v *view) automationsTable(rows *ui.Memo[[]HostAutomationRow], focused func() bool) {
+func (v *view) automationsTable(rows *ui.Memo[[]catalogRow], focused func() bool) {
 	s, p := v.s, v.p
 	ui.Show(func() bool { return len(rows.Get()) == 0 }, v.noMatchingAutomations, func() {
 		cols := automationColumns{
@@ -81,8 +81,19 @@ func (v *view) automationsTable(rows *ui.Memo[[]HostAutomationRow], focused func
 			head(cols.lastWidth, "sort-col-last", "Last run", "lastRun")
 			ui.Box().Style(style.Width(actionsWidth), style.NoShrink(true))
 		}, func() {
-			ui.ForStore(rows, HostAutomationRow.Key, func(row *ui.Store[HostAutomationRow]) {
-				v.automationRow(row.Get, cols)
+			ui.ForStore(rows, func(r catalogRow) string { return r.row.Key() }, func(entry *ui.Store[catalogRow]) {
+				ui.Show(func() bool { return entry.Get().count > 0 }, func() {
+					ui.Text(func() string {
+						r := entry.Get()
+						return fmt.Sprintf("%s · %d", r.group.title(), r.count)
+					}).Style(v.column, tnum, style.Padding(12, 10, 5, 10), style.TextColor(func() style.Color {
+						if entry.Get().group == needsAttention {
+							return p.Warning
+						}
+						return p.TextSecondary
+					}))
+				})
+				v.automationRow(func() HostAutomationRow { return *entry.Get().row }, cols, func() string { return entry.Get().notice })
 				theme.HDivider(p.Split)
 			})
 		})
@@ -141,7 +152,7 @@ func ownWorkspace(row HostAutomationRow, names placeNames) bool {
 	return names.workspace != "" && names.workspace != names.project && row.Automation.WorkspaceMode != "new_per_run"
 }
 
-func (v *view) automationRow(row func() HostAutomationRow, cols automationColumns) {
+func (v *view) automationRow(row func() HostAutomationRow, cols automationColumns, notice func() string) {
 	p := v.p
 	name := func() string { return row().Automation.Name }
 	selected := func() bool {
@@ -183,6 +194,9 @@ func (v *view) automationRow(row func() HostAutomationRow, cols automationColumn
 							}
 							return schedule
 						}).Style(v.note, style.FontSize(theme.FontXS+0.5), ellipsis)
+						ui.Show(func() bool { return notice() != "" }, func() {
+							ui.Text(notice).Style(v.note, style.TextColor(p.Warning), ellipsis).Tooltip(notice)
+						})
 					})
 				})
 			ui.Show(rx.Not(cols.target), func() {
@@ -210,13 +224,17 @@ func (v *view) automationRow(row func() HostAutomationRow, cols automationColumn
 		})
 		ui.Show(cols.next, func() {
 			ui.Column().Style(style.Width(nextRunWidth), style.NoShrink(true), style.Gap(2)).
-				Tooltip(func() string { return nextRunTitle(row()) }).Children(func() { v.nextRunCell(row, cols.ago) })
+				Tooltip(func() string { return v.nextRunTooltip(row()) }).Children(func() { v.nextRunCell(row, cols.ago) })
 		})
 		ui.Column().Style(style.Width(cols.lastWidth), style.NoShrink(true), style.Gap(3)).Children(func() {
 			v.lastRunCell(row, cols.ago)
 			ui.Show(rx.Not(cols.next), func() {
-				ui.Text(func() string { return compactNextRun(row(), cols.ago) }).Style(v.note, tnum, ellipsis).
-					Tooltip(func() string { return nextRunTitle(row()) })
+				ui.Text(func() string {
+					if v.nextRunState(row()) == nextRunBlocked {
+						return v.automationBlocked(row())
+					}
+					return compactNextRun(row(), cols.ago)
+				}).Style(v.note, tnum, ellipsis).Tooltip(func() string { return v.nextRunTooltip(row()) })
 			})
 		})
 		ui.Box().Style(style.Width(actionsWidth), style.NoShrink(true), style.Align(style.End)).Children(func() {
@@ -348,6 +366,13 @@ func nextRun(row HostAutomationRow) nextRunKind {
 	}
 }
 
+func (v *view) nextRunTooltip(r HostAutomationRow) string {
+	if v.nextRunState(r) == nextRunBlocked {
+		return firstNonEmptyStr(r.Selector.Issue, v.automationBlocked(r))
+	}
+	return nextRunTitle(r)
+}
+
 func nextRunTitle(r HostAutomationRow) string {
 	switch nextRun(r) {
 	case nextRunPaused:
@@ -388,7 +413,7 @@ func (v *view) nextRunCell(row func() HostAutomationRow, ago func(int64) string)
 	ui.DynamicOn(func() nextRunKind { return v.nextRunState(row()) }, func(kind nextRunKind) {
 		switch kind {
 		case nextRunBlocked:
-			ui.Text(func() string { return v.botBlocked(row()) }).Style(v.value, style.TextColor(p.Warning), ellipsis)
+			ui.Text(func() string { return v.automationBlocked(row()) }).Style(v.value, style.TextColor(p.Warning), ellipsis)
 		case nextRunPaused:
 			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 				ui.Box().Style(style.Width(6), style.Height(6), style.Radius(theme.RadiusPill), style.BorderWidth(1.25), style.BorderColor(p.TextMuted), style.NoShrink(true))

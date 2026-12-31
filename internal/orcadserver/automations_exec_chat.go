@@ -204,26 +204,36 @@ func (svc *AutomationService) inspectStructuredChatTurnState(
 	}
 
 	stillActive := rec.AwaitingTurnEnd && (turnID == "" || rec.ActiveTurnID == turnID)
-	lastErr := rec.LastTurnError
-	lastUsage := rec.LastTurnUsage
-	replyText := latestAssistantTurnTextLocked(rec, turnID)
-	m.mu.Unlock()
-
 	if receipt == nil && stillActive {
+		m.mu.Unlock()
 		return false, run, nil
 	}
+	lastErr, lastUsage := rec.LastTurnError, rec.LastTurnUsage
+	replyText := ""
+	if receipt != nil {
+		// A later queued turn may already own every session-level field.
+		lastErr, lastUsage, replyText = receipt.Error, receipt.Usage, receipt.ReplyText
+		if receipt.Status == "failed" && strings.TrimSpace(lastErr) == "" {
+			lastErr = "The turn failed."
+		}
+	}
+	if replyText == "" {
+		replyText = latestAssistantTurnTextLocked(rec, turnID)
+	}
+	var providerDetail string
+	if lastErr != "" && turnID != "" {
+		for i := len(rec.Items) - 1; i >= 0; i-- {
+			it := rec.Items[i]
+			if it != nil && it.TurnID == turnID && it.ParentID == "" && it.Kind == rowNotice && it.Tone == "error" && it.Text != "" && it.Text != lastErr {
+				providerDetail = it.Text
+				break
+			}
+		}
+	}
+	m.mu.Unlock()
 
 	capturedAt := time.Now().UnixMilli()
 	if receipt != nil {
-		if receipt.ReplyText != "" {
-			replyText = receipt.ReplyText
-		}
-		if receipt.Error != "" {
-			lastErr = receipt.Error
-		}
-		if receipt.Usage != nil {
-			lastUsage = receipt.Usage
-		}
 		if receipt.FinishedAt > 0 {
 			capturedAt = receipt.FinishedAt
 		}
@@ -259,6 +269,13 @@ func (svc *AutomationService) inspectStructuredChatTurnState(
 	}
 
 	if lastErr != "" {
+		lastErr = cleanProviderError(lastErr)
+		if lastErr == "" {
+			lastErr = "The turn failed."
+		}
+		if detail := cleanProviderError(providerDetail); detail != "" && !strings.Contains(lastErr, detail) && !strings.Contains(replyText, detail) {
+			run.ProviderDetail, _ = SliceUTF16CodeUnits(detail, 2048)
+		}
 		run.Status = "dispatch_failed"
 		run.Error = &lastErr
 		return true, run, errors.New(lastErr)

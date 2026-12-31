@@ -325,12 +325,12 @@ func TestSearchFiltersAndSortTheTable(t *testing.T) {
 	}
 
 	top := func(name string) float32 { r, _ := tt.Find(name); return r.Y }
-	if top("Audit 3") > top("Audit 1") {
-		t.Error("the latest run is not first")
+	if top("Audit 1") > top("Audit 3") || top("Audit 3") > top("Audit 2") {
+		t.Error("failed automation should precede active rows ordered by last run")
 	}
 	click("Sort by Name")
-	if top("Audit 1") > top("Audit 3") {
-		t.Error("the table is not sorted by name")
+	if top("Audit 1") > top("Audit 2") || top("Audit 2") > top("Audit 3") {
+		t.Error("sorting by name should preserve group priority")
 	}
 	checkReactive(t, tt)
 }

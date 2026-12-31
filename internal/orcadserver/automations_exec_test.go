@@ -545,6 +545,30 @@ func TestAutomationExecSpoofedOSC9999ReuseRejectedVsAuthenticatedHookReuse(t *te
 	_ = agenthooks.HookHTTPPath
 }
 
+func TestAutomationExecStructuredChatKeepsTurnEvidenceSeparate(t *testing.T) {
+	rec := &persistedAgentSession{
+		LastTurnError: "unrelated failure", LastTurnUsage: &AutomationRunUsage{Status: "known"},
+		TurnReceipts: map[string]agentTurnCompletionReceipt{
+			"first":  {Status: "completed", ReplyText: "Ready"},
+			"second": {Status: "failed", Error: "Provider refused the request"},
+		},
+		Items: []*agentRenderItem{
+			{Kind: rowNotice, TurnID: "second", Tone: "error", Text: "Quota exhausted"},
+			{Kind: rowNotice, TurnID: "other", Tone: "error", Text: "Unrelated turn"},
+		},
+	}
+	m := &agentSessionManager{sessions: map[string]*persistedAgentSession{"chat": rec}}
+	svc := &AutomationService{}
+	_, done, err := svc.inspectStructuredChatTurnState(m, "chat", "first", "claude", AutomationRun{})
+	if err != nil || done.Status != "completed" || done.Error != nil || done.Usage.Status != "unavailable" || done.OutputSnapshot.Content != "Ready" {
+		t.Fatalf("later turn polluted a completed run: %+v (%v)", done, err)
+	}
+	_, failed, err := svc.inspectStructuredChatTurnState(m, "chat", "second", "claude", AutomationRun{})
+	if err == nil || failed.ProviderDetail != "Quota exhausted" || failed.Error == nil || *failed.Error != "Provider refused the request" {
+		t.Fatalf("wrong turn evidence: %+v (%v)", failed, err)
+	}
+}
+
 func TestAutomationExecStructuredChatRelayUsageCrashAndRestartReconcile(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX mock claude script")

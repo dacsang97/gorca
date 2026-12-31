@@ -208,6 +208,7 @@ type App struct {
 	autoLinkAfter          uint64
 	autoEditBot            string
 	autoLinkBot            string
+	autoHookCopySeq        uint64
 	autoArchiveRequest     *automations.RunKey
 	hasActiveRemoteAutoRun atomic.Bool
 	pendingAutoFocus       *pendingAutomationFocus

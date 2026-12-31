@@ -289,6 +289,21 @@ func maskedCloudWebhookURL(raw string) string {
 	return u.Scheme + "://" + u.Host + strings.TrimRight(u.Path, "/") + "/••••••••"
 }
 
+func (a *App) sendCloudHookAction(d *cloudProfile, id, action string) {
+	if d.actions == nil {
+		a.PostToast("Orca Cloud webhook sync is unavailable.")
+		return
+	}
+	select {
+	case d.actions <- orcacloud.HookAction{LocalID: id, Action: action}:
+		d.busy = true
+		d.busyAction = action + "-" + id
+		d.confirm = ""
+	default:
+		a.PostToast("Wait for the current Cloud action.")
+	}
+}
+
 func (a *App) renderCloudWebhookView(id string, v cloudHookView) {
 	p := a.palette()
 	busy := func() bool { a.rev.Track(); return a.cloud != nil && a.cloud.busy }
@@ -308,20 +323,7 @@ func (a *App) renderCloudWebhookView(id string, v cloudHookView) {
 	}
 	confirm := func(what string) func() { return act(func(d *cloudProfile) { d.confirm = what }) }
 	send := func(action string) func() {
-		return act(func(d *cloudProfile) {
-			if d.actions == nil {
-				a.PostToast("Orca Cloud webhook sync is unavailable.")
-				return
-			}
-			select {
-			case d.actions <- orcacloud.HookAction{LocalID: id, Action: action}:
-				d.busy = true
-				d.busyAction = action + "-" + id
-				d.confirm = ""
-			default:
-				a.PostToast("Wait for the current Cloud action.")
-			}
-		})
+		return act(func(d *cloudProfile) { a.sendCloudHookAction(d, id, action) })
 	}
 	button := func(label string, variant uikit.ButtonVariant, loading func() bool, run func()) {
 		uikit.Button(label, p, uikit.ButtonProps{Variant: variant, Size: theme.SizeSM, Disabled: busy, Loading: loading}).OnClick(run)

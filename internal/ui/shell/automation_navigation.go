@@ -27,12 +27,16 @@ func (a *App) automationBots(machineID string) []automations.BotOption {
 	if a.Bots == nil {
 		return nil
 	}
+	var epoch uint64
+	if machineID == "" {
+		epoch = a.autoProfileEpoch.Load()
+	}
 	for _, b := range a.Bots.Bots {
 		if b.MachineID != machineID || b.Status == "imported" || b.Status == "home_missing" {
 			continue
 		}
 		chats := a.Bots.Detail(b.ID).Chats
-		opt := automations.BotOption{ID: b.ID, Name: b.Name, Agent: b.Agent, Model: b.Launch.Model, Paused: b.Paused, ChatsKnown: chats != nil}
+		opt := automations.BotOption{ID: b.ID, Name: b.Name, Agent: b.Agent, Model: b.Launch.Model, Paused: b.Paused, ChatsKnown: chats != nil, ProfileEpoch: epoch}
 		for _, ch := range chats {
 			if ch.Closed || ch.Home || ch.GroupID != "" || ch.ID == "" {
 				continue

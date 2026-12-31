@@ -31,8 +31,11 @@ func (v *view) customScheduleFields(preview func() scheduleForecast) {
 		})
 		ui.Row().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
 			for i, field := range [...]struct{ label, hint string }{
-				{"Minute", "0–59"}, {"Hour", "0–23"}, {"Day", "1–31"},
-				{"Month", "1–12 or JAN–DEC"}, {"Weekday", "0–7 or SUN–SAT"},
+				{"Minute", "0–59"},
+				{"Hour", "0–23"},
+				{"Day", "1–31"},
+				{"Month", "1–12 or JAN–DEC"},
+				{"Weekday", "0–7 or SUN–SAT"},
 			} {
 				value := func() string { return firstNonEmptyStr(fields.Get()[i], "…") }
 				ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Padding(4, 2), style.Gap(2),

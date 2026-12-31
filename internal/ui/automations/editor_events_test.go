@@ -134,8 +134,10 @@ func TestEventEditorPreservesWebhookAndClearsLastRule(t *testing.T) {
 
 func TestEventEditorKeepsLegacyRulesAndWaitDeadline(t *testing.T) {
 	s := NewState()
-	item := orcarpc.AutomationItem{ID: "a", Name: "Check", Prompt: "Check this.", Bot: &orcarpc.AutomationBotWire{BotID: "bot-1"},
-		On: []orcarpc.AutomationEventTriggerWire{{Source: "webhook", Event: "call"}}}
+	item := orcarpc.AutomationItem{
+		ID: "a", Name: "Check", Prompt: "Check this.", Bot: &orcarpc.AutomationBotWire{BotID: "bot-1"},
+		On: []orcarpc.AutomationEventTriggerWire{{Source: "webhook", Event: "call"}},
+	}
 	s.OpenEditModal(HostAutomationRow{Automation: item})
 	d := &s.Editor
 	d.Name.Set("Renamed")

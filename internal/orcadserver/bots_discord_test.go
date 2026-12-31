@@ -791,8 +791,10 @@ func TestDiscordAutomationRechecksAccessAndNeverFallsBack(t *testing.T) {
 	b := e.botRecord(t, e.alpha)
 	raw, _ := json.Marshal(map[string]any{"botId": e.alpha, "runsIn": "new", "resultsTo": "thread"})
 	auto := Automation{Bot: raw}
-	ev := discordRunEvent{Source: connDiscord, Event: "mentioned", GuildID: discordTestGuild, ActorID: discordTestPerson,
-		AccountID: discordTestSelf, ChannelID: "700000000000000001", MessageID: "600000000000000001", Key: "discord:600000000000000001"}
+	ev := discordRunEvent{
+		Source: connDiscord, Event: "mentioned", GuildID: discordTestGuild, ActorID: discordTestPerson,
+		AccountID: discordTestSelf, ChannelID: "700000000000000001", MessageID: "600000000000000001", Key: "discord:600000000000000001",
+	}
 	post := func(event discordRunEvent, run, text string) error {
 		dest, err := e.srv.postDiscordAutomationResult(context.Background(), b, auto, event, run, text)
 		if dest == "" || err != nil && strings.Contains(err.Error(), discordTestToken) {

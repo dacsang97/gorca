@@ -1,6 +1,7 @@
 package automations
 
 import (
+	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
@@ -29,6 +30,50 @@ func githubHasAuthor(kind string) bool {
 		return false
 	}
 	return true
+}
+
+// Follow just the draft controls that affect connector readiness. A saved
+// webhook retains its identity; a new or replacement hook has none yet.
+func (d *EditorDraft) eventNotice(machines []MachineInfo) eventNotice {
+	if d.fixedTrigger() {
+		return rowEventNotice(HostAutomationRow{MachineID: d.MachineID.Get(), Automation: *d.original}, machines)
+	}
+	h := findEventHealth(machines, d.MachineID.Get(), d.BotID.Get())
+	if h == nil {
+		return eventNotice{}
+	}
+	events := d.events.Get()
+	var issues eventIssues
+	for _, e := range events {
+		t := orcarpc.AutomationEventTriggerWire{Source: e.source}
+		switch e.source {
+		case "discord":
+			t.Event = e.kind.Get()
+			if t.Event == "mentioned" && e.in.Get() != "" {
+				t.In = eventList(e.in.Get())
+			}
+		case "webhook":
+			if e.saved != nil && d.original != nil {
+				for _, saved := range d.original.On {
+					if saved.Source == "webhook" {
+						t.ID = saved.ID
+						break
+					}
+				}
+			}
+		}
+		issues.add(h.problem(&t))
+	}
+	return issues.notice(len(events), func() string {
+		switch d.Preset.Get() {
+		case "events":
+			return ""
+		case "once":
+			return deadlineFallback
+		default:
+			return scheduleFallback
+		}
+	})
 }
 
 func (v *view) eventSettings() {

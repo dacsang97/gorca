@@ -66,6 +66,7 @@ func (s *State) HistoryScopes() []HistoryScope {
 }
 
 func (s *State) ResetHistory(machineID string) {
+	s.clearFullRuns(machineID, nil)
 	if strings.HasPrefix(s.RunsAutoFilterKey, RowKey(machineID, "")) {
 		s.RunsAutoFilterKey = ""
 	}
@@ -78,6 +79,18 @@ func (s *State) ResetHistory(machineID string) {
 	for key := range s.RunsByRowKey {
 		if strings.HasPrefix(key, prefix) {
 			delete(s.RunsByRowKey, key)
+		}
+	}
+}
+
+func (s *State) resetRowHistory(row HostAutomationRow) {
+	delete(s.RunsByRowKey, row.Key())
+	delete(s.history, HistoryScope{row.MachineID, row.Automation.ID})
+	// A host-wide page may also carry previews from the previous owner.
+	delete(s.history, HistoryScope{MachineID: row.MachineID})
+	for key := range s.fullRuns {
+		if key.MachineID == row.MachineID && key.AutomationID == row.Automation.ID {
+			delete(s.fullRuns, key)
 		}
 	}
 }
@@ -169,6 +182,12 @@ func (s *State) FinishHistory(req *HistoryRequest, page orcarpc.AutomationRunsRe
 		p.failure, p.retry = err.Error(), req.Cursor
 		return true
 	}
+	if scope.AutomationID != "" && slices.ContainsFunc(page.Runs, func(r orcarpc.AutomationRunItem) bool {
+		return r.AutomationID != scope.AutomationID
+	}) {
+		p.failure, p.retry = "The host returned history for a different automation.", req.Cursor
+		return true
+	}
 	next := ""
 	if page.NextCursor != nil {
 		next = *page.NextCursor
@@ -217,8 +236,11 @@ func (s *State) FinishHistory(req *HistoryRequest, page orcarpc.AutomationRunsRe
 	return true
 }
 
-func (s *State) mergeRunIntoHistory(key string, run orcarpc.AutomationRunItem) {
-	s.mergeRunPage(key, []orcarpc.AutomationRunItem{run}, false)
+func (s *State) mergeRunIntoHistory(key string, run orcarpc.AutomationRunItem) orcarpc.AutomationRunItem {
+	// Keep the merged report in LatestRun too, not just in the history.
+	runs := []orcarpc.AutomationRunItem{run}
+	s.mergeRunPage(key, runs, false)
+	return runs[0]
 }
 
 // mergeRunPage indexes the existing slice once per batch. A catalog poll
@@ -239,7 +261,7 @@ func (s *State) mergeRunPage(key string, runs []orcarpc.AutomationRunItem, previ
 		}
 	}
 	reorder := false
-	for _, run := range runs {
+	for j, run := range runs {
 		if run.ID == "" {
 			continue
 		}
@@ -262,12 +284,24 @@ func (s *State) mergeRunPage(key string, runs []orcarpc.AutomationRunItem, previ
 		if preview && !IsActiveRunStatus(prev.Status) && IsActiveRunStatus(run.Status) {
 			continue
 		}
+		// A full read can itself be capped at capture time. A subsequent
+		// 8K preview of that same capture is not the best saved output.
 		if old, incoming := prev.OutputSnapshot, run.OutputSnapshot; old != nil && (incoming == nil ||
-			old.CapturedAt > incoming.CapturedAt || !old.Truncated && incoming.Truncated && old.CapturedAt == incoming.CapturedAt) {
+			old.CapturedAt > incoming.CapturedAt || old.CapturedAt == incoming.CapturedAt &&
+			(incoming.Truncated && (!old.Truncated || len(old.Content) > len(incoming.Content)) || incoming.Content == "")) {
 			run.OutputSnapshot = old
+		}
+		if run.Usage == nil {
+			run.Usage = prev.Usage
+		}
+		if run.ProviderDetail == "" && run.Status == prev.Status {
+			run.ProviderDetail = prev.ProviderDetail
 		}
 		reorder = reorder || prev.CreatedAt != run.CreatedAt
 		hist[i] = run
+		if !preview {
+			runs[j] = run
+		}
 	}
 	if reorder {
 		slices.SortFunc(hist, compareHistoryRuns)

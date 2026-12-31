@@ -598,6 +598,16 @@ func TestAutomationReviewFixesRoundTripSecurityAndWireContract(t *testing.T) {
 		t.Fatalf("expected committed setup, not working files, got %+v, %v", committed, hErr)
 	}
 
+	for _, args := range [][]string{{"remote", "add", "origin", "."}, {"update-ref", "refs/remotes/origin/remote-only", "HEAD"}} {
+		if _, stderr, err := runGitCommand(ctx, repoDir, 5*time.Second, args...); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, stderr)
+		}
+	}
+	upstream, hErr := rpcClient.RepoHooks(ctx, "id:repo-1", "remote-only")
+	if hErr != nil || upstream.SetupTrustHash != wantHash || upstream.ParseError != "" {
+		t.Fatalf("review did not inspect the remote-only worktree base: %+v, %v", upstream, hErr)
+	}
+
 	// Create automation via `rpcClient.AutomationCreate` with hourly interval `0 */4 * * *` and `runContext.kind = "repo"` (normalized to `"workspace-run"`!)
 	createdAuto, cErr := rpcClient.AutomationCreate(ctx, map[string]any{
 		"name":           "Wire Roundtrip Audit",
@@ -640,10 +650,15 @@ func TestAutomationReviewFixesRoundTripSecurityAndWireContract(t *testing.T) {
 	// Seed a run with a large 12,000-char output snapshot and verify `rpcClient.AutomationRuns(ctx, "", runID, 1, false)` decodes `{"run": ...}`!
 	longOut := strings.Repeat("Z", 12000)
 	seededRunID := "run_wire_single_1"
+	skippedHash := HashOrcaHookTrustContent("npm ci")
 	_ = mutateAutomationsInStore(ctx, srv.catalog.currentStore(), "", false, true, func(autos []Automation, runs []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
 		runs = append([]AutomationRun{{
-			ID:           seededRunID,
-			AutomationID: createdAuto.ID,
+			ID:                 seededRunID,
+			AutomationID:       createdAuto.ID,
+			SetupSkippedReason: "setup-changed",
+			SetupSkippedContent: &SetupTrustMismatch{
+				Content: "npm ci", TrustHash: skippedHash,
+			},
 			Status:       "completed",
 			Trigger:      "manual",
 			ScheduledFor: 1700000100000,
@@ -663,6 +678,43 @@ func TestAutomationReviewFixesRoundTripSecurityAndWireContract(t *testing.T) {
 	fullSingle, fErr := rpcClient.AutomationRuns(ctx, createdAuto.ID, seededRunID, 1, false)
 	if fErr != nil || len(fullSingle.Runs) != 1 || fullSingle.Runs[0].OutputSnapshot.Truncated || len(fullSingle.Runs[0].OutputSnapshot.Content) != 12000 {
 		t.Fatalf("expected untruncated single runId fetch via {'run': ...}, got err=%v runs=%+v", fErr, fullSingle.Runs)
+	}
+
+	// The worktree skipped different content. The base has since reverted
+	// to the old pin, so digest equality alone cannot dismiss this review.
+	listResp, listErr = rpcClient.AutomationList(ctx)
+	if listErr != nil || len(listResp.Items) != 1 {
+		t.Fatalf("list after setup skip: %+v, %v", listResp, listErr)
+	}
+	summary := listResp.Items[0].UsageSummary
+	if summary == nil || !summary.LastRunSetupSkipped || summary.LastRunID != seededRunID ||
+		summary.LastRunSetupSkippedContent == nil || summary.LastRunSetupSkippedContent.TrustHash != skippedHash {
+		t.Fatalf("missing skipped setup in list summary: %+v", summary)
+	}
+	if content := fullSingle.Runs[0].SetupSkippedContent; content == nil || content.TrustHash != skippedHash {
+		t.Fatalf("missing skipped setup in run: %+v", content)
+	}
+	review := orcarpc.AutomationSetupReview{RunID: seededRunID, RepoID: "repo-1", PreviousTrustHash: wantHash}
+	approve := func(review orcarpc.AutomationSetupReview) (orcarpc.AutomationItem, error) {
+		return rpcClient.AutomationUpdate(ctx, createdAuto.ID, map[string]any{
+			"setupDecision": "run", "setupTrustHash": wantHash, "setupReview": review,
+		}, nil)
+	}
+	stale := review
+	stale.BaseBranch = "release"
+	if _, err := approve(stale); err == nil {
+		t.Fatal("setup review for another branch was accepted")
+	}
+	saved, err := approve(review)
+	if err != nil || saved.SetupReviewedRunID != seededRunID || saved.SetupTrustHash != wantHash {
+		t.Fatalf("review did not record the reverted pin and skipped run: %+v, %v", saved, err)
+	}
+	if _, err := approve(review); err == nil {
+		t.Fatal("a superseded review was accepted twice")
+	}
+	moved, err := rpcClient.AutomationUpdate(ctx, createdAuto.ID, map[string]any{"baseBranch": "release"}, nil)
+	if err != nil || moved.SetupTrustHash != "" {
+		t.Fatalf("target-only edit carried approval to another base: %+v, %v", moved, err)
 	}
 
 	// 2. [C3] Reject control characters / leading dashes in `launchPreferences.model` & `launchPreferences.options`!

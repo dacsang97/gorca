@@ -43,6 +43,8 @@ type EditorDraft struct {
 	HooksInfo              *ui.Signal[*orcarpc.RepoHooksInfo]
 	HooksErr               *ui.Signal[string]
 	setupApproval          *ui.Signal[setupApproval]
+	setupReview            *orcarpc.AutomationSetupReview
+	skippedSetupHash       string
 	ReuseSession           *ui.Signal[bool]
 	Preset                 *ui.Signal[string]
 	events                 *ui.Signal[[]*draftEvent]
@@ -159,6 +161,7 @@ func (d *EditorDraft) reset() {
 	d.HooksInfo.Set(nil)
 	d.HooksErr.Set("")
 	d.setupApproval.Set(setupApproval{})
+	d.setupReview, d.skippedSetupHash = nil, ""
 	d.ReuseSession.Set(false)
 	d.Preset.Set("")
 	d.events.Set(nil)
@@ -357,7 +360,13 @@ func (s *State) OpenEditModal(row HostAutomationRow) {
 	d.KeepWorkspaces.Set(keepStr)
 	d.Enabled = a.Enabled
 	d.AdvancedOpen.Set(advOpen)
-	if a.SetupTrustHash != "" {
+	if pendingSetupReview(row) {
+		runID, hash, _ := latestSetupSkip(row)
+		d.setupReview = &orcarpc.AutomationSetupReview{
+			RunID: runID, RepoID: repoID, BaseBranch: strings.TrimSpace(baseBranch), PreviousTrustHash: a.SetupTrustHash,
+		}
+		d.skippedSetupHash = hash
+	} else if pinnedSetup(a) {
 		d.setupApproval.Set(setupApproval{target: d.hookTarget(), hash: a.SetupTrustHash})
 	}
 
@@ -369,6 +378,9 @@ func (d *EditorDraft) setupInspectionError() string {
 		return d.HooksErr.Get()
 	}
 	info := d.HooksInfo.Get()
+	if info != nil && info.ParseError != "" {
+		return info.ParseError
+	}
 	if info == nil || (info.SetupTrustHash != "" && strings.TrimSpace(info.TrustContent) == "") ||
 		(info.SetupTrustHash == "" && len(info.SetupCommands) != 0) {
 		return "Could not inspect setup commands."
@@ -379,6 +391,20 @@ func (d *EditorDraft) setupInspectionError() string {
 // BuildEditorSubmission keeps the host's saved values for fields not edited here.
 // Bot targets have their own wire contract: project and launch fields are forbidden.
 func BuildEditorSubmission(d *EditorDraft, mach MachineInfo) (EditorSubmission, string) {
+	payload := make(map[string]any)
+	// A review by itself must not rewrite unrelated launch or schedule fields
+	// from the opening snapshot. The host checks the original target on save.
+	if d.setupReview != nil && d.setupReview.RunID != "" {
+		inputs := d.inputs()
+		inputs.approval = d.baseline.approval
+		if inputs == d.baseline {
+			if problem := d.writeSetup(payload); problem != "" {
+				return EditorSubmission{}, problem
+			}
+			return d.submission(payload), ""
+		}
+	}
+
 	name := strings.TrimSpace(d.Name.Get())
 	if name == "" {
 		return EditorSubmission{}, "Automation name is required."
@@ -391,7 +417,6 @@ func BuildEditorSubmission(d *EditorDraft, mach MachineInfo) (EditorSubmission, 
 		return EditorSubmission{}, "Prompt is required."
 	}
 
-	payload := make(map[string]any)
 	old := d.original
 	if old == nil || name != old.Name {
 		payload["name"] = name
@@ -422,13 +447,44 @@ func BuildEditorSubmission(d *EditorDraft, mach MachineInfo) (EditorSubmission, 
 		return EditorSubmission{}, problem
 	}
 
+	return d.submission(payload), ""
+}
+
+func (d *EditorDraft) submission(payload map[string]any) EditorSubmission {
 	return EditorSubmission{
 		IsEdit:        d.IsEdit.Get(),
 		MachineID:     d.MachineID.Get(),
 		AutomationID:  d.EditID,
 		ExpectedOwner: d.ExpectedOwner,
 		Payload:       payload,
-	}, ""
+	}
+}
+
+const setupApprovalRequired = "Review and approve the current setup commands before saving."
+
+func (d *EditorDraft) writeSetup(payload map[string]any) string {
+	if d.SetupIndex.Get() != 1 {
+		payload["setupDecision"] = "skip"
+		payload["setupTrustHash"] = ""
+		return ""
+	}
+	target := d.hookTarget()
+	if d.HooksLoading.Get() || d.HooksLoadedFor.Get() != target {
+		return "Wait for the current setup commands to be checked."
+	}
+	if problem := d.setupInspectionError(); problem != "" {
+		return problem
+	}
+	info := d.HooksInfo.Get()
+	if info.SetupTrustHash != "" && d.setupApproval.Get() != (setupApproval{target: target, hash: info.SetupTrustHash}) {
+		return setupApprovalRequired
+	}
+	payload["setupDecision"] = "run"
+	payload["setupTrustHash"] = info.SetupTrustHash
+	if review := d.setupReview; review != nil && review.RunID != "" {
+		payload["setupReview"] = *review
+	}
+	return ""
 }
 
 func (d *EditorDraft) writeWorkspace(payload map[string]any, mach MachineInfo) string {
@@ -474,23 +530,8 @@ func (d *EditorDraft) writeWorkspace(payload map[string]any, mach MachineInfo) s
 		} else {
 			payload["baseBranch"] = nil
 		}
-		if d.SetupIndex.Get() == 1 {
-			target := d.hookTarget()
-			if d.HooksLoading.Get() || d.HooksLoadedFor.Get() != target {
-				return "Wait for the current setup commands to be checked."
-			}
-			if problem := d.setupInspectionError(); problem != "" {
-				return problem
-			}
-			info := d.HooksInfo.Get()
-			if info.SetupTrustHash != "" && d.setupApproval.Get() != (setupApproval{target: target, hash: info.SetupTrustHash}) {
-				return "Review and approve the current setup commands before saving."
-			}
-			payload["setupDecision"] = "run"
-			payload["setupTrustHash"] = info.SetupTrustHash
-		} else {
-			payload["setupDecision"] = "skip"
-			payload["setupTrustHash"] = ""
+		if problem := d.writeSetup(payload); problem != "" {
+			return problem
 		}
 	}
 

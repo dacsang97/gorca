@@ -15,11 +15,12 @@ import (
 func (v *view) listSurface() {
 	s := v.s
 	showsRuns := rx.Derive(func() bool { return s.EffectivePageView() == "runs" }, &s.Rev)
-	rows := rx.DeriveDeep(func() []HostAutomationRow {
+	rows := rx.DeriveDeep(func() []catalogRow {
 		if showsRuns.Get() {
 			return nil
 		}
-		return s.filteredRows(v.machines.Get())
+		machines := v.machines.Get()
+		return catalogRows(s.filteredRows(machines), machines)
 	}, &s.Rev)
 	entries := rx.DeriveDeep(func() []CrossHostRunEntry {
 		if !showsRuns.Get() {
@@ -54,7 +55,7 @@ func (v *view) listSurface() {
 	}, func() { v.automationsTable(rows, focused.Get) })
 }
 
-func (v *view) listToolbar(showsRuns func() bool, rows func() []HostAutomationRow, focused *ui.Signal[bool], chooseRun func(int)) {
+func (v *view) listToolbar(showsRuns func() bool, rows func() []catalogRow, focused *ui.Signal[bool], chooseRun func(int)) {
 	s, p := v.s, v.p
 	count := func(n func() int) func() int { return func() int { s.Rev.Track(); return n() } }
 	ui.Row().Style(style.Width(style.Fill), style.PaddingX(v.gutter), style.Wrap(true), style.Align(style.Center),
@@ -117,12 +118,12 @@ func (v *view) listToolbar(showsRuns func() bool, rows func() []HostAutomationRo
 						}
 						at := 0
 						for i := range visible {
-							if visible[i].Key() == s.SelectedRowKey {
+							if visible[i].row.Key() == s.SelectedRowKey {
 								at = max(0, min(len(visible)-1, i+delta))
 								break
 							}
 						}
-						row := visible[at]
+						row := *visible[at].row
 						if delta == 0 {
 							v.openDetail(row)
 						} else {
@@ -252,8 +253,11 @@ func (v *view) activeChips() {
 	ui.Show(v.has(func() bool { return s.FilterEnabled != "" }), func() {
 		chip(func() string {
 			s.Rev.Track()
-			if s.FilterEnabled == "paused" {
+			switch s.FilterEnabled {
+			case "paused":
 				return "Status: Paused"
+			case "attention":
+				return "Status: Needs attention"
 			}
 			return "Status: Enabled"
 		}, func() { s.FilterEnabled = "" })

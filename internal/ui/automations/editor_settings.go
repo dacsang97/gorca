@@ -99,9 +99,15 @@ func (v *view) settingsSidebar() {
 	ui.Show(d.isBot, func() {
 		v.settingsSection("DESTINATION", v.botSettings)
 	}, func() {
-		v.settingsSection("AGENT", v.agentSettings)
-		theme.HDivider(p.Split)
-		v.settingsSection("WORKSPACE", v.workspaceSettings)
+		if d.setupReview != nil {
+			v.settingsSection("REVIEW WORKTREE SETUP", v.workspaceSettings)
+			theme.HDivider(p.Split)
+			v.settingsSection("AGENT", v.agentSettings)
+		} else {
+			v.settingsSection("AGENT", v.agentSettings)
+			theme.HDivider(p.Split)
+			v.settingsSection("WORKSPACE", v.workspaceSettings)
+		}
 	})
 	theme.HDivider(p.Split)
 	if d.fixedTrigger() {
@@ -285,14 +291,43 @@ func (v *view) setupReview() {
 			uikit.Button("Retry setup check", p, uikit.ButtonProps{Size: theme.SizeSM}).
 				Key("ed-setup-retry").OnClick(func() { d.HooksLoadedFor.Set("") })
 		case setupEmpty:
-			note("No setup commands in orca.yaml.", p.TextMuted)
+			if d.setupReview != nil {
+				note("No setup commands on this base. Saving removes the previous approval.", p.TextSecondary)
+			} else {
+				note("No setup commands in orca.yaml.", p.TextMuted)
+			}
 		case setupApproved:
-			note("Current setup commands approved.", p.Success)
+			if d.setupReview != nil {
+				note("Save changes to approve setup for later runs.", p.Success)
+			} else {
+				note("Current setup commands approved.", p.Success)
+			}
 		case setupUnapproved:
-			note("Review the commands before allowing this automation to run them.", p.TextSecondary)
-			note(r.text, p.TextPrimary)
-			uikit.Button("Approve setup commands", p, uikit.ButtonProps{Size: theme.SizeSM}).
-				Key("ed-setup-approve").OnClick(func() { d.setupApproval.Set(r.approval) })
+			if d.setupReview != nil {
+				if d.skippedSetupHash != "" && !strings.EqualFold(d.skippedSetupHash, r.approval.hash) {
+					note("Setup differs from the skipped run. Review the current commands below.", p.Warning)
+				} else {
+					note("Setup was skipped. Review the current commands for later runs.", p.Warning)
+				}
+				note("Nothing runs now. Save changes to keep your approval.", p.TextSecondary)
+			} else {
+				note("Review the commands before allowing this automation to run them.", p.TextSecondary)
+			}
+			ui.Column().Style(style.Width(style.Fill), style.Padding(8), style.Radius(theme.RadiusSM), style.Background(p.FillTertiary)).Children(func() {
+				ui.Text(r.text).Style(style.Width(style.Fill), style.FontSize(theme.FontSM), style.TextColor(p.TextPrimary))
+			})
+			uikit.Button("Approve setup commands", p, uikit.ButtonProps{Size: theme.SizeSM, Disabled: d.Submitting.Get}).
+				Key("ed-setup-approve").OnClick(func() {
+				if d.HooksLoading.Peek() || d.HooksLoadedFor.Peek() != r.approval.target || d.hookTarget() != r.approval.target {
+					return
+				}
+				if info := d.HooksInfo.Peek(); info != nil && info.SetupTrustHash == r.approval.hash && info.TrustContent == r.text {
+					d.setupApproval.Set(r.approval)
+					if d.ValidationErr.Peek() == setupApprovalRequired {
+						d.ValidationErr.Set("")
+					}
+				}
+			})
 		}
 	})
 }

@@ -98,7 +98,8 @@ func (v *view) botAgentSettings() {
 				opts = append(opts, uikit.Option[string]{Value: agent, Label: orcarpc.BotAgentLabel(agent), Leading: func() { icons.RenderAgent(agent, 16, p.TextPrimary) }})
 			}
 			return opts
-		}, p, uikit.SelectProps[string]{Size: theme.SizeSM, Block: true,
+		}, p, uikit.SelectProps[string]{
+			Size: theme.SizeSM, Block: true,
 			Disabled: func() bool { return inChat() || d.Submitting.Get() || d.BotID.Get() == "" },
 			Text: func() string {
 				if inChat() {

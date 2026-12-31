@@ -109,6 +109,7 @@ type Automation struct {
 	BaseBranch                *string                      `json:"baseBranch"`
 	SetupDecision             string                       `json:"setupDecision,omitempty"`
 	SetupTrustHash            string                       `json:"setupTrustHash,omitempty"`
+	SetupReviewedRunID        string                       `json:"setupReviewedRunId,omitempty"`
 	ReuseSession              bool                         `json:"reuseSession"`
 	Timezone                  string                       `json:"timezone"`
 	TimezoneExplicit          *bool                        `json:"timezoneExplicit,omitempty"`
@@ -138,7 +139,7 @@ var knownAutomationJSONKeys = map[string]bool{
 	"bot": true, "on": true, "once": true, "madeInChat": true, "watchPr": true, "projectId": true, "executionTargetType": true,
 	"executionTargetId": true, "executionTargetGeneration": true, "schedulerOwner": true,
 	"workspaceMode": true, "workspaceId": true, "baseBranch": true, "setupDecision": true,
-	"setupTrustHash": true, "reuseSession": true, "timezone": true, "timezoneExplicit": true,
+	"setupTrustHash": true, "setupReviewedRunId": true, "reuseSession": true, "timezone": true, "timezoneExplicit": true,
 	"rrule": true, "dtstart": true, "enabled": true, "nextRunAt": true, "lastRunAt": true,
 	"missedRunPolicy": true, "missedRunGraceMinutes": true, "runTimeoutMinutes": true,
 	"keepCleanWorkspaces": true, "createdAt": true, "updatedAt": true, "createdBy": true,
@@ -291,6 +292,9 @@ type SetupTrustMismatch struct {
 	SetupScript string `json:"setupScript,omitempty"`
 	Content     string `json:"content,omitempty"`
 	TrustHash   string `json:"trustHash,omitempty"`
+	// Retain the equivalent fields when reading history imported from Orca.
+	ContentHash   string `json:"contentHash,omitempty"`
+	ScriptContent string `json:"scriptContent,omitempty"`
 }
 
 type AutomationUsageSummary struct {
@@ -390,6 +394,7 @@ type AutomationRun struct {
 	Error                 *string                           `json:"error"`
 	ErrorCode             string                            `json:"errorCode,omitempty"`
 	ErrorParams           map[string]any                    `json:"errorParams,omitempty"`
+	ProviderDetail        string                            `json:"providerDetail,omitempty"`
 	StartedAt             *int64                            `json:"startedAt"`
 	DispatchedAt          *int64                            `json:"dispatchedAt"`
 	LaunchedAt            *int64                            `json:"launchedAt,omitempty"`
@@ -408,8 +413,9 @@ type AutomationRun struct {
 type automationRunWireAlias AutomationRun
 
 var knownAutomationRunJSONKeys = map[string]bool{
-	"delivery": true,
-	"id":       true, "automationId": true, "runContext": true, "sourceContext": true, "title": true,
+	"providerDetail": true,
+	"delivery":       true,
+	"id":             true, "automationId": true, "runContext": true, "sourceContext": true, "title": true,
 	"scheduledFor": true, "scheduledTimezone": true, "status": true, "trigger": true, "workspaceId": true,
 	"workspaceDisplayName": true, "sessionKind": true, "chatSessionId": true, "chatTurnId": true,
 	"terminalSessionId": true, "terminalPaneKey": true, "terminalPtyId": true, "terminalResumed": true,

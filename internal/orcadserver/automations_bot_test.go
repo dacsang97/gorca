@@ -1108,12 +1108,17 @@ func TestBotRunAlreadyRunBehindABusyLaneIsFollowedWithoutTheLane(t *testing.T) {
 	e.saveRun(t, AutomationRun{ID: "run-ran-1", AutomationID: id, Status: "dispatched", Trigger: "scheduled", SessionKind: "chat", ChatSessionID: &e.alphaHome, ScheduledFor: at, CreatedAt: at})
 	e.m.mu.Lock()
 	e.m.sessions[e.alphaHome].Items = append(e.m.sessions[e.alphaHome].Items, &agentRenderItem{ID: botRunMessageID("run-ran-1"), Kind: "user", TurnID: "turn-ran"})
+	e.m.sessions[e.alphaHome].ActiveTurnID, e.m.sessions[e.alphaHome].AwaitingTurnEnd = "turn-ran", true
 	e.m.mu.Unlock()
 	lane := svc.getOrCreateLane(id)
 	lane.mu.Lock()
 	lane.activeRunID = "run-other"
 	lane.mu.Unlock()
 	svc.reconcileStrandedRuns(ctx, pid)
+	waitFor(t, "the watcher to attach to the existing turn", func() bool {
+		runs := runsOf(e, t, id)
+		return len(runs) == 1 && runs[0].ChatTurnID == "turn-ran"
+	})
 	got := runsOf(e, t, id)
 	if len(got) != 1 || got[0].Status != "dispatched" || got[0].ErrorCode == botRunInterrupted {
 		t.Fatalf("a run whose prompt already ran was interrupted: %+v", got)

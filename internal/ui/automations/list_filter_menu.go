@@ -30,7 +30,7 @@ func (v *view) filtersPopover(showsRuns func() bool) {
 				ui.Text(title).Style(v.column, style.Padding(6, 8, 3, 8))
 			}
 			heading("Status")
-			for _, opt := range []struct{ val, label string }{{"", "All statuses"}, {"enabled", "Enabled"}, {"paused", "Paused"}} {
+			for _, opt := range []struct{ val, label string }{{"", "All statuses"}, {"attention", "Needs attention"}, {"enabled", "Enabled"}, {"paused", "Paused"}} {
 				v.filterOption("flt-st-"+opt.val, opt.label, "", func() bool { return s.FilterEnabled == opt.val }, func() { s.FilterEnabled = opt.val })
 			}
 			theme.HDivider(p.Split)

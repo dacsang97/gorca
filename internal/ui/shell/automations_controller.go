@@ -291,36 +291,33 @@ func (a *App) fetchAutomationRunsAsync(machineID, automationID string) {
 }
 
 func (a *App) fetchFullAutomationRunAsync(machineID, automationID, runID string) {
-	if runID == "" {
+	s := a.Automations
+	if s == nil || !a.automationHostKnown(machineID) {
+		return
+	}
+	req := s.BeginFullRun(automations.RunKey{MachineID: machineID, AutomationID: automationID, RunID: runID})
+	if req == nil {
 		return
 	}
 	epoch := a.autoProfileEpoch.Load()
+	a.InvalidateViews()
 	go func() {
-		cCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		var runsResp orcarpc.AutomationRunsResponse
-		err := a.withMachineClient(cCtx, machineID, func(callCtx context.Context, cl *orcarpc.Client) error {
-			var rErr error
-			runsResp, rErr = cl.AutomationRuns(callCtx, automationID, runID, 1, false)
-			return rErr
+		var page orcarpc.AutomationRunsResponse
+		err := a.withMachineClient(ctx, machineID, func(callCtx context.Context, cl *orcarpc.Client) error {
+			var err error
+			page, err = cl.AutomationRunByID(callCtx, automationID, runID, req.ExpectedOwner)
+			return err
 		})
 		a.postUI(func() {
-			s := a.Automations
-			key := automations.RowKey(machineID, automationID)
-			if s == nil || machineID == "" && epoch != a.autoProfileEpoch.Load() || s.FindRow(key) == nil {
+			if a.Automations != s || machineID == "" && epoch != a.autoProfileEpoch.Load() || !a.automationHostKnown(machineID) {
 				return
 			}
-			if err != nil || len(runsResp.Runs) == 0 || runsResp.Runs[0].ID != runID || runsResp.Runs[0].AutomationID != automationID {
-				delete(s.FullRunFetched, automations.RunKey{MachineID: machineID, AutomationID: automationID, RunID: runID})
-				if s.SelectedRowKey == key && s.SelectedRunID == runID {
-					s.OpenDetail(key)
-					a.PostToast("Couldn’t load this run. It may have expired from history.")
-				}
-			} else {
-				s.UpsertSingleRun(machineID, runsResp.Runs[0])
+			if s.FinishFullRun(req, page, err) {
 				a.syncRemoteAutoRunFlagUI()
+				a.InvalidateViews()
 			}
-			a.InvalidateViews()
 		})
 	}()
 }
@@ -333,15 +330,21 @@ func (a *App) automationsCallbacks(pal theme.Palette) automations.Callbacks {
 			a.Bots.Rev.Track()
 			return a.automationMachineList(a.snapshot())
 		},
-		OnLoadRuns:    a.loadAutomationRuns,
-		OnLoadMore:    a.loadMoreAutomationRuns,
-		OnOpenTarget:  a.openAutomationTarget,
-		AgentModels:   a.botAgentModels,
-		OnEditInChat:  a.editAutomationInChat,
-		OnBotSettings: a.automationBotSettings,
-		OnLoadItems:   a.loadAutomationItems,
-		OnOpenItem:    a.openAutomationItem,
-		OnCheckEvents: a.checkAutomationEvents,
+		OnLoadRuns:       a.loadAutomationRuns,
+		OnLoadMore:       a.loadMoreAutomationRuns,
+		OnOpenTarget:     a.openAutomationTarget,
+		OnCopyWebhookURL: a.copyAutomationWebhookURL,
+		CloudWebhookAvailable: func(id string) bool {
+			a.rev.Track()
+			v := a.cloudHookView(id)
+			return v.mode == "live" && v.url != ""
+		},
+		AgentModels:       a.botAgentModels,
+		OnEditInChat:      a.editAutomationInChat,
+		OnBotSettings:     a.automationBotSettings,
+		OnLoadItems:       a.loadAutomationItems,
+		OnOpenItem:        a.openAutomationItem,
+		OnLoadEventHealth: a.loadAutomationEventHealth,
 		OnRefresh: func() {
 			go a.RefreshAllAutomations(context.Background())
 		},
@@ -406,8 +409,8 @@ func (a *App) automationsCallbacks(pal theme.Palette) automations.Callbacks {
 				err := a.withMachineClient(ctx, machineID, func(callCtx context.Context, cl *orcarpc.Client) error {
 					var hErr error
 					ref := baseBranch
-					if machineID == "" && ref == "" {
-						ref = "HEAD" // Local automation provision checks out committed HEAD, not working files.
+					if ref == "" {
+						ref = "HEAD" // New worktrees start at committed HEAD, not the host's working files.
 					}
 					info, hErr = cl.RepoHooks(callCtx, "id:"+repoID, ref)
 					return hErr

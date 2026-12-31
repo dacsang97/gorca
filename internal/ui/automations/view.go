@@ -19,32 +19,34 @@ import (
 // Callbacks are what the page shows besides its State, and what it asks of
 // the app. RailVisible and Machines are followed; nil is false, or none.
 type Callbacks struct {
-	AgentModels        func(machineID, agent string) tabstrip.LauncherModels
-	Palette            theme.Palette
-	RailVisible        func() bool
-	Machines           func() []MachineInfo
-	OnRefresh          func()
-	OnOpenCreate       func(defaultMachineID string)
-	OnOpenEdit         func(row HostAutomationRow)
-	OnToggleEnabled    func(row HostAutomationRow, enabled bool)
-	OnRunNow           func(row HostAutomationRow)
-	OnRerun            func(row HostAutomationRow, runID string)
-	OnCancelRun        func(row HostAutomationRow, run orcarpc.AutomationRunItem)
-	OnDelete           func(row HostAutomationRow)
-	OnSelectAutomation func(row HostAutomationRow)
-	OnLoadRuns         func()
-	OnLoadMore         func(row HostAutomationRow)
-	OnOpenTarget       func(row HostAutomationRow)
-	OnEditInChat       func(row HostAutomationRow)
-	OnBotSettings      func(row HostAutomationRow, page string)
-	OnLoadItems        func(machineID, botID, id string, done func([]BotItemOption, error))
-	OnOpenItem         func(machineID, botID string, number int)
-	OnCheckEvents      func(row HostAutomationRow, done func(string))
-	OnFetchFullRun     func(machineID, automationID, runID string)
-	OnOpenSession      func(machineID string, auto orcarpc.AutomationItem, run orcarpc.AutomationRunItem)
-	OnOpenRunLink      func(machineID, workspaceID, link string)
-	OnLoadRepoHooks    func(machineID, repoID, baseBranch string)
-	OnSubmitEditor     func(sub EditorSubmission)
+	AgentModels           func(machineID, agent string) tabstrip.LauncherModels
+	Palette               theme.Palette
+	RailVisible           func() bool
+	Machines              func() []MachineInfo
+	OnRefresh             func()
+	OnOpenCreate          func(defaultMachineID string)
+	OnOpenEdit            func(row HostAutomationRow)
+	OnToggleEnabled       func(row HostAutomationRow, enabled bool)
+	OnRunNow              func(row HostAutomationRow)
+	OnRerun               func(row HostAutomationRow, runID string)
+	OnCancelRun           func(row HostAutomationRow, run orcarpc.AutomationRunItem)
+	OnDelete              func(row HostAutomationRow)
+	OnSelectAutomation    func(row HostAutomationRow)
+	OnLoadRuns            func()
+	OnLoadMore            func(row HostAutomationRow)
+	OnOpenTarget          func(row HostAutomationRow)
+	OnCopyWebhookURL      func(row HostAutomationRow, cloud bool)
+	CloudWebhookAvailable func(hookID string) bool
+	OnEditInChat          func(row HostAutomationRow)
+	OnBotSettings         func(row HostAutomationRow, page string)
+	OnLoadItems           func(machineID, botID, id string, done func([]BotItemOption, error))
+	OnOpenItem            func(machineID, botID string, number int)
+	OnLoadEventHealth     func(machineID, botID string, done func(EventHealth))
+	OnFetchFullRun        func(machineID, automationID, runID string)
+	OnOpenSession         func(machineID string, auto orcarpc.AutomationItem, run orcarpc.AutomationRunItem)
+	OnOpenRunLink         func(machineID, workspaceID, link string)
+	OnLoadRepoHooks       func(machineID, repoID, baseBranch string)
+	OnSubmitEditor        func(sub EditorSubmission)
 }
 
 // view is one mount of the page: its model, and what its parts derive from it.
@@ -94,6 +96,9 @@ func newView(s *State, cb Callbacks) *view {
 		}
 		return cb.Machines()
 	}, &s.Rev)
+	if cb.OnLoadEventHealth != nil {
+		v.machines = v.watchEventHealth(v.machines)
+	}
 	v.showHost = rx.Derive(func() bool { return hasMultipleHosts(s, v.machines.Get()) }, &s.Rev)
 	v.width = ui.NewMemo(func() float32 {
 		w := size.Get().Width
@@ -167,7 +172,7 @@ func (v *view) openEdit(row HostAutomationRow) {
 }
 
 func (v *view) runNow(row HostAutomationRow) {
-	if v.cb.OnRunNow != nil {
+	if v.cb.OnRunNow != nil && v.automationBlocked(row) == "" && !v.s.BusyByKey[row.Key()] {
 		v.cb.OnRunNow(row)
 	}
 }
@@ -418,8 +423,13 @@ func (v *view) rowActionMenu(m *ui.Menu, row HostAutomationRow) {
 		m.Item(label).OnClick(func() { v.openTarget(row) })
 	}
 	v.latestRunMenuItem(m, row)
-	m.Item("Run now").Disabled(v.s.BusyByKey[row.Key()] || v.botBlocked(row) != "").OnClick(func() { v.runNow(row) })
+	m.Item("Run now").Disabled(v.s.BusyByKey[row.Key()] || v.automationBlocked(row) != "").OnClick(func() { v.runNow(row) })
+	m.Item("View all runs").OnClick(func() { v.showRunsOf(row.Key()) })
 	m.Item("Edit automation…").OnClick(func() { v.openEdit(row) })
+	if pendingSetupReview(row) {
+		m.Item("Review setup…").OnClick(func() { v.openEdit(row) })
+	}
+	v.webhookMenu(m, row)
 	toggle := "Pause automation"
 	if !row.Automation.Enabled {
 		toggle = "Resume automation"
@@ -446,10 +456,10 @@ func (v *view) runActionMenu(m *ui.Menu, row HostAutomationRow, run orcarpc.Auto
 		m.Item(label).OnClick(func() { v.openTarget(row) })
 	}
 	if v.canRerun(run) {
-		m.Item("Rerun for original time").Disabled(v.s.BusyByKey[row.Key()] || v.botBlocked(row) != "").OnClick(func() { v.cb.OnRerun(row, run.ID) })
+		m.Item("Rerun for original time").Disabled(v.s.BusyByKey[row.Key()] || v.automationBlocked(row) != "").OnClick(func() { v.cb.OnRerun(row, run.ID) })
 	}
 	if !IsActiveRunStatus(run.Status) {
-		m.Item("Run automation now").Disabled(v.s.BusyByKey[row.Key()] || v.botBlocked(row) != "").OnClick(func() { v.runNow(row) })
+		m.Item("Run automation now").Disabled(v.s.BusyByKey[row.Key()] || v.automationBlocked(row) != "").OnClick(func() { v.runNow(row) })
 	}
 }
 

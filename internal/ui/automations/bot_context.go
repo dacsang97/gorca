@@ -46,60 +46,55 @@ func automationEventLabel(t orcarpc.AutomationEventTriggerWire) string {
 	return b.String()
 }
 
-func (v *view) botBlocked(row HostAutomationRow) string {
-	target := row.Automation.Bot
-	if target == nil {
-		return ""
-	}
-	if row.WaitClaimed {
-		return "Already triggered"
-	}
-	for _, m := range v.machines.Get() {
-		if m.ID != row.MachineID {
-			continue
+func (v *view) eventHealthNote(get func() eventNotice) {
+	notice := ui.NewMemo(get)
+	ui.DynamicOn(notice.Get, func(n eventNotice) {
+		if n.warning != "" {
+			ui.Text(n.warning).Style(style.Width(style.Fill), style.FontSize(theme.FontSM), style.TextColor(v.p.Warning))
 		}
-		if !m.Online {
-			return "Host offline"
+		if n.unknown != "" {
+			ui.Text(n.unknown).Style(style.Width(style.Fill), style.FontSize(theme.FontXS), style.TextColor(v.p.TextMuted))
 		}
-		for _, bot := range m.Bots {
-			if bot.ID != target.BotID {
-				continue
-			}
-			if bot.Paused {
-				return "Bot paused"
-			}
-			if chat := target.Chat; chat != nil && !chat.HomeIfGone && bot.ChatsKnown {
-				for _, ch := range bot.Chats {
-					if ch.ID == chat.SessionID {
-						return ""
-					}
-				}
-				return "Chat unavailable"
-			}
-			return ""
-		}
-	}
-	return ""
-}
-
-func (v *view) nextRunState(row HostAutomationRow) nextRunKind {
-	if row.Automation.Enabled && v.botBlocked(row) != "" {
-		return nextRunBlocked
-	}
-	return nextRun(row)
+	})
 }
 
 func (v *view) botEventActions() {
 	d := &v.s.Editor
-	if d.original == nil || d.original.Bot == nil {
-		return
+	ui.Show(d.hasEvents, func() {
+		v.eventHealthNote(func() eventNotice {
+			return d.eventNotice(v.machines.Get())
+		})
+	})
+	if d.original != nil && d.original.Bot != nil {
+		row := HostAutomationRow{MachineID: d.MachineID.Peek(), Automation: *d.original}
+		v.botActions(func() HostAutomationRow { return row }, d.hasEvents)
+	} else if v.cb.OnBotSettings != nil {
+		ui.Show(func() bool { return d.hasEvents() && d.BotID.Get() != "" }, func() {
+			v.connectorButton(func() HostAutomationRow {
+				return HostAutomationRow{
+					MachineID:  d.MachineID.Peek(),
+					Automation: orcarpc.AutomationItem{Bot: &orcarpc.AutomationBotWire{BotID: d.BotID.Peek()}},
+				}
+			})
+		})
 	}
-	row := HostAutomationRow{MachineID: d.MachineID.Peek(), Automation: *d.original}
-	v.botActions(func() HostAutomationRow { return row })
 }
 
-func (v *view) botActions(row func() HostAutomationRow) {
+func (v *view) connectorButton(row func() HostAutomationRow) {
+	uikit.Button("Connectors", v.p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, TrailingIcon: icons.ExternalLink}).
+		OnClick(func() { v.cb.OnBotSettings(row(), "Connectors") })
+}
+
+func (v *view) botActions(row func() HostAutomationRow, hasEvents func() bool) {
 	ui.Row().Style(style.Align(style.Center), style.Wrap(true), style.Gap(6)).Children(func() {
+		if v.cb.OnCopyWebhookURL != nil {
+			ui.Show(func() bool { return row().WebhookID() != "" }, func() {
+				uikit.Button("Copy host URL", v.p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeSM, Icon: icons.Copy}).OnClick(func() { v.cb.OnCopyWebhookURL(row(), false) })
+				ui.Show(func() bool { return v.hasCloudHook(row()) }, func() {
+					uikit.Button("Copy cloud URL", v.p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeSM, Icon: icons.Copy}).OnClick(func() { v.cb.OnCopyWebhookURL(row(), true) })
+				})
+			})
+		}
 		if v.cb.OnEditInChat != nil {
 			label := func() string {
 				if b := row().Automation.Bot; b != nil && b.ResultsTo == "thread" {
@@ -110,9 +105,7 @@ func (v *view) botActions(row func() HostAutomationRow) {
 			uikit.Button(label, v.p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeSM, Icon: icons.MessageSquare}).OnClick(func() { v.cb.OnEditInChat(row()) })
 		}
 		if v.cb.OnBotSettings != nil {
-			ui.Show(func() bool { return len(row().Automation.On) != 0 }, func() {
-				uikit.Button("Connectors", v.p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, TrailingIcon: icons.ExternalLink}).OnClick(func() { v.cb.OnBotSettings(row(), "Connectors") })
-			})
+			ui.Show(hasEvents, func() { v.connectorButton(row) })
 		}
 	})
 }
@@ -124,7 +117,7 @@ func (v *view) botContext() {
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
 			ui.Icon(icons.Bot).Style(style.Width(16), style.Height(16), style.TextColor(p.TextSecondary))
 			ui.Text(func() string {
-				switch v.botBlocked(row()) {
+				switch v.automationBlocked(row()) {
 				case "Already triggered":
 					return "This one-time task has already been picked up."
 				case "Bot paused":
@@ -140,7 +133,7 @@ func (v *view) botContext() {
 				return "Manage with your bot"
 			}).Style(v.heading)
 			ui.Box().Style(style.Grow(1))
-			v.botActions(row)
+			v.botActions(row, func() bool { return len(row().Automation.On) > 0 })
 		})
 		ui.Show(func() bool { return len(row().Automation.On) > 0 }, func() {
 			ui.Text(func() string {
@@ -149,24 +142,8 @@ func (v *view) botContext() {
 					labels = append(labels, automationEventLabel(t))
 				}
 				return strings.Join(labels, "\n")
-			}).Style(v.value, style.Width(style.Fill)).Selectable()
-			if v.cb.OnCheckEvents == nil {
-				return
-			}
-			problem := ui.NewSignal("")
-			var generation int
-			ui.OnCleanup(func() { generation++ })
-			ui.Watch(func() int64 { return row().Automation.UpdatedAt }, func(_, _ int64) {
-				generation++
-				current := generation
-				problem.Set("")
-				v.cb.OnCheckEvents(row(), func(message string) {
-					if current == generation {
-						problem.Set(message)
-					}
-				})
-			})
-			ui.Show(func() bool { return problem.Get() != "" }, func() { ui.Text(problem.Get).Style(v.note, style.TextColor(p.Warning)) })
+			}).Style(style.Width(style.Fill), style.FontSize(theme.FontSM), style.TextColor(p.TextSecondary)).Selectable()
+			v.eventHealthNote(func() eventNotice { return rowEventNotice(row(), v.machines.Get()) })
 		})
 	})
 }

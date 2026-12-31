@@ -115,8 +115,8 @@ func TestAutomationsMultiHostFilteringProfileResetAndOpenSession(t *testing.T) {
 		},
 	})
 
-	if !s.HasAttention() {
-		t.Fatal("expected HasAttention() == true when remote run failed without runCancelled")
+	if s.HasAttention() {
+		t.Fatal("a failed run on a paused automation should not raise the rail indicator")
 	}
 	if s.HasActiveRemoteRun() {
 		t.Fatal("expected HasActiveRemoteRun() == false when remote run is in final status")

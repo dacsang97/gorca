@@ -25,6 +25,8 @@ type BotOption struct {
 	ID, Name     string
 	Paused       bool
 	Chats        []BotChatOption
+	ProfileEpoch uint64
+	Events       *EventHealth
 }
 
 type MachineInfo struct {
@@ -101,7 +103,7 @@ type State struct {
 	FilterAgents       []string
 	FilterBotID        string
 	FilterBotMachineID string
-	FilterEnabled      string // "" | "enabled" | "paused"
+	FilterEnabled      string // "" | "enabled" | "paused" | "attention"
 	FilterOutcome      string // "" | "completed" | "failed" | "active" | "skipped" | "cancelled" | "never"
 
 	SortBy  string // "lastRun" (default) | "nextRun" | "name"
@@ -111,7 +113,7 @@ type State struct {
 	SelectedRowKey string
 	RunsByRowKey   map[string][]orcarpc.AutomationRunItem
 	SelectedRunID  string
-	FullRunFetched map[RunKey]bool
+	fullRuns       map[RunKey]*FullRunRequest
 	BusyByKey      map[string]bool
 
 	SplitX float32
@@ -127,7 +129,7 @@ func NewState() *State {
 		SortBy:            "lastRun",
 		SplitX:            0.52,
 		RunsByRowKey:      make(map[string][]orcarpc.AutomationRunItem),
-		FullRunFetched:    make(map[RunKey]bool),
+		fullRuns:          make(map[RunKey]*FullRunRequest),
 		CatalogErrors:     make(map[string]string),
 		BusyByKey:         make(map[string]bool),
 		Editor:            NewEditorDraft(),
@@ -261,7 +263,6 @@ func (s *State) RemoveMachine(machineID string) {
 		s.ShowAutomationsList()
 	}
 	s.ResetHistory(machineID)
-	s.clearFullRuns(machineID, nil)
 	delete(s.CatalogErrors, machineID)
 	prefix := RowKey(machineID, "")
 	for key := range s.BusyByKey {
@@ -328,6 +329,15 @@ func (s *State) UpsertMachineCatalog(machineID, machineName string, resp orcarpc
 	for _, existing := range s.Rows {
 		if existing.MachineID != machineID {
 			next = append(next, existing)
+			continue
+		}
+		// Retargeting an automation also changes the owner of its run reads.
+		selector := entryByID[existing.Automation.ID].Selector
+		if selector.Kind == "" {
+			selector.Kind = "self"
+		}
+		if existing.Selector != selector {
+			s.resetRowHistory(existing)
 		}
 	}
 	for _, id := range orderedIDs {
@@ -353,9 +363,8 @@ func (s *State) UpsertMachineCatalog(machineID, machineName string, resp orcarpc
 			UsageSummary: usageSum,
 		}
 		if lr, ok := latestByAuto[id]; ok {
-			cp := lr
-			row.LatestRun = &cp
-			s.mergeRunIntoHistory(row.Key(), cp)
+			latest := s.mergeRunIntoHistory(row.Key(), lr)
+			row.LatestRun = &latest
 		} else if usageSum != nil && usageSum.LastRunStatus != nil && *usageSum.LastRunStatus != "" {
 			ts := autoItem.UpdatedAt
 			if usageSum.LastRunAt != nil && *usageSum.LastRunAt > 0 {
@@ -401,10 +410,10 @@ func (s *State) UpsertRuns(machineID, automationID string, runs []orcarpc.Automa
 type RunKey struct{ MachineID, AutomationID, RunID string }
 
 func (s *State) clearFullRuns(machineID string, kept map[string]orcarpc.AutomationItem) {
-	for key := range s.FullRunFetched {
+	for key := range s.fullRuns {
 		if key.MachineID == machineID {
 			if _, ok := kept[key.AutomationID]; !ok {
-				delete(s.FullRunFetched, key)
+				delete(s.fullRuns, key)
 			}
 		}
 	}
@@ -412,16 +421,11 @@ func (s *State) clearFullRuns(machineID string, kept map[string]orcarpc.Automati
 
 func (s *State) UpsertSingleRun(machineID string, run orcarpc.AutomationRunItem) {
 	key := RowKey(machineID, run.AutomationID)
-	if s.FullRunFetched == nil {
-		s.FullRunFetched = make(map[RunKey]bool)
-	}
-	if run.OutputSnapshot != nil {
-		s.FullRunFetched[RunKey{machineID, run.AutomationID, run.ID}] = true
-	}
-	s.mergeRunIntoHistory(key, run)
+	delete(s.fullRuns, RunKey{machineID, run.AutomationID, run.ID})
+	run = s.mergeRunIntoHistory(key, run)
 	for i := range s.Rows {
 		if s.Rows[i].Key() == key {
-			if s.Rows[i].LatestRun == nil || s.Rows[i].LatestRun.ID == run.ID || run.CreatedAt >= s.Rows[i].LatestRun.CreatedAt {
+			if latest := s.Rows[i].LatestRun; latest == nil || latest.ID == run.ID || compareHistoryRuns(run, *latest) < 0 {
 				cp := run
 				s.Rows[i].LatestRun = &cp
 			}
@@ -508,6 +512,14 @@ func (s *State) matchesAutomationFilters(r *HostAutomationRow) bool {
 	return len(agents) == 0 || hasAgent(agents, r.Automation.AgentID)
 }
 
+func (s *State) matchesHealth(row *HostAutomationRow, machines []MachineInfo) bool {
+	if s.FilterEnabled != "attention" {
+		return true
+	}
+	group, _ := automationHealth(*row, machines)
+	return group == needsAttention
+}
+
 func containsAllTerms(hay string, terms []string) bool {
 	for _, term := range terms {
 		if !strings.Contains(hay, term) {
@@ -526,7 +538,7 @@ func (s *State) filteredRows(machines []MachineInfo) []HostAutomationRow {
 	out := make([]HostAutomationRow, 0, len(s.Rows))
 	for i := range s.Rows {
 		r := &s.Rows[i]
-		if !s.matchesAutomationFilters(r) {
+		if !s.matchesAutomationFilters(r) || !s.matchesHealth(r, machines) {
 			continue
 		}
 		if s.FilterOutcome == "never" {
@@ -587,7 +599,7 @@ func (s *State) filteredRunEntries(machines []MachineInfo) []CrossHostRunEntry {
 	var entries []CrossHostRunEntry
 	for i := range s.Rows {
 		r := &s.Rows[i]
-		if s.RunsAutoFilterKey != "" && r.Key() != s.RunsAutoFilterKey || !s.matchesAutomationFilters(r) {
+		if s.RunsAutoFilterKey != "" && r.Key() != s.RunsAutoFilterKey || !s.matchesAutomationFilters(r) || !s.matchesHealth(r, machines) {
 			continue
 		}
 		runs := s.RowRuns(*r)
@@ -685,14 +697,10 @@ func IsActiveRunStatus(status string) bool {
 	return status == "pending" || status == "dispatching" || status == "dispatched"
 }
 
-// HasAttention reports whether any automation has an uncancelled failure or orphaned SSH selector,
-// driving the attention indicator dot on the Left App Rail's Automations icon.
+// The rail uses catalog evidence without launching connector probes off-page.
 func (s *State) HasAttention() bool {
 	for _, r := range s.Rows {
-		if r.Selector.Kind == "orphan" {
-			return true
-		}
-		if matchesOutcomeFilter(r.LatestRun, "failed") {
+		if group, _ := automationHealth(r, nil); group == needsAttention {
 			return true
 		}
 	}

@@ -2,6 +2,8 @@ package orcarpc
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"strings"
 )
@@ -80,18 +82,36 @@ type AutomationSelectorWire struct {
 	Issue            string `json:"issue,omitempty"`
 }
 
+// History identifies the skipped commands. Only repo.hooks can supply commands
+// for approval, from the current target. Orca hosts call the digest contentHash.
+type AutomationSetupMismatch struct {
+	TrustHash   string `json:"trustHash,omitempty"`
+	ContentHash string `json:"contentHash,omitempty"`
+}
+
+// AutomationSetupReview binds a review to the saved target and skipped run
+// that the editor opened, independently of the new pin being submitted.
+type AutomationSetupReview struct {
+	RunID             string `json:"runId"`
+	RepoID            string `json:"repoId"`
+	BaseBranch        string `json:"baseBranch"`
+	PreviousTrustHash string `json:"previousTrustHash"`
+}
+
 type AutomationUsageSummaryWire struct {
-	LastRunID        string   `json:"lastRunId,omitempty"`
-	LastRunErrorCode string   `json:"lastRunErrorCode,omitempty"`
-	KnownRuns        int      `json:"knownRuns"`
-	UnavailableRuns  int      `json:"unavailableRuns"`
-	InputTokens      int64    `json:"inputTokens"`
-	OutputTokens     int64    `json:"outputTokens"`
-	CacheTokens      int64    `json:"cacheTokens"`
-	TotalTokens      int64    `json:"totalTokens"`
-	EstimatedCostUSD *float64 `json:"estimatedCostUsd,omitempty"`
-	LastRunStatus    *string  `json:"lastRunStatus,omitempty"`
-	LastRunAt        *int64   `json:"lastRunAt,omitempty"`
+	LastRunID                  string                   `json:"lastRunId,omitempty"`
+	LastRunErrorCode           string                   `json:"lastRunErrorCode,omitempty"`
+	KnownRuns                  int                      `json:"knownRuns"`
+	UnavailableRuns            int                      `json:"unavailableRuns"`
+	InputTokens                int64                    `json:"inputTokens"`
+	OutputTokens               int64                    `json:"outputTokens"`
+	CacheTokens                int64                    `json:"cacheTokens"`
+	TotalTokens                int64                    `json:"totalTokens"`
+	EstimatedCostUSD           *float64                 `json:"estimatedCostUsd,omitempty"`
+	LastRunStatus              *string                  `json:"lastRunStatus,omitempty"`
+	LastRunAt                  *int64                   `json:"lastRunAt,omitempty"`
+	LastRunSetupSkipped        bool                     `json:"lastRunSetupSkipped,omitempty"`
+	LastRunSetupSkippedContent *AutomationSetupMismatch `json:"lastRunSetupSkippedContent,omitempty"`
 }
 
 type AutomationBotChatWire struct {
@@ -165,6 +185,7 @@ type AutomationItem struct {
 	BaseBranch            *string                      `json:"baseBranch"`
 	SetupDecision         string                       `json:"setupDecision,omitempty"`
 	SetupTrustHash        string                       `json:"setupTrustHash,omitempty"`
+	SetupReviewedRunID    string                       `json:"setupReviewedRunId,omitempty"`
 	ReuseSession          bool                         `json:"reuseSession"`
 	Timezone              string                       `json:"timezone"`
 	RRule                 string                       `json:"rrule"`
@@ -202,6 +223,7 @@ type AutomationResultDelivery struct {
 }
 
 type AutomationRunItem struct {
+	ProviderDetail        string                     `json:"providerDetail,omitempty"`
 	Delivery              *AutomationResultDelivery  `json:"delivery,omitempty"`
 	Event                 *ChatAutomationEvent       `json:"event,omitempty"`
 	ID                    string                     `json:"id"`
@@ -229,6 +251,7 @@ type AutomationRunItem struct {
 	ErrorCode             string                     `json:"errorCode,omitempty"`
 	RetryableStartFailure bool                       `json:"retryableStartFailure,omitempty"`
 	SetupSkippedReason    string                     `json:"setupSkippedReason,omitempty"`
+	SetupSkippedContent   *AutomationSetupMismatch   `json:"setupSkippedContent,omitempty"`
 	PrecheckResult        *AutomationPrecheckOutcome `json:"precheckResult,omitempty"`
 	OutputSnapshot        *AutomationOutputSnapshot  `json:"outputSnapshot,omitempty"`
 	Usage                 *AutomationUsageInfo       `json:"usage,omitempty"`
@@ -272,6 +295,14 @@ func (c *Client) AutomationRunsPage(ctx context.Context, automationID, cursor st
 		params["expectedOwner"] = expectedOwner
 	}
 	return c.automationRuns(ctx, params, automationID, limit)
+}
+
+func (c *Client) AutomationRunByID(ctx context.Context, automationID, runID string, expectedOwner any) (AutomationRunsResponse, error) {
+	params := map[string]any{"runId": runID}
+	if expectedOwner != nil {
+		params["expectedOwner"] = expectedOwner
+	}
+	return c.automationRuns(ctx, params, automationID, 1)
 }
 
 func (c *Client) AutomationRuns(ctx context.Context, automationID, runID string, limit int, preview bool) (AutomationRunsResponse, error) {
@@ -414,6 +445,10 @@ func (c *Client) RepoHooks(ctx context.Context, repoSelector, baseBranch string)
 	if wire.SetupTrust != nil {
 		out.SetupTrustHash = wire.SetupTrust.ContentHash
 		out.TrustContent = wire.SetupTrust.ScriptContent
+		sum := sha256.Sum256([]byte(strings.TrimSpace(out.TrustContent)))
+		if !strings.EqualFold(out.SetupTrustHash, hex.EncodeToString(sum[:])) {
+			out.ParseError = "The setup commands do not match the reported approval hash."
+		}
 	}
 	if out.TrustContent != "" {
 		for _, line := range strings.Split(out.TrustContent, "\n") {
@@ -423,6 +458,8 @@ func (c *Client) RepoHooks(ctx context.Context, repoSelector, baseBranch string)
 		}
 	} else if wire.SetupConfig != nil && strings.TrimSpace(wire.SetupConfig.Command) != "" {
 		out.SetupCommands = []string{wire.SetupConfig.Command}
+	} else if wire.Hooks != nil && strings.TrimSpace(wire.Hooks.Scripts.Setup) != "" {
+		out.SetupCommands = []string{wire.Hooks.Scripts.Setup}
 	}
 	return out, nil
 }

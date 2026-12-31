@@ -97,8 +97,10 @@ func TestAutomationStartRetryHonorsClaimsAndSetup(t *testing.T) {
 	const now = slot + 120_000
 	a := Automation{ID: "daily", Enabled: true, WorkspaceMode: "existing"}
 	failure := AutomationRun{AutomationID: a.ID, Trigger: "scheduled", ScheduledFor: slot, CreatedAt: slot, Status: "dispatch_failed", RetryableStartFailure: true}
-	rerun := AutomationRun{AutomationID: a.ID, Trigger: "manual", ScheduledFor: slot, CreatedAt: now, Status: "completed",
-		ExtraFields: map[string]json.RawMessage{"rerun": json.RawMessage(`{"sourceRunId":"source","originalRunId":"source"}`)}}
+	rerun := AutomationRun{
+		AutomationID: a.ID, Trigger: "manual", ScheduledFor: slot, CreatedAt: now, Status: "completed",
+		ExtraFields: map[string]json.RawMessage{"rerun": json.RawMessage(`{"sourceRunId":"source","originalRunId":"source"}`)},
+	}
 	if scheduledStartRetryDue(&a, []AutomationRun{rerun, failure}, slot, now, "") {
 		t.Fatal("manual rerun claimed this occurrence")
 	}

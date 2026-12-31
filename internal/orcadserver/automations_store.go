@@ -400,7 +400,7 @@ func SummarizeAutomationUsage(runs []AutomationRun, automationID string) *Automa
 		if r.AutomationID != automationID {
 			continue
 		}
-		if latest == nil || r.CreatedAt > latest.CreatedAt {
+		if latest == nil || CompareAutomationRunsNewestFirst(*r, *latest) < 0 {
 			latest = r
 		}
 		if r.Usage == nil || r.Usage.Status != "known" {

@@ -947,37 +947,38 @@ func (svc *AutomationService) handleUpdate(ctx context.Context, principal *paire
 	}
 
 	var patch struct {
-		Name                  *string                      `json:"name"`
-		Prompt                *string                      `json:"prompt"`
-		AgentID               *string                      `json:"agentId"`
-		Provider              *string                      `json:"provider"`
-		Surface               *string                      `json:"surface"`
-		ExtraAgentArgs        *string                      `json:"extraAgentArgs"`
-		LaunchSetupPatch      *AutomationLaunchSetupPatch  `json:"launchSetupPatch"`
-		LaunchPreferences     *AutomationLaunchPreferences `json:"launchPreferences"`
-		RunContext            *WorkspaceRunContext         `json:"runContext"`
-		SourceContext         json.RawMessage              `json:"sourceContext"`
-		Bot                   json.RawMessage              `json:"bot"`
-		On                    json.RawMessage              `json:"on"`
-		Once                  json.RawMessage              `json:"once"`
-		ProjectID             *string                      `json:"projectId"`
-		Repo                  *string                      `json:"repo"`
-		Workspace             *string                      `json:"workspace"`
-		WorkspaceID           *string                      `json:"workspaceId"`
-		WorkspaceMode         *string                      `json:"workspaceMode"`
-		BaseBranch            *string                      `json:"baseBranch"`
-		SetupDecision         *string                      `json:"setupDecision"`
-		SetupTrustHash        *string                      `json:"setupTrustHash"`
-		ReuseSession          *bool                        `json:"reuseSession"`
-		Timezone              *string                      `json:"timezone"`
-		TimezoneExplicit      *bool                        `json:"timezoneExplicit"`
-		RRule                 *string                      `json:"rrule"`
-		Schedule              *string                      `json:"schedule"`
-		DTStart               *int64                       `json:"dtstart"`
-		Enabled               *bool                        `json:"enabled"`
-		MissedRunGraceMinutes *int                         `json:"missedRunGraceMinutes"`
-		RunTimeoutMinutes     *int                         `json:"runTimeoutMinutes"`
-		KeepCleanWorkspaces   *int                         `json:"keepCleanWorkspaces"`
+		Name                  *string                        `json:"name"`
+		Prompt                *string                        `json:"prompt"`
+		AgentID               *string                        `json:"agentId"`
+		Provider              *string                        `json:"provider"`
+		Surface               *string                        `json:"surface"`
+		ExtraAgentArgs        *string                        `json:"extraAgentArgs"`
+		LaunchSetupPatch      *AutomationLaunchSetupPatch    `json:"launchSetupPatch"`
+		LaunchPreferences     *AutomationLaunchPreferences   `json:"launchPreferences"`
+		RunContext            *WorkspaceRunContext           `json:"runContext"`
+		SourceContext         json.RawMessage                `json:"sourceContext"`
+		Bot                   json.RawMessage                `json:"bot"`
+		On                    json.RawMessage                `json:"on"`
+		Once                  json.RawMessage                `json:"once"`
+		ProjectID             *string                        `json:"projectId"`
+		Repo                  *string                        `json:"repo"`
+		Workspace             *string                        `json:"workspace"`
+		WorkspaceID           *string                        `json:"workspaceId"`
+		WorkspaceMode         *string                        `json:"workspaceMode"`
+		BaseBranch            *string                        `json:"baseBranch"`
+		SetupDecision         *string                        `json:"setupDecision"`
+		SetupTrustHash        *string                        `json:"setupTrustHash"`
+		SetupReview           *orcarpc.AutomationSetupReview `json:"setupReview"`
+		ReuseSession          *bool                          `json:"reuseSession"`
+		Timezone              *string                        `json:"timezone"`
+		TimezoneExplicit      *bool                          `json:"timezoneExplicit"`
+		RRule                 *string                        `json:"rrule"`
+		Schedule              *string                        `json:"schedule"`
+		DTStart               *int64                         `json:"dtstart"`
+		Enabled               *bool                          `json:"enabled"`
+		MissedRunGraceMinutes *int                           `json:"missedRunGraceMinutes"`
+		RunTimeoutMinutes     *int                           `json:"runTimeoutMinutes"`
+		KeepCleanWorkspaces   *int                           `json:"keepCleanWorkspaces"`
 	}
 	if err := json.Unmarshal(updateRaw, &patch); err != nil {
 		return nil, rpcError("invalid_argument", "Malformed automation.update fields")
@@ -996,7 +997,7 @@ func (svc *AutomationService) handleUpdate(ctx context.Context, principal *paire
 	svc.mu.Lock()
 	defer svc.mu.Unlock()
 
-	autos, _, lErr := loadAutomationSnapshotFromStore(ctx, store)
+	autos, runs, lErr := loadAutomationSnapshotFromStore(ctx, store)
 	if lErr != nil {
 		return nil, rpcError("runtime_error", lErr.Error())
 	}
@@ -1016,7 +1017,7 @@ func (svc *AutomationService) handleUpdate(ctx context.Context, principal *paire
 	if principal != nil && autonomousPermissionModes[current.effectivePermissionMode()] {
 		for _, forbiddenKey := range []string{
 			"prompt", "agentId", "provider", "workspace", "workspaceId", "repo", "projectId",
-			"runContext", "workspaceMode", "baseBranch", "setupDecision", "setupTrustHash",
+			"runContext", "workspaceMode", "baseBranch", "setupDecision", "setupTrustHash", "setupReview",
 			"precheck", "surface", "extraAgentArgs", "agentArgs", "launchSetupPatch",
 			"launchPreferences", "reuseSession",
 		} {
@@ -1135,6 +1136,38 @@ func (svc *AutomationService) handleUpdate(ctx context.Context, principal *paire
 			}
 			next.BaseBranch = &vb
 		}
+	}
+
+	// A target-only edit must never carry a previous project's or branch's
+	// approval forward, even when the new commands happen to have the same hash.
+	branch := func(a *Automation) string {
+		if a.BaseBranch == nil {
+			return ""
+		}
+		return strings.TrimSpace(*a.BaseBranch)
+	}
+	targetChanged := current.WorkspaceMode != next.WorkspaceMode || current.RunRepoID() != next.RunRepoID() || branch(current) != branch(&next)
+	if next.SetupDecision != "run" || next.WorkspaceMode != "new_per_run" ||
+		(patch.SetupTrustHash == nil && (targetChanged || current.SetupDecision != "run")) {
+		next.SetupTrustHash = ""
+	}
+	if review := patch.SetupReview; review != nil {
+		// Snapshot runs are newest first. A review only dismisses its own skip;
+		// a newer run, changed target or intervening approval needs a fresh review.
+		var latest *AutomationRun
+		for i := range runs {
+			if runs[i].AutomationID == id {
+				latest = &runs[i]
+				break
+			}
+		}
+		if latest == nil || latest.ID != review.RunID || latest.SetupSkippedReason != "setup-changed" ||
+			current.SetupReviewedRunID == review.RunID || current.SetupDecision != "run" || current.WorkspaceMode != "new_per_run" ||
+			current.RunRepoID() != review.RepoID || branch(current) != review.BaseBranch ||
+			current.SetupTrustHash == "" || current.SetupTrustHash != review.PreviousTrustHash || patch.SetupTrustHash == nil {
+			return nil, rpcError("invalid_argument", "Setup changed during review. Reopen the automation and review the current commands.")
+		}
+		next.SetupReviewedRunID = review.RunID
 	}
 
 	_, hasExtraArgsField := patchFields["extraAgentArgs"]

@@ -300,7 +300,17 @@ func ReadOrcaHooksForRepoOrRef(ctx context.Context, repo orcarpc.RepoInfo, baseB
 		if !isSafeGitRefOrArg(ref) {
 			return nil, false, "", "", errors.New("Invalid base branch for setup inspection.")
 		}
-		entry, _, err := runGitCommand(ctx, repo.Path, 5*time.Second, "ls-tree", "-l", "--full-tree", ref, "--", "orca.yaml")
+		inspect := func(base string) ([]byte, error) {
+			entry, _, err := runGitCommand(ctx, repo.Path, 5*time.Second, "ls-tree", "-l", "--full-tree", base, "--", "orca.yaml")
+			return entry, err
+		}
+		entry, err := inspect(ref)
+		if err != nil && isValidGitBranchName(ref) && !strings.HasPrefix(ref, "refs/") {
+			// Provisioning also accepts a short branch that exists only on a remote.
+			if base, resolveErr := resolveWorktreeStartPoint(ctx, repo.Path, ref); resolveErr == nil && base != ref && isSafeGitRefOrArg(base) {
+				entry, err = inspect(base)
+			}
+		}
 		if err != nil {
 			return nil, false, "", "", errors.New("Could not inspect orca.yaml at the selected base branch.")
 		}
