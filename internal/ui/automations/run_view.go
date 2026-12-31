@@ -44,7 +44,7 @@ func (v *view) fetchFullRuns() {
 			return RunKey{}
 		}
 		run := v.currentRun()
-		if run.ID != "" && (run.OutputSnapshot == nil || !run.OutputSnapshot.Truncated) {
+		if run.ID != "" && (run.OutputSnapshot != nil && !run.OutputSnapshot.Truncated || run.OutputSnapshot == nil && run.Trigger != "") {
 			return RunKey{}
 		}
 		row := v.selected.Get()
@@ -123,7 +123,7 @@ func (v *view) runHeaderActions() {
 				Size:     theme.SizeSM,
 				Icon:     icons.Play,
 				Loading:  busy,
-				Disabled: busy,
+				Disabled: func() bool { return busy() || v.botBlocked(row()) != "" },
 			}).Key("run-again").OnClick(func() {
 				if v.canRerun(run()) {
 					v.cb.OnRerun(row(), run().ID)
@@ -192,7 +192,7 @@ func (v *view) runDetails() {
 					text, tone := RunStatusBadge(run().Status, run().ErrorCode)
 					return badge{text, tone}
 				}, func(b badge) { uikit.Tag(b.text, p, uikit.TagProps{Tone: b.tone, Round: true}) })
-				ui.Show(func() bool { return CanOpenRunSession(run()) }, func() {
+				ui.Show(func() bool { return v.s.ArchivedRun == nil && CanOpenRunSession(run()) }, func() {
 					ui.Box().Style(style.Grow(1), style.MinWidth(0))
 					uikit.Button(func() string {
 						if row().Automation.Bot != nil {
@@ -213,7 +213,11 @@ func (v *view) runDetails() {
 				Style(style.FontSize(theme.FontSM+0.5), tnum, style.TextColor(p.TextMuted))
 		})
 
-		ui.Show(func() bool { return run().Rerun != nil }, func() {
+		if v.s.ArchivedRun != nil {
+			ui.Text("This automation is no longer in the catalog. Its saved run is read-only.").Style(v.note)
+		}
+		ui.Show(func() bool { return run().Event != nil }, v.runEvent)
+		ui.Show(func() bool { return v.s.ArchivedRun == nil && run().Rerun != nil }, func() {
 			uikit.Button("View source run", p, uikit.ButtonProps{Size: theme.SizeSM, Variant: uikit.BtnGhost, Icon: icons.Clock}).OnClick(func() {
 				if ref := run().Rerun; ref != nil {
 					v.openRun(ref.SourceRunID)
@@ -263,7 +267,11 @@ func runMeta(row HostAutomationRow, run orcarpc.AutomationRunItem, names placeNa
 	case run.Trigger == "manual":
 		trigger = "Manual trigger"
 	}
-	meta := []string{FormatTimestampFull(run.CreatedAt), AgentDisplayName(row.Automation.AgentID), trigger}
+	meta := []string{FormatTimestampFull(run.CreatedAt)}
+	if row.Automation.AgentID != "" {
+		meta = append(meta, AgentDisplayName(row.Automation.AgentID))
+	}
+	meta = append(meta, trigger)
 	if names.workspace != "" {
 		meta = append(meta, names.workspace)
 	} else if names.project != "" && names.project != "—" {
@@ -353,7 +361,10 @@ func (v *view) runOutput() {
 	p, run := v.p, v.currentRun
 	content := ui.NewMemo(func() string {
 		if out := run().OutputSnapshot; out != nil {
-			return orcarpc.PlainItemLinks(out.Content) // no item opens from here
+			if v.selected.Get().Automation.Bot != nil && v.cb.OnOpenRunLink != nil && runWorkspace(run()) != "" {
+				return out.Content
+			}
+			return orcarpc.PlainItemLinks(out.Content)
 		}
 		return ""
 	})

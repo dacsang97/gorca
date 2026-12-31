@@ -178,7 +178,7 @@ func (s *runtimeServer) webhookSummary(ctx context.Context, row webhookRow) map[
 
 // webhookOnlyStart: nothing but its webhook starts the automation.
 func webhookOnlyStart(a Automation) bool {
-	return len(a.githubTriggers()) == 0 && a.onceWait() == nil && (a.RRule == botEventOnlyRRule || a.RRule == "")
+	return !a.hasBotSchedule() && a.onceWait() == nil && len(a.githubTriggers()) == 0 && len(a.discordTriggers()) == 0
 }
 
 func (s *runtimeServer) webhooksList(ctx context.Context, raw json.RawMessage, p webhookParams) (any, error) {
@@ -419,6 +419,7 @@ func (s *runtimeServer) webhookDelete(ctx context.Context, raw json.RawMessage, 
 		}
 		var keep onRules
 		keep.github = a.githubTriggers()
+		keep.discord = a.discordTriggers()
 		a.On = keep.marshal()
 		return true
 	})

@@ -184,7 +184,7 @@ func (svc *AutomationService) claimAutomationDispatch(ctx context.Context, store
 			if !preparing {
 				*r = item.run // include the worktree even if it was superseded
 			}
-			stale := item.clock != nil && (!a.Enabled || a.UpdatedAt != item.auto.UpdatedAt)
+			stale := item.clock != nil && !sameScheduledTrigger(a, &item.auto)
 			if stale || (item.retry && (!eligible || !scheduledStartRetryDue(a, runs, r.ScheduledFor, now, r.ID))) {
 				msg := "The scheduled run was superseded before launch."
 				r.Status, r.Error, r.ErrorCode = "dispatch_failed", &msg, "runCancelled"

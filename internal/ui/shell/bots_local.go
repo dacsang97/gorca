@@ -200,6 +200,10 @@ func (a *App) localBotActions() bots.LocalActions {
 		},
 		OnManageAutomations: a.manageBotAutomations,
 		OnNewAutomation:     a.newBotAutomation,
+		OnEditAutomation:    func(b bots.Bot, auto bots.Automation) { a.editBotAutomation(b, auto.ID) },
+		OnOpenRun: func(b bots.Bot, auto bots.Automation, runID string) {
+			a.openAutomationRecord(b.MachineID, auto.ID, runID)
+		},
 		OnAutomation: func(b bots.Bot, auto bots.Automation, action string) {
 			params := map[string]any{"id": auto.ID}
 			if action == "update" {

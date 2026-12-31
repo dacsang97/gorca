@@ -206,6 +206,8 @@ type App struct {
 	autoCatalogApplied     map[string]uint64
 	autoProfileEpoch       atomic.Uint64
 	autoLinkAfter          uint64
+	autoEditBot            string
+	autoArchiveRequest     *automations.RunKey
 	hasActiveRemoteAutoRun atomic.Bool
 	pendingAutoFocus       *pendingAutomationFocus
 	Palette                *command.State

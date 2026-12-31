@@ -308,6 +308,7 @@ type AutomationUsageSummary struct {
 }
 
 type AutomationListItem struct {
+	WaitClaimed  *bool                      `json:"waitClaimed,omitempty"`
 	AutomationID string                     `json:"automationId"`
 	Selector     AutomationListItemSelector `json:"selector"`
 	UsageSummary *AutomationUsageSummary    `json:"usageSummary"`

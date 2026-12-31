@@ -332,6 +332,7 @@ const (
 	nextRunEvent
 	nextRunKnown
 	nextRunUnknown
+	nextRunBlocked
 )
 
 func nextRun(row HostAutomationRow) nextRunKind {
@@ -384,8 +385,10 @@ func compactNextRun(r HostAutomationRow, ago func(int64) string) string {
 func (v *view) nextRunCell(row func() HostAutomationRow, ago func(int64) string) {
 	p := v.p
 	at := func() int64 { return row().Automation.NextRunAt }
-	ui.DynamicOn(func() nextRunKind { return nextRun(row()) }, func(kind nextRunKind) {
+	ui.DynamicOn(func() nextRunKind { return v.nextRunState(row()) }, func(kind nextRunKind) {
 		switch kind {
+		case nextRunBlocked:
+			ui.Text(func() string { return v.botBlocked(row()) }).Style(v.value, style.TextColor(p.Warning), ellipsis)
 		case nextRunPaused:
 			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 				ui.Box().Style(style.Width(6), style.Height(6), style.Radius(theme.RadiusPill), style.BorderWidth(1.25), style.BorderColor(p.TextMuted), style.NoShrink(true))

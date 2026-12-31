@@ -360,7 +360,7 @@ func (svc *AutomationService) TickOnce(ctx context.Context, clock *AwakeClock, s
 			}
 			continue
 		}
-		if !IsRunnableAutomationSchedule(auto.RRule, auto.DTStart) {
+		if auto.DTStart > nowMS || !IsRunnableAutomationSchedule(auto.RRule, auto.DTStart) {
 			continue
 		}
 
@@ -373,14 +373,14 @@ func (svc *AutomationService) TickOnce(ctx context.Context, clock *AwakeClock, s
 		retry := hasRecordedOccurrence(runs, auto.ID, latestOcc)
 		// A future cursor also fences slots removed by history retention or a
 		// schedule edit. Only a retained failed attempt can reopen such a slot.
-		if !retry && !auto.isBotAutomation() && auto.NextRunAt > nowMS {
+		if !retry && auto.NextRunAt > nowMS {
 			continue
 		}
 		if retry && !scheduledStartRetryDue(&auto, runs, latestOcc, nowMS, "") {
 			// Advance stale `nextRunAt` only if we are NOT on a pristine post-cutover DB without a live run to launch.
 			if auto.NextRunAt <= latestOcc && !pristineCutover {
 				if nextAt, nErr := NextAutomationOccurrenceAfter(auto.RRule, auto.DTStart, nowMS, auto.Timezone); nErr == nil {
-					_ = svc.advanceStoredNextRunAt(ctx, store, originProfileID, auto.ID, nextAt, nil)
+					_ = svc.advanceStoredNextRunAt(ctx, store, originProfileID, &auto, nextAt)
 				}
 			}
 			continue
@@ -411,18 +411,17 @@ func (svc *AutomationService) TickOnce(ctx context.Context, clock *AwakeClock, s
 				Status:            "skipped_missed",
 				Trigger:           "scheduled",
 				WorkspaceID:       auto.WorkspaceID,
-				SessionKind:       firstNonempty(auto.Surface, "terminal"),
+				SessionKind:       automationSessionKind(&auto),
 				Error:             &missedMsg,
 				CreatedAt:         nowMS,
 			}
-			_ = mutateAutomationsInStore(ctx, store, originProfileID, true, true, func(curAutos []Automation, curRuns []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
-				if hasRecordedOccurrence(curRuns, auto.ID, latestOcc) {
+			_ = mutateAutomationsInStore(ctx, store, originProfileID, false, true, func(curAutos []Automation, curRuns []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
+				current := automationByID(curAutos, auto.ID)
+				if !sameScheduledTrigger(current, &auto) || current.NextRunAt > nowMS || hasRecordedOccurrence(curRuns, auto.ID, latestOcc) {
 					return curAutos, curRuns, false, false, nil
 				}
-				if current := automationByID(curAutos, auto.ID); current != nil {
-					current.NextRunAt = nextAt
-					current.LastRunAt = &nowMS
-				}
+				current.NextRunAt = nextAt
+				current.LastRunAt = &nowMS
 				curRuns, _, _ = FoldOrAppendSkippedRun(curRuns, skipRun)
 				return curAutos, curRuns, true, true, nil
 			})
@@ -443,7 +442,7 @@ func (svc *AutomationService) TickOnce(ctx context.Context, clock *AwakeClock, s
 		var createdRun *AutomationRun
 		err := mutateAutomationsInStore(ctx, store, originProfileID, false, true, func(curAutos []Automation, curRuns []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
 			current := automationByID(curAutos, auto.ID)
-			if current == nil || !current.Enabled || current.UpdatedAt != auto.UpdatedAt {
+			if !sameScheduledTrigger(current, &auto) {
 				return curAutos, curRuns, false, false, nil
 			}
 			// The tick's snapshot is advisory. Claim this slot against current
@@ -452,7 +451,7 @@ func (svc *AutomationService) TickOnce(ctx context.Context, clock *AwakeClock, s
 				if !scheduledStartRetryDue(current, curRuns, latestOcc, nowMS, "") {
 					return curAutos, curRuns, false, false, nil
 				}
-			} else if (!current.isBotAutomation() && current.NextRunAt > nowMS) || hasRecordedOccurrence(curRuns, auto.ID, latestOcc) {
+			} else if current.NextRunAt > nowMS || hasRecordedOccurrence(curRuns, auto.ID, latestOcc) {
 				return curAutos, curRuns, false, false, nil
 			}
 			for i := range curRuns {
@@ -487,6 +486,20 @@ func (svc *AutomationService) TickOnce(ctx context.Context, clock *AwakeClock, s
 	}
 }
 
+// An edit can land in the same millisecond as a tick. In particular, the
+// midnight rule can stay identical while its anchor switches to events only.
+func sameScheduledTrigger(current, snapshot *Automation) bool {
+	return current != nil && current.Enabled && current.UpdatedAt == snapshot.UpdatedAt &&
+		current.DTStart == snapshot.DTStart && current.RRule == snapshot.RRule && current.Timezone == snapshot.Timezone
+}
+
+func automationSessionKind(auto *Automation) string {
+	if auto.isBotAutomation() {
+		return "chat"
+	}
+	return firstNonempty(auto.Surface, "terminal")
+}
+
 func newPendingAutomationRun(auto *Automation, runs []AutomationRun, trigger string, scheduledFor, nowMS int64) AutomationRun {
 	runNum := nextAutomationRunNumber(runs, auto.ID)
 	return AutomationRun{
@@ -500,7 +513,7 @@ func newPendingAutomationRun(auto *Automation, runs []AutomationRun, trigger str
 		Status:            "pending",
 		Trigger:           trigger,
 		WorkspaceID:       auto.WorkspaceID,
-		SessionKind:       firstNonempty(auto.Surface, "terminal"),
+		SessionKind:       automationSessionKind(auto),
 		CreatedAt:         nowMS,
 		RunNumber:         runNum,
 	}
@@ -525,26 +538,16 @@ func (svc *AutomationService) advanceStoredNextRunAt(
 	ctx context.Context,
 	store *profile.Store,
 	profileID string,
-	automationID string,
+	snapshot *Automation,
 	nextRunAt int64,
-	lastRunAt *int64,
 ) error {
-	return mutateAutomationsInStore(ctx, store, profileID, true, false, func(autos []Automation, runs []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
-		changed := false
-		for i := range autos {
-			if autos[i].ID == automationID {
-				if autos[i].NextRunAt != nextRunAt {
-					autos[i].NextRunAt = nextRunAt
-					changed = true
-				}
-				if lastRunAt != nil {
-					autos[i].LastRunAt = lastRunAt
-					changed = true
-				}
-				break
-			}
+	return mutateAutomationsInStore(ctx, store, profileID, false, false, func(autos []Automation, runs []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
+		current := automationByID(autos, snapshot.ID)
+		if !sameScheduledTrigger(current, snapshot) || current.NextRunAt != snapshot.NextRunAt {
+			return autos, runs, false, false, nil
 		}
-		return autos, runs, changed, false, nil
+		current.NextRunAt = nextRunAt
+		return autos, runs, true, false, nil
 	})
 }
 

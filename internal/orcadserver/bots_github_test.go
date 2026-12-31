@@ -764,12 +764,57 @@ func TestGithubWaitTakesOneEventOrItsDeadline(t *testing.T) {
 	if text := botRunPrompt(*e.automation(t, late), r, time.Now(), ""); !strings.Contains(text, "came before the event you were waiting for") {
 		t.Fatalf("deadline run:\n%s", text)
 	}
-	// Rules are a bot's: a project automation takes none, and a rule with a schedule is refused.
+	// Only bots can combine events with a schedule.
 	if _, err := e.auto(t, "automation.create", map[string]any{"name": "x", "prompt": "x", "repo": "id:r", "on": []string{"github.comment in=o/r"}, "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0"}); err == nil {
 		t.Fatal("a project automation with --on")
 	}
-	if _, err := e.auto(t, "automation.create", map[string]any{"name": "x", "prompt": "x", "on": []string{"github.comment in=o/r"}, "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0", "bot": map[string]any{"botId": e.alpha}}); err == nil {
-		t.Fatal("--on with a schedule")
+	if _, err := e.auto(t, "automation.update", map[string]any{"id": late, "updates": map[string]any{"rrule": botEventOnlyRRule, "dtstart": t0.UnixMilli()}}); err == nil {
+		t.Fatal("a wait accepted a real midnight schedule")
+	}
+	if a := e.automation(t, late); a.NextRunAt != by.UnixMilli() || a.onceWait() == nil || len(a.githubTriggers()) != 1 {
+		t.Fatalf("a refused schedule changed the wait: %+v", a)
+	}
+}
+
+func TestBotAutomationMixedTriggersShareOneLane(t *testing.T) {
+	e := newMailEnv(t)
+	t.Cleanup(e.settle)
+	slot := time.Now().UTC().Truncate(time.Hour).Add(2 * time.Hour)
+	id := e.mustAuto(t, "automation.create", map[string]any{
+		"name": "Review", "prompt": "Review activity.", "bot": map[string]any{"botId": e.alpha, "runsIn": "chat", "resultsTo": "none"},
+		"on": []string{"github.comment subject=o/r#5"}, "timezone": "UTC", "rrule": "FREQ=HOURLY;BYMINUTE=0", "dtstart": slot.UnixMilli(),
+	})["automation"].(map[string]any)["id"].(string)
+	a := e.automation(t, id)
+	if a.NextRunAt != slot.UnixMilli() || len(a.githubTriggers()) != 1 {
+		t.Fatalf("mixed create lost a trigger: %+v", a)
+	}
+
+	// Let an event hold the lane across two ticks at the next scheduled slot.
+	rule := a.githubTriggers()[0]
+	e.srv.startGithubRun(context.Background(), ghRule{auto: *a, trig: rule}, ghEvent{
+		Kind: "comment", Subject: rule.Subject, Actor: "dana", Key: "comment:1", Text: "Look here", OccurredAt: time.Now().UnixMilli(),
+	}, "collaborator", false)
+	event := e.waitRunStatus(t, id, "dispatched")
+	if event.Trigger != "event" || event.githubEvent() == nil || e.automation(t, id).NextRunAt != slot.UnixMilli() {
+		t.Fatalf("event consumed the scheduled slot: %+v", event)
+	}
+	e.tickAt(t, slot)
+	e.tickAt(t, slot)
+	runs := runsOf(e, t, id)
+	if len(runs) != 2 || runs[0].Trigger != "scheduled" || runs[0].ScheduledFor != slot.UnixMilli() ||
+		runs[0].Status != "pending" || runs[0].RunNumber == event.RunNumber || runs[1].ID != event.ID {
+		t.Fatalf("expected one distinct scheduled run waiting behind the event: %+v", runs)
+	}
+	e.claude(e.alphaHome, claudeInit, claudeResult("Checked.", "comment-result"))
+	scheduled := e.waitRunStatus(t, id, "dispatched")
+	if scheduled.ID != runs[0].ID || scheduled.githubEvent() != nil || scheduled.SessionKind != "chat" {
+		t.Fatalf("scheduled turn inherited event context: %+v", scheduled)
+	}
+	e.claude(e.alphaHome, claudeInit, claudeResult("Done.", "schedule-result"))
+	e.waitRunStatus(t, id, "completed")
+	e.tickAt(t, slot.Add(time.Second))
+	if got := e.automation(t, id); got.NextRunAt != slot.Add(time.Hour).UnixMilli() || len(runsOf(e, t, id)) != 2 {
+		t.Fatalf("scheduled slot repeated or cursor lost: %+v", got)
 	}
 }
 

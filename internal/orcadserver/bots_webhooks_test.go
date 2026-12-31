@@ -49,6 +49,66 @@ func post(t *testing.T, url string, body []byte, hdr ...string) int {
 	return resp.StatusCode
 }
 
+func TestWebhookScheduleEditsKeepFiltersAndMidnightDistinct(t *testing.T) {
+	e := newMailEnv(t)
+	id, hook := e.webhookHook(t, `webhook.call contains="deploy"`)
+	original := e.automation(t, id)
+	edit := func(patch map[string]any) *Automation {
+		t.Helper()
+		e.mustAuto(t, "automation.update", map[string]any{"id": id, "updates": patch})
+		a := e.automation(t, id)
+		if !bytes.Equal(a.On, original.On) {
+			t.Fatalf("schedule changed the webhook's id, filters or revision: %s -> %s", original.On, a.On)
+		}
+		return a
+	}
+	// A real midnight schedule has the same rule as the no-schedule marker.
+	start := time.Now().UTC().Truncate(24 * time.Hour).Add(48 * time.Hour)
+	a := edit(map[string]any{"rrule": botEventOnlyRRule, "dtstart": start.UnixMilli(), "timezone": "Asia/Tokyo", "timezoneExplicit": true})
+	if a.DTStart != start.UnixMilli() || a.NextRunAt != start.Add(15*time.Hour).UnixMilli() || a.TimezoneExplicit == nil || !*a.TimezoneExplicit {
+		t.Fatalf("first schedule did not use its own zone and anchor: %+v", a)
+	}
+	a = edit(map[string]any{"rrule": botEventOnlyRRule, "dtstart": botEventOnlyDTStart})
+	if a.NextRunAt != 0 || a.DTStart != botEventOnlyDTStart {
+		t.Fatalf("schedule removal left a real next run: %+v", a)
+	}
+	if _, err := e.auto(t, "automation.update", map[string]any{"id": id, "updates": map[string]any{"on": []string{}}}); err == nil || err.Code != "invalid_argument" {
+		t.Fatalf("removed the last trigger: %v", err)
+	}
+	// An older editor can supply just the rule. It still has to leave year 9999.
+	a = edit(map[string]any{"rrule": botEventOnlyRRule})
+	if a.NextRunAt <= 0 || a.NextRunAt >= botEventOnlyDTStart || a.DTStart >= botEventOnlyDTStart {
+		t.Fatalf("failed to restore a real schedule: %+v", a)
+	}
+	out := e.mustCallWebhooks(t, "webhooks.delete", map[string]any{"hookId": hook, "callerToolToken": "tt_alpha"})
+	kept := e.automation(t, id)
+	if out["automationDeleted"] != false || kept == nil || kept.NextRunAt != a.NextRunAt || rawJSONEventsSet(kept.On) {
+		t.Fatalf("deleting the hook lost its midnight automation: %+v, %+v", out, kept)
+	}
+	// A connector edit on a scheduled bot must not rewind its cursor, even
+	// if its last scheduled occurrence has fallen out of retained history.
+	slot := time.UnixMilli(kept.NextRunAt)
+	e.tickAt(t, slot.Add(13*time.Hour))
+	before := e.automation(t, id)
+	if before.NextRunAt <= slot.UnixMilli() {
+		t.Fatalf("missed slot did not advance: %+v", before)
+	}
+	e.mustAuto(t, "automation.update", map[string]any{"id": id, "updates": map[string]any{"on": []string{"github.comment subject=o/r#5"}}})
+	linked := e.automation(t, id)
+	if linked.NextRunAt != before.NextRunAt || len(linked.githubTriggers()) != 1 {
+		t.Fatalf("event edit lost the saved schedule: %+v", linked)
+	}
+	e.mustAuto(t, "automation.update", map[string]any{"id": id, "updates": map[string]any{"on": []string{}}})
+	got := e.automation(t, id)
+	if got.NextRunAt != linked.NextRunAt || rawJSONEventsSet(got.On) {
+		t.Fatalf("could not clear only events from a midnight schedule: %+v", got)
+	}
+	key, _ := json.Marshal(githubRunEvent{TriggerID: linked.githubTriggers()[0].ID, Source: "github", Event: "comment"})
+	if run := e.srv.startEventRun(context.Background(), *linked, key); run != "" {
+		t.Fatalf("stale event started run %s after its rule was removed", run)
+	}
+}
+
 func TestWebhookCallsAreCheckedBeforeTheyStartARun(t *testing.T) {
 	e := newMailEnv(t)
 	t.Cleanup(func() { e.settle() })

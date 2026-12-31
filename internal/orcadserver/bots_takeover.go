@@ -214,7 +214,7 @@ func (s *runtimeServer) botsTakeOver(ctx context.Context, raw json.RawMessage) (
 		sid, _, err = s.ensureBotHomeChat(ctx, p.BotID)
 	} else {
 		s.botsMu.Lock()
-		sid, err = s.createBotSessionLocked(ctx, bot, false, "", "Took over "+w.Name, true)
+		sid, err = s.createBotSessionLocked(ctx, bot, false, "", "Took over "+w.Name, nil)
 		s.botsMu.Unlock()
 		owner.OriginChatSessionID = sid
 	}

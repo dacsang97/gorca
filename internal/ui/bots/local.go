@@ -164,6 +164,8 @@ type LocalActions struct {
 	OnBotWork           func(b Bot, topic, choice string)
 	OnSchedule          func(Bot, string, string, string)
 	OnAutomation        func(Bot, Automation, string)
+	OnEditAutomation    func(Bot, Automation)
+	OnOpenRun           func(Bot, Automation, string)
 	OnManageAutomations func(Bot, string)
 	OnNewAutomation     func(Bot)
 	OnToolSignIn        func(Bot, Tool, string)

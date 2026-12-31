@@ -43,6 +43,10 @@ func (d *EditorDraft) writeBotTarget(payload map[string]any, m MachineInfo, name
 		return "Select a bot on this host."
 	}
 	runsIn, results, react := d.RunsIn.Get(), d.ResultsTo.Get(), d.LetBotReact.Get()
+	setup, problem := d.botAgentSetup()
+	if problem != "" {
+		return problem
+	}
 	var saved *orcarpc.AutomationBotWire
 	if d.original != nil {
 		saved = d.original.Bot
@@ -51,7 +55,7 @@ func (d *EditorDraft) writeBotTarget(payload map[string]any, m MachineInfo, name
 		}
 		// Reposting an unchanged target would revalidate its chat, even for
 		// an unrelated rename after the chat closed.
-		if runsIn == botRunsIn(saved) && results == firstNonEmptyStr(saved.ResultsTo, "chat") && react == (saved.LetBotReact != nil && *saved.LetBotReact) {
+		if runsIn == botRunsIn(saved) && results == firstNonEmptyStr(saved.ResultsTo, "chat") && react == (saved.LetBotReact != nil && *saved.LetBotReact) && setup == saved.AgentSetup {
 			return ""
 		}
 	}
@@ -61,6 +65,9 @@ func (d *EditorDraft) writeBotTarget(payload map[string]any, m MachineInfo, name
 	target := map[string]any{"botId": id, "runsIn": runsIn, "resultsTo": results}
 	switch runsIn {
 	case "new":
+		if setup != nil {
+			target["agentSetup"] = setup
+		}
 		if results == "chat" && react {
 			target["letBotReact"] = true
 		}
@@ -112,6 +119,7 @@ func (v *view) botSettings() {
 				return firstNonEmptyStr(bot.Name, bot.ID, "Select a bot…")
 			},
 			OnChange: func(string) {
+				d.setBotAgent(nil)
 				d.RunsIn.Set("new")
 				d.LetBotReact.Set(false)
 			},
@@ -140,8 +148,16 @@ func (v *view) botSettings() {
 				options = append(options, uikit.Option[string]{Value: "chat:" + saved.SessionID, Label: firstNonEmptyStr(saved.Title, saved.SessionID)})
 			}
 			return options
-		}, p, uikit.SelectProps[string]{Size: theme.SizeSM, Block: true, Disabled: d.Submitting.Get}).Key("ed-runs-in")
+		}, p, uikit.SelectProps[string]{
+			Size: theme.SizeSM, Block: true, Disabled: d.Submitting.Get,
+			OnChange: func(runsIn string) {
+				if runsIn != "new" {
+					d.setBotAgent(nil)
+				}
+			},
+		}).Key("ed-runs-in")
 	})
+	v.botAgentSettings()
 	ui.Show(func() bool { return d.RunsIn.Get() == "new" }, func() {
 		v.field("Send results to", func() {
 			uikit.Select(d.ResultsTo, choices(

@@ -9,6 +9,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/rx"
+	"github.com/dacsang97/gorca/internal/ui/tabstrip"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/style"
@@ -18,6 +19,7 @@ import (
 // Callbacks are what the page shows besides its State, and what it asks of
 // the app. RailVisible and Machines are followed; nil is false, or none.
 type Callbacks struct {
+	AgentModels        func(machineID, agent string) tabstrip.LauncherModels
 	Palette            theme.Palette
 	RailVisible        func() bool
 	Machines           func() []MachineInfo
@@ -33,6 +35,9 @@ type Callbacks struct {
 	OnLoadRuns         func()
 	OnLoadMore         func(row HostAutomationRow)
 	OnOpenTarget       func(row HostAutomationRow)
+	OnEditInChat       func(row HostAutomationRow)
+	OnBotSettings      func(row HostAutomationRow, page string)
+	OnCheckEvents      func(row HostAutomationRow, done func(string))
 	OnFetchFullRun     func(machineID, automationID, runID string)
 	OnOpenSession      func(machineID string, auto orcarpc.AutomationItem, run orcarpc.AutomationRunItem)
 	OnOpenRunLink      func(machineID, workspaceID, link string)
@@ -99,6 +104,9 @@ func newView(s *State, cb Callbacks) *view {
 		return w
 	})
 	v.selected = rx.DeriveDeep(func() HostAutomationRow {
+		if s.ArchivedRun != nil {
+			return *s.ArchivedRun
+		}
 		if row := s.FindRow(s.SelectedRowKey); row != nil {
 			return *row
 		}
@@ -204,7 +212,7 @@ func (s *State) pageKey() pageKey {
 		return pageKey{view: "loading"}
 	}
 	switch page := s.EffectivePageView(); page {
-	case "detail", "run":
+	case "detail", "run", "archive":
 		return pageKey{page, s.SelectedRowKey}
 	case "automations":
 		if len(s.Rows) == 0 && len(s.CatalogErrors) == 0 {
@@ -234,7 +242,7 @@ func Render(s *State, cb Callbacks) {
 				switch page.view {
 				case "detail":
 					v.automationDetailPage()
-				case "run":
+				case "run", "archive":
 					v.runDetailsPage()
 				case "loading":
 					ui.Column().Style(style.Width(style.Fill), style.Grow(1), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
@@ -254,7 +262,7 @@ func Render(s *State, cb Callbacks) {
 	}), func() {
 		ui.Shortcut(0, ui.KeyEscape, func() {
 			v.change(func() {
-				if s.PageView == "run" && !s.fromRuns {
+				if s.PageView == "run" && !s.fromRuns && s.ArchivedRun == nil {
 					s.OpenDetail(s.SelectedRowKey)
 				} else {
 					s.backToList()
@@ -325,6 +333,12 @@ func (v *view) topBar(page *ui.Memo[pageKey]) {
 				spacer()
 				v.refreshIcon()
 				v.detailHeaderActions()
+			case "archive":
+				root(icons.ChevronLeft)
+				slash()
+				ui.Text(name).Style(crumb, style.Shrink(1), style.MinWidth(0), ellipsis)
+				spacer()
+				uikit.Tag("History only", p, uikit.TagProps{Tone: uikit.ToneNeutral})
 			case "run":
 				root(nil)
 				slash()
@@ -402,7 +416,7 @@ func (v *view) rowActionMenu(m *ui.Menu, row HostAutomationRow) {
 		m.Item(label).OnClick(func() { v.openTarget(row) })
 	}
 	v.latestRunMenuItem(m, row)
-	m.Item("Run now").Disabled(v.s.BusyByKey[row.Key()]).OnClick(func() { v.runNow(row) })
+	m.Item("Run now").Disabled(v.s.BusyByKey[row.Key()] || v.botBlocked(row) != "").OnClick(func() { v.runNow(row) })
 	m.Item("Edit automation…").OnClick(func() { v.openEdit(row) })
 	toggle := "Pause automation"
 	if !row.Automation.Enabled {
@@ -430,10 +444,10 @@ func (v *view) runActionMenu(m *ui.Menu, row HostAutomationRow, run orcarpc.Auto
 		m.Item(label).OnClick(func() { v.openTarget(row) })
 	}
 	if v.canRerun(run) {
-		m.Item("Rerun for original time").Disabled(v.s.BusyByKey[row.Key()]).OnClick(func() { v.cb.OnRerun(row, run.ID) })
+		m.Item("Rerun for original time").Disabled(v.s.BusyByKey[row.Key()] || v.botBlocked(row) != "").OnClick(func() { v.cb.OnRerun(row, run.ID) })
 	}
 	if !IsActiveRunStatus(run.Status) {
-		m.Item("Run automation now").Disabled(v.s.BusyByKey[row.Key()]).OnClick(func() { v.runNow(row) })
+		m.Item("Run automation now").Disabled(v.s.BusyByKey[row.Key()] || v.botBlocked(row) != "").OnClick(func() { v.runNow(row) })
 	}
 }
 
@@ -447,6 +461,9 @@ func (v *view) deleteConfirmModal() {
 			// The text stays as the dialog leaves, its target gone.
 			if t := s.ConfirmDeleteTarget; t != nil {
 				shown = fmt.Sprintf("Permanently remove %q from %s. Existing git worktrees on disk are preserved.", t.Automation.Name, t.MachineName)
+				if t.Automation.Bot != nil {
+					shown = fmt.Sprintf("Remove %q from %s? This stops future runs. Messages already sent to the bot’s chats will stay there.", t.Automation.Name, t.MachineName)
+				}
 			}
 			return shown
 		},

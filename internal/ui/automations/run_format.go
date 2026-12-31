@@ -136,12 +136,32 @@ func IsEventOnlyAutomation(a orcarpc.AutomationItem) bool {
 	return a.DTStart >= eventOnlySentinelMS || strings.TrimSpace(a.RRule) == ""
 }
 
-func automationEventLabel(t orcarpc.AutomationEventTriggerWire) string {
+func eventKindLabel(t orcarpc.AutomationEventTriggerWire) string {
 	switch t.Source {
 	case "webhook":
 		return "When its webhook is called"
 	case "github":
 		switch t.Event {
+		case "ci_failed":
+			return "When CI fails"
+		case "ci_passed":
+			return "When CI passes"
+		case "ci_finished":
+			return "When CI finishes"
+		case "pr_conflicted":
+			return "When a pull request has conflicts"
+		case "pr_ready":
+			return "When a pull request is ready"
+		case "pr_closed":
+			return "When a pull request closes"
+		case "issue_closed":
+			return "When an issue closes"
+		case "labeled":
+			return "When a label is added"
+		case "assigned":
+			return "On assignment"
+		case "review_requested":
+			return "When a review is requested"
 		case "issue_opened":
 			return "When an issue is opened"
 		case "pr_opened":
@@ -159,6 +179,9 @@ func automationEventLabel(t orcarpc.AutomationEventTriggerWire) string {
 		case "mentioned":
 			return "When mentioned on GitHub"
 		default:
+			if t.Event != "" {
+				return "GitHub · " + strings.ReplaceAll(t.Event, "_", " ")
+			}
 			return "On a GitHub event"
 		}
 	case "discord":
@@ -215,6 +238,9 @@ func FormatAutomationTriggerShort(a orcarpc.AutomationItem) string {
 		}
 		return strings.Join(labels, " · ")
 	}
+	if len(a.On) != 0 {
+		return FormatScheduleShort(a.RRule) + " + events"
+	}
 	return FormatScheduleShort(a.RRule)
 }
 
@@ -224,6 +250,9 @@ func FormatAutomationTriggerHuman(a orcarpc.AutomationItem) string {
 	}
 	if IsEventOnlyAutomation(a) {
 		return FormatAutomationTriggerShort(a)
+	}
+	if len(a.On) != 0 {
+		return FormatScheduleHuman(a.RRule, a.Timezone) + " · also on events"
 	}
 	return FormatScheduleHuman(a.RRule, a.Timezone)
 }

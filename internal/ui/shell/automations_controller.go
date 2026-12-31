@@ -262,8 +262,17 @@ func (a *App) refreshMachineAutomationsNamed(ctx context.Context, machineID, mac
 				a.PostToast("Couldn’t open this automation. Retry the host connection.")
 			}
 		} else {
+			var viewing automations.RunKey
+			if s.EffectivePageView() == "run" && s.SelectedRunID != "" {
+				if row := s.FindRow(s.SelectedRowKey); row != nil && row.MachineID == machineID {
+					viewing = automations.RunKey{MachineID: machineID, AutomationID: row.Automation.ID, RunID: s.SelectedRunID}
+				}
+			}
 			s.UpsertMachineCatalog(machineID, machineName, resp)
-			if seq > a.autoLinkAfter {
+			if viewing.RunID != "" && s.FindRow(automations.RowKey(machineID, viewing.AutomationID)) == nil {
+				s.PendingRecord = viewing
+				a.resolveAutomationRecord(machineID)
+			} else if seq > a.autoLinkAfter {
 				a.resolveAutomationRecord(machineID)
 			}
 			a.syncRemoteAutoRunFlagUI()
@@ -324,9 +333,13 @@ func (a *App) automationsCallbacks(pal theme.Palette) automations.Callbacks {
 			a.Bots.Rev.Track()
 			return a.automationMachineList(a.snapshot())
 		},
-		OnLoadRuns:   a.loadAutomationRuns,
-		OnLoadMore:   a.loadMoreAutomationRuns,
-		OnOpenTarget: a.openAutomationTarget,
+		OnLoadRuns:    a.loadAutomationRuns,
+		OnLoadMore:    a.loadMoreAutomationRuns,
+		OnOpenTarget:  a.openAutomationTarget,
+		AgentModels:   a.botAgentModels,
+		OnEditInChat:  a.editAutomationInChat,
+		OnBotSettings: a.automationBotSettings,
+		OnCheckEvents: a.checkAutomationEvents,
 		OnRefresh: func() {
 			go a.RefreshAllAutomations(context.Background())
 		},
@@ -450,19 +463,19 @@ func (a *App) automationsCallbacks(pal theme.Palette) automations.Callbacks {
 					}
 					if !sub.IsEdit && d.Open.Peek() && saved.ID != "" && a.currentSection() == apprail.SectionAutomations {
 						a.Automations.ShowAutomationsList()
+						a.autoEditBot = ""
+						a.autoLinkAfter = a.autoCatalogSeq.Load()
 						a.Automations.PendingRecord = automations.RunKey{MachineID: sub.MachineID, AutomationID: saved.ID}
 					}
 					d.Open.Set(false)
 					a.InvalidateViews()
-				})
-				if err == nil {
 					if sub.IsEdit {
 						a.PostToast("Saved automation changes")
 					} else {
 						a.PostToast("Created automation")
 					}
-					a.refreshMachineAutomations(context.Background(), sub.MachineID)
-				}
+					go a.refreshMachineAutomations(context.Background(), sub.MachineID)
+				})
 			}()
 		},
 		OnOpenSession: a.openAutomationRunSession,
@@ -519,6 +532,14 @@ func (a *App) startManualAutomation(row automations.HostAutomationRow, sourceID 
 
 func (a *App) openAutomationRunLink(machineID, workspaceID, link string) {
 	link = strings.TrimSpace(link)
+	if number, ok := orcarpc.ItemLinkNumber(link); ok {
+		if home, found := a.itemHomeOf(machineID, workspaceID); found {
+			a.openItemLink(home, number)
+		} else {
+			a.PostToast(itemMissing)
+		}
+		return
+	}
 	scheme, _, _ := strings.Cut(link, ":")
 	switch strings.ToLower(scheme) {
 	case "file", "http", "https":

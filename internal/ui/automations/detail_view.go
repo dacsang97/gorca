@@ -29,7 +29,7 @@ func (v *view) detailHeaderActions() {
 		Size:     theme.SizeSM,
 		Icon:     icons.Play,
 		Loading:  busy,
-		Disabled: func() bool { return row().Selector.Kind == "orphan" },
+		Disabled: func() bool { return row().Selector.Kind == "orphan" || v.botBlocked(row()) != "" },
 	}).Key("det-runnow").OnClick(func() { v.runNow(row()) })
 	uikit.ActionIcon(icons.MoreHorizontal, p, uikit.ActionIconProps{BoxSize: theme.ControlSM, GlyphSize: 14, Title: "More actions"}).
 		Key("det-more").PopoverMenuButton(func(m *ui.Menu) {
@@ -105,10 +105,20 @@ func (v *view) automationDetailPage() {
 			ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center), style.Wrap(true)).Children(func() {
 				v.agentMark(row, 20, p.TextPrimary)
 				ui.Text(func() string { return row().Automation.Name }).Style(style.FontSize(theme.FontXL), style.FontWeight(style.Weight(theme.WeightSemibold)), style.TextColor(p.TextPrimary), style.Balance(true))
-				ui.Show(func() bool { return row().Automation.Enabled }, func() {
-					uikit.Tag("Active", p, uikit.TagProps{Tone: uikit.ToneSuccess, Round: true})
-				}, func() {
-					uikit.Tag("Paused", p, uikit.TagProps{Tone: uikit.ToneNeutral, Round: true})
+				ui.DynamicOn(func() string {
+					if !row().Automation.Enabled {
+						return "Paused"
+					}
+					return v.botBlocked(row())
+				}, func(reason string) {
+					switch reason {
+					case "":
+						uikit.Tag("Active", p, uikit.TagProps{Tone: uikit.ToneSuccess, Round: true})
+					case "Paused":
+						uikit.Tag(reason, p, uikit.TagProps{Tone: uikit.ToneNeutral, Round: true})
+					default:
+						uikit.Tag(reason, p, uikit.TagProps{Tone: uikit.ToneWarning, Round: true})
+					}
 				})
 				target := func() string { return v.targetLabel(row()) }
 				ui.Show(func() bool { return target() != "" }, func() {
@@ -133,6 +143,8 @@ func (v *view) automationDetailPage() {
 				return strings.Join(parts, "  ·  ")
 			}).Style(style.FontSize(theme.FontSM+0.5), style.TextColor(p.TextMuted))
 		})
+
+		ui.Show(func() bool { return row().Automation.Bot != nil }, v.botContext)
 
 		// 2. Contextual Alerts (Orphaned selector or Latest Run Failure)
 		ui.Show(func() bool { return row().Selector.Kind == "orphan" }, func() {
@@ -303,8 +315,11 @@ func (v *view) nextRunHealth(ago func(int64) string) {
 	p := v.p
 	auto := func() orcarpc.AutomationItem { return v.selected.Get().Automation }
 	v.healthCell("Next run", func() {
-		ui.DynamicOn(func() nextRunKind { return nextRun(v.selected.Get()) }, func(kind nextRunKind) {
+		ui.DynamicOn(func() nextRunKind { return v.nextRunState(v.selected.Get()) }, func(kind nextRunKind) {
 			switch kind {
+			case nextRunBlocked:
+				ui.Text(func() string { return v.botBlocked(v.selected.Get()) }).Style(v.figure, style.TextColor(p.Warning))
+				ui.Text("No new run").Style(v.note)
 			case nextRunPaused:
 				ui.Text("Paused").Style(v.figure, style.TextColor(p.TextSecondary))
 				ui.Text("Resume to run automatically").Style(v.note, ellipsis)
@@ -560,7 +575,16 @@ func (v *view) executionCard(names *ui.Memo[placeNames]) {
 			return existing
 		}
 	}
+	botLaunch := func() *orcarpc.ChatBotLaunch {
+		if b := auto().Bot; b != nil && b.AgentSetup != nil {
+			return b.AgentSetup.Launch
+		}
+		return nil
+	}
 	model := func() string {
+		if launch := botLaunch(); launch != nil {
+			return launch.Model
+		}
 		if prefs := auto().LaunchPreferences; prefs != nil {
 			return strings.TrimSpace(prefs.Model)
 		}
@@ -637,6 +661,16 @@ func (v *view) executionCard(names *ui.Memo[placeNames]) {
 		ui.Show(func() bool { return model() != "" }, func() {
 			theme.HDivider(p.Split)
 			v.definitionRow(definition{label: rx.Const("Model"), value: model})
+		})
+		effort := func() string {
+			if launch := botLaunch(); launch != nil {
+				return launch.Options["effort"]
+			}
+			return ""
+		}
+		ui.Show(func() bool { return effort() != "" }, func() {
+			theme.HDivider(p.Split)
+			v.definitionRow(definition{label: rx.Const("Effort"), value: effort})
 		})
 		ui.Show(func() bool { return auto().LaunchPreferences != nil && auto().LaunchPreferences.PermissionMode != "" }, func() {
 			theme.HDivider(p.Split)

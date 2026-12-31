@@ -444,7 +444,7 @@ func prepareAutomationsRuntimeParams(ctx context.Context, tr *cliTransport, key 
 	case "automations trigger-options":
 		return nil
 	case "automations watch-pr":
-		return prepareWatchPRParams(params)
+		return prepareWatchPRParams(ctx, tr, params)
 	case "automations show", "automations remove", "automations run":
 		id, _ := params["id"].(string)
 		if strings.TrimSpace(id) == "" {
@@ -486,8 +486,8 @@ func prepareAutomationsRuntimeParams(ctx context.Context, tr *cliTransport, key 
 	delete(params, "on")
 	_, hasTrigger := params["trigger"]
 	_, hasSchedule := params["schedule"]
-	if len(onSpecs) > 0 && (hasTrigger || hasSchedule) {
-		return newCLIError("invalid_argument", "--on starts a run on each event, so drop --trigger; for a schedule as well, create a second automation with --trigger.", nil)
+	if isCreate && len(onSpecs) > 0 && (hasTrigger || hasSchedule) {
+		return newCLIError("invalid_argument", "Create the bot automation with --on, then add a schedule with `"+InvokedCLICommandName()+" automations edit <id> --trigger <schedule>`.", nil)
 	}
 	isBot, isWait, bErr := prepareBotAutomationFlags(ctx, tr, isCreate, params)
 	if bErr != nil {
@@ -497,8 +497,16 @@ func prepareAutomationsRuntimeParams(ctx context.Context, tr *cliTransport, key 
 		if isCreate && !isBot {
 			return newCLIError("invalid_argument", "--on needs --bot: only a bot's automation starts on events.", nil)
 		}
+		for _, spec := range onSpecs {
+			if strings.TrimSpace(spec) == "none" {
+				if isCreate || len(onSpecs) != 1 {
+					return newCLIError("invalid_argument", "Use --on none alone on edit to remove the saved events.", nil)
+				}
+				onSpecs = []string{}
+				break
+			}
+		}
 		params["on"] = onSpecs
-		isWait = isWait || isCreate // events start it: no schedule needed
 	}
 
 	// Enabled / Disabled boolean pair
@@ -660,9 +668,16 @@ func prepareAutomationsRuntimeParams(ctx context.Context, tr *cliTransport, key 
 		if hasTime || hasDay {
 			return newCLIError("invalid_argument", "--time and --day require --trigger or --schedule.", nil)
 		}
-		if isCreate && !isWait {
+		if isCreate && !isWait && len(onSpecs) == 0 {
 			return newCLIError("invalid_argument", "Missing required flag --trigger <preset|cron|rrule>.", nil)
 		}
+	} else if !isCreate && rawTrig == "none" {
+		if hasTime || hasDay {
+			return newCLIError("invalid_argument", "--time and --day need a schedule.", nil)
+		}
+		// Orca's EVENT_ONLY_SCHEDULE, not a real daily midnight schedule.
+		params["rrule"] = "FREQ=DAILY;BYHOUR=0;BYMINUTE=0"
+		params["dtstart"] = int64(253370764800000)
 	} else if isWait {
 		return newCLIError("invalid_argument", "A wait (--once) runs at --by, or after 7 days without it; drop --trigger.", nil)
 	} else {
@@ -751,7 +766,7 @@ func prepareAutomationsRuntimeParams(ctx context.Context, tr *cliTransport, key 
 
 func translateCLIScheduleTrigger(raw string, hasTime bool, timeStr string, hasDay bool, dayStr string) (string, *CLIError) {
 	if raw == "manual" || raw == "none" {
-		return "", newCLIError("invalid_argument", "Manual-only or event-only automations are not supported. Create a scheduled automation with --disabled and run it with `"+InvokedCLICommandName()+" automations run <id>` when needed.", nil)
+		return "", newCLIError("invalid_argument", "Choose a schedule or use --on with --bot. Only an edit can remove a schedule with --trigger none.", nil)
 	}
 	isPreset := raw == "hourly" || raw == "daily" || raw == "weekdays" || raw == "weekly"
 	if !isPreset {
@@ -883,7 +898,7 @@ func prepareBotAutomationFlags(ctx context.Context, tr *cliTransport, isCreate b
 		if sel != "" {
 			return false, false, newCLIError("invalid_argument", "An automation's bot can't change; make a new automation for the other bot.", nil)
 		}
-		if !hasRunsIn && !hasResultsTo && once == nil {
+		if !hasRunsIn && !hasResultsTo && once == nil && !hasBotAgentEdit(params) {
 			return false, false, nil
 		}
 	} else if sel == "" {
@@ -892,42 +907,34 @@ func prepareBotAutomationFlags(ctx context.Context, tr *cliTransport, isCreate b
 		}
 		return false, false, nil
 	}
+	target := map[string]any{}
+	if !isCreate && (hasRunsIn || hasResultsTo || hasBotAgentEdit(params)) {
+		var shown struct {
+			Automation struct {
+				Bot map[string]any `json:"bot"`
+			} `json:"automation"`
+		}
+		if err := connectorCall(ctx, tr, "automation.show", map[string]any{"id": strings.TrimSpace(stringValue(params["id"]))}, &shown); err != nil {
+			return false, false, err
+		}
+		target = shown.Automation.Bot
+		if target == nil {
+			if hasRunsIn || hasResultsTo || once != nil || params["agent"] == "bot" {
+				return false, false, newCLIError("invalid_argument", "These flags apply only to a bot's automation.", nil)
+			}
+			return false, false, nil // project model and effort use launchPreferences
+		}
+	}
 	for _, f := range botAutomationNotWithFlags {
 		if _, ok := params[f.key]; ok {
 			return false, false, newCLIError("invalid_argument", "--"+f.flag+" cannot be used with --bot", nil)
 		}
 	}
 	if _, ok := params["provider"]; ok {
-		return false, false, newCLIError("invalid_argument", "--provider cannot be used with --bot; a bot's automation runs on the bot's agent.", nil)
+		return false, false, newCLIError("invalid_argument", "--provider cannot be used with --bot; use --agent instead.", nil)
 	}
 	if _, ok := params["extraAgentArgs"]; ok {
 		return false, false, newCLIError("invalid_argument", "A bot's runs are chats and take no agent arguments.", nil)
-	}
-	for _, k := range []string{"agent", "model", "effort"} {
-		if _, ok := params[k]; ok {
-			return false, false, newCLIError("invalid_argument", "A bot's automation runs on the bot's own agent in GOrca; --agent, --model and --effort are not supported yet.", nil)
-		}
-	}
-	target := map[string]any{}
-	if !isCreate && (hasRunsIn || hasResultsTo) {
-		// An edit sends the whole target: the saved one with these changes.
-		id, _ := params["id"].(string)
-		if tr == nil || tr.callFn == nil {
-			return false, false, newCLIError("runtime_unavailable", "Orca is not running.", nil)
-		}
-		raw, _, sErr := tr.callFn(ctx, "automation.show", map[string]any{"id": strings.TrimSpace(id)})
-		if sErr != nil {
-			return false, false, sErr
-		}
-		var shown struct {
-			Automation struct {
-				Bot map[string]any `json:"bot"`
-			} `json:"automation"`
-		}
-		if json.Unmarshal(raw, &shown) != nil || shown.Automation.Bot == nil {
-			return false, false, newCLIError("invalid_argument", "--runs-in, --results-to and --once apply only to a bot's automation", nil)
-		}
-		target = shown.Automation.Bot
 	}
 	if sel != "" {
 		target["botId"] = sel
@@ -966,7 +973,10 @@ func prepareBotAutomationFlags(ctx context.Context, tr *cliTransport, isCreate b
 		target["resultsTo"] = "chat"
 	}
 	delete(params, "resultsTo")
-	if isCreate || hasRunsIn || hasResultsTo {
+	if isCreate || hasRunsIn || hasResultsTo || hasBotAgentEdit(params) {
+		if err := prepareBotAgentSetup(ctx, tr, params, target); err != nil {
+			return false, false, err
+		}
 		params["bot"] = target
 	}
 	if once != nil {
@@ -1003,7 +1013,7 @@ var watchForText = regexp.MustCompile(`^(?:(\d+)h)?(?:(\d+)m)?$`)
 
 // prepareWatchPRParams turns `automations watch-pr <owner/repo#n> --bot <you>` into
 // automation.watchPr's fields; the runtime builds the wait it stands for.
-func prepareWatchPRParams(params map[string]any) *CLIError {
+func prepareWatchPRParams(ctx context.Context, tr *cliTransport, params map[string]any) *CLIError {
 	pr, _ := params["pr"].(string)
 	if strings.TrimSpace(pr) == "" {
 		return newCLIError("invalid_argument", "watch-pr takes one pull request: owner/repo#123 or its link", nil)
@@ -1015,11 +1025,6 @@ func prepareWatchPRParams(params map[string]any) *CLIError {
 		prompt, _ := raw.(string)
 		if strings.TrimSpace(prompt) == "" {
 			return newCLIError("invalid_argument", "--prompt requires a non-empty value.", nil)
-		}
-	}
-	for _, k := range []string{"agent", "model", "effort"} {
-		if _, ok := params[k]; ok {
-			return newCLIError("invalid_argument", "A watch runs on the bot's own agent in GOrca; --agent, --model and --effort are not supported yet.", nil)
 		}
 	}
 	byRaw, hasBy := params["by"].(string)
@@ -1060,6 +1065,16 @@ func prepareWatchPRParams(params map[string]any) *CLIError {
 	}
 	if raw, ok := params["resultsTo"].(string); ok && raw != "chat" && raw != "none" {
 		return newCLIError("invalid_argument", "--results-to must be chat or none", nil)
+	}
+	if hasBotAgentEdit(params) {
+		target := map[string]any{"botId": params["bot"], "runsIn": params["runsIn"]}
+		if err := prepareBotAgentSetup(ctx, tr, params, target); err != nil {
+			return err
+		}
+		params["bot"] = target["botId"]
+		if setup := target["agentSetup"]; setup != nil {
+			params["agentSetup"] = setup
+		}
 	}
 	return nil
 }

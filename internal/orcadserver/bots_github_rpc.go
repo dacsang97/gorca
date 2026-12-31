@@ -78,6 +78,9 @@ func (svc *AutomationService) handleWatchPR(ctx context.Context, principal *pair
 	if v := f["chat"]; rawJSONSet(v) {
 		target["chat"] = v
 	}
+	if v := f["agentSetup"]; rawJSONSet(v) {
+		target["agentSetup"] = v
+	}
 	if v := rawString(f["resultsTo"]); v != "" {
 		target["resultsTo"] = v
 	}

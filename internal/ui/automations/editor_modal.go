@@ -3,6 +3,7 @@ package automations
 import (
 	"strings"
 
+	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
@@ -257,6 +258,12 @@ func (v *view) promptCanvas(height func() float32, grow bool) {
 	})
 	ui.Text(func() string {
 		if d.isBot() {
+			if d.RunsIn.Get() != "new" {
+				return "Runs in the selected chat with that chat’s agent."
+			}
+			if agent := d.BotAgent.Get(); agent != "" {
+				return "Runs unattended with " + orcarpc.BotAgentShortLabel(agent) + " in the bot’s folder. Other chats keep their agent."
+			}
 			return "Runs unattended with the bot’s agent, tools and permissions."
 		}
 		return "Supports installed skills, workspace file paths and agent slash commands."
@@ -267,7 +274,7 @@ func (v *view) previewDraftSummary() string {
 	d := &v.s.Editor
 	var schedule string
 	switch {
-	case d.fixedTrigger():
+	case d.fixedTrigger() || d.Preset.Get() == "events":
 		schedule = d.savedTriggerLabel()
 	case d.Preset.Get() == "once":
 		schedule = "Once · " + d.OnceDate.Get() + " " + d.TimeHHMM.Get() + " " + d.Timezone.Get()
@@ -281,6 +288,9 @@ func (v *view) previewDraftSummary() string {
 		schedule = FormatScheduleHuman(rule, strings.TrimSpace(d.Timezone.Get()))
 	}
 	if d.isBot() {
+		if d.hasEvents() && !d.fixedTrigger() && d.Preset.Get() != "events" {
+			schedule += "  ·  " + d.savedTriggerLabel()
+		}
 		bot := v.editorBot()
 		return schedule + "  ·  " + firstNonEmptyStr(bot.Name, bot.ID, "Select a bot")
 	}

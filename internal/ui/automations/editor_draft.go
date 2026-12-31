@@ -18,6 +18,9 @@ type EditorDraft struct {
 	MachineID              *ui.Signal[string]
 	DestinationIndex       *ui.Signal[int] // 0 = Workspace, 1 = Bot
 	BotID                  *ui.Signal[string]
+	BotAgent               *ui.Signal[string] // empty follows the bot
+	BotModel               *ui.Signal[string]
+	BotEffort              *ui.Signal[string]
 	RunsIn                 *ui.Signal[string] // new, chat (Home Chat), or chat:<session id>
 	ResultsTo              *ui.Signal[string]
 	LetBotReact            *ui.Signal[bool]
@@ -74,6 +77,9 @@ func NewEditorDraft() EditorDraft {
 		MachineID:              ui.NewSignal(""),
 		DestinationIndex:       ui.NewSignal(0),
 		BotID:                  ui.NewSignal(""),
+		BotAgent:               ui.NewSignal(""),
+		BotModel:               ui.NewSignal(""),
+		BotEffort:              ui.NewSignal(""),
 		RunsIn:                 ui.NewSignal("new"),
 		ResultsTo:              ui.NewSignal("chat"),
 		LetBotReact:            ui.NewSignal(false),
@@ -121,6 +127,7 @@ func (d *EditorDraft) reset() {
 	d.MachineID.Set("")
 	d.DestinationIndex.Set(0)
 	d.BotID.Set("")
+	d.setBotAgent(nil)
 	d.RunsIn.Set("new")
 	d.ResultsTo.Set("chat")
 	d.LetBotReact.Set(false)
@@ -288,6 +295,7 @@ func (s *State) OpenEditModal(row HostAutomationRow) {
 	if a.Bot != nil {
 		d.DestinationIndex.Set(1)
 		d.BotID.Set(a.Bot.BotID)
+		d.setBotAgent(a.Bot.AgentSetup)
 		d.RunsIn.Set(botRunsIn(a.Bot))
 		d.ResultsTo.Set(firstNonEmptyStr(a.Bot.ResultsTo, "chat"))
 		d.LetBotReact.Set(a.Bot.LetBotReact != nil && *a.Bot.LetBotReact)
@@ -527,6 +535,7 @@ func selectDraftMachine(d *EditorDraft, machineID string, machines []MachineInfo
 	}
 	m := findMachineInfo(machines, machineID)
 	d.BotID.Set("")
+	d.setBotAgent(nil)
 	if len(m.Bots) == 1 {
 		d.BotID.Set(m.Bots[0].ID)
 	}

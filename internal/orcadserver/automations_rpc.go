@@ -306,11 +306,18 @@ func (svc *AutomationService) handleList(ctx context.Context, rawParams json.Raw
 		}
 		refreshAutomationLaunchSetupView(&a)
 		scopedAutos = append(scopedAutos, a)
-		items = append(items, AutomationListItem{
-			AutomationID: a.ID,
-			Selector:     sel,
-			UsageSummary: SummarizeAutomationUsage(runs, a.ID),
-		})
+		entry := AutomationListItem{AutomationID: a.ID, Selector: sel, UsageSummary: SummarizeAutomationUsage(runs, a.ID)}
+		if a.onceWait() != nil {
+			claimed := false
+			for i := range runs {
+				if runs[i].AutomationID == a.ID && runs[i].claimsBotWait() {
+					claimed = true
+					break
+				}
+			}
+			entry.WaitClaimed = &claimed
+		}
+		items = append(items, entry)
 	}
 	return AutomationListResult{
 		Automations: scopedAutos,
@@ -980,7 +987,10 @@ func (svc *AutomationService) handleUpdate(ctx context.Context, principal *paire
 		return svc.handleBotUpdate(ctx, principal, topFields, id, patchFields)
 	}
 	if rawJSONEventsSet(patch.On) {
-		return nil, rpcError("invalid_argument", "--on needs --bot: only a bot's automation starts on GitHub events.")
+		return nil, rpcError("invalid_argument", "--on needs --bot: only a bot's automation starts on events.")
+	}
+	if patch.DTStart != nil && *patch.DTStart >= botEventOnlyDTStart {
+		return nil, rpcError("invalid_argument", "A project automation needs a schedule; --trigger none is only for a bot with events.")
 	}
 
 	svc.mu.Lock()

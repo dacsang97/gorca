@@ -32,6 +32,9 @@ func (v *view) targetLabel(row HostAutomationRow) string {
 	}
 	switch {
 	case row.Automation.Bot != nil:
+		if row.Automation.Bot.Chat != nil {
+			return "Open bot chat"
+		}
 		return "Open bot"
 	case row.Automation.WorkspaceID != nil && *row.Automation.WorkspaceID != "":
 		return "Open workspace"

@@ -732,7 +732,10 @@ func (v *view) panelSections() {
 	theme.HDivider(p.BorderSubtle)
 
 	automations := rx.DeriveDeep(func() []Automation { return slices.Clone(v.detail().Automations) })
-	v.panelSection("Automations", func() int { return len(automations.Get()) }, func() {
+	v.panelSection("Upcoming", func() int { return len(automations.Get()) }, func() {
+		if cb.OnTab != nil {
+			v.panelIcon("All automations", icons.CalendarClock, func() { cb.OnTab(TabSchedules) })
+		}
 		v.panelIcon("New automation", icons.Plus, func() {
 			v.draftSchedule()
 			cb.OnTab(TabSchedules)
@@ -743,9 +746,19 @@ func (v *view) panelSections() {
 		})
 		ui.ForStore(automations, func(a Automation) string { return a.ID }, func(a *ui.Store[Automation]) {
 			id := a.Peek().ID
-			v.panelRow("automation-"+id, func() string { return a.Get().Name }, func() string { return automationDetail(a.Get()) }, icons.CalendarClock, func() {
-				s.Confirm = ""
-				d.automation = id
+			ui.DynamicOn(func() *ui.SVG { return a.Get().icon() }, func(icon *ui.SVG) {
+				v.panelRow("automation-"+id, func() string { return a.Get().Name }, func() string {
+					ago.track()
+					auto := a.Get()
+					line := auto.detail(v.bot().Paused, time.Now())
+					if auto.Outcome != "" {
+						return auto.Outcome + " · " + line
+					}
+					return line
+				}, icon, func() {
+					s.Confirm = ""
+					d.automation = id
+				})
 			})
 		})
 	})

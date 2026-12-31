@@ -99,12 +99,20 @@ func (v *view) settingsSidebar() {
 		v.settingsSection("WORKSPACE", v.workspaceSettings)
 	})
 	theme.HDivider(p.Split)
-	if d.fixedTrigger() {
+	if d.hasEvents() {
+		v.settingsSection("EVENTS", func() {
+			ui.Text(d.savedTriggerLabel()).Style(style.FontSize(theme.FontSM), style.TextColor(p.TextPrimary), style.Width(style.Fill))
+			v.botEventActions()
+		})
+		if !d.fixedTrigger() {
+			theme.HDivider(p.Split)
+		}
+	} else if d.fixedTrigger() {
 		v.settingsSection("TRIGGER", func() {
 			ui.Text(d.savedTriggerLabel()).Style(style.FontSize(theme.FontSM), style.TextColor(p.TextPrimary), style.Width(style.Fill))
-			v.editorHint("The saved trigger and its settings will be kept.")
 		})
-	} else {
+	}
+	if !d.fixedTrigger() {
 		v.settingsSection("SCHEDULE", v.scheduleSettings)
 	}
 	theme.HDivider(p.Split)
@@ -294,7 +302,7 @@ func (v *view) scheduleSettings() {
 	// the keyboard and the field's own state.
 	form := func() string {
 		switch preset := d.Preset.Get(); preset {
-		case "hourly", "weekly", "custom", "once":
+		case "hourly", "weekly", "custom", "once", "events":
 			return preset
 		}
 		return "daily"
@@ -305,6 +313,9 @@ func (v *view) scheduleSettings() {
 		case "custom":
 			if d.CustomSchedule.Peek() == "" {
 				seed := ui.Untrack(func() string {
+					if previous == "events" {
+						previous = "daily"
+					}
 					rule, _ := d.recurrence(previous)
 					return rule
 				})
@@ -323,12 +334,16 @@ func (v *view) scheduleSettings() {
 		share(func() {
 			v.field("Repeats", func() {
 				options := make([]uikit.Option[string], len(schedulePresets)+1)
-				options[0] = uikit.Option[string]{Value: "once", Label: schedulePresetLabel("once")}
+				extra := "once"
+				if d.hasEvents() {
+					extra = "events"
+				}
+				options[0] = uikit.Option[string]{Value: extra, Label: schedulePresetLabel(extra)}
 				for i, preset := range schedulePresets {
 					options[i+1] = uikit.Option[string]{Value: preset, Label: schedulePresetLabel(preset)}
 				}
 				uikit.Select(d.Preset, func() []uikit.Option[string] {
-					if d.isBot() && !d.IsEdit.Get() {
+					if d.hasEvents() || (d.isBot() && !d.IsEdit.Get()) {
 						return options
 					}
 					return options[1:]
@@ -379,19 +394,24 @@ func (v *view) scheduleSettings() {
 		}
 	})
 
-	fieldRow(func() {
-		share(func() {
-			v.field("Timezone", func() { v.input("ed-tz", d.Timezone, theme.SizeSM, "IANA Timezone", "UTC") })
-		})
-		ui.Show(func() bool { return d.Preset.Get() != "once" }, func() {
-			fixed(112, func() {
-				v.field("Missed-run grace", func() {
-					v.valueSelect("ed-grace", d.MissedRunGraceMinutes, []string{"15", "30", "60", "180", "720", "1440", "2880"}, MissedRunGraceOptionLabel)
+	ui.Show(func() bool { return d.Preset.Get() != "events" }, func() {
+		fieldRow(func() {
+			share(func() {
+				v.field("Timezone", func() { v.input("ed-tz", d.Timezone, theme.SizeSM, "IANA Timezone", "UTC") })
+			})
+			ui.Show(func() bool { return d.Preset.Get() != "once" }, func() {
+				fixed(112, func() {
+					v.field("Missed-run grace", func() {
+						v.valueSelect("ed-grace", d.MissedRunGraceMinutes, []string{"15", "30", "60", "180", "720", "1440", "2880"}, MissedRunGraceOptionLabel)
+					})
 				})
 			})
 		})
+		v.schedulePreview()
+		if d.hasEvents() {
+			v.editorHint("Each event also starts a run.")
+		}
 	})
-	v.schedulePreview()
 }
 
 func (v *view) advancedSettings() {
@@ -496,6 +516,8 @@ func selectProjectLabel(projects []state.Project, id string) string {
 
 func schedulePresetLabel(preset string) string {
 	switch preset {
+	case "events":
+		return "Only on events"
 	case "once":
 		return "Once"
 	case "weekdays":

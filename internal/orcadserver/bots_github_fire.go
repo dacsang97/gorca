@@ -13,6 +13,7 @@ package orcadserver
 // from= and except= apply on top. Each (automation, rule, event) runs at most once.
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -33,7 +34,7 @@ var githubNoAskerEvents = map[string]bool{
 const (
 	githubOutsidersIgnore    = "ignore"
 	githubOutsidersTellOwner = "tell_owner"
-	// One automation's runs waiting for its lane: more events than this are dropped.
+	// Event capacity is independent of the lane's one pending scheduled slot.
 	githubPendingRunsMax = 3
 )
 
@@ -388,6 +389,37 @@ func (s *runtimeServer) startEventRun(ctx context.Context, target Automation, ra
 	return s.startBoundEventRun(ctx, target, rawEvent, "", "")
 }
 
+// Normalized connector IDs encode their filters. Webhooks keep their ID and
+// bump the revision instead. Changes to other rules don't invalidate a match.
+func eventRuleStillCurrent(matched, current, event json.RawMessage) bool {
+	if bytes.Equal(matched, current) {
+		return true
+	}
+	var key struct {
+		TriggerID string `json:"triggerId"`
+	}
+	if json.Unmarshal(event, &key) != nil || key.TriggerID == "" {
+		return false
+	}
+	rev := func(raw json.RawMessage) (int, bool) {
+		var rules []struct {
+			ID  string `json:"id"`
+			Rev int    `json:"rev"`
+		}
+		if json.Unmarshal(raw, &rules) == nil {
+			for _, rule := range rules {
+				if rule.ID == key.TriggerID {
+					return rule.Rev, true
+				}
+			}
+		}
+		return 0, false
+	}
+	before, found := rev(matched)
+	after, kept := rev(current)
+	return found && kept && before == after
+}
+
 // Cloud retries use the call ID as the run ID. Check it in the same transaction
 // that creates the run so a lost acknowledgement cannot enqueue a second turn.
 func (s *runtimeServer) startBoundEventRun(ctx context.Context, target Automation, rawEvent json.RawMessage, profile, runID string) string {
@@ -419,7 +451,9 @@ func (s *runtimeServer) startBoundEventRun(ctx context.Context, target Automatio
 				auto, found = a, true
 			}
 		}
-		if !found {
+		// A schedule edit does not invalidate a matched event, but an old
+		// match must not outlive the rules (including webhook filters) it used.
+		if !found || !eventRuleStillCurrent(target.On, auto.On, rawEvent) {
 			return autos, runs, false, false, nil
 		}
 		pending := 0
@@ -428,11 +462,11 @@ func (s *runtimeServer) startBoundEventRun(ctx context.Context, target Automatio
 			if x.AutomationID != auto.ID {
 				continue
 			}
-			if !IsFinalAutomationRunStatus(x.Status) {
+			if x.Trigger == "event" && !IsFinalAutomationRunStatus(x.Status) {
 				pending++
 			}
 			// A wait runs once: a run that started (not skipped, not cut off by a restart) took it.
-			if once && x.Trigger != "manual" && !IsSkippedAutomationRunStatus(x.Status) && x.ErrorCode != botRunInterrupted {
+			if once && x.claimsBotWait() {
 				return autos, runs, false, false, nil
 			}
 		}

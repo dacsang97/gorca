@@ -63,7 +63,7 @@ func TestBotAutomationFlagsBecomeOrcasTarget(t *testing.T) {
 	for _, bad := range [][]string{
 		{"--bot", "A", "--name", "x", "--prompt", "x", "--trigger", "daily", "--repo", "r"},
 		{"--bot", "A", "--name", "x", "--prompt", "x", "--trigger", "daily", "--provider", "claude"},
-		{"--bot", "A", "--name", "x", "--prompt", "x", "--trigger", "daily", "--agent", "codex"},
+		{"--bot", "A", "--name", "x", "--prompt", "x", "--trigger", "daily", "--agent", "codex", "--runs-in", "chat"},
 		{"--bot", "A", "--name", "x", "--prompt", "x", "--trigger", "daily", "--results-to", "thread"},
 		{"--bot", "A", "--name", "x", "--prompt", "x", "--trigger", "daily", "--results-to", "channel:C1"},
 		{"--bot", "A", "--name", "x", "--prompt", "x", "--trigger", "daily", "--runs-in", "somewhere"},
@@ -132,6 +132,36 @@ func TestBotAutomationEditSendsTheWholeTarget(t *testing.T) {
 	}
 	if _, err := prepareAutomation(t, tr, "automations", "edit", "a1", "--name", "y"); err != nil {
 		t.Fatalf("a plain edit: %v", err)
+	}
+}
+
+func TestBotAutomationEditCombinesAndClearsTriggers(t *testing.T) {
+	edit := func(args ...string) map[string]any {
+		t.Helper()
+		pm, err := prepareAutomation(t, nil, append([]string{"automations", "edit", "a1"}, args...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pm["updates"].(map[string]any)
+	}
+	const event = "github.comment subject=o/r#5"
+	u := edit("--trigger", "daily", "--time", "00:00", "--on", event)
+	on, _ := u["on"].([]string)
+	if len(on) != 1 || on[0] != event || u["rrule"] != "FREQ=DAILY;BYHOUR=0;BYMINUTE=0" || u["dtstart"].(int64) >= 253370764800000 {
+		t.Fatalf("mixed midnight schedule: %+v", u)
+	}
+	u = edit("--trigger", "none")
+	if u["rrule"] != "FREQ=DAILY;BYHOUR=0;BYMINUTE=0" || u["dtstart"] != int64(253370764800000) || u["on"] != nil {
+		t.Fatalf("removing only the schedule: %+v", u)
+	}
+	u = edit("--on", "none")
+	if on, ok := u["on"].([]string); !ok || on == nil || len(on) != 0 || u["rrule"] != nil {
+		t.Fatalf("removing only events: %+v", u)
+	}
+	for _, flags := range [][]string{{"--on", "none", "--on", event}, {"--trigger", "none", "--time", "09:00"}} {
+		if _, err := prepareAutomation(t, nil, append([]string{"automations", "edit", "a1"}, flags...)...); err == nil {
+			t.Errorf("accepted contradictory edit %v", flags)
+		}
 	}
 }
 

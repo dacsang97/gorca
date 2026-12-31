@@ -20,9 +20,11 @@ import (
 type BotChatOption struct{ ID, Name string }
 
 type BotOption struct {
-	ID, Name string
-	Paused   bool
-	Chats    []BotChatOption
+	Agent, Model string
+	ChatsKnown   bool
+	ID, Name     string
+	Paused       bool
+	Chats        []BotChatOption
 }
 
 type MachineInfo struct {
@@ -35,6 +37,7 @@ type MachineInfo struct {
 }
 
 type HostAutomationRow struct {
+	WaitClaimed  bool
 	MachineID    string
 	MachineName  string
 	Automation   orcarpc.AutomationItem
@@ -79,6 +82,7 @@ type State struct {
 	CatalogErrors  map[string]string
 	CatalogLoading bool
 	PendingRecord  RunKey
+	ArchivedRun    *HostAutomationRow
 	fromRuns       bool
 
 	// PageView drives the Orca RailPage drill-down navigation:
@@ -135,6 +139,9 @@ func NewState() *State {
 }
 
 func (s *State) EffectivePageView() string {
+	if s.PageView == "run" && s.ArchivedRun != nil {
+		return "archive"
+	}
 	switch s.PageView {
 	case "runs":
 		return "runs"
@@ -158,6 +165,7 @@ func (s *State) EffectivePageView() string {
 }
 
 func (s *State) ShowAutomationsList() {
+	s.ArchivedRun = nil
 	s.fromRuns = false
 	s.PendingRecord = RunKey{}
 	s.PageView = "automations"
@@ -166,6 +174,7 @@ func (s *State) ShowAutomationsList() {
 }
 
 func (s *State) ShowRunsList(filterRowKey string) {
+	s.ArchivedRun = nil
 	s.PendingRecord = RunKey{}
 	s.fromRuns = true
 	s.PageView = "runs"
@@ -174,6 +183,7 @@ func (s *State) ShowRunsList(filterRowKey string) {
 }
 
 func (s *State) OpenDetail(rowKey string) {
+	s.ArchivedRun = nil
 	s.PendingRecord = RunKey{}
 	s.SelectedRowKey = rowKey
 	s.SelectedRunID = ""
@@ -182,6 +192,7 @@ func (s *State) OpenDetail(rowKey string) {
 }
 
 func (s *State) OpenRun(rowKey, runID string) {
+	s.ArchivedRun = nil
 	s.PendingRecord = RunKey{}
 	s.SelectedRowKey = rowKey
 	s.SelectedRunID = runID
@@ -246,6 +257,9 @@ func (s *State) ResetForProfileSwitch() {
 }
 
 func (s *State) RemoveMachine(machineID string) {
+	if s.ArchivedRun != nil && s.ArchivedRun.MachineID == machineID {
+		s.ShowAutomationsList()
+	}
 	s.ResetHistory(machineID)
 	s.clearFullRuns(machineID, nil)
 	delete(s.CatalogErrors, machineID)
@@ -335,6 +349,7 @@ func (s *State) UpsertMachineCatalog(machineID, machineName string, resp orcarpc
 			MachineName:  machineName,
 			Automation:   autoItem,
 			Selector:     sel,
+			WaitClaimed:  entry.WaitClaimed != nil && *entry.WaitClaimed,
 			UsageSummary: usageSum,
 		}
 		if lr, ok := latestByAuto[id]; ok {
@@ -424,6 +439,9 @@ func (s *State) clearSelection() {
 }
 
 func (s *State) ensureValidSelection() {
+	if s.ArchivedRun != nil {
+		return
+	}
 	if s.SelectedRowKey != "" {
 		if row := s.FindRow(s.SelectedRowKey); row != nil {
 			if s.PageView == "run" && s.SelectedRunID == "" {
@@ -466,6 +484,9 @@ func (s *State) ensureValidRunSelection(row HostAutomationRow) {
 }
 
 func (s *State) RowRuns(row HostAutomationRow) []orcarpc.AutomationRunItem {
+	if s.ArchivedRun != nil && s.ArchivedRun.Key() == row.Key() {
+		return []orcarpc.AutomationRunItem{*s.ArchivedRun.LatestRun}
+	}
 	runs := s.RunsByRowKey[row.Key()]
 	if len(runs) == 0 && row.LatestRun != nil && row.LatestRun.ID != "" {
 		return []orcarpc.AutomationRunItem{*row.LatestRun}

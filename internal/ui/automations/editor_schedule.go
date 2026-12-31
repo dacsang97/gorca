@@ -17,15 +17,19 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// The host stores an artificial midnight recurrence on waits and event-only
-// automations. Never expose that as a real schedule or send it back on update.
+func (d *EditorDraft) hasEvents() bool {
+	return d.original != nil && d.original.Bot != nil && len(d.original.On) > 0
+}
+
+// Only a saved wait has a fixed trigger: its deadline and first event race
+// for the same run. Recurring events can also have a schedule.
 func (d *EditorDraft) fixedTrigger() bool {
 	a := d.original
 	if a == nil || a.Bot == nil {
 		return false
 	}
 	once := bytes.TrimSpace(a.Once)
-	return len(a.On) > 0 || (len(once) > 0 && string(once) != "null") || a.DTStart >= eventOnlySentinelMS
+	return len(once) > 0 && string(once) != "null"
 }
 
 func (d *EditorDraft) savedTriggerLabel() string { return savedTriggerLabel(d.original) }
@@ -63,8 +67,14 @@ func (d *EditorDraft) loadSchedule(raw string) {
 	if d.fixedTrigger() {
 		return
 	}
+	eventsOnly := d.hasEvents() && IsEventOnlyAutomation(*d.original)
+	if eventsOnly {
+		raw = "" // Seed new schedule controls, not the sentinel's midnight.
+	}
 	preset, hhmm, interval, weekday, custom := inferDraftScheduleFromRRule(raw)
-	if strings.Contains(raw, "=") {
+	if eventsOnly {
+		preset = "events"
+	} else if strings.Contains(raw, "=") {
 		// Only round-trip rules the controls can actually represent. In
 		// particular, keep unsupported legacy clauses intact in Custom.
 		rule, err := orcadserver.ParseAutomationSchedule(raw, true)
@@ -155,7 +165,7 @@ func (d *EditorDraft) schedule() draftSchedule {
 	if d.original == nil && s.zone == "" {
 		s.zone = defaultIANATimezone()
 	}
-	if d.original != nil {
+	if d.original != nil && !IsEventOnlyAutomation(*d.original) {
 		s.anchor = d.original.DTStart
 	}
 	if d.Preset.Get() != "once" {
@@ -194,9 +204,20 @@ func (d *EditorDraft) schedule() draftSchedule {
 }
 
 func (d *EditorDraft) writeSchedule(payload map[string]any) string {
+	// Never send the lossy event summary as `on`: that would replace filters
+	// and bump a webhook's revision.
 	if d.fixedTrigger() {
-		// In particular, don't send the lossy event summary as `on`: that
-		// would replace filters and bump a webhook's revision.
+		return ""
+	}
+	wasEventsOnly := d.hasEvents() && IsEventOnlyAutomation(*d.original)
+	if d.Preset.Get() == "events" {
+		if !d.hasEvents() {
+			return "Choose a schedule or add an event first."
+		}
+		if !wasEventsOnly {
+			payload["rrule"] = "FREQ=DAILY;BYHOUR=0;BYMINUTE=0"
+			payload["dtstart"] = eventOnlySentinelMS
+		}
 		return ""
 	}
 	s := d.schedule()
@@ -207,7 +228,7 @@ func (d *EditorDraft) writeSchedule(payload map[string]any) string {
 	if d.original == nil {
 		baseline = defaultIANATimezone()
 	}
-	if d.original == nil || s.zone != baseline {
+	if d.original == nil || wasEventsOnly || s.zone != baseline {
 		payload["timezone"] = s.zone
 		if s.zone != baseline {
 			payload["timezoneExplicit"] = true
@@ -223,6 +244,9 @@ func (d *EditorDraft) writeSchedule(payload map[string]any) string {
 			return err.Error()
 		}
 		payload["rrule"] = canonical
+		if d.original != nil && d.original.Bot != nil {
+			payload["dtstart"] = time.Now().UnixMilli()
+		}
 	}
 	if grace := strings.TrimSpace(d.MissedRunGraceMinutes.Get()); grace != "" {
 		mins, err := strconv.Atoi(grace)

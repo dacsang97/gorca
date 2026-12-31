@@ -400,7 +400,10 @@ func TestBotAutomationCallersAndRefusals(t *testing.T) {
 		{"an agent with no token", base(map[string]any{"callerInAgentSession": true}), "forbidden"},
 		{"results to a thread", base(map[string]any{"bot": map[string]any{"botId": e.alpha, "resultsTo": "thread"}}), "invalid_argument"},
 		{"results to a channel", base(map[string]any{"bot": map[string]any{"botId": e.alpha, "resultsTo": map[string]any{"channel": "C1"}}}), "invalid_argument"},
-		{"its own agent", base(map[string]any{"bot": map[string]any{"botId": e.alpha, "agentSetup": map[string]any{"agent": "codex"}}}), "invalid_argument"},
+		{"an override in a chat", base(map[string]any{"bot": map[string]any{"botId": e.alpha, "runsIn": "chat", "agentSetup": map[string]any{"agent": "codex"}}}), "invalid_argument"},
+		{"a forged permission", base(map[string]any{"bot": map[string]any{"botId": e.alpha, "agentSetup": map[string]any{"agent": "codex", "launch": map[string]any{"options": map[string]string{"permissionMode": "full-access"}}}}}), "invalid_argument"},
+		{"a bot switching to an agent without approvals", base(map[string]any{"callerToolToken": "tt_alpha", "bot": map[string]any{"botId": e.alpha, "agentSetup": map[string]any{"agent": "pi"}}}), "forbidden"},
+		{"a mismatched agent", base(map[string]any{"agentId": "codex"}), "invalid_argument"},
 		{"an event", base(map[string]any{"on": []any{map[string]any{"source": "github"}}}), "invalid_argument"},
 		{"a project field", base(map[string]any{"repo": "id:r"}), "invalid_argument"},
 		{"no schedule", map[string]any{"name": "x", "prompt": "x", "bot": map[string]any{"botId": e.alpha}}, "invalid_argument"},
@@ -478,6 +481,45 @@ func TestBotAutomationCallersAndRefusals(t *testing.T) {
 	}
 	if _, rpcErr := e.auto(t, "automation.create", base(nil)); rpcErr == nil || rpcErr.Code != "bots_disabled" {
 		t.Fatalf("bots off: %v", rpcErr)
+	}
+}
+
+func TestBotAutomationAgentSetupIsLocalToItsNewChat(t *testing.T) {
+	e := newMailEnv(t)
+	ctx := context.Background()
+	create := map[string]any{
+		"name": "Pinned", "prompt": "Review today's changes.", "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+		"bot": map[string]any{"botId": e.alpha, "runsIn": "new", "agentSetup": map[string]any{
+			"agent": "codex", "launch": map[string]any{"model": "custom-review", "options": map[string]string{"effort": "high"}},
+		}},
+	}
+	id := e.mustAuto(t, "automation.create", create)["automation"].(map[string]any)["id"].(string)
+	e.srv.syncBotAutomationsAgent(ctx, e.alpha, "claude")
+	a := e.automation(t, id)
+	if a == nil || a.AgentID != "codex" {
+		t.Fatalf("sync replaced pinned agent: %+v", a)
+	}
+	bot, err := e.srv.resolveAutomationBot(ctx, e.alpha)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid, openErr := e.srv.botRunChat(ctx, bot, *a.botTarget(), a.Name, "run-test")
+	if openErr != nil {
+		t.Fatal(openErr)
+	}
+	wantPermission := e.srv.resolveBotRuntimePermissionModeForAgent(ctx, bot, "codex")
+	e.m.mu.Lock()
+	run, home := e.m.sessions[sid], e.m.sessions[e.alphaHome]
+	if run.Agent != "codex" || run.Bot.BotID != e.alpha || run.WorktreeID != home.WorktreeID || run.Options["model"] != "custom-review" || run.Options["effort"] != "high" || run.Options["permissionMode"] != wantPermission {
+		t.Errorf("wrong run setup: %s %s %v", run.Agent, run.WorktreeID, run.Options)
+	}
+	if home.Agent != "claude" || home.Options["model"] == "custom-review" {
+		t.Errorf("launch leaked to Home: %s %v", home.Agent, home.Options)
+	}
+	e.m.mu.Unlock()
+	e.mustAuto(t, "automation.update", map[string]any{"id": id, "updates": map[string]any{"bot": map[string]any{"botId": e.alpha, "runsIn": "chat"}}})
+	if updated := e.automation(t, id); updated.AgentID != "claude" || updated.botTarget().AgentSetup != nil {
+		t.Fatalf("chat should inherit: %+v", updated)
 	}
 }
 

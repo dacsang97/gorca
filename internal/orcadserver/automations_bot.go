@@ -25,8 +25,7 @@ import (
 )
 
 const (
-	// Orca's EVENT_ONLY_SCHEDULE: a schedule that never comes, for an automation only a wait's
-	// deadline (or, later, an event) starts.
+	// Orca's EVENT_ONLY_SCHEDULE. The anchor, not the midnight rule, marks an absent schedule.
 	botEventOnlyRRule   = "FREQ=DAILY;BYHOUR=0;BYMINUTE=0"
 	botEventOnlyDTStart = int64(253370764800000) // 9999-01-01T00:00:00Z
 
@@ -89,14 +88,14 @@ func errBotPrecheck() *orcarpc.RPCError {
 	return rpcError("forbidden", "A precheck runs a shell command outside any permission mode. "+appOnlyGuidance)
 }
 
-// automationBotTarget is Orca's AutomationBotTarget. GOrca has no connectors yet, so resultsTo is
-// only "chat" or "none"; agentSetup (a run on its own agent) is not offered yet.
+// automationBotTarget is Orca's AutomationBotTarget.
 type automationBotTarget struct {
-	BotID       string             `json:"botId"`
-	RunsIn      string             `json:"runsIn"`
-	Chat        *automationBotChat `json:"chat,omitempty"`
-	ResultsTo   string             `json:"resultsTo"`
-	LetBotReact *bool              `json:"letBotReact,omitempty"`
+	BotID       string                   `json:"botId"`
+	RunsIn      string                   `json:"runsIn"`
+	Chat        *automationBotChat       `json:"chat,omitempty"`
+	AgentSetup  *automationBotAgentSetup `json:"agentSetup,omitempty"`
+	ResultsTo   string                   `json:"resultsTo"`
+	LetBotReact *bool                    `json:"letBotReact,omitempty"`
 }
 
 type automationBotChat struct {
@@ -170,7 +169,11 @@ func parseBotTarget(raw json.RawMessage) (automationBotTarget, *orcarpc.RPCError
 		case "botId", "runsIn", "chat", "resultsTo", "letBotReact", "home":
 		case "agentSetup":
 			if rawJSONSet(fields[k]) {
-				return t, rpcError("invalid_argument", "A bot automation runs on its bot's own agent in GOrca; --agent, --model and --effort are not supported yet.")
+				setup, err := parseAutomationBotAgentSetup(fields[k])
+				if err != nil {
+					return t, err
+				}
+				t.AgentSetup = setup
 			}
 		default:
 			return t, rpcError("invalid_argument", "Unknown bot target field "+k)
@@ -195,6 +198,9 @@ func parseBotTarget(raw json.RawMessage) (automationBotTarget, *orcarpc.RPCError
 	case "new", "chat":
 	default:
 		return t, rpcError("invalid_argument", "--runs-in must be new, chat or chat:<id>")
+	}
+	if t.AgentSetup != nil && t.RunsIn != "new" {
+		return t, chatRunAgentSetupRefusal()
 	}
 	if t.Chat != nil {
 		t.Chat.SessionID = strings.TrimSpace(t.Chat.SessionID)
@@ -342,8 +348,7 @@ var botNotWithFields = map[string]string{
 }
 
 func refuseProjectFields(fields map[string]json.RawMessage) *orcarpc.RPCError {
-	// Orca's clients send these for a bot too: its agent (the bot's, which runs it anyway) and
-	// workspaceMode "existing" (its home).
+	// Orca's clients also send workspaceMode "existing" (the bot's home).
 	if raw, ok := fields["workspaceMode"]; ok && rawJSONSet(raw) {
 		var mode string
 		if json.Unmarshal(raw, &mode) != nil || (mode != "" && mode != "existing") {
@@ -358,6 +363,60 @@ func refuseProjectFields(fields map[string]json.RawMessage) *orcarpc.RPCError {
 			return rpcError("invalid_argument", flag+" cannot be used with --bot")
 		}
 	}
+	return nil
+}
+
+func (a *Automation) hasBotSchedule() bool {
+	return a.DTStart < botEventOnlyDTStart && a.RRule != ""
+}
+
+// Set the time trigger independently of the saved event rules. In particular,
+// adding a real midnight schedule must replace the event-only anchor.
+func (a *Automation) setBotSchedule(rule *string, start *int64, nowMS int64, fromChat bool) *orcarpc.RPCError {
+	if start != nil && *start >= botEventOnlyDTStart {
+		a.RRule, a.DTStart = botEventOnlyRRule, botEventOnlyDTStart
+	} else if rule != nil || (start != nil && *start > 0) {
+		if rawJSONSet(a.Once) {
+			return rpcError("invalid_argument", "A wait (--once) runs at --by, or after 7 days without it; it takes no --trigger.")
+		}
+		if !a.hasBotSchedule() {
+			if rule == nil {
+				return rpcError("invalid_argument", "A schedule needs a --trigger.")
+			}
+			a.DTStart = nowMS
+		}
+		if start != nil && *start > 0 {
+			a.DTStart = *start
+		}
+		if rule != nil {
+			canon, err := ValidateAutomationScheduleInput(*rule, a.DTStart)
+			if err != nil {
+				return rpcError("invalid_argument", err.Error())
+			}
+			a.RRule = canon
+		}
+	}
+	if due, ok := a.onceDueAt(); ok {
+		a.NextRunAt = due
+		return nil
+	}
+	if !a.hasBotSchedule() {
+		if !rawJSONEventsSet(a.On) {
+			return rpcError("invalid_argument", "An automation needs a schedule (--trigger), an event (--on), or a wait (--once).")
+		}
+		a.NextRunAt = 0
+		return nil
+	}
+	if fromChat {
+		if err := checkBotChatSchedule(a.RRule, a.DTStart, a.Timezone); err != nil {
+			return err
+		}
+	}
+	next, err := NextAutomationOccurrenceAfter(a.RRule, a.DTStart, nowMS, a.Timezone)
+	if err != nil {
+		return rpcError("invalid_argument", err.Error())
+	}
+	a.NextRunAt = next
 	return nil
 }
 
@@ -410,6 +469,9 @@ func (svc *AutomationService) handleBotCreate(ctx context.Context, principal *pa
 			target.RunsIn = "chat"
 			target.Chat = &automationBotChat{SessionID: callerSID, HomeIfGone: true}
 		}
+	}
+	if err := s.checkBotAutomationAgent(ctx, b, target, fields["agentId"]); err != nil {
+		return nil, err
 	}
 	if target.Chat != nil && !target.Chat.HomeIfGone {
 		if belongs, open := s.botChatOf(botID, target.Chat.SessionID); !belongs {
@@ -470,51 +532,6 @@ func (svc *AutomationService) handleBotCreate(ctx context.Context, principal *pa
 	if tz == "" {
 		tz = LocalIANATimezone()
 	}
-	rrule, dtstart := botEventOnlyRRule, botEventOnlyDTStart
-	var nextRunAt int64
-	rawSchedule := firstNonempty(p.RRule, p.Schedule)
-	if p.DTStart != nil && *p.DTStart == botEventOnlyDTStart && (once != nil || !on.empty()) {
-		rawSchedule = ""
-	}
-	if !on.empty() && once == nil {
-		// Each event starts a run; no schedule beside them.
-		if rawSchedule != "" && rawSchedule != botEventOnlyRRule {
-			return nil, rpcError("invalid_argument", "--on starts a run on each event, so drop --trigger; for a schedule as well, create a second automation with --trigger.")
-		}
-	} else if once != nil {
-		// A wait's only time is its deadline (or its expiry).
-		if rawSchedule != "" && rawSchedule != botEventOnlyRRule {
-			return nil, rpcError("invalid_argument", "A wait (--once) runs at --by, or after 7 days without it; drop --trigger.")
-		}
-		if once.By != nil {
-			nextRunAt = *once.By
-		} else {
-			nextRunAt = nowMS + botWaitExpiry.Milliseconds()
-		}
-	} else {
-		if rawSchedule == "" {
-			return nil, rpcError("invalid_argument", "Missing required --trigger (or --once --by for a reminder)")
-		}
-		dtstart = nowMS
-		if p.DTStart != nil && *p.DTStart > 0 {
-			dtstart = *p.DTStart
-		}
-		canon, sErr := ValidateAutomationScheduleInput(rawSchedule, dtstart)
-		if sErr != nil {
-			return nil, rpcError("invalid_argument", sErr.Error())
-		}
-		rrule = canon
-		if callerSID != "" {
-			if fErr := checkBotChatSchedule(rrule, dtstart, tz); fErr != nil {
-				return nil, fErr
-			}
-		}
-		n, nErr := NextAutomationOccurrenceAfter(rrule, dtstart, max(nowMS, dtstart-1), tz)
-		if nErr != nil {
-			return nil, rpcError("invalid_argument", nErr.Error())
-		}
-		nextRunAt = n
-	}
 	if err := validateAutomationRunLimits(p.MissedRunGraceMinutes, p.RunTimeoutMinutes); err != nil {
 		return nil, err
 	}
@@ -529,7 +546,7 @@ func (svc *AutomationService) handleBotCreate(ctx context.Context, principal *pa
 		Name:                  name,
 		Prompt:                p.Prompt,
 		Precheck:              precheck,
-		AgentID:               botString(b, "agent"),
+		AgentID:               target.agent(botString(b, "agent")),
 		Bot:                   botRaw,
 		MadeInChat:            callerSID,
 		ExecutionTargetType:   "local",
@@ -538,10 +555,9 @@ func (svc *AutomationService) handleBotCreate(ctx context.Context, principal *pa
 		WorkspaceMode:         "existing",
 		Timezone:              tz,
 		TimezoneExplicit:      p.TimezoneExplicit,
-		RRule:                 rrule,
-		DTStart:               dtstart,
+		RRule:                 botEventOnlyRRule,
+		DTStart:               botEventOnlyDTStart,
 		Enabled:               p.Enabled == nil || *p.Enabled,
-		NextRunAt:             nextRunAt,
 		MissedRunPolicy:       "run_once_within_grace",
 		MissedRunGraceMinutes: grace,
 		RunTimeoutMinutes:     p.RunTimeoutMinutes,
@@ -555,11 +571,13 @@ func (svc *AutomationService) handleBotCreate(ctx context.Context, principal *pa
 		// A new hook: Orca's rule id is wh-<hookId>.
 		on.webhook.ID, on.webhook.Rev = webhookRulePrefix+"wh_"+randomAlnum(16), 1
 	}
-	if !on.empty() {
-		created.On = on.marshal()
-		if !rawJSONSet(created.Once) {
-			created.NextRunAt = 0 // events only
-		}
+	created.On = on.marshal()
+	var rule *string
+	if raw := firstNonempty(p.RRule, p.Schedule); raw != "" {
+		rule = &raw
+	}
+	if err := created.setBotSchedule(rule, p.DTStart, nowMS, callerSID != ""); err != nil {
+		return nil, err
 	}
 	created.WatchPR = githubSubjectOf(rawString(fields["watchPr"]))
 
@@ -670,23 +688,33 @@ func (svc *AutomationService) handleBotUpdate(ctx context.Context, principal *pa
 		if tErr != nil {
 			return nil, tErr
 		}
-		if t.BotID != curTarget.BotID {
-			if b, _ := s.resolveAutomationBot(ctx, t.BotID); b == nil || botString(b, "id") != curTarget.BotID {
-				return nil, rpcError("invalid_argument", "An automation's bot can't change; make a new automation for the other bot")
-			}
-			t.BotID = curTarget.BotID
+		b, bErr := s.resolveAutomationBot(ctx, t.BotID)
+		if bErr != nil {
+			return nil, bErr
 		}
+		if botString(b, "id") != curTarget.BotID {
+			return nil, rpcError("invalid_argument", "An automation's bot can't change; make a new automation for the other bot")
+		}
+		t.BotID = curTarget.BotID
+		if err := s.checkBotAutomationAgent(ctx, b, t, patchFields["agentId"]); err != nil {
+			return nil, err
+		}
+		next.AgentID = t.agent(botString(b, "agent"))
 		if t.Chat != nil && !t.Chat.HomeIfGone {
 			if belongs, open := s.botChatOf(t.BotID, t.Chat.SessionID); !belongs || !open {
 				return nil, rpcError("invalid_argument", svc.s.botCLIText("That chat is not an open chat of this bot; `orca bot chats` lists them"))
 			}
 		}
 		next.Bot, _ = json.Marshal(t)
+	} else if rawJSONSet(patchFields["agentId"]) && rawString(patchFields["agentId"]) != current.AgentID {
+		return nil, rpcError("invalid_argument", "Choose the agent on the bot target.")
 	}
 	var p struct {
 		Name                  *string `json:"name"`
 		Prompt                *string `json:"prompt"`
 		Timezone              *string `json:"timezone"`
+		TimezoneExplicit      *bool   `json:"timezoneExplicit"`
+		DTStart               *int64  `json:"dtstart"`
 		RRule                 *string `json:"rrule"`
 		Schedule              *string `json:"schedule"`
 		Enabled               *bool   `json:"enabled"`
@@ -728,6 +756,9 @@ func (svc *AutomationService) handleBotUpdate(ctx context.Context, principal *pa
 		}
 		next.Timezone = tz
 	}
+	if p.TimezoneExplicit != nil {
+		next.TimezoneExplicit = p.TimezoneExplicit
+	}
 	if raw, ok := patchFields["once"]; ok {
 		if rawJSONSet(raw) {
 			o, oErr := parseOnce(raw, nowMS)
@@ -744,57 +775,31 @@ func (svc *AutomationService) handleBotUpdate(ctx context.Context, principal *pa
 			return nil, rpcError("invalid_argument", "A wait stays a wait; remove it and make a scheduled automation instead")
 		}
 	}
-	if sched := p.RRule; sched != nil || p.Schedule != nil {
-		if next.onceWait() != nil {
-			return nil, rpcError("invalid_argument", "A wait (--once) runs at --by, or after 7 days without it; it takes no --trigger.")
-		}
-		rawSched := ""
-		if sched != nil {
-			rawSched = *sched
-		} else {
-			rawSched = *p.Schedule
-		}
-		canon, sErr := ValidateAutomationScheduleInput(rawSched, next.DTStart)
-		if sErr != nil {
-			return nil, rpcError("invalid_argument", sErr.Error())
-		}
-		if callerSID != "" {
-			if fErr := checkBotChatSchedule(canon, next.DTStart, next.Timezone); fErr != nil {
-				return nil, fErr
-			}
-		}
-		next.RRule = canon
-	}
 	if onTouched {
-		if newOn.empty() {
-			if next.onceWait() == nil && (p.RRule == nil && p.Schedule == nil) && next.RRule == botEventOnlyRRule {
-				return nil, rpcError("invalid_argument", "Removing its last --on leaves it nothing to start it; give a --trigger, or remove the automation.")
+		if newOn.webhook != nil {
+			// The same hook (and URL) across edits; its rule's rev goes up.
+			if cur := current.webhookTrigger(); cur != nil {
+				newOn.webhook.ID, newOn.webhook.Rev = cur.ID, cur.Rev+1
+			} else {
+				newOn.webhook.ID, newOn.webhook.Rev = webhookRulePrefix+"wh_"+randomAlnum(16), 1
 			}
-			next.On = nil
-		} else {
-			if next.onceWait() == nil && next.RRule != botEventOnlyRRule && p.RRule == nil && p.Schedule == nil {
-				return nil, rpcError("invalid_argument", "--on starts a run on each event, so it can't join a schedule; create a second automation with --on.")
-			}
-			if newOn.webhook != nil {
-				// The same hook (and URL) across edits; its rule's rev goes up.
-				if cur := current.webhookTrigger(); cur != nil {
-					newOn.webhook.ID, newOn.webhook.Rev = cur.ID, cur.Rev+1
-				} else {
-					newOn.webhook.ID, newOn.webhook.Rev = webhookRulePrefix+"wh_"+randomAlnum(16), 1
-				}
-			}
-			next.On = newOn.marshal()
 		}
-	}
-	if due, ok := next.onceDueAt(); ok {
-		next.NextRunAt = due
-	} else if IsRunnableAutomationSchedule(next.RRule, next.DTStart) {
-		if n, nErr := NextAutomationOccurrenceAfter(next.RRule, next.DTStart, nowMS, next.Timezone); nErr == nil {
-			next.NextRunAt = n
-		}
+		next.On = newOn.marshal()
 	}
 	if p.Enabled != nil {
 		next.Enabled = *p.Enabled
+	}
+	rule := p.RRule
+	if rule == nil {
+		rule = p.Schedule
+	}
+	// An event edit must not move the next scheduled slot past a due run.
+	refreshTime := rule != nil || p.DTStart != nil || next.Timezone != current.Timezone ||
+		(!current.Enabled && next.Enabled) || !next.hasBotSchedule()
+	if refreshTime {
+		if err := next.setBotSchedule(rule, p.DTStart, nowMS, callerSID != ""); err != nil {
+			return nil, err
+		}
 	}
 	if err := validateAutomationRunLimits(p.MissedRunGraceMinutes, p.RunTimeoutMinutes); err != nil {
 		return nil, err
@@ -817,6 +822,11 @@ func (svc *AutomationService) handleBotUpdate(ctx context.Context, principal *pa
 					if belongs, open := s.botChatOf(nt.BotID, nt.Chat.SessionID); !belongs || !open {
 						return nil, nil, false, false, errBotTargetChatClosed
 					}
+				}
+				// The scheduler and events can advance these after the editor's read.
+				next.LastRunAt = cur[i].LastRunAt
+				if !refreshTime {
+					next.NextRunAt = cur[i].NextRunAt
 				}
 				cur[i] = next
 				return cur, runs, true, false, nil
@@ -845,19 +855,17 @@ func (svc *AutomationService) handleBotUpdate(ctx context.Context, principal *pa
 
 // removeBotAutomations deletes a deleted bot's automations and their runs.
 func (s *runtimeServer) removeBotAutomations(ctx context.Context, botID string) {
-	s.editBotAutomations(ctx, botID, func(a *Automation) bool { return false })
+	s.editBotAutomations(ctx, botID, nil)
 }
 
 // syncBotAutomationsAgent: the automations that follow a bot run on its new agent.
 func (s *runtimeServer) syncBotAutomationsAgent(ctx context.Context, botID, agent string) {
-	s.editBotAutomations(ctx, botID, func(a *Automation) bool {
-		a.AgentID = agent
-		return true
-	})
+	s.editBotAutomations(ctx, botID, &agent)
 }
 
-// editBotAutomations applies keep to each of botID's automations; false removes it.
-func (s *runtimeServer) editBotAutomations(ctx context.Context, botID string, keep func(*Automation) bool) {
+// editBotAutomations updates the inherited agent. A deleted bot (nil agent)
+// takes all its automations with it, including those with their own setup.
+func (s *runtimeServer) editBotAutomations(ctx context.Context, botID string, agent *string) {
 	store := s.catalog.currentStore()
 	svc := s.ensureAutomations()
 	if store == nil || svc == nil {
@@ -870,12 +878,16 @@ func (s *runtimeServer) editBotAutomations(ctx context.Context, botID string, ke
 		out := autos[:0:0]
 		for _, a := range autos {
 			if t := a.botTarget(); t != nil && t.BotID == botID {
-				changed = true
-				if !keep(&a) {
+				if agent == nil {
+					changed = true
 					removed = append(removed, a.ID)
 					continue
 				}
-				a.UpdatedAt = time.Now().UnixMilli()
+				if next := t.agent(*agent); next != a.AgentID {
+					changed = true
+					a.AgentID = next
+					a.UpdatedAt = time.Now().UnixMilli()
+				}
 			}
 			out = append(out, a)
 		}
@@ -906,6 +918,10 @@ func (s *runtimeServer) editBotAutomations(ctx context.Context, botID string, ke
 }
 
 // ---------- scheduling a wait ----------
+
+func (r *AutomationRun) claimsBotWait() bool {
+	return r.Trigger != "manual" && !IsSkippedAutomationRunStatus(r.Status) && r.ErrorCode != botRunInterrupted
+}
 
 // tickBotWait decides a wait's turn on a scheduler tick: removed once its one run has finished,
 // left alone while that run is under way, and due at its deadline or expiry. It returns the run
@@ -955,7 +971,7 @@ func (svc *AutomationService) tickBotWait(ctx context.Context, store *profile.St
 	var created *AutomationRun
 	err := mutateAutomationsInStore(ctx, store, profileID, true, true, func(curAutos []Automation, curRuns []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
 		for _, r := range curRuns {
-			if r.AutomationID == auto.ID && r.Trigger != "manual" && !IsSkippedAutomationRunStatus(r.Status) && r.ErrorCode != botRunInterrupted {
+			if r.AutomationID == auto.ID && r.claimsBotWait() {
 				return curAutos, curRuns, false, false, nil
 			}
 		}
@@ -1076,20 +1092,7 @@ func (s *runtimeServer) botRunChat(ctx context.Context, b botRecord, t automatio
 		if err != nil {
 			return "", err
 		}
-		sid, err := s.createBotChatLocked(ctx, cur, false, "", firstNonempty(title, "Automation"))
-		if err != nil {
-			return "", err
-		}
-		if m := s.agentSessions; m != nil {
-			m.mu.Lock()
-			if rec := m.sessions[sid]; rec != nil && rec.Bot != nil {
-				rec.Bot.AutomationRun = true
-				rec.Bot.ActiveAutomationRunID = runID
-				_ = m.saveSessionLocked(rec)
-			}
-			m.mu.Unlock()
-		}
-		return sid, nil
+		return s.createBotSessionLocked(ctx, cur, false, "", firstNonempty(title, "Automation"), &botAutomationSession{runID: runID, setup: t.ownSetup()})
 	}
 	if t.Chat != nil {
 		if _, open := s.botChatOf(botID, t.Chat.SessionID); open {

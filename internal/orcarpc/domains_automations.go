@@ -100,18 +100,33 @@ type AutomationBotChatWire struct {
 	HomeIfGone bool   `json:"homeIfGone,omitempty"`
 }
 
+type AutomationBotAgentSetupWire struct {
+	Agent  string         `json:"agent"`
+	Launch *ChatBotLaunch `json:"launch,omitempty"`
+}
+
 type AutomationBotWire struct {
-	BotID       string                 `json:"botId"`
-	RunsIn      string                 `json:"runsIn,omitempty"`
-	ResultsTo   string                 `json:"resultsTo,omitempty"`
-	Chat        *AutomationBotChatWire `json:"chat,omitempty"`
-	LetBotReact *bool                  `json:"letBotReact,omitempty"`
+	BotID       string                       `json:"botId"`
+	RunsIn      string                       `json:"runsIn,omitempty"`
+	ResultsTo   string                       `json:"resultsTo,omitempty"`
+	Chat        *AutomationBotChatWire       `json:"chat,omitempty"`
+	AgentSetup  *AutomationBotAgentSetupWire `json:"agentSetup,omitempty"`
+	LetBotReact *bool                        `json:"letBotReact,omitempty"`
 }
 
 type AutomationEventTriggerWire struct {
-	ID     string `json:"id,omitempty"`
-	Source string `json:"source"`
-	Event  string `json:"event,omitempty"`
+	In           []string          `json:"in,omitempty"`
+	From         []string          `json:"from,omitempty"`
+	ExceptFrom   []string          `json:"exceptFrom,omitempty"`
+	FromOwner    bool              `json:"fromOwner,omitempty"`
+	Subject      string            `json:"subject,omitempty"`
+	TextContains string            `json:"textContains,omitempty"`
+	Label        string            `json:"label,omitempty"`
+	Run          string            `json:"run,omitempty"`
+	Names        map[string]string `json:"names,omitempty"`
+	ID           string            `json:"id,omitempty"`
+	Source       string            `json:"source"`
+	Event        string            `json:"event,omitempty"`
 }
 
 type AutomationItem struct {
@@ -153,6 +168,7 @@ type AutomationItem struct {
 }
 
 type AutomationListEntry struct {
+	WaitClaimed  *bool                       `json:"waitClaimed,omitempty"`
 	AutomationID string                      `json:"automationId"`
 	Selector     AutomationSelectorWire      `json:"selector"`
 	UsageSummary *AutomationUsageSummaryWire `json:"usageSummary,omitempty"`
@@ -166,6 +182,7 @@ type AutomationRerunInfo struct {
 }
 
 type AutomationRunItem struct {
+	Event                 *ChatAutomationEvent       `json:"event,omitempty"`
 	ID                    string                     `json:"id"`
 	AutomationID          string                     `json:"automationId"`
 	Title                 string                     `json:"title,omitempty"`

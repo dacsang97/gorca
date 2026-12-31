@@ -206,9 +206,13 @@ func automationSearchText(r *HostAutomationRow, machines []MachineInfo) string {
 	if a.Enabled {
 		status = "enabled"
 	}
+	var events string
+	if len(a.On) > 0 && !IsEventOnlyAutomation(*a) {
+		events = FormatAutomationTriggerShort(orcarpc.AutomationItem{On: a.On})
+	}
 	return searchText(a.Name, r.MachineName, a.AgentID, AgentDisplayName(a.AgentID), status,
 		repoID, project, path, workspaceID, workspace, branch, botID, botName,
-		a.RRule, a.Timezone, FormatAutomationTriggerShort(*a), a.Prompt)
+		a.RRule, a.Timezone, FormatAutomationTriggerShort(*a), events, a.Prompt)
 }
 
 func runSearchText(run *orcarpc.AutomationRunItem) string {
@@ -220,5 +224,8 @@ func runSearchText(run *orcarpc.AutomationRunItem) string {
 		number = "#" + strconv.Itoa(run.RunNumber)
 	}
 	label, _ := RunStatusBadge(run.Status, run.ErrorCode)
+	if e := run.Event; e != nil {
+		return searchText(run.Title, run.Trigger, number, run.Status, label, run.ErrorCode, workspace, e.Source, e.Event, e.Actor, e.Place)
+	}
 	return searchText(run.Title, run.Trigger, number, run.Status, label, run.ErrorCode, workspace)
 }
