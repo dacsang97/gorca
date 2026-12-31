@@ -111,6 +111,7 @@ func (s *runtimeServer) dispatchRemainingDomains(ctx context.Context, principal 
 				"sys":        ms.Sys,
 				"numGC":      ms.NumGC,
 				"goroutines": runtime.NumGoroutine(),
+				"disk":       s.hostDisk(),
 			}, nil, true
 		}
 	case "stats":

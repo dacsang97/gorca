@@ -168,7 +168,7 @@ func killRelayAndChild(ctx context.Context, relayDir string) {
 
 // relayExited reports whether the relay of relayDir has finished.
 func relayExited(relayDir string) bool {
-	if _, err := os.Stat(filepath.Join(relayDir, "exit.json")); err == nil {
+	if _, err := os.Stat(filepath.Join(relayDir, "exit.json")); err == nil || relayState(relayDir) == relayStateEnded {
 		return true
 	}
 	rawMeta, err := os.ReadFile(filepath.Join(relayDir, "relay-meta.json"))
@@ -406,6 +406,10 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 	if rec.Bot != nil && (rec.Bot.Retired || botPreface.botGone) {
 		m.mu.Unlock()
 		return nil, rpcError("bot_chat_closed", "This bot chat is closed (replaced by a new Home Chat, or its bot was deleted); it is kept as history only.")
+	}
+	if rpcErr := m.refuseUnsavableLocked(rec); rpcErr != nil {
+		m.mu.Unlock()
+		return nil, rpcErr
 	}
 	if rec.Bot != nil && rec.Bot.Dispatching != nil && rec.Bot.Dispatching.MessageID == msgID {
 		rec.Bot.Dispatching = nil
@@ -807,7 +811,7 @@ func (m *agentSessionManager) spawnRelay(
 	if err := orcad.WritePrivateFileAtomic(filepath.Join(relayDir, "launch.json"), specBytes); err != nil {
 		return err
 	}
-	if err := prepareRelayDiskFullExit(relayDir); err != nil {
+	if err := prepareRelayForFullDisk(relayDir); err != nil {
 		return err
 	}
 	selfExe, err := m.server.resolveRelayExecutable()
@@ -847,11 +851,8 @@ func (m *agentSessionManager) spawnRelay(
 	}
 	if !ready {
 		why := "the agent process did not start in time"
-		if rawExit, rErr := os.ReadFile(filepath.Join(relayDir, "exit.json")); rErr == nil {
-			var exit relayExitRecord
-			if json.Unmarshal(rawExit, &exit) == nil && exit.Error != "" {
-				why = exit.Error
-			}
+		if exit, ok := readRelayExit(relayDir); ok && exit.Error != "" {
+			why = exit.Error
 		}
 		killRelayAndChild(ctx, relayDir)
 		if relayCmd.Process != nil {
@@ -910,10 +911,19 @@ func (m *agentSessionManager) startRelayTailer(parentCtx context.Context, sessio
 			select {
 			case <-tCtx.Done():
 				return
-			case <-time.After(25 * time.Millisecond):
+			case <-time.After(relayPollDelay(relayDir)):
 			}
 		}
 	}()
+}
+
+// relayPollDelay is the pause between two looks at a relay's output. Lines it holds in memory take
+// a call each time, so those are asked for less often.
+func relayPollDelay(relayDir string) time.Duration {
+	if relayHoldsLines(relayDir) {
+		return 250 * time.Millisecond
+	}
+	return 25 * time.Millisecond
 }
 
 // followRelayOnce applies what the relay wrote since the last look and settles the chat once the
@@ -959,39 +969,60 @@ func (m *agentSessionManager) stopRelayTailer(sessionID string) {
 	}
 }
 
+// drainRelaySpoolOnce applies the lines a relay wrote since the last look: those in its file, then
+// those it holds in memory because the file could not take them.
 func (m *agentSessionManager) drainRelaySpoolOnce(sessionID, spoolPath string, replayBytes int64) {
-	m.mu.Lock()
-	rec := m.sessions[sessionID]
-	if rec == nil {
-		m.mu.Unlock()
+	offset, ok := m.appliedRelayBytes(sessionID)
+	if !ok {
 		return
 	}
-	offset := rec.AppliedRelayBytes
-	m.mu.Unlock()
+	if f, err := os.Open(spoolPath); err == nil {
+		if st, sErr := f.Stat(); sErr == nil && st.Size() > offset {
+			if _, sErr = f.Seek(offset, io.SeekStart); sErr == nil {
+				offset = m.applyRelayLines(sessionID, f, offset, replayBytes)
+			}
+		}
+		_ = f.Close()
+	}
 
-	f, err := os.Open(spoolPath)
+	relayDir := filepath.Dir(spoolPath)
+	if !relayHoldsLines(relayDir) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), relayWriteTimeout)
+	defer cancel()
+	cli, err := orcarpc.ConnectLocal(ctx, relayDir)
 	if err != nil {
 		return
 	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil || st.Size() <= offset {
-		return
+	defer cli.Close()
+	m.applyRelayLines(sessionID, &relayHeldReader{ctx: context.Background(), cli: cli, offset: offset}, offset, replayBytes)
+}
+
+func (m *agentSessionManager) appliedRelayBytes(sessionID string) (int64, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec := m.sessions[sessionID]
+	if rec == nil {
+		return 0, false
 	}
-	if _, err := f.Seek(offset, io.SeekStart); err != nil {
-		return
-	}
-	rd := bufio.NewReaderSize(f, 64*1024)
+	return rec.AppliedRelayBytes, true
+}
+
+// applyRelayLines applies the whole lines of r, which starts at offset of the relay's output, and
+// returns the offset after them.
+func (m *agentSessionManager) applyRelayLines(sessionID string, r io.Reader, offset, replayBytes int64) int64 {
+	rd := bufio.NewReaderSize(r, 64*1024)
 	for {
 		rawLine, rErr := rd.ReadBytes('\n')
 		if len(rawLine) == 0 || rawLine[len(rawLine)-1] != '\n' {
-			break
+			return offset
 		}
 		live := offset >= replayBytes
 		offset += int64(len(rawLine))
 		m.applyRelayLine(sessionID, bytes.TrimSpace(rawLine), offset, live)
 		if rErr != nil {
-			break
+			return offset
 		}
 	}
 }
@@ -1479,7 +1510,8 @@ func (m *agentSessionManager) finishTurnLocked(
 	if rec.Bot != nil {
 		rec.Bot.Stopping = false
 	}
-	if len(rec.QueuedMessages) > 0 {
+	// The messages behind the turn of a chat that cannot be saved wait until it can (watchUnsaved).
+	if len(rec.QueuedMessages) > 0 && !m.chatUnsavedLocked(sid) {
 		q := takeQueuedTurnLocked(rec)
 		fx.nextQueued = &q
 		m.markQueueDirtyLocked(sid)
@@ -1716,7 +1748,9 @@ func (m *agentSessionManager) dispatchNextQueuedTurnAsync(sessionID string, q qu
 			ctx = withOwnerMessage(ctx)
 		}
 		_, rpcErr := m.submitTurn(ctx, sessionID, body, q.MessageID)
-		if rpcErr != nil && len(q.MailIDs) > 0 && m.server != nil {
+		// A full disk keeps the message waiting: it runs once the chat can be saved.
+		noRoom := rpcErr != nil && rpcErr.Code == diskFullCode
+		if rpcErr != nil && !noRoom && len(q.MailIDs) > 0 && m.server != nil {
 			m.server.botMailNotDelivered(sessionID, q.MailIDs)
 		}
 
@@ -1733,6 +1767,20 @@ func (m *agentSessionManager) dispatchNextQueuedTurnAsync(sessionID string, q qu
 		if rpcErr != nil && m.sessions[sessionID] == rec {
 			if rec.Bot != nil && rec.Bot.Dispatching != nil && rec.Bot.Dispatching.MessageID == q.MessageID {
 				rec.Bot.Dispatching = nil
+			}
+			if noRoom {
+				rec.QueuedMessages = append([]queuedUserMessage{q}, rec.QueuedMessages...)
+				if !m.chatUnsavedLocked(sessionID) {
+					next = m.takeHeldQueueLocked(rec) // it was saved meanwhile
+				}
+				m.markQueueDirtyLocked(sessionID)
+				m.publishLocked(sessionID)
+				_ = m.saveSessionLocked(rec)
+				m.mu.Unlock()
+				if next != nil {
+					m.dispatchNextQueuedTurnAsync(sessionID, *next)
+				}
+				return
 			}
 			// No turn was recorded, so no turn end will take the next
 			// waiting message: say why this one was dropped and move on.
@@ -1782,9 +1830,7 @@ func (m *agentSessionManager) finalizeExitedRelay(sessionID string) {
 	relayDir := filepath.Join(m.relayRoot, sessionID)
 	tail := ""
 	if filepath.Dir(relayDir) == m.relayRoot {
-		if rawExit, err := os.ReadFile(filepath.Join(relayDir, "exit.json")); err == nil {
-			_ = json.Unmarshal(rawExit, &exitRec)
-		}
+		exitRec, _ = readRelayExit(relayDir)
 		tail = stderrTail(relayDir)
 	}
 
@@ -2270,7 +2316,7 @@ func (m *agentSessionManager) retireOutdatedRelay(ctx context.Context, sid strin
 	}
 	m.mu.Lock()
 	rec := m.sessions[sid]
-	if rec != nil && rec.AppliedRelayBytes != spool.Size() {
+	if rec != nil && (rec.AppliedRelayBytes < spool.Size() || relayHoldsLines(relayDir)) {
 		m.mu.Unlock()
 		return false
 	}

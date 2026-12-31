@@ -37,6 +37,8 @@ const BuildVersion = orcad.GoCandidateVersion
 var ErrConfiguration = errors.New("orcad_configuration_error")
 
 type runtimeServer struct {
+	hostDiskReading atomic.Bool // a look at the disks is under way (hostDisk)
+
 	ssh            *sshHosts
 	id             string
 	root           string
