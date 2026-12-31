@@ -216,7 +216,7 @@ func startAgentSessionSleepTestRelay(t *testing.T, ctx context.Context, m *agent
 		<-done
 	})
 	waitForAgentSessionSleepTest(t, ctx, func() bool {
-		_, err := os.Stat(filepath.Join(dir, "relay-meta.json"))
+		_, err := os.Stat(orcad.RuntimeMetadataPath(dir))
 		return err == nil
 	})
 	m.ensureRelayTailer(ctx, id, dir)
