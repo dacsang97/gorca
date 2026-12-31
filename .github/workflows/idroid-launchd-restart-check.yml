@@ -13,14 +13,21 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { at: 017-before-5737, sha: 211b33bc639e723667e77cd0c9d1940b6ada7e08 }
-          - { at: 018-5737, sha: cf54f416f6753b480e19e66d8d6039fb9520519a }
-          - { at: 157-before-5915, sha: 929b028c7667cdb1171e7d3932ebbfd8e04237b9 }
-          - { at: 158-5915, sha: 37982222235f51914c4010e8c44a8d112e6f80dc }
-          - { at: 223-before-5904, sha: 6345d825cf9c6bbf6bb8a96f7d57a5f9887caa81 }
-          - { at: 224-5904, sha: 52ec8e23b600d8c45808b30a91638f090708ad01 }
-          - { at: 283-before-5919, sha: 1c1a6161526c6233847331df1767a2e1f26bfac3 }
-          - { at: 284-5919, sha: 0007257c9ca20785e532c526c876f6c448c92d39 }
+          - { at: 227-6030, sha: 0dddc3696b7754f6fb4165a78e8134ec65a98bfd }
+          - { at: 228-5436, sha: 33f6a01d93d4b65697fae8eb4c17a75246f80217 }
+          - { at: 229-5464, sha: 53ca815816b49e62fbf220d8850b923adb21949b }
+          - { at: 235-5940, sha: 29ec416470dab20a758930311ddc8b665bfaea1f }
+          - { at: 236-5965, sha: d3f7f3dff226086c8d5e4076ea20f6495c764de5 }
+          - { at: 237-5967, sha: e3ce045bfa2b9f52e087e3ad5397278a9fcb6cd4 }
+          - { at: 238-5032, sha: b946294c1281c4dee1459d87095dfa706730c302 }
+          - { at: 240-5423, sha: 140895debca230c1e762641a6a5de65407d2e0fd }
+          - { at: 241-5614, sha: 6d057d1eba76f5cf1a3ec9b14d5c2854cdd88a40 }
+          - { at: 244-5845, sha: df231d0d443725fb48da1ad73b6ba06ba7e20931 }
+          - { at: 245-5966, sha: 94656520e8dab23dc8987c89380384b4aebcc229 }
+          - { at: 246-5110, sha: a242786e24c138c9c38b99829064802050b84fdc }
+          - { at: 247-5035, sha: 5edb0168d9cb4ffdc45deb375a75e82bcf99b7b4 }
+          - { at: 250-5549, sha: 4f9ca5b0eb0e2af559a89f56927426c229d76098 }
+          - { at: 253-6073, sha: 05713b12b521f60fa711c4a0c0a40e740b396bcd }
     steps:
       - name: Pin iDroid
         run: |
