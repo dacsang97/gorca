@@ -19,10 +19,11 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Both guest toolkits run this iDroid. It is the merge of tiann/iDroid#5919, which ends a read of a
-  # socket that another thread closes. It also has tiann/iDroid#5915 (proc_info), #5544 (Unix sockets
-  # with long paths) and #5363 (kern.proc.pid by name).
-  IDROID_COMMIT: 0007257c9ca20785e532c526c876f6c448c92d39
+  # Both guest toolkits run this iDroid. It has tiann/iDroid#5919, which ends a read of a
+  # socket that another thread closes, tiann/iDroid#5915 (proc_info), #5544 (Unix sockets
+  # with long paths) and #5363 (kern.proc.pid by name). The commit is the head of tiann/iDroid#6170, not
+  # merged yet: without it launchd restarts at boot, and owngoal-dev's guest runs nothing.
+  IDROID_COMMIT: f867dc7e4e00cd5634065963b9d50af04bfae399
   XCODE_ARCHIVE_SHA256: c04a30720cd197c880d288b67346fccc023b634e8106d0053c4f115c22db745d
   XCODE_EXTRAS_SHA256: d3fcf4389ee0edd6821f0884a521d584800cf27ec87fbd7c8c39c7f52e9a3576
 
