@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.40.0](https://github.com/dacsang97/gorca/compare/v0.39.1...v0.40.0) (2026-12-31)
+
+
+### Features
+
+* **automations:** connect bots and workspaces with run history and safe retries ([#438](https://github.com/dacsang97/gorca/issues/438)) ([abea4bd](https://github.com/dacsang97/gorca/commit/abea4bd0a76b17e9123c34ecf2748a0166f44a48))
+
 ## [0.39.1](https://github.com/dacsang97/gorca/compare/v0.39.0...v0.39.1) (2026-12-30)
 
 
