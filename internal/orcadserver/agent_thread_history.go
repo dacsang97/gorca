@@ -14,6 +14,11 @@ func (rec *persistedAgentSession) tabID() string {
 	return firstNonempty(rec.TabID, rec.SessionID)
 }
 
+func (rec *persistedAgentSession) reopenTab() {
+	rec.TabClosed = false
+	rec.TabID = "agent-session:" + rec.SessionID + ":" + hexHexRandom(12)
+}
+
 func (rec *persistedAgentSession) threadWorkspaceID() string {
 	if rec.WorkspaceRemoved {
 		return ""
@@ -137,8 +142,7 @@ func (m *agentSessionManager) revealSession(ctx context.Context, raw json.RawMes
 	changed, agent := rec.TabClosed, rec.Agent
 	if changed {
 		previousTabID := rec.TabID
-		rec.TabClosed = false
-		rec.TabID = "agent-session:" + rec.SessionID + ":" + hexHexRandom(12)
+		rec.reopenTab()
 		if err := m.saveSessionLocked(rec); err != nil {
 			rec.TabClosed = true
 			rec.TabID = previousTabID
