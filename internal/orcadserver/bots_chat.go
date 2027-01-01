@@ -1214,10 +1214,9 @@ func (m *agentSessionManager) botChatDeleteRefusal(sessionID string) *orcarpc.RP
 	return nil
 }
 
-// reattachBotChatsToHome reattaches a bot's live home/side chats to its current home folder
-// workspace and clears tab/workspace detachment flags left by older tab closes or a restored home.
-// Empty sessionID checks every non-retired, non-group, non-look-around chat owned by b.
-func (s *runtimeServer) reattachBotChatsToHome(ctx context.Context, b botRecord, sessionID string) {
+// reattachBotChatsToHome repairs chats after their home moves. In an intact home, only
+// an explicit open may restore a closed tab; mail and scheduled runs also resolve the Home Chat.
+func (s *runtimeServer) reattachBotChatsToHome(ctx context.Context, b botRecord, openSessionID string) {
 	m := s.agentSessions
 	if m == nil || b == nil {
 		return
@@ -1242,21 +1241,22 @@ func (s *runtimeServer) reattachBotChatsToHome(ctx context.Context, b botRecord,
 		if rec == nil || rec.Bot == nil || rec.Bot.BotID != botID || rec.Bot.Retired || rec.Bot.GroupID != "" || rec.Bot.LookAround {
 			continue
 		}
-		if sessionID != "" && rec.SessionID != sessionID {
-			continue
-		}
-		if !rec.TabClosed && !rec.WorkspaceRemoved && workspace.WorktreeIDsEqual(rec.WorktreeID, wtID) && samePath(rec.WorktreePath, homePath) {
+		detached := rec.WorkspaceRemoved || !workspace.WorktreeIDsEqual(rec.WorktreeID, wtID) || !samePath(rec.WorktreePath, homePath)
+		reopen := rec.TabClosed && (detached || rec.SessionID == openSessionID)
+		if !detached && !reopen {
 			continue
 		}
 		prevWT, prevPath := rec.WorktreeID, rec.WorktreePath
-		prevClosed, prevRemoved := rec.TabClosed, rec.WorkspaceRemoved
+		prevTabID, prevClosed, prevRemoved := rec.TabID, rec.TabClosed, rec.WorkspaceRemoved
 		rec.WorktreeID = wtID
 		rec.WorktreePath = homePath
-		rec.TabClosed = false
 		rec.WorkspaceRemoved = false
+		if reopen {
+			rec.reopenTab()
+		}
 		if m.saveSessionLocked(rec) != nil {
 			rec.WorktreeID, rec.WorktreePath = prevWT, prevPath
-			rec.TabClosed, rec.WorkspaceRemoved = prevClosed, prevRemoved
+			rec.TabID, rec.TabClosed, rec.WorkspaceRemoved = prevTabID, prevClosed, prevRemoved
 			continue
 		}
 		changed = true
@@ -1318,8 +1318,12 @@ func (s *runtimeServer) saveBotHomeChatLocked(ctx context.Context, botID, sid, a
 	})
 }
 
-// ensureBotHomeChat is the bot's Home Chat, made on first use.
+// ensureBotHomeChat resolves or creates the Home Chat without reopening its tab.
 func (s *runtimeServer) ensureBotHomeChat(ctx context.Context, botID string) (string, bool, error) {
+	return s.botHomeChat(ctx, botID, false)
+}
+
+func (s *runtimeServer) botHomeChat(ctx context.Context, botID string, openTab bool) (string, bool, error) {
 	s.botsMu.Lock()
 	defer s.botsMu.Unlock()
 	b, err := s.botForChatLocked(ctx, botID)
@@ -1327,7 +1331,11 @@ func (s *runtimeServer) ensureBotHomeChat(ctx context.Context, botID string) (st
 		return "", false, err
 	}
 	if cur := botString(b, "chatSessionId"); cur != "" && s.agentSessions != nil && s.agentSessions.botChatLive(cur) {
-		s.reattachBotChatsToHome(ctx, b, "")
+		openSessionID := ""
+		if openTab {
+			openSessionID = cur
+		}
+		s.reattachBotChatsToHome(ctx, b, openSessionID)
 		return cur, false, nil
 	}
 	sid, err := s.createBotChatLocked(ctx, b, true, "", "")
@@ -1398,7 +1406,7 @@ func (s *runtimeServer) botsChatOpenHome(ctx context.Context, raw json.RawMessag
 	if err != nil {
 		return nil, err
 	}
-	sid, created, err := s.ensureBotHomeChat(ctx, botString(b, "id"))
+	sid, created, err := s.botHomeChat(ctx, botString(b, "id"), true)
 	if err != nil {
 		return nil, err
 	}

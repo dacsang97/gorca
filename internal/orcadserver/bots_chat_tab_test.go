@@ -6,30 +6,70 @@ import (
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
+	"github.com/dacsang97/gorca/internal/orcadserver/paired"
 )
 
-// A bot's chat belongs to Bots: a workspace tab close leaves it open, and a chat an older build
-// detached that way comes back when the bot's chat is opened.
-func TestABotChatIsNotClosedAsAWorkspaceTab(t *testing.T) {
+func TestMobileCanCloseBotTabsWithoutRetiringTheirChats(t *testing.T) {
 	e := newBotChatEnv(t)
 	id := e.mustCall(t, "bots.create", map[string]any{"name": "Scout"})["bot"].(map[string]any)["id"].(string)
 	home := e.mustCall(t, "bots.chat.open", map[string]any{"botId": id})["sessionId"].(string)
+	side := e.mustCall(t, "bots.session.start", map[string]any{"botId": id, "title": "Side job"})["sessionId"].(string)
 	wt := e.session(home).WorktreeID
-	for _, tab := range []string{home, "agent-session:" + home} {
-		_, err := e.srv.dispatch(t.Context(), nil, localrpc.Request{
+	phone := &paired.Principal{DeviceID: "dev_phone_1", Scope: "mobile"}
+	tab := func(sid string) string { return threadTabInWorkspace(t, e.srv, wt, sid) }
+	closeRequest := func(tabID string) localrpc.Request {
+		return localrpc.Request{
 			Method: "session.tabs.close",
-			Params: mustJSON(map[string]string{"worktree": "id:" + wt, "tabId": tab, "reason": "user"}),
-		})
-		if err == nil || err.Code != "bot_chat_not_a_tab" || e.session(home).TabClosed {
-			t.Fatalf("closing %q as a tab: err=%v closed=%v", tab, err, e.session(home).TabClosed)
+			Params: mustJSON(map[string]string{"worktree": "id:" + wt, "tabId": tabID, "reason": "user"}),
+		}
+	}
+	homeTab, sideTab := tab(home), tab(side)
+	for _, tabID := range []string{homeTab, sideTab} {
+		if tabID == "" {
+			t.Fatal("bot chat missing from initial tab list")
+		}
+		out, err := e.srv.dispatch(t.Context(), phone, closeRequest(tabID))
+		if err != nil || out.(map[string]any)["retirementConfirmed"] != true {
+			t.Fatalf("closing %q from mobile: out=%v err=%v", tabID, out, err)
 		}
 	}
 
-	e.m.mu.Lock()
-	e.m.sessions[home].TabClosed = true
-	e.m.mu.Unlock()
-	if got := e.mustCall(t, "bots.chat.open", map[string]any{"botId": id})["sessionId"]; got != home || e.session(home).TabClosed {
-		t.Fatalf("reopened home chat: %v closed=%v", got, e.session(home).TabClosed)
+	if got, _, err := e.srv.ensureBotHomeChat(t.Context(), id); err != nil || got != home {
+		t.Fatalf("background Home Chat lookup = %q, %v", got, err)
+	}
+	if gotHome, gotSide := tab(home), tab(side); gotHome != "" || gotSide != "" {
+		t.Fatalf("bot tabs reappeared without being opened: home=%q side=%q", gotHome, gotSide)
+	}
+	chats := e.mustCall(t, "bots.chats", map[string]any{"botId": id})["chats"].([]any)
+	for _, sid := range []string{home, side} {
+		found := false
+		for _, row := range chats {
+			ch := row.(map[string]any)
+			if ch["id"] == sid && ch["closed"] != true {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("closing a mobile tab retired its bot chat %q: %v", sid, chats)
+		}
+	}
+
+	if got := e.mustCall(t, "bots.chat.open", map[string]any{"botId": id})["sessionId"]; got != home {
+		t.Fatalf("Home Chat opened a different conversation: %v", got)
+	}
+	if got := tab(home); got == "" || got == homeTab || tab(side) != "" {
+		t.Fatalf("explicit Home Chat open did not restore only Home Chat with a fresh tab: %q", got)
+	}
+	if got := e.mustCall(t, "bots.chats.open", map[string]any{"botId": id, "chatId": side})["sessionId"]; got != side {
+		t.Fatalf("side chat opened a different conversation: %v", got)
+	}
+	newSideTab := tab(side)
+	if newSideTab == "" || newSideTab == sideTab {
+		t.Fatalf("explicit side chat open did not restore it with a fresh tab: %q", newSideTab)
+	}
+	if _, err := e.srv.dispatch(t.Context(), phone, closeRequest(sideTab)); err == nil || err.Code != "stale_tab" || tab(side) != newSideTab {
+		t.Fatalf("late close affected the reopened side chat: %v", err)
 	}
 }
 
