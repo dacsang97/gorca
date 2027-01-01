@@ -1,0 +1,472 @@
+name: macOS toolkits on Linux (benchmark)
+
+# Benchmark: runs the macOS part of CI and of the release packaging on Linux runners with four
+# third-party toolkits, next to a real Mac. It replaces no job of ci.yml or release.yml.
+# The actions, and the Xcode archive they use, are third-party code: this workflow must not be given
+# secrets, a write token or an environment, and saves no cache another job could restore.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/macos-toolkit-benchmark.yml
+      - scripts/package-macos.sh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-toolkit-benchmark-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Both guest toolkits run this iDroid: the merge of tiann/iDroid#6170, without which launchd
+  # restarts at boot and owngoal-dev's guest runs nothing. It also has #5919, which ends a read of
+  # a socket that another thread closes, #5915 (proc_info), #5544 (Unix sockets with long paths)
+  # and #5363 (kern.proc.pid by name).
+  IDROID_COMMIT: 9c380aa656a07b1e0d5a5ee5b05faa0b1df419e0
+  XCODE_ARCHIVE_SHA256: c04a30720cd197c880d288b67346fccc023b634e8106d0053c4f115c22db745d
+  XCODE_EXTRAS_SHA256: d3fcf4389ee0edd6821f0884a521d584800cf27ec87fbd7c8c39c7f52e9a3576
+
+jobs:
+  # xcode-linux-arm-action v1.3.0 compiles iDroid's DNS helper with an Xcode whose license it has not
+  # accepted, and stops there. It takes a helper built beforehand, so build the same source here.
+  guest-dns:
+    name: Build iDroid's DNS helper
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/setup@0e217dab9b4aa8656b2f12c4d65c9d89686805cb # v1.3.0
+        with:
+          accept-apple-sdk-license: 'true'
+          deployment-target: '15.0'
+      - name: Compile and sign it
+        run: |
+          set -euo pipefail
+          for f in idroid-dns.c idroid-dns.entitlements; do
+            curl -fsSLO "https://raw.githubusercontent.com/tiann/iDroid/$IDROID_COMMIT/guest/dns/$f"
+          done
+          macos-arm64-clang -mmacosx-version-min=15.0 -O1 -fblocks -framework CoreFoundation -framework SystemConfiguration idroid-dns.c -o idroid-dns-mac
+          codesign -f -s - --entitlements idroid-dns.entitlements idroid-dns-mac
+          file idroid-dns-mac
+      - uses: actions/upload-artifact@v7
+        with:
+          name: idroid-dns
+          path: idroid-dns-mac
+          if-no-files-found: error
+          retention-days: 3
+
+  # A headless macOS userland (iDroid) on ARM64 Linux: the steps of ci.yml's macos-latest jobs.
+  guest:
+    name: Tests in a macOS guest (${{ matrix.toolkit }})
+    needs: guest-dns
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        toolkit: [owngoal-dev, ShintoKosei]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Find the last release
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ steps.previous.outputs.tag }}
+          path: .previous-release
+
+      # The toolkit clones the tip of iDroid unless a checkout is already in its work directory.
+      - name: Pin iDroid for owngoal-dev
+        if: matrix.toolkit == 'owngoal-dev'
+        run: |
+          set -euo pipefail
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /tmp/idroid-work
+          git init -q /tmp/idroid-work/iDroid
+          git -C /tmp/idroid-work/iDroid fetch -q --depth 1 https://github.com/tiann/iDroid.git "$IDROID_COMMIT"
+          git -C /tmp/idroid-work/iDroid checkout -q --detach FETCH_HEAD
+
+      # This toolkit leaves the fonts out of the guest. Text then has other widths, and tests that
+      # measure or click the interface fail for that alone.
+      - uses: actions/checkout@v7
+        if: matrix.toolkit == 'owngoal-dev'
+        with:
+          persist-credentials: false
+          repository: owngoal-dev/xcodebuild-linux-action-arm64
+          ref: 0e217dab9b4aa8656b2f12c4d65c9d89686805cb # v1.3.0
+          path: .xcodebuild-linux-action
+
+      - name: Keep the fonts for owngoal-dev
+        if: matrix.toolkit == 'owngoal-dev'
+        run: |
+          set -euo pipefail
+          patch=.xcodebuild-linux-action/patches/fwprep-headless-macos.py
+          grep -qF '"LinguisticData", "Fonts", ' "$patch"
+          sed -i 's/"LinguisticData", "Fonts", /"LinguisticData", /' "$patch"
+
+      - name: Provision macOS and Xcode (owngoal-dev)
+        id: owngoal
+        if: matrix.toolkit == 'owngoal-dev'
+        uses: ./.xcodebuild-linux-action
+        with:
+          toolchain-sha256: ${{ env.XCODE_ARCHIVE_SHA256 }}
+          toolchain-extras-sha256: ${{ env.XCODE_EXTRAS_SHA256 }}
+
+      # This toolkit ships no Xcode and wants Xcode.app at the root of the archive. Both toolkits get
+      # the same Xcode; this step is not part of the toolkit's own provisioning time.
+      - name: Repack the same Xcode for ShintoKosei
+        if: matrix.toolkit == 'ShintoKosei'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          mkdir "$RUNNER_TEMP/xcode"
+          cd "$RUNNER_TEMP/xcode"
+          gh release download toolchain-xcode-27.3 --repo owngoal-dev/xcodebuild-linux-action-arm64 --pattern xcode-27.3-trimmed.tar.zst
+          echo "$XCODE_ARCHIVE_SHA256  xcode-27.3-trimmed.tar.zst" | sha256sum --check -
+          mkdir tree
+          tar --use-compress-program=zstd -xf xcode-27.3-trimmed.tar.zst -C tree
+          rm xcode-27.3-trimmed.tar.zst
+          tar -C tree/Applications -cf - Xcode.app | zstd -q -T0 -1 -o "$RUNNER_TEMP/xcode.tar.zst"
+          rm -rf tree
+          echo "XCODE_ARCHIVE_URL=file://$RUNNER_TEMP/xcode.tar.zst" >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@v8
+        if: matrix.toolkit == 'ShintoKosei'
+        with:
+          name: idroid-dns
+          path: ${{ runner.temp }}/idroid-dns
+
+      - name: Hand the DNS helper to ShintoKosei
+        if: matrix.toolkit == 'ShintoKosei'
+        run: sudo install -D -m 0755 "$RUNNER_TEMP/idroid-dns/idroid-dns-mac" /opt/idroid/guest/idroid-dns-mac
+
+      # This toolkit has its iDroid commit written in its source, and no input for it.
+      - uses: actions/checkout@v7
+        if: matrix.toolkit == 'ShintoKosei'
+        with:
+          persist-credentials: false
+          repository: ShintoKosei/xcode-linux-arm-action
+          ref: 722e10eae4c7c2e28ad460541923e37dbd68cb49 # v1.3.0
+          path: .xcode-linux-arm-action
+
+      - name: Pin iDroid for ShintoKosei
+        if: matrix.toolkit == 'ShintoKosei'
+        run: |
+          set -euo pipefail
+          cd .xcode-linux-arm-action/src
+          sed -i -E "s/^(IDROID_COMMIT ?= ?)\"[0-9a-f]{40}\"$/\1\"$IDROID_COMMIT\"/" build_idroid.sh stage_rootfs.py
+          grep -Fx "IDROID_COMMIT=\"$IDROID_COMMIT\"" build_idroid.sh
+          grep -Fx "IDROID_COMMIT = \"$IDROID_COMMIT\"" stage_rootfs.py
+
+      - name: Provision macOS and Xcode (ShintoKosei)
+        id: shinto
+        if: matrix.toolkit == 'ShintoKosei'
+        uses: ./.xcode-linux-arm-action
+        with:
+          accept-apple-license: 'true'
+          toolchain-mode: url
+          xcode-archive-url: ${{ env.XCODE_ARCHIVE_URL }}
+
+      # On an earlier run the guest of ShintoKosei lost DNS while Go was downloading modules, and most
+      # packages never compiled. Download them on the host, for both toolkits.
+      - uses: actions/setup-go@v7
+        if: ${{ !cancelled() && (steps.owngoal.outcome == 'success' || steps.shinto.outcome == 'success') }}
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Install Go for macOS and the modules in the guest
+        id: go
+        env:
+          TOOLKIT: ${{ matrix.toolkit }}
+          ROOT: ${{ steps.owngoal.outputs.root || steps.shinto.outputs.root }}
+          IKERNEL: ${{ steps.owngoal.outputs.ikernel || steps.shinto.outputs.ikernel }}
+          RUNNER_SCRIPT: ${{ steps.owngoal.outputs.runner || steps.shinto.outputs.runner }}
+        run: |
+          set -euo pipefail
+          file="go$(awk '$1 == "go" { print $2; exit }' go.mod).darwin-arm64.tar.gz"
+          curl -fsSL "https://go.dev/dl/$file" -o "$RUNNER_TEMP/$file"
+          sum=$(curl -fsSL 'https://go.dev/dl/?mode=json&include=all' | jq -er --arg f "$file" '[.[].files[] | select(.filename == $f) | .sha256][0]')
+          echo "$sum  $RUNNER_TEMP/$file" | sha256sum --check -
+          mkdir -p "$ROOT/work/tools"
+          tar -xzf "$RUNNER_TEMP/$file" -C "$ROOT/work/tools"
+          export GOMODCACHE="$ROOT/work/gomod" GOFLAGS=-modcacherw
+          go mod download
+          (cd .previous-release && go mod download)
+
+          # The terminal library, which tests and packaging otherwise download inside the guest.
+          mygo=$(go list -m -f '{{.Dir}}' github.com/egoist/mygo)
+          read -r url sha < <(jq -er '.libraries[] | select(.name == "libghostty-vt").files["darwin-arm64"] | "\(.url) \(.sha256)"' "$mygo/plugins/terminal/mygo-plugin.json")
+          curl -fsSL "$url" -o "$ROOT/work/tools/libghostty-vt.dylib"
+          echo "$sha  $ROOT/work/tools/libghostty-vt.dylib" | sha256sum --check -
+          test -f "$ROOT/System/Library/Fonts/Menlo.ttc" || echo "::warning::no Menlo in the guest"
+
+          # guest <seconds>: runs the script on stdin in the workspace, inside macOS.
+          { printf 'TOOLKIT=%q ROOT=%q IKERNEL=%q RUNNER_SCRIPT=%q\n' "$TOOLKIT" "$ROOT" "$IKERNEL" "$RUNNER_SCRIPT"; cat <<'SCRIPT'; } > "$RUNNER_TEMP/guest"
+          set -euo pipefail
+          {
+            cat <<'PRELUDE'
+          set -euo pipefail
+          export PATH=/work/tools/go/bin:$PATH HOME=/var/root USER=root LOGNAME=root SHELL=/bin/zsh LANG=en_US.UTF-8
+          export GOTOOLCHAIN=local CGO_ENABLED=0 GOMODCACHE=/work/gomod GOFLAGS=-modcacherw
+          export MYGO_GHOSTTY_VT=/work/tools/libghostty-vt.dylib
+          cd /work/workspace
+          PRELUDE
+            cat
+          } > "$ROOT/work/step.sh"
+          case "$TOOLKIT" in
+            owngoal-dev) exec "$RUNNER_SCRIPT" --root "$ROOT" --ikernel "$IKERNEL" --timeout "$1" -- /bin/bash /work/step.sh ;;
+            ShintoKosei) exec timeout --kill-after=30 "$1" "$RUNNER_SCRIPT" /bin/bash /work/step.sh ;;
+          esac
+          SCRIPT
+          bash "$RUNNER_TEMP/guest" 300 <<'GUEST'
+          xcodebuild -license accept
+          git config --global --add safe.directory '*'
+          sw_vers; uname -a; go version; go env GOOS GOARCH; git --version
+          GUEST
+          if bash "$RUNNER_TEMP/guest" 120 <<'GUEST'
+          for _ in 1 2 3 4 5; do curl -fsS -o /dev/null --max-time 15 https://proxy.golang.org/golang.org/x/sys/@v/list; done
+          GUEST
+          then echo "DNS and HTTPS in the guest: ok"
+          else echo "::warning::DNS or HTTPS does not work in the guest"
+          fi
+
+      # The two skipped tests start an embedded Tailscale. Should one hang, it would hide every later test
+      # of its package, so they run in the next step.
+      - name: Run unit, migration, E2EE, cutover journal & contract suites
+        if: ${{ !cancelled() && steps.go.outcome == 'success' }}
+        run: |
+          bash "$RUNNER_TEMP/guest" 2400 <<'GUEST'
+          go test -count=1 -timeout=20m -tags=mygo_nowebview -skip '^(TestEmbeddedTailnetPairingAndOutbound|TestHostTailscaleWorksWithoutForcingEmbeddedTailscale)$' ./cmd/... ./internal/... ./tests/e2e/...
+          GUEST
+
+      - name: Run the embedded Tailscale tests
+        if: ${{ !cancelled() && steps.go.outcome == 'success' }}
+        run: |
+          bash "$RUNNER_TEMP/guest" 900 <<'GUEST'
+          for t in TestEmbeddedTailnetPairingAndOutbound TestHostTailscaleWorksWithoutForcingEmbeddedTailscale; do
+            go test -count=1 -timeout=4m -tags=mygo_nowebview -run "^$t\$" -v ./internal/orcadserver || failed=1
+          done
+          exit "${failed:-0}"
+          GUEST
+
+      - name: Run the desktop and owner-confirmation tests as the release build
+        if: ${{ !cancelled() && steps.go.outcome == 'success' }}
+        run: |
+          bash "$RUNNER_TEMP/guest" 900 <<'GUEST'
+          go test -count=1 -tags=gorcarelease,mygo_nowebview -run 'TestTheDesktop|TestAReleaseTakes|TestTheBundleStamp|TestATampered|TestSensitiveActions|TestPairingAsks|TestCommandToolsFromTheDesktop|TestOwnerConfirmations|TestAPrecheckFromTheDesktop|TestRootOwned|TestOnlyAPhoneOrTheDesktop' ./internal/orcadserver/
+          GUEST
+
+      - name: Exercise native terminal sleep, restart and wake
+        if: ${{ !cancelled() && steps.go.outcome == 'success' }}
+        run: |
+          bash "$RUNNER_TEMP/guest" 900 <<'GUEST'
+          export GORCA_TEST_RUST_PTY_BIN=native GORCA_TEST_GO_ORCAD_BIN=/work/gorcad
+          go build -o /work/gorcad ./cmd/gorcad
+          go test -count=1 -tags=mygo_nowebview -run '^TestWorkspaceSleepWakeNative$' -v ./internal/orcadserver
+          GUEST
+
+      - name: Update gorcad in the middle of a turn
+        if: ${{ !cancelled() && steps.go.outcome == 'success' }}
+        run: |
+          bash "$RUNNER_TEMP/guest" 900 <<'GUEST'
+          export GORCA_TEST_RUST_PTY_BIN=native GORCA_TEST_GO_ORCAD_BIN=/work/gorcad GORCA_TEST_PREVIOUS_ORCAD_BIN=/work/gorcad-previous
+          (cd .previous-release && go build -o /work/gorcad-previous ./cmd/gorcad)
+          go build -o /work/gorcad ./cmd/gorcad
+          go test -count=1 -tags=mygo_nowebview -run '^TestRuntimeUpdateKeepsARunningTurn$' -v ./tests/e2e
+          GUEST
+
+      # Ad-hoc signed and not notarized: the Developer ID certificate stays in release.yml.
+      - name: Package macOS ARM64, ad-hoc signed
+        if: ${{ !cancelled() && steps.go.outcome == 'success' }}
+        run: |
+          bash "$RUNNER_TEMP/guest" 1200 <<'GUEST'
+          # Where MyGo's CLI looks before it downloads.
+          cache="$HOME/Library/Caches/mygo/natives/$(shasum -a 256 "$MYGO_GHOSTTY_VT" | cut -d" " -f1)"
+          mkdir -p "$cache" && cp "$MYGO_GHOSTTY_VT" "$cache/"
+          bash scripts/package-macos.sh
+          ls -l dist/darwin-arm64/*.dmg
+          GUEST
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && steps.go.outcome == 'success' }}
+        with:
+          name: dmg-guest-${{ matrix.toolkit }}
+          path: dist/darwin-arm64/*.dmg
+          if-no-files-found: warn
+          retention-days: 3
+
+      - name: Unmount the workspace (owngoal-dev)
+        if: ${{ always() && steps.owngoal.outputs.cleanup != '' }}
+        env:
+          CLEANUP: ${{ steps.owngoal.outputs.cleanup }}
+        run: bash "$CLEANUP"
+
+  # Cross-packaging on Linux, no macOS code runs: package-macos.sh with the toolkit's codesign
+  # stand-in, then the toolkit's own signing and disk image.
+  cross:
+    name: Package on Linux (${{ matrix.toolkit }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      # Has apple-cross-action 2 sign with rcodesign, as version 1 did: its own signer drops the
+      # hardened runtime. Its package step still moves LC_SYMTAB.stroff to a multiple of 8, which
+      # changes the digests by which gorcad and the desktop are known, and the app does not start.
+      APPLE_CROSS_DISABLE_RUST_CORE: '1'
+    strategy:
+      fail-fast: false
+      matrix:
+        toolkit: [owngoal-dev, ShintoKosei]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Set up the toolkit (owngoal-dev)
+        if: matrix.toolkit == 'owngoal-dev'
+        uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/setup@0e217dab9b4aa8656b2f12c4d65c9d89686805cb # v1.3.0
+        with:
+          accept-apple-sdk-license: 'true'
+          deployment-target: '13.5'
+
+      - name: Set up the toolkit (ShintoKosei)
+        if: matrix.toolkit == 'ShintoKosei'
+        uses: ShintoKosei/apple-cross-action/actions/setup@24a6ee598d5a43208f02617834f648f48e046ad2 # v2.1.0
+        with:
+          accept-apple-sdk-license: 'true'
+          deployment-target: '13.5'
+
+      - name: Build and ad-hoc sign the app
+        run: bash scripts/package-macos.sh
+
+      - name: Find the app and its version
+        id: app
+        if: ${{ !cancelled() }}
+        run: |
+          test -d dist/darwin-arm64/GOrca.app
+          echo "version=$(jq -er .version mygo.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Sign and build the disk image (owngoal-dev)
+        if: ${{ !cancelled() && steps.app.outcome == 'success' && matrix.toolkit == 'owngoal-dev' }}
+        uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/package@0e217dab9b4aa8656b2f12c4d65c9d89686805cb # v1.3.0
+        with:
+          app-name: GOrca
+          bundle-id: io.gnas.gorca
+          version: ${{ steps.app.outputs.version }}
+          app-bundle: dist/darwin-arm64/GOrca.app
+          entitlements: entitlements/app-adhoc.plist
+          strip-symbols: 'false'
+          out-dir: dist-cross
+
+      - name: Sign and build the disk image (ShintoKosei)
+        if: ${{ !cancelled() && steps.app.outcome == 'success' && matrix.toolkit == 'ShintoKosei' }}
+        uses: ShintoKosei/apple-cross-action/actions/package@24a6ee598d5a43208f02617834f648f48e046ad2 # v2.1.0
+        with:
+          app-name: GOrca
+          bundle-id: io.gnas.gorca
+          version: ${{ steps.app.outputs.version }}
+          app-bundle: dist/darwin-arm64/GOrca.app
+          entitlements-path: entitlements/app-adhoc.plist
+          # Stripping would change the desktop's digest, which gorcad checks.
+          strip-symbols: 'false'
+          output-dir: dist-cross
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: dmg-cross-${{ matrix.toolkit }}
+          path: dist-cross/**/*.dmg
+          if-no-files-found: error
+          retention-days: 3
+
+  native:
+    name: Package on a Mac (baseline)
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Package macOS ARM64, ad-hoc signed
+        run: bash scripts/package-macos.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dmg-native
+          path: dist/darwin-arm64/*.dmg
+          if-no-files-found: error
+          retention-days: 3
+
+  # What a user's Mac would say of each disk image.
+  inspect:
+    name: Check the disk images on a Mac
+    needs: [guest, cross, native]
+    if: ${{ !cancelled() }}
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: images
+
+      - name: Mount, verify and start each one
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          set -uo pipefail
+          go build -o "$RUNNER_TEMP/verify-bundle" ./scripts/verify-packaged-bundle.go
+          check() { if "${@:2}" > "$RUNNER_TEMP/out" 2>&1; then echo "| $1 | ok |"; else echo "| $1 | **failed**: $(tail -n 1 "$RUNNER_TEMP/out" | tr '|' '/') |"; fi; }
+          starts() { "$1" & local pid=$!; sleep 10; kill -0 "$pid" && kill "$pid"; }
+          while IFS= read -r dmg; do
+            mnt=$(mktemp -d)
+            {
+              echo "### $dmg"
+              echo '| check | result |'
+              echo '| --- | --- |'
+              echo "| size | $(stat -f %z "$dmg") bytes |"
+              check 'hdiutil verify' hdiutil verify "$dmg"
+              check 'mounts' hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg"
+              app=$(find "$mnt" -maxdepth 1 -name '*.app' | head -n 1)
+              bin="$app/Contents/MacOS/GOrca"
+              check 'codesign --verify --deep --strict' codesign --verify --deep --strict "$app"
+              # shellcheck disable=SC2016 # the inner bash expands $1
+              check 'hardened runtime' bash -c 'codesign -dv "$1" 2>&1 | grep -q "flags=.*runtime"' _ "$app"
+              for f in "$app" "$app/Contents/Resources/gorcad/gorcad" "$app/Contents/Resources/gorcad/gorca"; do
+                echo "| entitlements of ${f##*/} | $(codesign -d --entitlements - --xml "$f" 2>/dev/null | plutil -convert json -o - - 2>/dev/null | tr '|' '/') |"
+              done
+              check 'compiled icon (Assets.car)' test -f "$app/Contents/Resources/Assets.car"
+              check 'gorcad bundle manifest' "$RUNNER_TEMP/verify-bundle" -bundle-dir "$app/Contents/Resources/gorcad"
+              check 'desktop runs for 10 seconds' starts "$bin"
+              echo
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+            hdiutil detach -force "$mnt" || true
+          done < <(find images -name '*.dmg')
