@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.41.0](https://github.com/dacsang97/gorca/compare/v0.40.0...v0.41.0) (2027-01-01)
+
+
+### Features
+
+* **chat:** keep chats going through a full disk and warn before it fills up ([#441](https://github.com/dacsang97/gorca/issues/441)) ([28bb92d](https://github.com/dacsang97/gorca/commit/28bb92de425b66262be4b57c9296e80279657730))
+
+
+### Bug Fixes
+
+* **bots:** keep mobile chat tabs closed ([#444](https://github.com/dacsang97/gorca/issues/444)) ([f980aec](https://github.com/dacsang97/gorca/commit/f980aec70e3ab953bdca2387eab427f593c7f8fe))
+* **chat:** end turns a full disk or a timed-out bot run left working ([#440](https://github.com/dacsang97/gorca/issues/440)) ([923de60](https://github.com/dacsang97/gorca/commit/923de60ddba06e0aabe40d812be37e4a1d5e9f27))
+
 ## [0.40.0](https://github.com/dacsang97/gorca/compare/v0.39.1...v0.40.0) (2026-12-31)
 
 
